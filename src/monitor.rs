@@ -1,0 +1,1650 @@
+//! `shutup-and-run monitor`: a page on the owner's own PC that watches their
+//! servers (`resource_profile = "server"`) through the API those servers
+//! already have, `/health`, `/v1/jobs?state=running` and `/metrics`, with the
+//! servers' tokens. The one thing it asks a server to do is cancel a job
+//! (`DELETE /v1/jobs/{id}`), after the person confirms it on the page.
+//!
+//! It is a process of its own (`monitor serve`, or the logon task
+//! `shutup-and-run-monitor` on Windows), apart from the worker and from
+//! internet sharing, with its own page on 127.0.0.1:8789 behind
+//! `status::local_only`. It talks to the servers it lists and to nothing
+//! else: no proxy, no CDN, no other service. Its list is `monitor.json`
+//! (mode 600, in the user's own folder), written only by the page; the page
+//! never shows a token again once it is saved, and the export is the one
+//! place a token leaves the file. What it reads is kept in memory only: the
+//! last answers and 30 minutes of slots and memory.
+//!
+//! A server's certificate is self-signed, so it is pinned by its SHA-256
+//! fingerprint, the one the install prints; nothing is sent when it does
+//! not match. A `401` stops the polling of that server until the person
+//! changes the token or asks again, so a wrong token never reaches the
+//! server's ban (`auth_failures`); a `403` (this PC is banned) stops it too.
+
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{Html, IntoResponse, Response};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The page: http://127.0.0.1:8789/.
+pub const PORT: u16 = 8789;
+/// How often each server is read: three small GETs.
+pub const POLL_SECS: u64 = 15;
+/// How far back the charts go. In memory only.
+const HISTORY_SECS: i64 = 30 * 60;
+const MAX_SERVERS: usize = 32;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// A server's answer is a few KiB; more is not one.
+const MAX_ANSWER: usize = 2 * 1024 * 1024;
+pub const TASK_NAME: &str = "shutup-and-run-monitor";
+const FILE: &str = "monitor.json";
+const LOG_FILE: &str = "monitor.log";
+const SHORTCUT_FILE: &str = "shutup-and-run monitor.url";
+const SOURCE_URL: &str = "https://github.com/nailtongomes/shutup-and-run";
+
+/// The server does not answer: no connection, a timeout, a reset.
+pub const UNREACHABLE: &str = "MONITOR_UNREACHABLE";
+/// `401`: the token is wrong. Polling stops.
+pub const TOKEN_REJECTED: &str = "MONITOR_TOKEN_REJECTED";
+/// `403`: the server banned this PC's address. Polling stops.
+pub const BANNED: &str = "MONITOR_BANNED";
+/// The server presents a certificate whose fingerprint is not the pinned one.
+pub const CERT_CHANGED: &str = "MONITOR_CERT_CHANGED";
+/// Any other answer that is not a `2xx`, such as `503` docker is unavailable.
+pub const SERVER_ERROR: &str = "MONITOR_SERVER_ERROR";
+/// `monitor.json` cannot be read; nothing overwrites it.
+pub const FILE_INVALID: &str = "MONITOR_FILE_INVALID";
+
+// ---------------------------------------------------------------------------
+// The list of servers
+
+/// One server: its address, its token and its certificate's fingerprint.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    pub name: String,
+    pub url: String,
+    pub token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("token", &"***")
+            .field("fingerprint", &self.fingerprint)
+            .finish()
+    }
+}
+
+impl Server {
+    /// The same server with its URL and fingerprint in one spelling, or why
+    /// not. An error never repeats the token.
+    pub fn checked(mut self) -> Result<Server, String> {
+        self.name = self.name.trim().to_string();
+        let name_ok = (1..=40).contains(&self.name.chars().count())
+            && self
+                .name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
+        if !name_ok {
+            return Err(format!(
+                "name {:?}: 1 to 40 letters, digits, spaces, '-', '_' or '.'",
+                self.name
+            ));
+        }
+        self.url = origin(&self.url)?;
+        self.token = self.token.trim().to_string();
+        if !(16..=512).contains(&self.token.len())
+            || !self.token.chars().all(|c| c.is_ascii_graphic())
+        {
+            return Err(
+                "the token is 16 to 512 visible characters, the server's SHUTUP_AND_RUN_TOKEN"
+                    .to_string(),
+            );
+        }
+        if self.url.starts_with("https://") {
+            self.fingerprint = normalize_fingerprint(&self.fingerprint).ok_or(
+                "an https server needs its certificate's SHA-256 fingerprint, 64 hex digits, as its install printed it",
+            )?;
+        } else {
+            self.fingerprint.clear();
+        }
+        Ok(self)
+    }
+}
+
+/// `monitor.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Book {
+    #[serde(default)]
+    pub servers: Vec<Server>,
+}
+
+impl Book {
+    fn checked(self) -> Result<Book, String> {
+        let mut servers: Vec<Server> = Vec::new();
+        for server in self.servers {
+            let server = server.checked()?;
+            if servers.iter().any(|s| s.name == server.name) {
+                return Err(format!("{:?} is there twice", server.name));
+            }
+            servers.push(server);
+        }
+        if servers.len() > MAX_SERVERS {
+            return Err(format!("at most {MAX_SERVERS} servers"));
+        }
+        Ok(Book { servers })
+    }
+}
+
+/// The user's own folder: `%LOCALAPPDATA%\shutup-and-run` on Windows,
+/// `~/.config/shutup-and-run` elsewhere. Not the worker's: these are the
+/// tokens of other machines, and only this user reads them.
+pub fn dir() -> PathBuf {
+    if cfg!(windows) {
+        return std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|base| PathBuf::from(base).join("shutup-and-run"))
+            .unwrap_or_else(crate::wsl::data_dir);
+    }
+    if let Some(base) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(base).join("shutup-and-run");
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".config")
+        .join("shutup-and-run")
+}
+
+pub fn read_book(dir: &Path) -> Result<Book, String> {
+    let path = dir.join(FILE);
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<Book>(&bytes)
+            .map_err(|e| e.to_string())
+            .and_then(Book::checked)
+            .map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Book::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Mode 600, through a temporary file, so a half-written list never stays.
+fn write_book(dir: &Path, book: &Book) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(FILE);
+    let tmp = dir.join("monitor.json.tmp");
+    let text = serde_json::to_string_pretty(book).map_err(|e| e.to_string())? + "\n";
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = options.open(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    };
+    write().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `https://host:port`: the address only, nothing a token could hide in.
+/// Plain `http` only to this PC, an SSH tunnel.
+fn origin(raw: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|e| format!("URL {:?}: {e}", raw.trim()))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("the URL carries no user or password: the token has its own field".into());
+    }
+    if url.query().is_some() || url.fragment().is_some() || url.path() != "/" {
+        return Err(
+            "the URL is the server's address only, such as https://203.0.113.10:8787".into(),
+        );
+    }
+    let host = url.host_str().ok_or("the URL has no host")?;
+    match url.scheme() {
+        "https" => {}
+        "http" if is_loopback(host) => {}
+        "http" => {
+            return Err(
+                "plain http only to this PC (an SSH tunnel to http://127.0.0.1:PORT): the token would cross the network in clear"
+                    .into(),
+            )
+        }
+        other => return Err(format!("{other}: the URL starts with https://")),
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    Ok(format!("{}://{host}:{port}", url.scheme()))
+}
+
+fn is_loopback(host: &str) -> bool {
+    matches!(host, "localhost" | "[::1]")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `AB:CD:...` from what a person pastes: the install's line, `openssl
+/// x509 -fingerprint -sha256` (`sha256 Fingerprint=AB:CD...`), with or
+/// without colons, either case.
+pub fn normalize_fingerprint(raw: &str) -> Option<String> {
+    let hex: String = raw
+        .rsplit('=')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !matches!(c, ':' | ' ' | '-'))
+        .collect::<String>()
+        .to_ascii_uppercase();
+    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| {
+        hex.as_bytes()
+            .chunks(2)
+            .map(|pair| String::from_utf8_lossy(pair).into_owned())
+            .collect::<Vec<_>>()
+            .join(":")
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Talking to a server
+
+/// The certificate is accepted when its SHA-256 is the pinned one, whatever
+/// it names: a self-signed certificate has no authority to check. What it
+/// presented is kept, for the page to say what changed or to read it once.
+#[derive(Debug)]
+struct Pinned {
+    want: String,
+    seen: Arc<Mutex<Option<String>>>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for Pinned {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let got = crate::cert::fingerprint_der(end_entity.as_ref());
+        let matches = !self.want.is_empty() && got == self.want;
+        *self.seen.lock().expect("seen") = Some(got);
+        if matches {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// Straight to the server: no proxy from the environment, no redirect.
+fn client(
+    url: &str,
+    fingerprint: &str,
+    seen: Arc<Mutex<Option<String>>>,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .user_agent(concat!(
+            "shutup-and-run-monitor/",
+            env!("CARGO_PKG_VERSION")
+        ));
+    if url.starts_with("https://") {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Pinned {
+                want: fingerprint.to_string(),
+                seen,
+                provider,
+            }))
+            .with_no_client_auth();
+        builder = builder.use_preconfigured_tls(config);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// Why a read failed, and whether to keep reading.
+#[derive(Clone, Debug, PartialEq)]
+enum Fail {
+    Stop(&'static str, String),
+    Keep(&'static str, String),
+}
+
+struct Answer {
+    health: Value,
+    jobs: Value,
+    metrics: Metrics,
+}
+
+async fn call(
+    client: &reqwest::Client,
+    server: &Server,
+    method: reqwest::Method,
+    path: &str,
+    seen: &Mutex<Option<String>>,
+) -> Result<Vec<u8>, Fail> {
+    let mut response = client
+        .request(method, format!("{}{path}", server.url))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .map_err(|e| send_failed(&e, server, seen))?;
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| send_failed(&e, server, seen))?
+    {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_ANSWER {
+            return Err(Fail::Keep(
+                SERVER_ERROR,
+                format!("{path}: an answer over {MAX_ANSWER} bytes"),
+            ));
+        }
+    }
+    match status {
+        200..=299 => Ok(body),
+        401 => Err(Fail::Stop(TOKEN_REJECTED, format!("{path}: 401"))),
+        403 => Err(Fail::Stop(BANNED, format!("{path}: 403"))),
+        _ => Err(Fail::Keep(
+            SERVER_ERROR,
+            format!("{path}: {status} {}", error_text(&body)),
+        )),
+    }
+}
+
+fn send_failed(e: &reqwest::Error, server: &Server, seen: &Mutex<Option<String>>) -> Fail {
+    if let Some(got) = seen.lock().expect("seen").clone() {
+        if got != server.fingerprint {
+            return Fail::Keep(
+                CERT_CHANGED,
+                format!(
+                    "the server presents {got}; this monitor has {}",
+                    server.fingerprint
+                ),
+            );
+        }
+    }
+    Fail::Keep(UNREACHABLE, chain(e))
+}
+
+/// The error and its causes on one line: "connection refused" is in there.
+fn chain(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        let line = cause.to_string();
+        if !text.contains(&line) {
+            text.push_str(": ");
+            text.push_str(&line);
+        }
+        source = cause.source();
+    }
+    text.chars().take(300).collect()
+}
+
+/// A refusal's `error`, else the start of the body.
+fn error_text(body: &[u8]) -> String {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
+        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_string())
+        .chars()
+        .take(200)
+        .collect()
+}
+
+async fn read(server: &Server) -> Result<Answer, Fail> {
+    let seen = Arc::new(Mutex::new(None));
+    let client = client(&server.url, &server.fingerprint, seen.clone())
+        .map_err(|e| Fail::Keep(UNREACHABLE, e))?;
+    let json = |bytes: Vec<u8>, path: &str| {
+        serde_json::from_slice::<Value>(&bytes)
+            .map_err(|e| Fail::Keep(SERVER_ERROR, format!("{path}: not JSON: {e}")))
+    };
+    let get = reqwest::Method::GET;
+    let health = json(
+        call(&client, server, get.clone(), "/health", &seen).await?,
+        "/health",
+    )?;
+    let jobs_path = "/v1/jobs?state=running";
+    let jobs = json(
+        call(&client, server, get.clone(), jobs_path, &seen).await?,
+        jobs_path,
+    )?;
+    let metrics = call(&client, server, get, "/metrics", &seen).await?;
+    Ok(Answer {
+        health,
+        jobs,
+        metrics: parse_metrics(&String::from_utf8_lossy(&metrics)),
+    })
+}
+
+/// The few lines of `/metrics` the page shows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Metrics {
+    /// Refusals since the server's process started, by reason.
+    pub refusals: BTreeMap<String, f64>,
+    /// Jobs in the server's history that have ended, by reason.
+    pub ended: BTreeMap<String, f64>,
+    /// When each image was last prepared, since the process started.
+    pub images: BTreeMap<String, f64>,
+    pub prepare_failures: f64,
+    pub pulls: f64,
+    pub pull_secs: f64,
+    pub starts: f64,
+    pub start_secs: f64,
+}
+
+pub fn parse_metrics(text: &str) -> Metrics {
+    let mut m = Metrics::default();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((left, value)) = line.rsplit_once(' ') else {
+            continue;
+        };
+        let Ok(value) = value.parse::<f64>() else {
+            continue;
+        };
+        let (name, labels) = left.split_once('{').map_or((left, ""), |(name, rest)| {
+            (name, rest.trim_end_matches('}'))
+        });
+        let label = |key: &str| -> Option<String> {
+            let start = labels.find(&format!("{key}=\""))? + key.len() + 2;
+            let end = labels[start..].find('"')? + start;
+            Some(labels[start..end].to_string())
+        };
+        match name {
+            "shutup_and_run_refusals_total" => {
+                if let Some(reason) = label("reason") {
+                    m.refusals.insert(reason, value);
+                }
+            }
+            "shutup_and_run_jobs_ended" => {
+                if let Some(reason) = label("reason") {
+                    m.ended.insert(reason, value);
+                }
+            }
+            "shutup_and_run_image_prepared_timestamp_seconds" => {
+                if let Some(image) = label("image") {
+                    m.images.insert(image, value);
+                }
+            }
+            "shutup_and_run_image_prepare_failures_total" => m.prepare_failures = value,
+            "shutup_and_run_pull_seconds_count" => m.pulls = value,
+            "shutup_and_run_pull_seconds_sum" => m.pull_secs = value,
+            "shutup_and_run_start_seconds_count" => m.starts = value,
+            "shutup_and_run_start_seconds_sum" => m.start_secs = value,
+            _ => {}
+        }
+    }
+    m
+}
+
+// ---------------------------------------------------------------------------
+// What the monitor has seen
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Point {
+    at: i64,
+    slots_used: u64,
+    slots_total: u64,
+    memory_available: u64,
+    memory_total: u64,
+    min_free_memory: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct Seen {
+    code: Option<&'static str>,
+    detail: String,
+    /// After a 401 or a 403: not read again until the person asks.
+    stopped: bool,
+    checked_at: Option<i64>,
+    ok_at: Option<i64>,
+    failing_since: Option<i64>,
+    health: Option<Value>,
+    jobs: Option<Value>,
+    metrics: Option<Metrics>,
+    history: VecDeque<Point>,
+}
+
+impl Seen {
+    /// Returns the line for the log when the state changed.
+    fn apply(&mut self, result: Result<Answer, Fail>, now: i64) -> Option<String> {
+        let before = self.code;
+        self.checked_at = Some(now);
+        match result {
+            Ok(answer) => {
+                let n = |v: &Value, key: &str| v.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let machine = answer.health.get("machine").cloned().unwrap_or_default();
+                self.history.push_back(Point {
+                    at: now,
+                    slots_used: n(&answer.health, "slots_used"),
+                    slots_total: n(&answer.health, "slots_total"),
+                    memory_available: n(&machine, "memory_available_bytes"),
+                    memory_total: n(&machine, "memory_total_bytes"),
+                    min_free_memory: n(&machine, "min_free_memory_bytes"),
+                });
+                while self
+                    .history
+                    .front()
+                    .is_some_and(|p| p.at < now - HISTORY_SECS)
+                {
+                    self.history.pop_front();
+                }
+                self.code = None;
+                self.detail.clear();
+                self.ok_at = Some(now);
+                self.failing_since = None;
+                self.health = Some(answer.health);
+                self.jobs = Some(answer.jobs);
+                self.metrics = Some(answer.metrics);
+            }
+            Err(Fail::Stop(code, detail)) => {
+                self.fail(code, detail, now);
+                self.stopped = true;
+            }
+            Err(Fail::Keep(code, detail)) => self.fail(code, detail, now),
+        }
+        (before != self.code).then(|| match self.code {
+            None => "ok".to_string(),
+            Some(code) => format!("{code}: {}", self.detail),
+        })
+    }
+
+    fn fail(&mut self, code: &'static str, detail: String, now: i64) {
+        self.code = Some(code);
+        self.detail = detail;
+        self.failing_since.get_or_insert(now);
+    }
+}
+
+pub struct Monitor {
+    dir: PathBuf,
+    // Lock order: `book`, then `seen`.
+    book: Mutex<Book>,
+    seen: Mutex<HashMap<String, Seen>>,
+    wake: tokio::sync::Notify,
+    log: Option<crate::wsl::Logger>,
+}
+
+impl Monitor {
+    pub(crate) fn open(
+        dir: &Path,
+        log: Option<crate::wsl::Logger>,
+    ) -> Result<Arc<Monitor>, String> {
+        Ok(Arc::new(Monitor {
+            dir: dir.to_path_buf(),
+            book: Mutex::new(read_book(dir)?),
+            seen: Mutex::new(HashMap::new()),
+            wake: tokio::sync::Notify::new(),
+            log,
+        }))
+    }
+
+    /// Reads every server that is not stopped, all at once.
+    pub async fn poll_all(&self) {
+        let servers: Vec<Server> = {
+            let book = self.book.lock().expect("book");
+            let seen = self.seen.lock().expect("seen");
+            book.servers
+                .iter()
+                .filter(|s| !seen.get(&s.name).is_some_and(|x| x.stopped))
+                .cloned()
+                .collect()
+        };
+        let results = futures_util::future::join_all(servers.iter().map(read)).await;
+        let now = crate::status::now_unix();
+        let book = self.book.lock().expect("book");
+        let mut seen = self.seen.lock().expect("seen");
+        for (server, result) in servers.iter().zip(results) {
+            // Edited or removed while it was read: the answer is the old one's.
+            if !book.servers.contains(server) {
+                continue;
+            }
+            let line = seen
+                .entry(server.name.clone())
+                .or_default()
+                .apply(result, now);
+            if let (Some(line), Some(log)) = (line, &self.log) {
+                log.raw(&format!("monitor: {}: {line}", server.name));
+            }
+        }
+    }
+
+    pub async fn run(self: Arc<Self>) {
+        loop {
+            self.poll_all().await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(POLL_SECS)) => {}
+                _ = self.wake.notified() => {}
+            }
+        }
+    }
+
+    fn state(&self, lang: crate::hints::Lang) -> Value {
+        let book = self.book.lock().expect("book");
+        let seen = self.seen.lock().expect("seen");
+        let servers: Vec<Value> = book
+            .servers
+            .iter()
+            .map(|server| {
+                let s = seen.get(&server.name).cloned().unwrap_or_default();
+                json!({
+                    "name": server.name,
+                    "url": server.url,
+                    "fingerprint": server.fingerprint,
+                    "code": s.code,
+                    "hint": s.code.map(|code| crate::hints::hint_in(code, lang)),
+                    "detail": s.detail,
+                    "stopped": s.stopped,
+                    "checked_at": s.checked_at,
+                    "ok_at": s.ok_at,
+                    "failing_since": s.failing_since,
+                    "health": s.health,
+                    "jobs": s.jobs,
+                    "metrics": s.metrics,
+                    "history": s.history,
+                })
+            })
+            .collect();
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "now": crate::status::now_unix(),
+            "poll_secs": POLL_SECS,
+            "history_secs": HISTORY_SECS,
+            "file": self.dir.join(FILE).display().to_string(),
+            "source": SOURCE_URL,
+            "servers": servers,
+        })
+    }
+
+    fn server(&self, name: &str) -> Option<Server> {
+        let book = self.book.lock().expect("book");
+        book.servers.iter().find(|s| s.name == name).cloned()
+    }
+
+    /// Writes the list with `change` applied, or leaves both as they were.
+    fn change<T>(&self, change: impl FnOnce(&mut Book) -> Result<T, String>) -> Result<T, String> {
+        let mut book = self.book.lock().expect("book");
+        let mut next = book.clone();
+        let out = change(&mut next)?;
+        if next.servers.len() > MAX_SERVERS {
+            return Err(format!("at most {MAX_SERVERS} servers"));
+        }
+        write_book(&self.dir, &next)?;
+        *book = next;
+        Ok(out)
+    }
+
+    /// A server is read again from scratch when its address changes;
+    /// otherwise it keeps its charts and only forgets its last error.
+    fn forget(&self, name: &str, everything: bool) {
+        let mut seen = self.seen.lock().expect("seen");
+        if everything {
+            seen.remove(name);
+        } else if let Some(s) = seen.get_mut(name) {
+            s.code = None;
+            s.detail.clear();
+            s.stopped = false;
+            s.failing_since = None;
+        }
+        self.wake.notify_one();
+    }
+
+    fn mark(&self, name: &str, code: &'static str, detail: String) {
+        let mut seen = self.seen.lock().expect("seen");
+        let s = seen.entry(name.to_string()).or_default();
+        s.fail(code, detail, crate::status::now_unix());
+        s.stopped = true;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The page and its calls: loopback only, a POST only from its own origin
+
+pub fn router(monitor: Arc<Monitor>) -> Router {
+    use axum::routing::{get, post};
+    Router::new()
+        .route("/", get(page))
+        .route("/docs", get(docs))
+        .route("/app.js", get(app_js))
+        .route("/style.css", get(style_css))
+        .route("/api/state", get(state))
+        .route("/api/servers", post(save_server))
+        .route("/api/servers/remove", post(remove_server))
+        .route("/api/servers/retry", post(retry_server))
+        .route("/api/fingerprint", post(read_fingerprint))
+        .route("/api/cancel", post(cancel))
+        .route("/api/export", post(export))
+        .route("/api/import", post(import))
+        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(axum::middleware::from_fn(locked_down))
+        .layer(axum::middleware::from_fn(crate::status::local_only))
+        .with_state(monitor)
+}
+
+/// The page runs only its own script and talks only to this process, so a
+/// name or an image a server sends cannot become code that reaches out.
+async fn locked_down(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+             img-src 'self' data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+        ),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn pt() -> bool {
+    crate::hints::lang() == crate::hints::Lang::Pt
+}
+
+async fn page() -> Html<String> {
+    let (lang, html) = if pt() { ("pt", "pt-BR") } else { ("en", "en") };
+    Html(
+        include_str!("monitor/page.html")
+            .replace("{{HTML_LANG}}", html)
+            .replace("{{LANG}}", lang)
+            .replace("{{VERSION}}", env!("CARGO_PKG_VERSION")),
+    )
+}
+
+#[derive(Deserialize)]
+struct LangQuery {
+    lang: Option<String>,
+}
+
+/// In the page's language: `?lang=` from its EN/PT button, else the worker's.
+async fn docs(axum::extract::Query(query): axum::extract::Query<LangQuery>) -> Html<String> {
+    let pt = query.lang.as_deref().map_or_else(pt, |lang| lang == "pt");
+    let body = if pt {
+        include_str!("monitor/docs.pt.html")
+    } else {
+        include_str!("monitor/docs.en.html")
+    };
+    Html(
+        body.replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
+            .replace("{{SOURCE}}", SOURCE_URL)
+            .replace("{{PORT}}", &PORT.to_string()),
+    )
+}
+
+async fn app_js() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("monitor/app.js"),
+    )
+        .into_response()
+}
+
+async fn style_css() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("monitor/style.css"),
+    )
+        .into_response()
+}
+
+/// The hints in the page's language, which its EN/PT button may have changed.
+async fn state(
+    State(monitor): State<Arc<Monitor>>,
+    axum::extract::Query(query): axum::extract::Query<LangQuery>,
+) -> Json<Value> {
+    let lang = match query.lang.as_deref() {
+        Some("pt") => crate::hints::Lang::Pt,
+        Some("en") => crate::hints::Lang::En,
+        _ => crate::hints::lang(),
+    };
+    Json(monitor.state(lang))
+}
+
+fn refused(status: StatusCode, error: impl Into<String>) -> Response {
+    (status, Json(json!({"ok": false, "error": error.into()}))).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerForm {
+    name: String,
+    url: String,
+    /// Empty when an existing server keeps its token.
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    fingerprint: String,
+}
+
+async fn save_server(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<ServerForm>,
+) -> Response {
+    let name = form.name.trim().to_string();
+    let result = monitor.change(|book| {
+        let old = book.servers.iter().position(|s| s.name == name);
+        let token = match (form.token.trim(), old) {
+            ("", Some(i)) => book.servers[i].token.clone(),
+            ("", None) => return Err("the token is missing".to_string()),
+            (token, _) => token.to_string(),
+        };
+        let server = Server {
+            name: name.clone(),
+            url: form.url,
+            token,
+            fingerprint: form.fingerprint,
+        }
+        .checked()?;
+        let moved = match old {
+            Some(i) => {
+                let moved = book.servers[i].url != server.url;
+                book.servers[i] = server;
+                moved
+            }
+            None => {
+                book.servers.push(server);
+                true
+            }
+        };
+        Ok(moved)
+    });
+    match result {
+        Ok(moved) => {
+            monitor.forget(&name, moved);
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    name: String,
+}
+
+async fn remove_server(State(monitor): State<Arc<Monitor>>, Json(form): Json<Named>) -> Response {
+    let result = monitor.change(|book| {
+        let before = book.servers.len();
+        book.servers.retain(|s| s.name != form.name);
+        if book.servers.len() == before {
+            return Err(format!("no server named {:?}", form.name));
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => {
+            monitor.forget(&form.name, true);
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(e) => refused(StatusCode::NOT_FOUND, e),
+    }
+}
+
+/// After a 401 or a 403 the person asks again by hand, knowing that each
+/// wrong try counts toward the server's ban.
+async fn retry_server(State(monitor): State<Arc<Monitor>>, Json(form): Json<Named>) -> Response {
+    if monitor.server(&form.name).is_none() {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no server named {:?}", form.name),
+        );
+    }
+    monitor.forget(&form.name, false);
+    Json(json!({"ok": true})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UrlForm {
+    url: String,
+}
+
+/// The fingerprint a server presents, read with a handshake that is always
+/// refused: nothing reaches its HTTP side, no token included. The page
+/// asks the person to compare it with what the install printed.
+async fn read_fingerprint(Json(form): Json<UrlForm>) -> Response {
+    let url = match origin(&form.url) {
+        Ok(url) if url.starts_with("https://") => url,
+        Ok(_) => return refused(StatusCode::BAD_REQUEST, "plain http has no certificate"),
+        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+    };
+    let seen = Arc::new(Mutex::new(None));
+    let client = match client(&url, "", seen.clone()) {
+        Ok(client) => client,
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let sent = client.get(format!("{url}/health")).send().await;
+    let got = seen.lock().expect("seen").clone();
+    match (got, sent) {
+        (Some(fingerprint), _) => {
+            Json(json!({"ok": true, "fingerprint": fingerprint})).into_response()
+        }
+        (None, Err(e)) => refused(StatusCode::BAD_GATEWAY, chain(&e)),
+        (None, Ok(_)) => refused(StatusCode::BAD_GATEWAY, "no certificate was presented"),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelForm {
+    name: String,
+    id: String,
+}
+
+/// The one change the monitor asks of a server: `DELETE /v1/jobs/{id}`.
+async fn cancel(State(monitor): State<Arc<Monitor>>, Json(form): Json<CancelForm>) -> Response {
+    let id_ok = (1..=80).contains(&form.id.len())
+        && form
+            .id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !id_ok {
+        return refused(StatusCode::BAD_REQUEST, "not a job id");
+    }
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no server named {:?}", form.name),
+        );
+    };
+    let seen = Arc::new(Mutex::new(None));
+    let client = match client(&server.url, &server.fingerprint, seen.clone()) {
+        Ok(client) => client,
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let path = format!("/v1/jobs/{}", form.id);
+    let answer = call(&client, &server, reqwest::Method::DELETE, &path, &seen).await;
+    monitor.wake.notify_one();
+    match answer {
+        Ok(body) => Json(json!({
+            "ok": true,
+            "job": serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+        }))
+        .into_response(),
+        Err(Fail::Stop(code, detail)) | Err(Fail::Keep(code, detail)) => {
+            if code == TOKEN_REJECTED || code == BANNED {
+                monitor.mark(&server.name, code, detail.clone());
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "ok": false,
+                    "code": code,
+                    "hint": crate::hints::hint(code),
+                    "error": detail,
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// The list, tokens included, as a file to keep and to import on another
+/// PC. The one way a token leaves `monitor.json`.
+async fn export(State(monitor): State<Arc<Monitor>>) -> Response {
+    let book = monitor.book.lock().expect("book").clone();
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"shutup-and-run-monitor.json\"",
+            ),
+        ],
+        serde_json::to_string_pretty(&book).unwrap_or_default() + "\n",
+    )
+        .into_response()
+}
+
+/// An export from this or another PC: each server is added, or replaces
+/// the one of the same name. All of them or none.
+async fn import(State(monitor): State<Arc<Monitor>>, Json(book): Json<Book>) -> Response {
+    let incoming = match book.checked() {
+        Ok(book) => book.servers,
+        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+    };
+    let names: Vec<String> = incoming.iter().map(|s| s.name.clone()).collect();
+    let result = monitor.change(|book| {
+        let (mut added, mut replaced) = (0, 0);
+        for server in incoming {
+            match book.servers.iter_mut().find(|s| s.name == server.name) {
+                Some(old) => {
+                    *old = server;
+                    replaced += 1;
+                }
+                None => {
+                    book.servers.push(server);
+                    added += 1;
+                }
+            }
+        }
+        Ok((added, replaced))
+    });
+    match result {
+        Ok((added, replaced)) => {
+            for name in &names {
+                monitor.forget(name, true);
+            }
+            Json(json!({"ok": true, "added": added, "replaced": replaced})).into_response()
+        }
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The command
+
+pub fn usage() -> &'static str {
+    "\
+shutup-and-run monitor [serve] [--port N] [--background]
+    a page on this PC, http://127.0.0.1:8789/, that watches your servers
+    (resource_profile = server) through their API: slots, memory, disk,
+    the running jobs, and a button to cancel one. It talks to the servers
+    you add on the page and to nothing else. Ctrl+C stops it.
+
+shutup-and-run monitor on
+    Windows: start it now and at every logon (task shutup-and-run-monitor),
+    with a shortcut on the desktop. Run it again after an update.
+
+shutup-and-run monitor off
+    Windows: stop it and remove the task and the shortcut. The list of
+    servers stays in monitor.json for the next time.
+
+The list is monitor.json in %LOCALAPPDATA%\\shutup-and-run (Windows) or
+~/.config/shutup-and-run, mode 600, with the servers' tokens. The page
+exports it and imports it on another PC. What is in /docs of the page is
+the manual."
+}
+
+pub async fn cli(args: &[String]) -> ExitCode {
+    let rest = args.get(1..).unwrap_or(&[]);
+    let result = match args.first().map(String::as_str) {
+        Some("-h" | "--help" | "help") => {
+            println!("{}", usage());
+            return ExitCode::SUCCESS;
+        }
+        None => serve_cli(&[]).await,
+        Some("serve") => serve_cli(rest).await,
+        Some("on") if rest.is_empty() => on(),
+        Some("off") if rest.is_empty() => off(),
+        Some(flag) if flag.starts_with("--") => serve_cli(args).await,
+        _ => {
+            eprintln!("{}", usage());
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("shutup-and-run monitor: {e}");
+            if e.starts_with(FILE_INVALID) {
+                eprintln!("hint: {}", crate::hints::hint(FILE_INVALID));
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+async fn serve_cli(args: &[String]) -> Result<ExitCode, String> {
+    let flags = crate::wsl::parse_flags(args, &["--port"], &["--background"]).map_err(|e| e.0)?;
+    let port = match flags.get("--port") {
+        None => PORT,
+        Some(text) => text
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or("--port is a number from 1 to 65535")?,
+    };
+    serve(&dir(), port, flags.has("--background")).await
+}
+
+pub async fn serve(dir: &Path, port: u16, background: bool) -> Result<ExitCode, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let log = crate::wsl::Logger::open(&dir.join(LOG_FILE), !background).map_err(|e| e.0)?;
+    let monitor =
+        Monitor::open(dir, Some(log.clone())).map_err(|e| format!("{FILE_INVALID}: {e}"))?;
+    let listen = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .map_err(|e| format!("{listen}: {e} (is a monitor already running?)"))?;
+    log.raw(&format!(
+        "monitor: {} on http://{listen}/, {} servers, list in {}",
+        env!("CARGO_PKG_VERSION"),
+        monitor.book.lock().expect("book").servers.len(),
+        dir.join(FILE).display()
+    ));
+    tokio::spawn(monitor.clone().run());
+    axum::serve(
+        listener,
+        router(monitor).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn on() -> Result<ExitCode, String> {
+    if !cfg!(windows) {
+        println!(
+            "no logon task here: keep `shutup-and-run monitor serve` running (a terminal, or your desktop's autostart), then open http://127.0.0.1:{PORT}/"
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let dir = dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // A running copy holds its .exe: ended first, so an update replaces it.
+    let _ = crate::wsl::remove_named_task(TASK_NAME);
+    std::thread::sleep(Duration::from_secs(1));
+    let exe = crate::wsl::install_exe_copy(&dir).map_err(|e| e.0)?;
+    crate::wsl::register_named_task(&exe, TASK_NAME, "monitor serve --background")
+        .map_err(|e| e.0)?;
+    let shortcut = crate::wsl::desktop_dir().ok().and_then(|desktop| {
+        let path = desktop.join(SHORTCUT_FILE);
+        std::fs::write(
+            &path,
+            format!("[InternetShortcut]\r\nURL=http://127.0.0.1:{PORT}/\r\n"),
+        )
+        .ok()
+        .map(|_| path)
+    });
+    println!("started; task {TASK_NAME} starts it at every logon");
+    println!("open http://127.0.0.1:{PORT}/");
+    if let Some(path) = shortcut {
+        println!("shortcut: {}", path.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn off() -> Result<ExitCode, String> {
+    if !cfg!(windows) {
+        println!("no logon task here: stop `shutup-and-run monitor serve` with Ctrl+C");
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("{}", crate::wsl::remove_named_task(TASK_NAME));
+    if let Ok(desktop) = crate::wsl::desktop_dir() {
+        let _ = std::fs::remove_file(desktop.join(SHORTCUT_FILE));
+    }
+    println!(
+        "the list of servers stays in {}",
+        dir().join(FILE).display()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::Launcher;
+    use crate::mock::MockRuntime;
+    use crate::runtime::Runtime;
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    const FP: &str = "ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89";
+    const TOKEN: &str = "test-token-value-ok";
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "shutup-and-run-monitor-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn server(name: &str, url: &str, token: &str) -> Server {
+        Server {
+            name: name.to_string(),
+            url: url.to_string(),
+            token: token.to_string(),
+            fingerprint: FP.to_string(),
+        }
+    }
+
+    #[test]
+    fn an_address_is_the_origin_and_plain_http_only_to_this_pc() {
+        assert_eq!(
+            origin("https://203.0.113.10:8787").unwrap(),
+            "https://203.0.113.10:8787"
+        );
+        assert_eq!(
+            origin(" https://203.0.113.10:8787/ ").unwrap(),
+            "https://203.0.113.10:8787"
+        );
+        assert_eq!(
+            origin("https://server.example").unwrap(),
+            "https://server.example:443"
+        );
+        assert_eq!(
+            origin("http://127.0.0.1:8787").unwrap(),
+            "http://127.0.0.1:8787"
+        );
+        assert_eq!(origin("http://[::1]:9").unwrap(), "http://[::1]:9");
+        for bad in [
+            "http://203.0.113.10:8787",
+            "https://203.0.113.10:8787/v1/jobs",
+            "https://203.0.113.10:8787/?token=x",
+            "https://user:pass@203.0.113.10:8787",
+            "ftp://203.0.113.10",
+            "203.0.113.10:8787",
+        ] {
+            assert!(origin(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_fingerprint_is_read_in_every_spelling_the_install_and_openssl_print() {
+        let want = FP.to_ascii_uppercase();
+        assert_eq!(normalize_fingerprint(FP).unwrap(), want);
+        assert_eq!(normalize_fingerprint(&FP.replace(':', "")).unwrap(), want);
+        assert_eq!(
+            normalize_fingerprint(&format!("sha256 Fingerprint={want}")).unwrap(),
+            want
+        );
+        assert!(normalize_fingerprint("AB:CD").is_none());
+        assert!(normalize_fingerprint(&FP.replace('a', "z")).is_none());
+        assert_eq!(
+            crate::cert::fingerprint_der(b"x").len(),
+            want.len(),
+            "the same shape as a server's"
+        );
+    }
+
+    #[test]
+    fn a_server_is_checked_and_an_error_never_repeats_the_token() {
+        let ok = server(" eveo 1 ", "https://203.0.113.10:8787/", TOKEN)
+            .checked()
+            .unwrap();
+        assert_eq!(ok.name, "eveo 1");
+        assert_eq!(ok.fingerprint, FP.to_ascii_uppercase());
+        let mut no_pin = server("a", "https://203.0.113.10:8787", TOKEN);
+        no_pin.fingerprint.clear();
+        assert!(no_pin.checked().is_err());
+        let tunnel = server("t", "http://127.0.0.1:8787", TOKEN)
+            .checked()
+            .unwrap();
+        assert_eq!(tunnel.fingerprint, "");
+        let short = server("a", "https://203.0.113.10:8787", "short-secret");
+        let err = short.checked().unwrap_err();
+        assert!(!err.contains("short-secret"), "{err}");
+        assert!(server("<script>", "https://203.0.113.10:8787", TOKEN)
+            .checked()
+            .is_err());
+        assert!(!format!("{:?}", server("a", "https://x:1", TOKEN)).contains(TOKEN));
+    }
+
+    #[test]
+    fn the_list_is_written_mode_600_and_a_damaged_one_is_not_read_as_empty() {
+        let dir = temp_dir("book");
+        assert_eq!(read_book(&dir).unwrap(), Book::default());
+        let book = Book {
+            servers: vec![server("a", "https://203.0.113.10:8787", TOKEN)
+                .checked()
+                .unwrap()],
+        };
+        write_book(&dir, &book).unwrap();
+        assert_eq!(read_book(&dir).unwrap(), book);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::write(dir.join(FILE), "{\"servers\": [{\"name\": \"a\"}]}").unwrap();
+        assert!(read_book(&dir).is_err());
+        std::fs::write(dir.join(FILE), "{\"servers\": [], \"extra\": 1}").unwrap();
+        assert!(read_book(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_metrics_the_page_shows_are_read_from_the_text() {
+        let m = parse_metrics(
+            "# HELP x\n\
+             shutup_and_run_refusals_total{reason=\"no_slots\"} 34\n\
+             shutup_and_run_refusals_total{reason=\"image_not_present\"} 1\n\
+             shutup_and_run_jobs_ended{reason=\"exited\"} 12\n\
+             shutup_and_run_image_prepared_timestamp_seconds{image=\"alpine:latest\"} 1700000000\n\
+             shutup_and_run_image_prepare_failures_total 2\n\
+             shutup_and_run_pull_seconds_sum 3.5\n\
+             shutup_and_run_pull_seconds_count 2\n\
+             shutup_and_run_slots_total 6\n",
+        );
+        assert_eq!(m.refusals["no_slots"], 34.0);
+        assert_eq!(m.refusals.len(), 2);
+        assert_eq!(m.ended["exited"], 12.0);
+        assert_eq!(m.images["alpine:latest"], 1_700_000_000.0);
+        assert_eq!(m.prepare_failures, 2.0);
+        assert_eq!((m.pulls, m.pull_secs), (2.0, 3.5));
+    }
+
+    /// A worker's real router on a loopback port, over plain http: the one
+    /// way the monitor speaks http, and enough to test what it reads.
+    async fn worker(auth_failures: u32) -> (String, Arc<Launcher>, Arc<MockRuntime>) {
+        let dir = temp_dir(&format!("worker-{auth_failures}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = crate::config::Settings::from_toml_and_env(
+            &format!(
+                r#"
+                token = "{TOKEN}"
+                max_slots = 3
+                allowlist = ["alpine"]
+                history_path = '{}'
+                resource_profile = "none"
+                auth_failures = {auth_failures}
+                "#,
+                dir.join("jobs.sqlite").display()
+            ),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let mock = Arc::new(MockRuntime::new());
+        let runtime: Arc<dyn Runtime> = mock.clone();
+        let launcher = Launcher::new(settings, runtime).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = crate::api::router(launcher.clone());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+        });
+        (url, launcher, mock)
+    }
+
+    fn local(method: &str, uri: &str, body: Option<Value>) -> axum::http::Request<Body> {
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "127.0.0.1:8789")
+            .header("origin", "http://127.0.0.1:8789");
+        if body.is_some() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let mut request = builder
+            .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                9,
+            ))));
+        request
+    }
+
+    async fn answer(app: &Router, request: axum::http::Request<Body>) -> (StatusCode, Value) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn it_reads_a_server_lists_its_jobs_and_cancels_one() {
+        let (url, launcher, _mock) = worker(30).await;
+        let dir = temp_dir("read");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": TOKEN});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let job: Value = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{url}/v1/jobs"))
+            .bearer_auth(TOKEN)
+            .json(&json!({"image": "alpine", "command": ["sleep", "30"], "job_key": "k-1"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        launcher.settled().await;
+        monitor.poll_all().await;
+
+        let (status, state) = answer(&app, local("GET", "/api/state", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let s = &state["servers"][0];
+        assert_eq!(s["code"], Value::Null, "{s}");
+        assert_eq!(s["health"]["slots_total"], 3);
+        assert_eq!(s["health"]["slots_used"], 1);
+        assert_eq!(s["jobs"]["jobs"][0]["job_key"], "k-1");
+        assert_eq!(s["history"].as_array().unwrap().len(), 1);
+        assert!(
+            !state.to_string().contains(TOKEN),
+            "the state never carries a token"
+        );
+
+        let cancel = json!({"name": "s1", "id": job["id"]});
+        let (status, body) = answer(&app, local("POST", "/api/cancel", Some(cancel))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        launcher.settled().await;
+        assert_eq!(launcher.slots().await.unwrap().used, 0);
+        let bad = json!({"name": "s1", "id": "../drain"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/cancel", Some(bad)))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let (status, export) = answer(&app, local("POST", "/api/export", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            export["servers"][0]["token"], TOKEN,
+            "the export is the backup"
+        );
+        let other = Monitor::open(&temp_dir("import"), None).unwrap();
+        let other_app = router(other.clone());
+        let (status, body) = answer(&other_app, local("POST", "/api/import", Some(export))).await;
+        assert_eq!((status, body["added"].clone()), (StatusCode::OK, json!(1)));
+        assert_eq!(other.server("s1").unwrap().token, TOKEN);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_token_stops_the_polling_before_the_server_bans_this_pc() {
+        let (url, launcher, _mock) = worker(2).await;
+        let monitor = Monitor::open(&temp_dir("token"), None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": "not-the-right-token"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        for _ in 0..3 {
+            monitor.poll_all().await;
+        }
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        let s = &state["servers"][0];
+        assert_eq!(s["code"], TOKEN_REJECTED);
+        assert_eq!(s["stopped"], true);
+        assert!(s["hint"].as_str().unwrap().len() > 10);
+        assert_eq!(
+            launcher.ban_until("127.0.0.1").unwrap(),
+            None,
+            "one failure, no ban"
+        );
+
+        // The right token, without typing the rest again: read at once.
+        let fix = json!({"name": "s1", "url": url, "token": TOKEN});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(fix)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        monitor.poll_all().await;
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        assert_eq!(state["servers"][0]["code"], Value::Null);
+        assert_eq!(state["servers"][0]["stopped"], false);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_answer_is_kept_and_said() {
+        let monitor = Monitor::open(&temp_dir("down"), None).unwrap();
+        let app = router(monitor.clone());
+        // A port that was just free.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let add =
+            json!({"name": "down", "url": format!("http://127.0.0.1:{port}"), "token": TOKEN});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        monitor.poll_all().await;
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        let s = &state["servers"][0];
+        assert_eq!(s["code"], UNREACHABLE);
+        assert_eq!(s["stopped"], false, "it keeps trying");
+        assert!(s["failing_since"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn the_page_answers_only_this_pc_and_a_post_only_from_itself() {
+        let monitor = Monitor::open(&temp_dir("guard"), None).unwrap();
+        let app = router(monitor);
+        let (status, _) = answer(&app, local("GET", "/", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let response = app.clone().oneshot(local("GET", "/", None)).await.unwrap();
+        let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("connect-src 'self'"), "{csp}");
+
+        let mut remote = local("GET", "/api/state", None);
+        remote
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [203, 0, 113, 9],
+                9,
+            ))));
+        assert_eq!(
+            app.clone().oneshot(remote).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+
+        let mut foreign = local("POST", "/api/export", None);
+        foreign
+            .headers_mut()
+            .insert("origin", HeaderValue::from_static("https://evil.example"));
+        assert_eq!(
+            app.clone().oneshot(foreign).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        for path in ["/docs", "/app.js", "/style.css"] {
+            assert_eq!(
+                answer(&app, local("GET", path, None)).await.0,
+                StatusCode::OK,
+                "{path}"
+            );
+        }
+    }
+}

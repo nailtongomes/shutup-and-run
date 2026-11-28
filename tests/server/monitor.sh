@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# `shutup-and-run monitor` against a real server over TLS: a worker with
+# resource_profile = "server" and a self-signed certificate made here, and a
+# monitor on loopback with its own HOME. The fingerprint is read and pinned;
+# a wrong one sends nothing (MONITOR_CERT_CHANGED); the right one shows the
+# slots and a running job, which the monitor cancels; a wrong token stops
+# the polling before the server's ban; the export carries the list and the
+# file is mode 600. Run as root (the Docker socket).
+#
+#   sudo bash tests/server/monitor.sh target/release/shutup-and-run
+#
+# It removes everything on exit. alpine:latest comes from Docker Hub when it
+# answers, else from the machine.
+set -euo pipefail
+
+BIN="$(readlink -f "${1:?usage: monitor.sh <binary>}")"
+WORK="$(mktemp -d)"
+PORT=18797
+MPORT=18798
+URL="https://127.0.0.1:${PORT}"
+MON="http://127.0.0.1:${MPORT}"
+TOKEN="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=monitor-test" \
+  -addext "subjectAltName = IP:127.0.0.1" \
+  -keyout "$WORK/key.pem" -out "$WORK/cert.pem" >/dev/null 2>&1
+FP="$(openssl x509 -in "$WORK/cert.pem" -noout -fingerprint -sha256 | sed 's/^[^=]*=//')"
+
+cat >"$WORK/config.toml" <<TOML
+listen = "127.0.0.1:${PORT}"
+tls_cert = "${WORK}/cert.pem"
+tls_key = "${WORK}/key.pem"
+resource_profile = "server"
+max_slots = 2
+max_job_memory = "64m"
+min_free_memory = "256m"
+min_free_disk = "1g"
+default_job_shm = "0"
+allowlist = ["alpine"]
+auth_failures = 2
+history_path = "${WORK}/jobs.sqlite"
+TOML
+
+WORKER_PID=""
+MONITOR_PID=""
+# shellcheck disable=SC2317,SC2329
+cleanup() {
+  for pid in "$WORKER_PID" "$MONITOR_PID"; do
+    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+  done
+  wait 2>/dev/null || true
+  docker ps -aq --filter label=shutup-and-run=1 | xargs -r docker rm -f >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+fail=0
+check() { if "$@"; then echo "PASS: $DESC"; else echo "FAIL: $DESC"; fail=1; fi; }
+# shellcheck disable=SC2329 # called through check
+is() { [[ "$1" == "$2" ]] || { echo "      got: $1"; echo "   wanted: $2"; return 1; }; }
+# The page's own calls: loopback, and its own Origin on a POST.
+mon() { # path [json]
+  if [[ $# -gt 1 ]]; then
+    curl -sS -H "Origin: $MON" -H 'Content-Type: application/json' -d "$2" "$MON$1"
+  else
+    curl -sS "$MON$1"
+  fi
+}
+server() { mon /api/state | jq -c '.servers[0]'; }
+until_state() { # jq filter, seconds
+  for _ in $(seq 1 "$2"); do
+    [[ "$(server | jq -r "$1")" == true ]] && return 0
+    sleep 1
+  done
+  return 1
+}
+api() { curl -sS --cacert "$WORK/cert.pem" -H "Authorization: Bearer $TOKEN" "$@"; }
+
+docker pull -q alpine:latest >/dev/null 2>&1 || docker image inspect alpine:latest >/dev/null
+
+SHUTUP_AND_RUN_CONFIG="$WORK/config.toml" SHUTUP_AND_RUN_TOKEN="$TOKEN" \
+  "$BIN" serve >>"$WORK/worker.log" 2>&1 &
+WORKER_PID=$!
+mkdir -p "$WORK/home"
+env -u XDG_CONFIG_HOME HOME="$WORK/home" "$BIN" monitor serve --port "$MPORT" >>"$WORK/monitor.log" 2>&1 &
+MONITOR_PID=$!
+for _ in $(seq 1 100); do
+  api -o /dev/null -f "$URL/health" 2>/dev/null && curl -fsS -o /dev/null "$MON/" 2>/dev/null && break
+  sleep 0.1
+done
+
+DESC="the page, its script and the manual load"
+check is "$(for p in / /app.js /style.css /docs; do curl -s -o /dev/null -w '%{http_code} ' "$MON$p"; done)" "200 200 200 200 "
+DESC="a POST from another origin is refused"
+check is "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' -X POST "$MON/api/export")" 403
+
+DESC="'read from the server' gives the fingerprint openssl gives"
+check is "$(mon /api/fingerprint "{\"url\":\"$URL\"}" | jq -r .fingerprint)" "$FP"
+
+WRONG="$(printf '00:%.0s' $(seq 1 31))00"
+mon /api/servers "{\"name\":\"s1\",\"url\":\"$URL\",\"token\":\"$TOKEN\",\"fingerprint\":\"$WRONG\"}" >/dev/null
+DESC="a wrong fingerprint: MONITOR_CERT_CHANGED, and it keeps trying"
+check until_state '.code == "MONITOR_CERT_CHANGED" and .stopped == false' 20
+
+mon /api/servers "{\"name\":\"s1\",\"url\":\"$URL\",\"token\":\"$TOKEN\",\"fingerprint\":\"$FP\"}" >/dev/null
+DESC="the pinned fingerprint: health, profile server and 2 slots"
+check until_state '.code == null and .health.slots_total == 2 and .health.machine.profile == "server"' 20
+DESC="the state never carries the token"
+check is "$(mon /api/state | grep -c "$TOKEN" || true)" 0
+
+pushed="$(api -H 'Content-Type: application/json' -d '{"image":"alpine:latest","command":["sleep","60"],"job_key":"monitor-1"}' "$URL/v1/jobs")"
+id="$(jq -r '.id // empty' <<<"$pushed")"
+DESC="the server takes a job"
+check test -n "$id" || echo "      the answer: $pushed"
+mon /api/servers/retry '{"name":"s1"}' >/dev/null
+DESC="the running job is in the table, with its job_key"
+check until_state "[.jobs.jobs[] | select(.id == \"$id\" and .job_key == \"monitor-1\")] | length == 1" 20
+DESC="the monitor cancels it (DELETE through the pinned connection)"
+check is "$(mon /api/cancel "{\"name\":\"s1\",\"id\":\"$id\"}" | jq -r .ok)" true
+DESC="the slot is free again"
+check until_state '.health.slots_used == 0' 30
+DESC="the charts have points"
+check until_state '(.history | length) >= 2' 20
+
+mon /api/servers "{\"name\":\"s1\",\"url\":\"$URL\",\"token\":\"wrong-token-0123456789\",\"fingerprint\":\"$FP\"}" >/dev/null
+DESC="a wrong token: MONITOR_TOKEN_REJECTED, and the polling stops"
+check until_state '.code == "MONITOR_TOKEN_REJECTED" and .stopped == true' 20
+sleep 17 # more than one round of polling
+DESC="no second try: the server (auth_failures = 2) did not ban this address"
+check is "$(api -s -o /dev/null -w '%{http_code}' "$URL/health")" 200
+
+mon /api/servers "{\"name\":\"s1\",\"url\":\"$URL\",\"token\":\"$TOKEN\",\"fingerprint\":\"$FP\"}" >/dev/null
+DESC="the right token again: it reads at once"
+check until_state '.code == null and .stopped == false' 20
+DESC="the export is the backup, token included"
+check is "$(mon /api/export '{}' | jq -r --arg t "$TOKEN" '.servers[0].token == $t' 2>/dev/null || true)" true
+DESC="monitor.json is mode 600"
+check is "$(stat -c %a "$WORK/home/.config/shutup-and-run/monitor.json")" 600
+
+if [[ "$fail" != 0 ]]; then
+  echo "--- monitor log"; tail -n 40 "$WORK/monitor.log"
+  echo "--- worker log"; grep -v status-file "$WORK/worker.log" | tail -n 40
+  exit 1
+fi
+echo "monitor: all passed"

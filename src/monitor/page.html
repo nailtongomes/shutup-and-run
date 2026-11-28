@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="{{HTML_LANG}}" data-lang="{{LANG}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shutup-and-run monitor</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>shutup-and-run <span class="muted">monitor</span></h1>
+  <nav>
+    <button id="add" type="button"></button>
+    <button id="export" type="button"></button>
+    <label class="button" id="import-label"><input id="import" type="file" accept="application/json,.json" hidden><span></span></label>
+    <a id="docs-link" href="/docs"></a>
+    <a id="source-link" href="https://github.com/nailtongomes/shutup-and-run" rel="noreferrer" target="_blank">GitHub</a>
+    <button id="lang" type="button" class="small"></button>
+    <span class="muted">v{{VERSION}}</span>
+  </nav>
+</header>
+<p id="flash" class="flash" hidden></p>
+<section id="servers" class="servers"></section>
+<main id="detail"></main>
+<footer id="footer" class="muted"></footer>
+
+<dialog id="form-dialog">
+  <form id="server-form" method="dialog">
+    <h2 id="form-title"></h2>
+    <label><span data-t="f_name"></span><input name="name" required maxlength="40" autocomplete="off"></label>
+    <label><span data-t="f_url"></span><input name="url" required placeholder="https://203.0.113.10:8787" autocomplete="off"></label>
+    <label><span data-t="f_token"></span><input name="token" type="password" autocomplete="off"></label>
+    <p class="muted small" id="token-note"></p>
+    <label><span data-t="f_fp"></span><input name="fingerprint" placeholder="AB:CD:…" autocomplete="off"></label>
+    <p class="muted small"><button type="button" id="read-fp"></button> <span data-t="fp_note"></span></p>
+    <p id="form-error" class="bad" hidden></p>
+    <div class="row">
+      <button type="submit" id="form-save" class="primary"></button>
+      <button type="button" id="form-cancel"></button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

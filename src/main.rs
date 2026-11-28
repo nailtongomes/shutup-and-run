@@ -95,6 +95,7 @@ async fn main() -> ExitCode {
         Some("resume") => shutup_and_run::cli::pause_cli(false, rest),
         Some("wsl") => shutup_and_run::wsl::cli(rest).await,
         Some("internet") => shutup_and_run::internet::cli(rest).await,
+        Some("monitor") => shutup_and_run::monitor::cli(rest).await,
         Some("fit") => shutup_and_run::fit::cli(rest),
         Some("relay") => shutup_and_run::relay::cli(rest).await,
         None | Some("serve") => {
@@ -157,6 +158,11 @@ shutup-and-run internet on --relay HOST:PORT | pause | resume | off | status | c
     lend this PC's internet connection to the operator's containers, with
     no WSL and no Docker, alone or beside the worker.
     `shutup-and-run internet --help`.
+
+shutup-and-run monitor [on|off]
+    a page on this PC, http://127.0.0.1:8789/, that watches your servers
+    (resource_profile = server): slots, memory, disk, the running jobs,
+    and a button to cancel one. `shutup-and-run monitor --help`.
 
 shutup-and-run relay [--agents ADDR] [--proxy ADDR] [--open PORT=ID:SECRET]
     the operator's side of `internet on`: an HTTP proxy that goes out
