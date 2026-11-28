@@ -450,7 +450,8 @@ shutup-and-run monitor on     # Windows: now and at every logon, with a desktop 
 
 Add a server on the page with its address (`https://IP:8787`), its token and its certificate's fingerprint, the one the install printed (`sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256`). Let your PC's address in on 8787 (`sudo ufw allow from YOUR_IP to any port 8787 proto tcp`).
 
-- It reads `/health`, `/v1/jobs?state=running` and `/metrics` every 15 seconds; its one write is `DELETE /v1/jobs/{id}`. It talks to the servers listed and nothing else.
+- It reads `/health`, `/v1/jobs?state=running` and `/metrics` every 15 seconds. It writes two things, after a confirmation: `DELETE /v1/jobs/{id}`, and a burst of `POST /v1/jobs`: one request sent N times, each `{i}` becoming 1 to N, each job once, the refused ones listed with their reason and `Retry-After`. A managed container of the PC can be the request: its policy stays on the PC, its secrets come by name and are typed for the server. It talks to the servers listed and nothing else.
+- Its `/docs` shows how to push a job and a burst with curl and with Python `requests`, honoring `Retry-After`.
 - The fingerprint is pinned: unless it matches, nothing is sent (`MONITOR_CERT_CHANGED`).
 - A `401` stops the polling of that server until you change the token or press "Try again" (`MONITOR_TOKEN_REJECTED`), so a wrong token never reaches the ban.
 - The list is `monitor.json` in your user folder (`%LOCALAPPDATA%\shutup-and-run`, `~/.config/shutup-and-run`), mode 600. Export downloads it, tokens included, and Import takes it on another PC.

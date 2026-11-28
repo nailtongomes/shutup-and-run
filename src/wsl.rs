@@ -471,6 +471,15 @@ pub(crate) fn decode_console(bytes: &[u8]) -> String {
     }
 }
 
+/// This program again, as a child with no window: the monitor asks the
+/// worker's own CLI what it has (`managed list --json`, `managed show`).
+/// Whether it exited 0, and its stdout.
+pub(crate) fn run_self(args: &[&str], timeout: Duration) -> Result<(bool, String), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    let out = run(&exe.to_string_lossy(), args, None, timeout).map_err(|e| e.0)?;
+    Ok((out.ok(), String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
 /// Run a command with a deadline. Stdin, when given, is written on its own
 /// thread, so a file can be piped into the distribution.
 fn run(

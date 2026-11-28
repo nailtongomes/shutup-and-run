@@ -162,7 +162,7 @@ shutup-and-run internet on --relay HOST:PORT | pause | resume | off | status | c
 shutup-and-run monitor [on|off]
     a page on this PC, http://127.0.0.1:8789/, that watches your servers
     (resource_profile = server): slots, memory, disk, the running jobs,
-    and a button to cancel one. `shutup-and-run monitor --help`.
+    a button to cancel one, and a burst to push. `shutup-and-run monitor --help`.
 
 shutup-and-run relay [--agents ADDR] [--proxy ADDR] [--open PORT=ID:SECRET]
     the operator's side of `internet on`: an HTTP proxy that goes out

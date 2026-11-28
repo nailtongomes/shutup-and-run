@@ -814,3 +814,16 @@ Decision:
 - **The page runs its own script only**: a Content-Security-Policy of `'self'`, no inline script, no library or CDN, so a job key or an image name a server sends cannot become code, and `connect-src 'self'` keeps the page from reaching out. A manual at `/docs`, in the page's language, with the API and SSH commands and the link to the source.
 
 Cost: one more listener on the PC, loopback only. The tokens of the owner's servers sit on that PC, in one file of the user's; a person who can read the user's files can read them, as they could an SSH key. The charts start empty after a restart. A version the monitor runs is the one copied at the last `monitor on`. The server's ban counts the monitor's one failed try with a wrong token.
+
+## The monitor pushes a burst, and a task of the PC can be its request (0.2.37)
+
+Context: the owner's n8n will push the daily work to the servers, and the owner watches from the monitor. They also wanted to push a burst by hand from the monitor, and to send a server a task already set up to run on the PC (a managed container), without retyping it.
+
+Decision:
+
+- **`POST /api/push` on the monitor**: one request as `POST /v1/jobs` takes it, sent `count` times (at most `monitor::MAX_BURST`, 500), every `{i}` in its strings becoming 1 to `count`. With more than one copy, a `job_key` must have `{i}`, or the copies would be one job. The first is sent alone; an answer every copy would get (`400`, `403`, `409`, `401`, no answer) stops the burst there. The rest go eight at a time.
+- **Each job is sent once.** The answer lists what was accepted, what was already there (`200`, the same `job_key`) and what was refused, by `reason`, with the largest `Retry-After`. Nothing is kept or sent again by itself: a burst sent again is how a person retries, and `job_key` makes that safe. The monitor stays a window on the server, not a queue in front of it.
+- **A task of this PC** is read through the worker's own CLI (`managed list --json`, `managed show NAME --json`), run as a child with no window, which on Windows goes into the distribution as at a terminal. Its definition becomes a request without its policy, with `job_key` of its name and `{i}`. Its secrets come by name with an empty value, since `managed show` never prints one: the person types them, and they go to the server in that request only. The monitor keeps no request, env or secret; the page's request box is not saved.
+
+Cost: a burst is as slow as the server's admission, one at a time there; 500 pushes take a few seconds. A secret typed for a server is in the browser's memory and in that one request, as it would be in any client of the API. The managed list needs the worker on the same PC; on Linux the monitor's user must be able to run `managed list`.
+
