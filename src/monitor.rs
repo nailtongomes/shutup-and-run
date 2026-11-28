@@ -1,8 +1,10 @@
 //! `shutup-and-run monitor`: a page on the owner's own PC that watches their
 //! servers (`resource_profile = "server"`) through the API those servers
 //! already have, `/health`, `/v1/jobs?state=running` and `/metrics`, with the
-//! servers' tokens. The one thing it asks a server to do is cancel a job
-//! (`DELETE /v1/jobs/{id}`), after the person confirms it on the page.
+//! servers' tokens. It asks two things of a server, each after the person
+//! confirms it on the page: cancel a job (`DELETE /v1/jobs/{id}`), and take
+//! a burst (`POST /v1/jobs` N times, each job once, nothing kept or sent
+//! again), whose request may be a managed container of this PC.
 //!
 //! It is a process of its own (`monitor serve`, or the logon task
 //! `shutup-and-run-monitor` on Windows), apart from the worker and from
@@ -45,6 +47,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A server's answer is a few KiB; more is not one.
 const MAX_ANSWER: usize = 2 * 1024 * 1024;
+/// The most jobs one push from the page sends: a server's burst is ~200.
+pub const MAX_BURST: u32 = 500;
+/// Requests in flight at once during a burst.
+const BURST_PARALLEL: usize = 8;
 pub const TASK_NAME: &str = "shutup-and-run-monitor";
 const FILE: &str = "monitor.json";
 const LOG_FILE: &str = "monitor.log";
@@ -377,20 +383,32 @@ struct Answer {
     metrics: Metrics,
 }
 
-async fn call(
+/// One request with the token, its answer read up to `MAX_ANSWER`: the
+/// status, `Retry-After` and the body.
+async fn send(
     client: &reqwest::Client,
     server: &Server,
     method: reqwest::Method,
     path: &str,
+    json: Option<&Value>,
     seen: &Mutex<Option<String>>,
-) -> Result<Vec<u8>, Fail> {
-    let mut response = client
+) -> Result<(u16, Option<u64>, Vec<u8>), Fail> {
+    let mut request = client
         .request(method, format!("{}{path}", server.url))
-        .bearer_auth(&server.token)
+        .bearer_auth(&server.token);
+    if let Some(json) = json {
+        request = request.json(json);
+    }
+    let mut response = request
         .send()
         .await
         .map_err(|e| send_failed(&e, server, seen))?;
     let status = response.status().as_u16();
+    let retry_after = response
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -405,6 +423,17 @@ async fn call(
             ));
         }
     }
+    Ok((status, retry_after, body))
+}
+
+async fn call(
+    client: &reqwest::Client,
+    server: &Server,
+    method: reqwest::Method,
+    path: &str,
+    seen: &Mutex<Option<String>>,
+) -> Result<Vec<u8>, Fail> {
+    let (status, _, body) = send(client, server, method, path, None, seen).await?;
     match status {
         200..=299 => Ok(body),
         401 => Err(Fail::Stop(TOKEN_REJECTED, format!("{path}: 401"))),
@@ -782,6 +811,9 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/servers/retry", post(retry_server))
         .route("/api/fingerprint", post(read_fingerprint))
         .route("/api/cancel", post(cancel))
+        .route("/api/push", post(push))
+        .route("/api/local/tasks", post(local_tasks))
+        .route("/api/local/task", post(local_task))
         .route("/api/export", post(export))
         .route("/api/import", post(import))
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -1057,6 +1089,362 @@ async fn cancel(State(monitor): State<Arc<Monitor>>, Json(form): Json<CancelForm
     }
 }
 
+// ---------------------------------------------------------------------------
+// A burst: the same request pushed N times, each once
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushForm {
+    name: String,
+    /// A request as `POST /v1/jobs` takes it. Every `{i}` in it becomes the
+    /// job's number, 1 to `count`.
+    request: Value,
+    #[serde(default = "one")]
+    count: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// Every `{i}` in every string of the request becomes `i`.
+fn numbered(request: &Value, i: u32) -> Value {
+    match request {
+        Value::String(text) => Value::String(text.replace("{i}", &i.to_string())),
+        Value::Array(items) => Value::Array(items.iter().map(|v| numbered(v, i)).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), numbered(v, i)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// What can be told before anything is sent.
+fn burst_checked(request: &Value, count: u32) -> Result<(), String> {
+    if !(1..=MAX_BURST).contains(&count) {
+        return Err(format!("count is 1 to {MAX_BURST}"));
+    }
+    let Some(map) = request.as_object() else {
+        return Err("the request is a JSON object, as POST /v1/jobs takes it".to_string());
+    };
+    if !map.get("image").is_some_and(Value::is_string) {
+        return Err("the request needs \"image\"".to_string());
+    }
+    if count > 1 {
+        if let Some(key) = map.get("job_key").and_then(Value::as_str) {
+            if !key.contains("{i}") {
+                return Err(format!(
+                    "{count} jobs with one job_key are one job: put {{i}} in it, such as {key}-{{i}}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One push's answer, without its body: an id, or why not.
+#[derive(Clone, Debug, Serialize)]
+struct Pushed {
+    i: u32,
+    /// 0: no answer.
+    status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    job_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip)]
+    code: Option<&'static str>,
+}
+
+impl Pushed {
+    /// An answer every other copy would get too: the burst stops there.
+    fn ends_burst(&self) -> bool {
+        matches!(self.status, 0 | 400 | 401 | 403 | 404 | 409 | 413 | 422)
+    }
+
+    fn label(&self) -> String {
+        match (&self.reason, self.status) {
+            (_, 0) => "no answer".to_string(),
+            (Some(reason), status) => format!("{status} {reason}"),
+            (None, status) => status.to_string(),
+        }
+    }
+}
+
+async fn push_one(
+    client: &reqwest::Client,
+    server: &Server,
+    request: &Value,
+    i: u32,
+    seen: &Mutex<Option<String>>,
+) -> Pushed {
+    let body = numbered(request, i);
+    let job_key = body
+        .get("job_key")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let mut out = Pushed {
+        i,
+        status: 0,
+        id: None,
+        job_key,
+        reason: None,
+        retry_after: None,
+        error: None,
+        code: None,
+    };
+    match send(
+        client,
+        server,
+        reqwest::Method::POST,
+        "/v1/jobs",
+        Some(&body),
+        seen,
+    )
+    .await
+    {
+        Ok((status, retry_after, bytes)) => {
+            let answer = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            let text = |key: &str| answer.get(key).and_then(Value::as_str).map(String::from);
+            out.status = status;
+            out.retry_after = retry_after;
+            out.id = text("id").filter(|_| (200..300).contains(&status));
+            // On a 200 `reason` is how that job ended, not a refusal.
+            out.reason = text("reason").filter(|_| !(200..300).contains(&status));
+            if !(200..300).contains(&status) {
+                out.error = Some(error_text(&bytes)).filter(|e| !e.is_empty());
+            }
+            // A ban answers 403 with no body; the allowlist, with its error.
+            out.code = match status {
+                401 => Some(TOKEN_REJECTED),
+                403 if bytes.is_empty() => Some(BANNED),
+                _ => None,
+            };
+        }
+        Err(Fail::Stop(code, detail)) | Err(Fail::Keep(code, detail)) => {
+            out.error = Some(detail);
+            out.code = Some(code);
+        }
+    }
+    out
+}
+
+/// The person's push from the page: the first alone, then the rest eight at
+/// a time. Each is sent once: a refused one is reported with its reason and
+/// `Retry-After`, not kept or sent again. Sending the same burst again is
+/// safe when `job_key` has `{i}`: what the server took answers `200`.
+async fn push(State(monitor): State<Arc<Monitor>>, Json(form): Json<PushForm>) -> Response {
+    if let Err(e) = burst_checked(&form.request, form.count) {
+        return refused(StatusCode::BAD_REQUEST, e);
+    }
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no server named {:?}", form.name),
+        );
+    };
+    let stopped = {
+        let seen = monitor.seen.lock().expect("seen");
+        seen.get(&server.name)
+            .and_then(|s| s.stopped.then_some(s.code))
+    };
+    if let Some(code) = stopped {
+        let code = code.unwrap_or(TOKEN_REJECTED);
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "code": code,
+                "hint": crate::hints::hint(code),
+                "error": "this server is not read until its token is fixed: nothing was sent",
+            })),
+        )
+            .into_response();
+    }
+    let seen = Arc::new(Mutex::new(None));
+    let client = match client(&server.url, &server.fingerprint, seen.clone()) {
+        Ok(client) => client,
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let first = push_one(&client, &server, &form.request, 1, &seen).await;
+    let mut all = vec![first.clone()];
+    let stopped_early = first.ends_burst() && form.count > 1;
+    if !first.ends_burst() {
+        use futures_util::StreamExt;
+        let rest: Vec<Pushed> = futures_util::stream::iter(2..=form.count)
+            .map(|i| push_one(&client, &server, &form.request, i, &seen))
+            .buffer_unordered(BURST_PARALLEL)
+            .collect()
+            .await;
+        all.extend(rest);
+    }
+    all.sort_by_key(|p| p.i);
+    if let Some(code) = all
+        .iter()
+        .find_map(|p| p.code.filter(|c| *c == TOKEN_REJECTED || *c == BANNED))
+    {
+        monitor.mark(&server.name, code, "POST /v1/jobs".to_string());
+    }
+    monitor.wake.notify_one();
+
+    let mut by_answer: BTreeMap<String, u32> = BTreeMap::new();
+    for p in &all {
+        *by_answer.entry(p.label()).or_default() += 1;
+    }
+    let count = |status: u16| all.iter().filter(|p| p.status == status).count();
+    let summary = by_answer
+        .iter()
+        .map(|(label, n)| format!("{label} x{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if let Some(log) = &monitor.log {
+        log.raw(&format!(
+            "monitor: {}: pushed {} of {}: {summary}",
+            server.name,
+            all.len(),
+            form.count
+        ));
+    }
+    let first_problem = all
+        .iter()
+        .find(|p| !(200..300).contains(&p.status))
+        .map(|p| {
+            json!({
+                "status": p.status,
+                "reason": p.reason,
+                "error": p.error,
+                "code": p.code,
+                "hint": p.code.map(crate::hints::hint),
+            })
+        });
+    Json(json!({
+        "ok": true,
+        "server": server.name,
+        "asked": form.count,
+        "sent": all.len(),
+        "accepted": count(202),
+        "already_there": count(200),
+        "by_answer": by_answer,
+        "retry_after": all.iter().filter_map(|p| p.retry_after).max(),
+        "stopped_early": stopped_early,
+        "first_problem": first_problem,
+        "jobs": all,
+    }))
+    .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// A task of this PC, as a request for a server
+
+const LOCAL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Asks this PC's worker through its own CLI, never its files: on Windows
+/// that goes into the distribution, as at a terminal.
+async fn local_cli(args: Vec<String>) -> Result<Value, String> {
+    let out = tokio::task::spawn_blocking(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        crate::wsl::run_self(&args, LOCAL_TIMEOUT)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let json: Value = serde_json::from_str(out.1.trim())
+        .map_err(|_| "this PC's worker did not answer: is it installed here?".to_string())?;
+    if json.get("ok") == Some(&Value::Bool(false)) {
+        let text = |key: &str| json.get(key).and_then(Value::as_str).unwrap_or_default();
+        return Err(format!("{} {}", text("error"), text("hint"))
+            .trim()
+            .to_string());
+    }
+    Ok(json)
+}
+
+/// The managed containers of this PC, by name.
+async fn local_tasks() -> Response {
+    match local_cli(vec!["managed".into(), "list".into(), "--json".into()]).await {
+        Ok(json) => {
+            let names: Vec<Value> = json
+                .get("containers")
+                .and_then(Value::as_array)
+                .map(|list| list.iter().filter_map(|c| c.get("name").cloned()).collect())
+                .unwrap_or_default();
+            Json(json!({"ok": true, "names": names})).into_response()
+        }
+        Err(e) => refused(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+/// One managed container's definition as a request for `POST /v1/jobs`.
+/// Its secrets come by name with an empty value: `managed show` never
+/// prints a value, and the person types it for the server.
+async fn local_task(Json(form): Json<Named>) -> Response {
+    let name_ok = (1..=64).contains(&form.name.len())
+        && form
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !name_ok {
+        return refused(StatusCode::BAD_REQUEST, "not a managed container's name");
+    }
+    let args = vec![
+        "managed".into(),
+        "show".into(),
+        form.name.clone(),
+        "--json".into(),
+    ];
+    match local_cli(args).await {
+        Ok(json) => {
+            let (request, secrets) = request_of(&json["definition"]);
+            Json(json!({"ok": true, "request": request, "secrets": secrets})).into_response()
+        }
+        Err(e) => refused(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+/// A managed definition without its policy, as a job: the same fields, a
+/// `job_key` of its name and `{i}`, and each secret as an empty value.
+fn request_of(definition: &Value) -> (Value, Vec<String>) {
+    let mut env = definition
+        .get("env")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let secrets: Vec<String> = definition
+        .get("secret_env")
+        .and_then(Value::as_object)
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    for key in &secrets {
+        env.insert(key.clone(), Value::String(String::new()));
+    }
+    let name = definition
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("task");
+    let mut request = serde_json::Map::new();
+    request.insert(
+        "image".into(),
+        definition.get("image").cloned().unwrap_or_default(),
+    );
+    request.insert("job_key".into(), json!(format!("{name}-{{i}}")));
+    for key in ["command", "cpu", "memory", "shm", "timeout_secs"] {
+        if let Some(value) = definition.get(key).filter(|v| !v.is_null()) {
+            request.insert(key.into(), value.clone());
+        }
+    }
+    if !env.is_empty() {
+        request.insert("env".into(), Value::Object(env));
+    }
+    (Value::Object(request), secrets)
+}
+
 /// The list, tokens included, as a file to keep and to import on another
 /// PC. The one way a token leaves `monitor.json`.
 async fn export(State(monitor): State<Arc<Monitor>>) -> Response {
@@ -1117,8 +1505,9 @@ pub fn usage() -> &'static str {
 shutup-and-run monitor [serve] [--port N] [--background]
     a page on this PC, http://127.0.0.1:8789/, that watches your servers
     (resource_profile = server) through their API: slots, memory, disk,
-    the running jobs, and a button to cancel one. It talks to the servers
-    you add on the page and to nothing else. Ctrl+C stops it.
+    the running jobs, a button to cancel one, and a burst of jobs to push,
+    from a request or a managed container of this PC. It talks to the
+    servers you add on the page and to nothing else. Ctrl+C stops it.
 
 shutup-and-run monitor on
     Windows: start it now and at every logon (task shutup-and-run-monitor),
@@ -1408,7 +1797,9 @@ mod tests {
     /// A worker's real router on a loopback port, over plain http: the one
     /// way the monitor speaks http, and enough to test what it reads.
     async fn worker(auth_failures: u32) -> (String, Arc<Launcher>, Arc<MockRuntime>) {
-        let dir = temp_dir(&format!("worker-{auth_failures}"));
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = temp_dir(&format!("worker-{n}"));
         std::fs::create_dir_all(&dir).unwrap();
         let settings = crate::config::Settings::from_toml_and_env(
             &format!(
@@ -1539,6 +1930,131 @@ mod tests {
         assert_eq!((status, body["added"].clone()), (StatusCode::OK, json!(1)));
         assert_eq!(other.server("s1").unwrap().token, TOKEN);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_burst_numbers_every_copy_and_needs_i_in_a_shared_job_key() {
+        let request = json!({"image": "alpine", "job_key": "lote-{i}", "env": {"N": "{i}"}, "command": ["echo", "{i}"], "cpu": 1});
+        let third = numbered(&request, 3);
+        assert_eq!(third["job_key"], "lote-3");
+        assert_eq!(third["env"]["N"], "3");
+        assert_eq!(third["command"][1], "3");
+        assert_eq!(third["cpu"], 1);
+        assert!(burst_checked(&request, 40).is_ok());
+        assert!(burst_checked(&json!({"image": "alpine", "job_key": "same"}), 1).is_ok());
+        let err = burst_checked(&json!({"image": "alpine", "job_key": "same"}), 2).unwrap_err();
+        assert!(err.contains("{i}"), "{err}");
+        assert!(
+            burst_checked(&json!({"image": "alpine"}), 2).is_ok(),
+            "no job_key: new jobs"
+        );
+        assert!(burst_checked(&json!({"job_key": "x"}), 1).is_err());
+        assert!(burst_checked(&json!(["alpine"]), 1).is_err());
+        assert!(burst_checked(&request, 0).is_err());
+        assert!(burst_checked(&request, MAX_BURST + 1).is_err());
+    }
+
+    #[test]
+    fn a_managed_definition_becomes_a_request_with_its_secrets_left_empty() {
+        let definition = json!({
+            "name": "rpa", "image": "ghcr.io/owner/rpa:1", "command": ["python", "run.py"],
+            "env": {"MODE": "prod"}, "secret_env": {"API_TOKEN": null},
+            "cpu": 1.5, "memory": "2g", "shm": null, "timeout_secs": 1800,
+            "policy": "interval", "interval_secs": 600, "enabled": true,
+        });
+        let (request, secrets) = request_of(&definition);
+        assert_eq!(secrets, vec!["API_TOKEN"]);
+        assert_eq!(
+            request,
+            json!({
+                "image": "ghcr.io/owner/rpa:1", "job_key": "rpa-{i}", "command": ["python", "run.py"],
+                "cpu": 1.5, "memory": "2g", "timeout_secs": 1800,
+                "env": {"MODE": "prod", "API_TOKEN": ""},
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_burst_takes_what_fits_says_why_not_for_the_rest_and_repeats_safely() {
+        let (url, _launcher, _mock) = worker(30).await;
+        let monitor = Monitor::open(&temp_dir("burst"), None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": TOKEN});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let request = json!({"image": "alpine", "command": ["sleep", "30"], "job_key": "lote-{i}", "env": {"N": "{i}"}});
+        let burst = json!({"name": "s1", "request": request, "count": 5});
+        let (status, body) = answer(&app, local("POST", "/api/push", Some(burst.clone()))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            (body["sent"].clone(), body["accepted"].clone()),
+            (json!(5), json!(3)),
+            "{body}"
+        );
+        assert_eq!(body["by_answer"]["429 no_slots"], 2, "{body}");
+        assert_eq!(body["retry_after"], 15);
+        assert_eq!(body["jobs"][0]["job_key"], "lote-1");
+        assert!(body["jobs"][0]["id"].is_string());
+
+        let (_, again) = answer(&app, local("POST", "/api/push", Some(burst))).await;
+        assert_eq!(
+            (again["accepted"].clone(), again["already_there"].clone()),
+            (json!(0), json!(3)),
+            "{again}"
+        );
+
+        // Refused for every copy: the burst stops at the first.
+        let other =
+            json!({"name": "s1", "request": {"image": "busybox", "job_key": "b-{i}"}, "count": 10});
+        let (_, stopped) = answer(&app, local("POST", "/api/push", Some(other))).await;
+        assert_eq!(
+            (stopped["sent"].clone(), stopped["stopped_early"].clone()),
+            (json!(1), json!(true)),
+            "{stopped}"
+        );
+        assert_eq!(stopped["first_problem"]["status"], 403);
+
+        let shared =
+            json!({"name": "s1", "request": {"image": "alpine", "job_key": "one"}, "count": 2});
+        assert_eq!(
+            answer(&app, local("POST", "/api/push", Some(shared)))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn a_burst_with_a_wrong_token_sends_one_and_stops_the_server() {
+        let (url, launcher, _mock) = worker(2).await;
+        let monitor = Monitor::open(&temp_dir("burst-token"), None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": "not-the-right-token"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let burst =
+            json!({"name": "s1", "request": {"image": "alpine", "job_key": "k-{i}"}, "count": 20});
+        let (_, body) = answer(&app, local("POST", "/api/push", Some(burst.clone()))).await;
+        assert_eq!(body["sent"], 1, "{body}");
+        assert_eq!(body["first_problem"]["code"], TOKEN_REJECTED);
+        let (status, again) = answer(&app, local("POST", "/api/push", Some(burst))).await;
+        assert_eq!(
+            (status, again["code"].clone()),
+            (StatusCode::CONFLICT, json!(TOKEN_REJECTED))
+        );
+        assert_eq!(
+            launcher.ban_until("127.0.0.1").unwrap(),
+            None,
+            "one failure, no ban"
+        );
     }
 
     #[tokio::test]

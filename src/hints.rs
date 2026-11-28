@@ -280,7 +280,10 @@ mod tests {
             include_str!("certificate.rs"),
             include_str!("jobs.rs"),
             include_str!("safety.rs"),
-            include_str!("monitor.rs"),
+            include_str!("monitor.rs")
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap_or_default(),
             // Its tests name env variables, which have the shape of a code.
             include_str!("managed.rs")
                 .split("#[cfg(test)]")

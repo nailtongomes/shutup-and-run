@@ -65,6 +65,12 @@ dialog label { display: block; margin: 0 0 10px; }
 dialog label span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
 dialog input { width: 100%; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
 footer { margin-top: 16px; font-size: 12px; }
+h2.inline { display: inline; }
+summary { cursor: pointer; }
+label.block { display: block; margin: 10px 0; }
+textarea, select, input[type=number] { font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+textarea { width: 100%; resize: vertical; }
+input[type=number] { width: 7em; }
 /* The manual, /docs */
 .doc { max-width: 52em; }
 .doc h2 { font-size: 16px; margin: 24px 0 8px; }

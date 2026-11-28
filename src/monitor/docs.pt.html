@@ -14,7 +14,7 @@
 <main class="doc">
 
 <h2>O que é</h2>
-<p>Uma página neste PC que acompanha os seus servidores (<code>resource_profile = "server"</code>) pela API que eles já têm: <code>GET /health</code>, <code>GET /v1/jobs?state=running</code> e <code>GET /metrics</code>, a cada 15 segundos, com o token de cada um. A única coisa que ela pede a um servidor é cancelar uma tarefa (<code>DELETE /v1/jobs/ID</code>), depois de você confirmar.</p>
+<p>Uma página neste PC que acompanha os seus servidores (<code>resource_profile = "server"</code>) pela API que eles já têm: <code>GET /health</code>, <code>GET /v1/jobs?state=running</code> e <code>GET /metrics</code>, a cada 15 segundos, com o token de cada um. Ela pede duas coisas a um servidor, sempre depois de você confirmar: cancelar uma tarefa (<code>DELETE /v1/jobs/ID</code>) e empurrar tarefas (<code>POST /v1/jobs</code>, <a href="#push">abaixo</a>).</p>
 <ul>
   <li>Responde só a este PC (127.0.0.1:{{PORT}}). Fala só com os servidores cadastrados, direto, sem proxy e sem nenhum outro serviço.</li>
   <li>A lista fica em <code>monitor.json</code> na sua pasta de usuário: <code>%LOCALAPPDATA%\shutup-and-run</code> no Windows, <code>~/.config/shutup-and-run</code> nos outros (modo 600). A página nunca mostra um token depois de salvo.</li>
@@ -58,6 +58,75 @@ shutup-and-run monitor --help</code></pre>
   <li><b>Memória e disco</b> contra <code>min_free_memory</code> e <code>min_free_disk</code>: abaixo do mínimo, toda tarefa nova é recusada (<code>low_memory</code>, <code>low_disk</code>).</li>
   <li><b>Recusas</b> e <b>imagens preparadas</b> vêm de <code>/metrics</code> e contam desde que o serviço do servidor iniciou.</li>
 </ul>
+
+<h2 id="push">Empurrar tarefas para um servidor</h2>
+<p><b>Pela página:</b> abra "Empurrar tarefas para" no servidor escolhido, escreva o pedido (o mesmo JSON de <code>POST /v1/jobs</code>), a quantidade, e clique em Empurrar. Cada <code>{i}</code> vira 1, 2, 3… Cada tarefa é enviada <b>uma vez</b>: o que o servidor recusar (sem vaga, chave ocupada, memória, disco) aparece com o motivo e o <code>Retry-After</code>, e nada fica guardado para depois. Com <code>{i}</code> no <code>job_key</code>, empurrar a mesma rajada de novo é seguro: o que o servidor já aceitou responde <code>200</code> com o mesmo id, e só as que faltavam entram.</p>
+<p><b>De uma tarefa deste PC:</b> "De uma tarefa deste PC" lista os contêineres gerenciados deste PC (<code>shutup-and-run managed list</code>) e transforma o escolhido num pedido: imagem, comando, env, CPU, memória, shm e tempo. A política (<code>once</code>, <code>interval</code>, <code>always</code>) fica aqui. Os <b>segredos</b> vêm só pelo nome, com valor vazio: preencha antes de empurrar. Eles vão para o servidor naquele pedido e não ficam guardados no monitor.</p>
+<p>Um primeiro envio que seria recusado para todas (imagem fora da allowlist, imagem não preparada, pedido inválido, token errado) para a rajada ali. No perfil server a imagem precisa estar preparada antes (<code>POST /v1/images/pull</code>, abaixo).</p>
+<p><b>O pedido</b>, campo a campo (todos opcionais menos <code>image</code>):</p>
+<pre><code>{
+  "image": "ghcr.io/dono/robo:2026-11-28",     // na allowlist do servidor, já preparada
+  "command": ["python", "run.py"],
+  "env": {"LOTE": "{i}", "CLIENTE": "acme"},   // vai só para o contêiner
+  "job_key": "acme-2026-11-28-{i}",            // idempotência: o mesmo job_key é a mesma tarefa
+  "concurrency_key": "acme",                   // no máximo max_jobs_per_key ao mesmo tempo
+  "timeout_secs": 1800,
+  "cpu": 1, "memory": "2g", "shm": "1g",
+  "callback_url": "https://seu-n8n.exemplo/webhook/fim"   // recebe o resultado ao terminar
+}</code></pre>
+<p>As respostas: <code>202</code> aceita (com <code>id</code>); <code>200</code> esse <code>job_key</code> já estava lá; <code>429</code>/<code>503</code> recusada agora, com <code>reason</code> e <code>Retry-After</code>; <code>409</code> imagem não preparada; <code>403</code> imagem fora da allowlist; <code>400</code> pedido inválido.</p>
+
+<h3>curl: uma tarefa</h3>
+<pre><code>export S=https://203.0.113.10:8787 TOKEN=...   # o token do servidor; cert.pem copiado de /etc/shutup-and-run/
+curl -sS --cacert cert.pem -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"image":"alpine:latest","command":["sh","-c","echo oi; sleep 20"],"job_key":"teste-1","concurrency_key":"teste"}' \
+  -D - $S/v1/jobs</code></pre>
+
+<h3>curl: uma rajada de 40</h3>
+<pre><code>for i in $(seq 1 40); do
+  curl -sS --cacert cert.pem -o /dev/null -w "$i %{http_code}\n" \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"image\":\"alpine:latest\",\"command\":[\"sleep\",\"20\"],\"env\":{\"LOTE\":\"$i\"},\"job_key\":\"teste-$i\",\"concurrency_key\":\"teste\"}" \
+    $S/v1/jobs &
+done; wait</code></pre>
+<p>Rode de novo depois do <code>Retry-After</code>: as aceitas respondem <code>200</code> e entram só as que faltavam.</p>
+
+<h3>Python (requests): uma rajada que respeita o Retry-After</h3>
+<pre><code>import os, time, requests
+
+S = "https://203.0.113.10:8787"
+H = {"Authorization": "Bearer " + os.environ["SHUTUP_AND_RUN_TOKEN"]}
+CA = "cert.pem"  # copiado de /etc/shutup-and-run/cert.pem; o endereço está no certificado
+
+def job(i):
+    return {
+        "image": "alpine:latest",
+        "command": ["sh", "-c", "echo lote $LOTE; sleep 20"],
+        "env": {"LOTE": str(i)},
+        "job_key": f"teste-2026-11-28-{i}",
+        "concurrency_key": "teste",
+        "timeout_secs": 300,
+    }
+
+pending = list(range(1, 41))
+while pending:
+    later, wait = [], 0
+    for i in pending:
+        r = requests.post(S + "/v1/jobs", json=job(i), headers=H, verify=CA, timeout=30)
+        body = r.json()
+        if r.status_code in (200, 202):
+            print(i, r.status_code, body["id"])
+        elif r.status_code in (429, 503):          # sem vaga agora: de novo depois
+            later.append(i)
+            wait = max(wait, int(r.headers.get("Retry-After", "15")))
+        else:                                       # 400, 403, 409: corrigir antes
+            print(i, r.status_code, body.get("reason"), body.get("error"))
+            raise SystemExit(1)
+    pending = later
+    if pending:
+        print(f"{len(pending)} recusadas; de novo em {wait} s")
+        time.sleep(wait)</code></pre>
+<p>O mesmo no n8n: um nó HTTP Request com <code>POST</code>, a URL <code>/v1/jobs</code>, o header <code>Authorization: Bearer ...</code> guardado numa credencial, e o corpo acima com o <code>job_key</code> do seu item. A fila é a sua: o servidor não guarda as recusadas.</p>
 
 <h2>Comandos essenciais: pela API</h2>
 <p>De uma máquina liberada no firewall. <code>-k</code> pula a verificação do certificado; para fixar o certificado, copie o <code>cert.pem</code> do servidor e troque <code>-k</code> por <code>--cacert cert.pem</code>. O token nunca vai no comando salvo: leia de uma variável.</p>

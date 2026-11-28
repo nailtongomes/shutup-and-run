@@ -23,6 +23,23 @@
 <p id="flash" class="flash" hidden></p>
 <section id="servers" class="servers"></section>
 <main id="detail"></main>
+<details id="push-card" class="card" hidden>
+  <summary><h2 class="inline"><span data-t="push_title"></span> <span id="push-target" class="mono"></span></h2></summary>
+  <p class="muted small" data-t="push_intro"></p>
+  <div class="row">
+    <button type="button" id="local-load"></button>
+    <select id="local-list" hidden></select>
+    <span id="local-note" class="small"></span>
+  </div>
+  <label class="block"><span class="muted small" data-t="push_request"></span>
+    <textarea id="push-request" rows="11" spellcheck="false" autocomplete="off"></textarea></label>
+  <div class="row">
+    <label><span class="muted small" data-t="push_count"></span> <input id="push-count" type="number" min="1" max="500" value="1"></label>
+    <button type="button" id="push-send" class="primary"></button>
+    <a id="push-docs" href="/docs#push"></a>
+  </div>
+  <div id="push-result"></div>
+</details>
 <footer id="footer" class="muted"></footer>
 
 <dialog id="form-dialog">

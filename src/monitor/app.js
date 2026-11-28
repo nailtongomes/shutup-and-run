@@ -39,6 +39,13 @@ const T = {
     export_warn: "The file carries the servers' tokens. Keep it like a password. Download it?",
     imported: "Imported: {} added, {} replaced.", bad_file: "That file is not a monitor export: {}",
     mode: "mode {}", profile: "profile {}", starting: "starting", running: "running", pull: "pull {}",
+    push_title: "Push jobs to", push_intro: "The same request as POST /v1/jobs, sent count times, each once. Every {i} becomes 1, 2, 3…; a job_key with {i} makes sending the same burst again safe: what the server already took answers 200. Nothing is kept or retried: a refused job is listed with its reason.",
+    push_request: "Request (JSON)", push_count: "Count", push_send: "Push", push_docs: "curl and Python",
+    local_load: "From a task of this PC", local_pick: "choose a managed container…", local_none: "This PC has no managed container.",
+    local_loaded: "Loaded {}. Its policy stays here; fill in: {}.", local_loaded_plain: "Loaded {}. Its policy stays here.",
+    confirm_push: "Push {} job(s) to {}?", pushing: "Pushing…", bad_json: "The request is not JSON: {}",
+    push_done: "Sent {} of {}: {} accepted (202), {} already there (200).", push_stopped: "Stopped at the first: every copy would get the same answer.",
+    push_retry: "The refused ones may be pushed again in {} s; the same burst is safe.", answers: "Answers", accepted_jobs: "Accepted or already there",
     codes: {
       MONITOR_UNREACHABLE: "Server not answering", MONITOR_TOKEN_REJECTED: "Wrong token",
       MONITOR_BANNED: "This PC is banned on the server", MONITOR_CERT_CHANGED: "The certificate changed",
@@ -75,6 +82,13 @@ const T = {
     export_warn: "O arquivo traz os tokens dos servidores. Guarde como uma senha. Baixar?",
     imported: "Importado: {} adicionados, {} substituídos.", bad_file: "Esse arquivo não é uma exportação do monitor: {}",
     mode: "modo {}", profile: "perfil {}", starting: "iniciando", running: "rodando", pull: "pull {}",
+    push_title: "Empurrar tarefas para", push_intro: "O mesmo pedido de POST /v1/jobs, enviado na quantidade escolhida, cada um uma vez. Cada {i} vira 1, 2, 3…; um job_key com {i} torna seguro enviar a mesma rajada de novo: o que o servidor já aceitou responde 200. Nada fica guardado nem é reenviado sozinho: uma tarefa recusada aparece com o motivo.",
+    push_request: "Pedido (JSON)", push_count: "Quantidade", push_send: "Empurrar", push_docs: "curl e Python",
+    local_load: "De uma tarefa deste PC", local_pick: "escolha um contêiner gerenciado…", local_none: "Este PC não tem contêiner gerenciado.",
+    local_loaded: "Carregada {}. A política fica aqui; preencha: {}.", local_loaded_plain: "Carregada {}. A política fica aqui.",
+    confirm_push: "Empurrar {} tarefa(s) para {}?", pushing: "Empurrando…", bad_json: "O pedido não é JSON: {}",
+    push_done: "Enviadas {} de {}: {} aceitas (202), {} já existiam (200).", push_stopped: "Parou na primeira: todas teriam a mesma resposta.",
+    push_retry: "As recusadas podem ser empurradas de novo em {} s; a mesma rajada é segura.", answers: "Respostas", accepted_jobs: "Aceitas ou já existentes",
     codes: {
       MONITOR_UNREACHABLE: "Servidor sem resposta", MONITOR_TOKEN_REJECTED: "Token errado",
       MONITOR_BANNED: "Este PC está banido no servidor", MONITOR_CERT_CHANGED: "O certificado mudou",
@@ -159,6 +173,8 @@ function render() {
   const s = servers.find((x) => x.name === selected);
   $("detail").innerHTML = s ? detail(s) : `<div class="card empty muted">${esc(T.none)}</div>`;
   $("footer").textContent = fmt(T.footer, state.poll_secs, state.file);
+  $("push-card").hidden = !s;
+  $("push-target").textContent = s ? s.name : "";
 }
 
 function detail(s) {
@@ -402,6 +418,66 @@ $("import").addEventListener("change", async (event) => {
   refresh();
 });
 
+// ---- a burst
+
+const EXAMPLE = {
+  image: "alpine:latest",
+  command: ["sh", "-c", "echo lote $LOTE; sleep 20"],
+  env: { LOTE: "{i}" },
+  job_key: "teste-{i}",
+  concurrency_key: "teste",
+  timeout_secs: 300,
+};
+
+$("push-send").addEventListener("click", async () => {
+  const out = $("push-result");
+  let request;
+  try { request = JSON.parse($("push-request").value); } catch (e) { out.innerHTML = `<p class="bad">${esc(fmt(T.bad_json, e.message))}</p>`; return; }
+  const count = Number($("push-count").value) || 1;
+  if (!confirm(fmt(T.confirm_push, count, selected))) return;
+  $("push-send").disabled = true;
+  out.innerHTML = `<p class="muted">${esc(T.pushing)}</p>`;
+  const r = await call("/api/push", { name: selected, request, count });
+  $("push-send").disabled = false;
+  if (!r.ok) { out.innerHTML = `<p class="bad">${esc([r.data.error, r.data.hint].filter(Boolean).join(" — "))}</p>`; return; }
+  const d = r.data;
+  let html = `<p class="${d.accepted || d.already_there ? "ok" : "warn"}">${esc(fmt(T.push_done, d.sent, d.asked, d.accepted, d.already_there))}</p>`;
+  if (d.stopped_early) html += `<p class="warn">${esc(T.push_stopped)}</p>`;
+  const p = d.first_problem;
+  if (p) html += `<p class="bad"><code>${esc([p.status || "", p.reason, p.error].filter(Boolean).join(" "))}</code>${p.hint ? " — " + esc(p.hint) : ""}</p>`;
+  if (d.retry_after) html += `<p class="muted">${esc(fmt(T.push_retry, d.retry_after))}</p>`;
+  html += `<h3>${esc(T.answers)}</h3><table><tbody>${Object.entries(d.by_answer).map(([k, n]) => `<tr><td class="mono">${esc(k)}</td><td>${esc(n)}</td></tr>`).join("")}</tbody></table>`;
+  const ok = d.jobs.filter((j) => j.id);
+  if (ok.length) {
+    html += `<h3>${esc(T.accepted_jobs)}</h3><div class="table-wrap"><table><tbody>${ok.slice(0, 50).map((j) =>
+      `<tr><td>${esc(j.i)}</td><td class="mono">${esc(j.job_key ?? "–")}</td><td class="mono">${esc(j.id)}</td><td>${esc(j.status)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+  out.innerHTML = html;
+  setTimeout(refresh, 1500);
+});
+
+$("local-load").addEventListener("click", async () => {
+  const note = $("local-note");
+  note.className = "small muted"; note.textContent = "…";
+  const r = await call("/api/local/tasks", {});
+  if (!r.ok) { note.className = "small bad"; note.textContent = r.data.error; return; }
+  if (!r.data.names.length) { note.textContent = T.local_none; return; }
+  const list = $("local-list");
+  list.innerHTML = `<option value="">${esc(T.local_pick)}</option>` + r.data.names.map((n) => `<option>${esc(n)}</option>`).join("");
+  list.hidden = false; note.textContent = "";
+});
+
+$("local-list").addEventListener("change", async (event) => {
+  const name = event.target.value;
+  if (!name) return;
+  const note = $("local-note");
+  const r = await call("/api/local/task", { name });
+  if (!r.ok) { note.className = "small bad"; note.textContent = r.data.error; return; }
+  $("push-request").value = JSON.stringify(r.data.request, null, 2);
+  note.className = r.data.secrets.length ? "small warn" : "small ok";
+  note.textContent = r.data.secrets.length ? fmt(T.local_loaded, name, r.data.secrets.join(", ")) : fmt(T.local_loaded_plain, name);
+});
+
 // ---- start
 
 $("add").textContent = T.add;
@@ -415,6 +491,11 @@ $("lang").addEventListener("click", () => { store.set("monitor.lang", LANG === "
 $("read-fp").textContent = T.read_fp;
 $("form-save").textContent = T.save;
 $("form-cancel").textContent = T.cancel;
+$("push-send").textContent = T.push_send;
+$("local-load").textContent = T.local_load;
+$("push-docs").textContent = T.push_docs;
+$("push-docs").href = "/docs?lang=" + LANG + "#push";
+$("push-request").value = JSON.stringify(EXAMPLE, null, 2);
 document.querySelectorAll("[data-t]").forEach((el) => { el.textContent = T[el.dataset.t]; });
 refresh();
 setInterval(refresh, 5000);

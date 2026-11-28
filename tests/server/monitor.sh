@@ -3,7 +3,8 @@
 # resource_profile = "server" and a self-signed certificate made here, and a
 # monitor on loopback with its own HOME. The fingerprint is read and pinned;
 # a wrong one sends nothing (MONITOR_CERT_CHANGED); the right one shows the
-# slots and a running job, which the monitor cancels; a wrong token stops
+# slots and a running job, which the monitor cancels; a burst takes what
+# fits and is safe to send again; a wrong token stops
 # the polling before the server's ban; the export carries the list and the
 # file is mode 600. Run as root (the Docker socket).
 #
@@ -121,6 +122,16 @@ DESC="the slot is free again"
 check until_state '.health.slots_used == 0' 30
 DESC="the charts have points"
 check until_state '(.history | length) >= 2' 20
+
+burst="$(mon /api/push '{"name":"s1","count":4,"request":{"image":"alpine:latest","command":["sleep","60"],"job_key":"burst-{i}","env":{"N":"{i}"}}}')"
+DESC="a burst of 4 to 2 slots: 2 accepted, 2 refused no_slots with Retry-After"
+check is "$(jq -r '"\(.accepted) \(.by_answer["429 no_slots"]) \(.retry_after)"' <<<"$burst")" "2 2 15"
+again="$(mon /api/push '{"name":"s1","count":4,"request":{"image":"alpine:latest","command":["sleep","60"],"job_key":"burst-{i}","env":{"N":"{i}"}}}')"
+DESC="the same burst again: the 2 are already there, nothing new"
+check is "$(jq -r '"\(.accepted) \(.already_there)"' <<<"$again")" "0 2"
+for bid in $(jq -r '.jobs[] | .id // empty' <<<"$burst"); do api -o /dev/null -X DELETE "$URL/v1/jobs/$bid"; done
+DESC="the burst's jobs cancelled, the slots free"
+check until_state '.health.slots_used == 0' 30
 
 mon /api/servers "{\"name\":\"s1\",\"url\":\"$URL\",\"token\":\"wrong-token-0123456789\",\"fingerprint\":\"$FP\"}" >/dev/null
 DESC="a wrong token: MONITOR_TOKEN_REJECTED, and the polling stops"
