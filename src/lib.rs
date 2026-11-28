@@ -25,6 +25,7 @@ pub mod lending;
 pub mod lock;
 pub mod managed;
 pub mod memory;
+pub mod monitor;
 pub mod poll;
 pub mod registry;
 pub mod relay;

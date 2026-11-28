@@ -18,10 +18,14 @@ pub fn fingerprint_pem(pem: &str) -> Result<String, String> {
     let der = STANDARD
         .decode(b64)
         .map_err(|err| format!("certificate is not valid PEM: {err}"))?;
-    let digest = Sha256::digest(&der);
-    Ok(digest
+    Ok(fingerprint_der(&der))
+}
+
+/// `AB:CD:...`, upper case, of a certificate's DER bytes.
+pub fn fingerprint_der(der: &[u8]) -> String {
+    Sha256::digest(der)
         .iter()
         .map(|byte| format!("{byte:02X}"))
         .collect::<Vec<_>>()
-        .join(":"))
+        .join(":")
 }

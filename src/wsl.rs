@@ -2475,7 +2475,7 @@ fn refresh_host_backup() -> Option<JsonMap> {
 /// The desktop folder, asked of PowerShell as base64 of UTF-8. Printed as
 /// text it comes through the console's code page, and "Área de Trabalho"
 /// arrives as a folder that does not exist (error 3).
-fn desktop_dir() -> WslResult<PathBuf> {
+pub(crate) fn desktop_dir() -> WslResult<PathBuf> {
     let out = run(
         "powershell.exe",
         &[

@@ -383,6 +383,12 @@ jobs:
       - name: a server's burst
         timeout-minutes: 10
         run: sudo bash tests/server/burst.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
+      # The monitor of servers against a worker over TLS: the fingerprint
+      # read and pinned, a wrong one refused, a running job listed and
+      # cancelled, a wrong token stopping the polling before the ban.
+      - name: the monitor of servers
+        timeout-minutes: 5
+        run: sudo bash tests/server/monitor.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
       # Internet sharing on Linux: a relay on loopback, `internet on` as a
       # systemd unit, curl through it, a pause, the relay restarted.
       - name: internet sharing, relay and PC on this runner

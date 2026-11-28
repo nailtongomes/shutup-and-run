@@ -192,6 +192,13 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ("INTERNET_NOT_ON_WIFI", "New connections start again by themselves on Wi-Fi; to share mobile data too, run `shutup-and-run internet on --relay HOST:PORT --mobile-data` again with the same relay.", "Novas conexões voltam sozinhas no Wi-Fi; para compartilhar também os dados móveis, rode de novo `shutup-and-run internet on --relay HOST:PORTA --mobile-data` com o mesmo relay."),
     ("ANDROID_NO_CONTAINERS", "On a phone only internet sharing runs: `shutup-and-run internet on --relay HOST:PORT` (docs/INTERNET.md, Android).", "Num celular só roda o compartilhamento de internet: `shutup-and-run internet on --relay HOST:PORTA` (docs/INTERNET.md, Android)."),
     ("INTERNET_WAITING", "New connections resume by themselves when the reason on this line ends. `shutup-and-run internet resume` (or `resume`, for the worker's) ends a pause; `internet on ... --metered` accepts a metered network, `--max-day` sets the daily limit.", "Novas conexões voltam sozinhas quando o motivo desta linha acabar. `shutup-and-run internet resume` (ou `resume`, a do worker) encerra uma pausa; `internet on ... --metered` aceita rede limitada, `--max-day` define o limite diário."),
+    // The monitor of servers (`monitor`), on the owner's PC.
+    ("MONITOR_UNREACHABLE", "Check that the server runs (`sudo systemctl status shutup-and-run`) and that its firewall lets this PC in on 8787 (`sudo ufw allow from YOUR_IP to any port 8787 proto tcp`); the monitor keeps trying.", "Confira se o servidor está no ar (`sudo systemctl status shutup-and-run`) e se o firewall libera este PC na 8787 (`sudo ufw allow from SEU_IP to any port 8787 proto tcp`); o monitor continua tentando."),
+    ("MONITOR_TOKEN_REJECTED", "Read the token on the server with `sudo shutup-and-run config get token --reveal` and save it with Edit; the monitor stopped so that three wrong tries do not ban this PC.", "Leia o token no servidor com `sudo shutup-and-run config get token --reveal` e salve em Editar; o monitor parou para que três erros não banam este PC."),
+    ("MONITOR_BANNED", "On the server run `sudo shutup-and-run bans list` and `sudo shutup-and-run bans lift YOUR_IP`, fix the token with Edit, then click Try again.", "No servidor rode `sudo shutup-and-run bans list` e `sudo shutup-and-run bans lift SEU_IP`, corrija o token em Editar e clique em Tentar de novo."),
+    ("MONITOR_CERT_CHANGED", "Compare it with `sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256` on the server, and save the new fingerprint with Edit only if it is that one.", "Compare com `sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256` no servidor e salve a nova impressão digital em Editar só se for essa."),
+    ("MONITOR_SERVER_ERROR", "Run `sudo shutup-and-run doctor` on the server and follow the hint of each failed line; the monitor keeps trying.", "Rode `sudo shutup-and-run doctor` no servidor e siga a dica de cada linha que falhou; o monitor continua tentando."),
+    ("MONITOR_FILE_INVALID", "Fix or move the monitor.json named in the error, then start `shutup-and-run monitor` again and import your last export.", "Corrija ou mova o monitor.json citado no erro, inicie `shutup-and-run monitor` de novo e importe a última exportação."),
 ];
 
 pub fn hint_in(code: &str, lang: Lang) -> &'static str {
@@ -242,7 +249,12 @@ mod tests {
     /// is wider than the codes, so a code built in any way is still found;
     /// the few other names of that shape are listed here.
     fn codes_in(source: &str) -> Vec<String> {
-        const NOT_CODES: &[&str] = &["DEMO_PDF_BEGIN", "DEMO_PDF_END", "DEMO_SCRIPT"];
+        const NOT_CODES: &[&str] = &[
+            "DEMO_PDF_BEGIN",
+            "DEMO_PDF_END",
+            "DEMO_SCRIPT",
+            "XDG_CONFIG_HOME",
+        ];
         source
             .split('"')
             .filter(|word| {
@@ -268,6 +280,7 @@ mod tests {
             include_str!("certificate.rs"),
             include_str!("jobs.rs"),
             include_str!("safety.rs"),
+            include_str!("monitor.rs"),
             // Its tests name env variables, which have the shape of a code.
             include_str!("managed.rs")
                 .split("#[cfg(test)]")

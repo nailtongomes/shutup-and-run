@@ -439,6 +439,22 @@ curl -s --cacert sar-cert.pem -X POST -H "Authorization: Bearer $SAR_TOKEN" -d '
 
 A drain answers every push `503` `draining`, so the orchestrator keeps its tasks queued. A restart without a drain also keeps running containers: the service finds them again when it comes back, and only enforces their timeouts again from then on.
 
+## Watching from your PC: `shutup-and-run monitor`
+
+The same binary on your own PC (the Windows `.exe` too) serves a page on `http://127.0.0.1:8789/` that watches one server or several through this API, with their tokens: slots, draining, profile, load, memory and disk against the minimums, the last cleanup, the running jobs with a cancel button that asks first, charts of the slots and memory for the last 30 minutes, the images prepared and the refusals by reason. A server that does not answer, a wrong token or a changed certificate says so on the page, with the next step. Its `/docs` is the manual: the commands of the API and of the server, and the codes.
+
+```bash
+shutup-and-run monitor        # in the foreground; Ctrl+C stops it
+shutup-and-run monitor on     # Windows: now and at every logon, with a desktop shortcut
+```
+
+Add a server on the page with its address (`https://IP:8787`), its token and its certificate's fingerprint, the one the install printed (`sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256`). Let your PC's address in on 8787 (`sudo ufw allow from YOUR_IP to any port 8787 proto tcp`).
+
+- It reads `/health`, `/v1/jobs?state=running` and `/metrics` every 15 seconds; its one write is `DELETE /v1/jobs/{id}`. It talks to the servers listed and nothing else.
+- The fingerprint is pinned: unless it matches, nothing is sent (`MONITOR_CERT_CHANGED`).
+- A `401` stops the polling of that server until you change the token or press "Try again" (`MONITOR_TOKEN_REJECTED`), so a wrong token never reaches the ban.
+- The list is `monitor.json` in your user folder (`%LOCALAPPDATA%\shutup-and-run`, `~/.config/shutup-and-run`), mode 600. Export downloads it, tokens included, and Import takes it on another PC.
+
 ## What is not in the binary, and why
 
 - **A poll, faster or not.** Polling is for a machine the orchestrator cannot reach. This one it reaches, and a push is answered in milliseconds. A server refuses `poll_url`; the 30-second minimum stays for the machines that do poll.
@@ -446,4 +462,4 @@ A drain answers every push `503` `draining`, so the orchestrator keeps its tasks
 - **A guaranteed callback, reconciliation, leases.** The callback is best effort (above). The orchestrator's database is the record of what it sent; the server's history is a help for a person, not a second source of truth.
 - **A queue, retries, a later start of a refused job.** The orchestrator's queue already exists. A second one on the server would disagree with it after the first crash.
 - **Several servers, autoscaling, billing.** Out of scope. Each server is its own `job_key` namespace; which server got which task is the orchestrator's record.
-- **The status page on the network.** It edits the config. The API with its token is what the network gets; the page is reached through SSH.
+- **The status page on the network.** It edits the config. The API with its token is what the network gets; the page is reached through SSH. To watch servers from your own PC, run the monitor there (below).

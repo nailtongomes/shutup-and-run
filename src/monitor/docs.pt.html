@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shutup-and-run monitor: docs</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>shutup-and-run <span class="muted">monitor · docs</span></h1>
+  <nav><a href="/">← Monitor</a> <a href="{{SOURCE}}" rel="noreferrer" target="_blank">Código-fonte (GitHub)</a> <span class="muted">v{{VERSION}}</span></nav>
+</header>
+<main class="doc">
+
+<h2>O que é</h2>
+<p>Uma página neste PC que acompanha os seus servidores (<code>resource_profile = "server"</code>) pela API que eles já têm: <code>GET /health</code>, <code>GET /v1/jobs?state=running</code> e <code>GET /metrics</code>, a cada 15 segundos, com o token de cada um. A única coisa que ela pede a um servidor é cancelar uma tarefa (<code>DELETE /v1/jobs/ID</code>), depois de você confirmar.</p>
+<ul>
+  <li>Responde só a este PC (127.0.0.1:{{PORT}}). Fala só com os servidores cadastrados, direto, sem proxy e sem nenhum outro serviço.</li>
+  <li>A lista fica em <code>monitor.json</code> na sua pasta de usuário: <code>%LOCALAPPDATA%\shutup-and-run</code> no Windows, <code>~/.config/shutup-and-run</code> nos outros (modo 600). A página nunca mostra um token depois de salvo.</li>
+  <li>Os gráficos (vagas e memória, 30 minutos) ficam só na memória do processo: somem quando ele para.</li>
+</ul>
+
+<h2>Ligar e desligar</h2>
+<pre><code>shutup-and-run monitor            # em primeiro plano; Ctrl+C para
+shutup-and-run monitor on         # Windows: agora e a cada logon, com atalho na área de trabalho
+shutup-and-run monitor off        # Windows: tira a tarefa e o atalho; a lista fica
+shutup-and-run monitor --help</code></pre>
+<p>Depois de atualizar o binário, rode <code>monitor on</code> de novo: a tarefa usa uma cópia do <code>.exe</code> em <code>%LOCALAPPDATA%\shutup-and-run</code>.</p>
+
+<h2>Cadastrar um servidor</h2>
+<ol>
+  <li><b>Endereço:</b> <code>https://IP:8787</code>. Só o endereço, sem caminho. <code>http://</code> só para este PC, num túnel SSH (<code>ssh -L 8787:127.0.0.1:8787 servidor</code>, com <code>http = true</code> no servidor).</li>
+  <li><b>Token:</b> no servidor, <code>sudo shutup-and-run config get token --reveal</code>.</li>
+  <li><b>Impressão digital:</b> a instalação imprime. Para ver de novo, no servidor: <code>sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256</code>. O botão "Ler do servidor" lê a que ele apresenta, sem mandar o token; confira com a do servidor antes de salvar. Sem ela batendo, o monitor não manda nada.</li>
+  <li><b>Firewall:</b> o IP deste PC precisa estar liberado na porta 8787: <code>sudo ufw allow from SEU_IP to any port 8787 proto tcp</code>, e no painel do provedor, se houver.</li>
+</ol>
+
+<h2>Backup e outro PC</h2>
+<p><b>Exportar</b> baixa <code>shutup-and-run-monitor.json</code> com a lista inteira, tokens incluídos: guarde como uma senha. <b>Importar</b> esse arquivo noutro PC adiciona cada servidor ou substitui o de mesmo nome; se um deles for inválido, nada muda.</p>
+
+<h2>O que cada aviso quer dizer</h2>
+<table>
+<thead><tr><th>Código</th><th>O que é</th><th>O monitor</th></tr></thead>
+<tbody>
+<tr><td><code>MONITOR_UNREACHABLE</code></td><td>Servidor sem resposta: conexão recusada, tempo esgotado, rede. O painel mostra a última resposta e desde quando falha.</td><td>Continua tentando a cada 15 s.</td></tr>
+<tr><td><code>MONITOR_TOKEN_REJECTED</code></td><td><code>401</code>: token errado.</td><td><b>Para de tentar</b>, para não chegar ao banimento (3 erros banem o IP por 48 h). Volta quando você troca o token ou clica em "Tentar de novo".</td></tr>
+<tr><td><code>MONITOR_BANNED</code></td><td><code>403</code>: o servidor baniu este PC. No servidor: <code>sudo shutup-and-run bans list</code> e <code>sudo shutup-and-run bans lift IP</code>.</td><td>Para de tentar.</td></tr>
+<tr><td><code>MONITOR_CERT_CHANGED</code></td><td>O certificado não é o cadastrado. Nada foi enviado. Se o servidor foi reinstalado, cadastre a nova impressão digital; se não, desconfie.</td><td>Continua tentando, sem mandar o token.</td></tr>
+<tr><td><code>MONITOR_SERVER_ERROR</code></td><td>Outra resposta de erro, como <code>503 docker is unavailable</code>.</td><td>Continua tentando.</td></tr>
+</tbody>
+</table>
+
+<h2>Os números</h2>
+<ul>
+  <li><b>Vagas</b>: usadas, livres e total (<code>max_slots</code>). Uma vaga de tarefa "iniciando" (na vez do <code>max_starting</code> ou baixando a imagem) já conta.</li>
+  <li><b>Estado</b>: "Pausado (draining)" recusa tarefas novas com <code>503</code>; as que rodam terminam.</li>
+  <li><b>Memória e disco</b> contra <code>min_free_memory</code> e <code>min_free_disk</code>: abaixo do mínimo, toda tarefa nova é recusada (<code>low_memory</code>, <code>low_disk</code>).</li>
+  <li><b>Recusas</b> e <b>imagens preparadas</b> vêm de <code>/metrics</code> e contam desde que o serviço do servidor iniciou.</li>
+</ul>
+
+<h2>Comandos essenciais: pela API</h2>
+<p>De uma máquina liberada no firewall. <code>-k</code> pula a verificação do certificado; para fixar o certificado, copie o <code>cert.pem</code> do servidor e troque <code>-k</code> por <code>--cacert cert.pem</code>. O token nunca vai no comando salvo: leia de uma variável.</p>
+<pre><code>export S=https://203.0.113.10:8787 TOKEN=...   # o token do servidor
+curl -sk -H "Authorization: Bearer $TOKEN" $S/health
+curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs?state=running"
+curl -sk -H "Authorization: Bearer $TOKEN" $S/v1/jobs/ID              # uma tarefa
+curl -sk -X DELETE -H "Authorization: Bearer $TOKEN" $S/v1/jobs/ID    # cancelar
+
+# pausar e retomar as tarefas novas (as que rodam terminam)
+curl -sk -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"draining":true}' $S/v1/drain
+curl -sk -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"draining":false}' $S/v1/drain
+
+# preparar uma imagem (o perfil server não baixa imagem para uma tarefa)
+curl -sk -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"image":"ghcr.io/dono/imagem:tag"}' $S/v1/images/pull
+curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/images/pull?image=ghcr.io/dono/imagem:tag"
+
+# limpeza agora (recusada com 409 enquanto algo roda)
+curl -sk -X POST -H "Authorization: Bearer $TOKEN" $S/v1/maintenance/cleanup</code></pre>
+
+<h2>Comandos essenciais: no servidor (SSH)</h2>
+<pre><code>sudo shutup-and-run status                 # o resumo
+sudo shutup-and-run doctor                 # o que está errado e a próxima ação
+sudo shutup-and-run jobs --limit 20        # as últimas tarefas, como terminaram e o que usaram
+sudo shutup-and-run jobs logs ID           # o que uma tarefa imprimiu
+sudo shutup-and-run pause --for 2h         # pausar; resume para voltar
+sudo shutup-and-run resume
+sudo shutup-and-run bans list              # IPs banidos; bans lift IP para liberar
+sudo journalctl -u shutup-and-run -n 100   # o log do serviço</code></pre>
+
+<h2>Para agentes</h2>
+<p>Os agentes falam com a API dos servidores, com o mesmo contrato. Num agente neste PC, <code>GET http://127.0.0.1:{{PORT}}/api/state</code> dá o que a página mostra, em JSON, sem tokens. Os códigos e as próximas ações estão em <code>docs/FOR-AGENTS.md</code>.</p>
+
+<h2>Mais</h2>
+<ul>
+  <li><a href="{{SOURCE}}" rel="noreferrer" target="_blank">Código-fonte</a></li>
+  <li><a href="{{SOURCE}}/blob/main/docs/SERVER.md" rel="noreferrer" target="_blank">docs/SERVER.md</a>: instalar e operar um servidor</li>
+  <li><a href="{{SOURCE}}/blob/main/docs/INTEGRATION-CONTRACT.md" rel="noreferrer" target="_blank">docs/INTEGRATION-CONTRACT.md</a>: a API, campo a campo</li>
+  <li><a href="{{SOURCE}}/blob/main/docs/FOR-AGENTS.md" rel="noreferrer" target="_blank">docs/FOR-AGENTS.md</a>: cada código e a próxima ação</li>
+</ul>
+</main>
+</body>
+</html>
