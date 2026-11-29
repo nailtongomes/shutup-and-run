@@ -133,11 +133,84 @@ impl Server {
 }
 
 /// `monitor.json`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Book {
     #[serde(default)]
     pub servers: Vec<Server>,
+    /// Named values a request takes as `{{kv.NAME}}`, put in at send time.
+    /// The page shows the names, never a value again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kv: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<Template>,
+}
+
+impl std::fmt::Debug for Book {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Book")
+            .field("servers", &self.servers)
+            .field("kv", &self.kv.keys().collect::<Vec<_>>())
+            .field("templates", &self.templates)
+            .finish()
+    }
+}
+
+/// A burst kept by name: its request, its count and, if any, its server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Template {
+    pub name: String,
+    pub request: Value,
+    #[serde(default = "one")]
+    pub count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+}
+
+pub const MAX_KV: usize = 200;
+pub const MAX_TEMPLATES: usize = 200;
+const MAX_KV_VALUE: usize = 64 * 1024;
+
+/// `API_TOKEN`, `cliente.acme`: what `{{kv.NAME}}` can name.
+fn valid_kv_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn kv_checked(name: &str, value: &str) -> Result<(), String> {
+    if !valid_kv_name(name) {
+        return Err(format!(
+            "name {name:?}: 1 to 64 letters, digits, '_', '-' or '.'"
+        ));
+    }
+    if value.is_empty() || value.len() > MAX_KV_VALUE {
+        return Err(format!("the value of {name} is 1 byte to 64 KiB"));
+    }
+    Ok(())
+}
+
+impl Template {
+    fn checked(mut self) -> Result<Template, String> {
+        self.name = self.name.trim().to_string();
+        let name_ok = (1..=60).contains(&self.name.chars().count())
+            && self
+                .name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
+        if !name_ok {
+            return Err(format!(
+                "template name {:?}: 1 to 60 letters, digits, spaces, '-', '_' or '.'",
+                self.name
+            ));
+        }
+        burst_checked(&self.request, self.count)
+            .map_err(|e| format!("template {}: {e}", self.name))?;
+        self.server = self.server.filter(|s| !s.trim().is_empty());
+        Ok(self)
+    }
 }
 
 impl Book {
@@ -153,7 +226,28 @@ impl Book {
         if servers.len() > MAX_SERVERS {
             return Err(format!("at most {MAX_SERVERS} servers"));
         }
-        Ok(Book { servers })
+        for (name, value) in &self.kv {
+            kv_checked(name, value)?;
+        }
+        if self.kv.len() > MAX_KV {
+            return Err(format!("at most {MAX_KV} values"));
+        }
+        let mut templates: Vec<Template> = Vec::new();
+        for template in self.templates {
+            let template = template.checked()?;
+            if templates.iter().any(|t| t.name == template.name) {
+                return Err(format!("template {:?} is there twice", template.name));
+            }
+            templates.push(template);
+        }
+        if templates.len() > MAX_TEMPLATES {
+            return Err(format!("at most {MAX_TEMPLATES} templates"));
+        }
+        Ok(Book {
+            servers,
+            kv: self.kv,
+            templates,
+        })
     }
 }
 
@@ -751,6 +845,8 @@ impl Monitor {
             "file": self.dir.join(FILE).display().to_string(),
             "source": SOURCE_URL,
             "servers": servers,
+            "kv": book.kv.keys().collect::<Vec<_>>(),
+            "templates": book.templates,
         })
     }
 
@@ -766,6 +862,11 @@ impl Monitor {
         let out = change(&mut next)?;
         if next.servers.len() > MAX_SERVERS {
             return Err(format!("at most {MAX_SERVERS} servers"));
+        }
+        if next.kv.len() > MAX_KV || next.templates.len() > MAX_TEMPLATES {
+            return Err(format!(
+                "at most {MAX_KV} values and {MAX_TEMPLATES} templates"
+            ));
         }
         write_book(&self.dir, &next)?;
         *book = next;
@@ -814,6 +915,13 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/push", post(push))
         .route("/api/local/tasks", post(local_tasks))
         .route("/api/local/task", post(local_task))
+        .route("/api/kv", post(set_kv))
+        .route("/api/kv/remove", post(remove_kv))
+        .route("/api/templates", post(save_template))
+        .route("/api/templates/remove", post(remove_template))
+        .route("/api/images/pull", post(prepare_image))
+        .route("/api/images/state", post(image_state))
+        .route("/api/drain", post(set_drain))
         .route("/api/export", post(export))
         .route("/api/import", post(import))
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -1121,6 +1229,50 @@ fn numbered(request: &Value, i: u32) -> Value {
     }
 }
 
+/// Every `{{kv.NAME}}` in every string of the request becomes the stored
+/// value; a name not in the store refuses the whole request, before
+/// anything is sent. A value is put in as it is: it is not read for `{i}`
+/// or for another name.
+fn with_kv(request: &Value, kv: &BTreeMap<String, String>) -> Result<Value, String> {
+    Ok(match request {
+        Value::String(text) => {
+            let mut out = String::new();
+            let mut rest = text.as_str();
+            while let Some(start) = rest.find("{{") {
+                let after = &rest[start + 2..];
+                let Some(end) = after.find("}}") else { break };
+                out.push_str(&rest[..start]);
+                match after[..end].trim().strip_prefix("kv.") {
+                    Some(name) => {
+                        let name = name.trim();
+                        let value = kv.get(name).ok_or_else(|| {
+                            format!("kv.{name} is not in this monitor's store: add it under Values")
+                        })?;
+                        out.push_str(value);
+                    }
+                    // Not ours, `{{ $json.x }}` for one: left as it is.
+                    None => out.push_str(&rest[start..start + 2 + end + 2]),
+                }
+                rest = &after[end + 2..];
+            }
+            out.push_str(rest);
+            Value::String(out)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| with_kv(v, kv))
+                .collect::<Result<_, _>>()?,
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| Ok((k.clone(), with_kv(v, kv)?)))
+                .collect::<Result<_, String>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
 /// What can be told before anything is sent.
 fn burst_checked(request: &Value, count: u32) -> Result<(), String> {
     if !(1..=MAX_BURST).contains(&count) {
@@ -1183,10 +1335,13 @@ async fn push_one(
     client: &reqwest::Client,
     server: &Server,
     request: &Value,
+    kv: &BTreeMap<String, String>,
     i: u32,
     seen: &Mutex<Option<String>>,
 ) -> Pushed {
-    let body = numbered(request, i);
+    // Numbered first, then the values: a value is never read for `{i}`.
+    // Checked whole before the first copy, so a name is never missing here.
+    let body = with_kv(&numbered(request, i), kv).unwrap_or_else(|_| numbered(request, i));
     let job_key = body
         .get("job_key")
         .and_then(Value::as_str)
@@ -1245,6 +1400,12 @@ async fn push(State(monitor): State<Arc<Monitor>>, Json(form): Json<PushForm>) -
     if let Err(e) = burst_checked(&form.request, form.count) {
         return refused(StatusCode::BAD_REQUEST, e);
     }
+    // The values go into the request here and nowhere else: not the log,
+    // not the answer, not a template.
+    let kv = monitor.book.lock().expect("book").kv.clone();
+    if let Err(e) = with_kv(&form.request, &kv) {
+        return refused(StatusCode::BAD_REQUEST, e);
+    }
     let Some(server) = monitor.server(&form.name) else {
         return refused(
             StatusCode::NOT_FOUND,
@@ -1274,13 +1435,13 @@ async fn push(State(monitor): State<Arc<Monitor>>, Json(form): Json<PushForm>) -
         Ok(client) => client,
         Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
     };
-    let first = push_one(&client, &server, &form.request, 1, &seen).await;
+    let first = push_one(&client, &server, &form.request, &kv, 1, &seen).await;
     let mut all = vec![first.clone()];
     let stopped_early = first.ends_burst() && form.count > 1;
     if !first.ends_burst() {
         use futures_util::StreamExt;
         let rest: Vec<Pushed> = futures_util::stream::iter(2..=form.count)
-            .map(|i| push_one(&client, &server, &form.request, i, &seen))
+            .map(|i| push_one(&client, &server, &form.request, &kv, i, &seen))
             .buffer_unordered(BURST_PARALLEL)
             .collect()
             .await;
@@ -1382,9 +1543,9 @@ async fn local_tasks() -> Response {
 }
 
 /// One managed container's definition as a request for `POST /v1/jobs`.
-/// Its secrets come by name with an empty value: `managed show` never
-/// prints a value, and the person types it for the server.
-async fn local_task(Json(form): Json<Named>) -> Response {
+/// Its secrets come by name, as `{{kv.NAME}}`: `managed show` never prints
+/// a value, and the person keeps the server's in the monitor's store.
+async fn local_task(State(monitor): State<Arc<Monitor>>, Json(form): Json<Named>) -> Response {
     let name_ok = (1..=64).contains(&form.name.len())
         && form
             .name
@@ -1402,14 +1563,18 @@ async fn local_task(Json(form): Json<Named>) -> Response {
     match local_cli(args).await {
         Ok(json) => {
             let (request, secrets) = request_of(&json["definition"]);
-            Json(json!({"ok": true, "request": request, "secrets": secrets})).into_response()
+            let kv = monitor.book.lock().expect("book").kv.clone();
+            let missing: Vec<&String> = secrets.iter().filter(|k| !kv.contains_key(*k)).collect();
+            Json(json!({"ok": true, "request": request, "secrets": secrets, "missing": missing}))
+                .into_response()
         }
         Err(e) => refused(StatusCode::BAD_GATEWAY, e),
     }
 }
 
 /// A managed definition without its policy, as a job: the same fields, a
-/// `job_key` of its name and `{i}`, and each secret as an empty value.
+/// `job_key` of its name and `{i}`, and each secret as `{{kv.NAME}}`, a
+/// value of this monitor's store, never the PC's.
 fn request_of(definition: &Value) -> (Value, Vec<String>) {
     let mut env = definition
         .get("env")
@@ -1422,7 +1587,7 @@ fn request_of(definition: &Value) -> (Value, Vec<String>) {
         .map(|map| map.keys().cloned().collect())
         .unwrap_or_default();
     for key in &secrets {
-        env.insert(key.clone(), Value::String(String::new()));
+        env.insert(key.clone(), Value::String(format!("{{{{kv.{key}}}}}")));
     }
     let name = definition
         .get("name")
@@ -1466,13 +1631,14 @@ async fn export(State(monitor): State<Arc<Monitor>>) -> Response {
 /// the one of the same name. All of them or none.
 async fn import(State(monitor): State<Arc<Monitor>>, Json(book): Json<Book>) -> Response {
     let incoming = match book.checked() {
-        Ok(book) => book.servers,
+        Ok(book) => book,
         Err(e) => return refused(StatusCode::BAD_REQUEST, e),
     };
-    let names: Vec<String> = incoming.iter().map(|s| s.name.clone()).collect();
+    let names: Vec<String> = incoming.servers.iter().map(|s| s.name.clone()).collect();
+    let (values, templates) = (incoming.kv.len(), incoming.templates.len());
     let result = monitor.change(|book| {
         let (mut added, mut replaced) = (0, 0);
-        for server in incoming {
+        for server in incoming.servers {
             match book.servers.iter_mut().find(|s| s.name == server.name) {
                 Some(old) => {
                     *old = server;
@@ -1484,6 +1650,11 @@ async fn import(State(monitor): State<Arc<Monitor>>, Json(book): Json<Book>) -> 
                 }
             }
         }
+        book.kv.extend(incoming.kv);
+        for template in incoming.templates {
+            book.templates.retain(|t| t.name != template.name);
+            book.templates.push(template);
+        }
         Ok((added, replaced))
     });
     match result {
@@ -1491,10 +1662,197 @@ async fn import(State(monitor): State<Arc<Monitor>>, Json(book): Json<Book>) -> 
             for name in &names {
                 monitor.forget(name, true);
             }
-            Json(json!({"ok": true, "added": added, "replaced": replaced})).into_response()
+            Json(json!({
+                "ok": true,
+                "added": added,
+                "replaced": replaced,
+                "values": values,
+                "templates": templates,
+            }))
+            .into_response()
         }
         Err(e) => refused(StatusCode::BAD_REQUEST, e),
     }
+}
+
+// ---------------------------------------------------------------------------
+// The store of values and the templates
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KvForm {
+    name: String,
+    value: String,
+}
+
+/// Set a value. The answer and the page never carry it back.
+async fn set_kv(State(monitor): State<Arc<Monitor>>, Json(form): Json<KvForm>) -> Response {
+    let name = form.name.trim().to_string();
+    if let Err(e) = kv_checked(&name, &form.value) {
+        return refused(StatusCode::BAD_REQUEST, e);
+    }
+    match monitor.change(|book| {
+        book.kv.insert(name.clone(), form.value);
+        Ok(())
+    }) {
+        Ok(()) => Json(json!({"ok": true, "name": name})).into_response(),
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn remove_kv(State(monitor): State<Arc<Monitor>>, Json(form): Json<Named>) -> Response {
+    match monitor.change(|book| {
+        book.kv
+            .remove(&form.name)
+            .map(|_| ())
+            .ok_or_else(|| format!("no value named {:?}", form.name))
+    }) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => refused(StatusCode::NOT_FOUND, e),
+    }
+}
+
+/// Save a template, or replace the one of the same name.
+async fn save_template(
+    State(monitor): State<Arc<Monitor>>,
+    Json(template): Json<Template>,
+) -> Response {
+    let template = match template.checked() {
+        Ok(template) => template,
+        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+    };
+    let name = template.name.clone();
+    match monitor.change(|book| {
+        book.templates.retain(|t| t.name != template.name);
+        book.templates.push(template);
+        book.templates.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(())
+    }) {
+        Ok(()) => Json(json!({"ok": true, "name": name})).into_response(),
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn remove_template(State(monitor): State<Arc<Monitor>>, Json(form): Json<Named>) -> Response {
+    match monitor.change(|book| {
+        let before = book.templates.len();
+        book.templates.retain(|t| t.name != form.name);
+        if book.templates.len() == before {
+            return Err(format!("no template named {:?}", form.name));
+        }
+        Ok(())
+    }) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => refused(StatusCode::NOT_FOUND, e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Preparing an image, pausing a server: one call each, after a confirmation
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageForm {
+    name: String,
+    image: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrainForm {
+    name: String,
+    draining: bool,
+}
+
+/// One call to a server on the person's behalf, its answer passed on: the
+/// status and the body, which for these routes holds no secret.
+async fn relay(
+    monitor: &Monitor,
+    name: &str,
+    method: reqwest::Method,
+    path: &str,
+    json: Option<Value>,
+) -> Response {
+    let Some(server) = monitor.server(name) else {
+        return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
+    };
+    let seen = Arc::new(Mutex::new(None));
+    let client = match client(&server.url, &server.fingerprint, seen.clone()) {
+        Ok(client) => client,
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let answer = send(&client, &server, method, path, json.as_ref(), &seen).await;
+    monitor.wake.notify_one();
+    match answer {
+        Ok((status, _, body)) => {
+            let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+            let code = match status {
+                401 => Some(TOKEN_REJECTED),
+                403 if body.is_null() => Some(BANNED),
+                _ => None,
+            };
+            if let Some(code) = code {
+                monitor.mark(&server.name, code, path.to_string());
+            }
+            Json(json!({
+                "ok": (200..300).contains(&status),
+                "status": status,
+                "answer": body,
+                "error": (!(200..300).contains(&status)).then(|| error_text(&serde_json::to_vec(&body).unwrap_or_default())),
+                "code": code,
+                "hint": code.map(crate::hints::hint),
+            }))
+            .into_response()
+        }
+        Err(Fail::Stop(code, detail)) | Err(Fail::Keep(code, detail)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"ok": false, "code": code, "hint": crate::hints::hint(code), "error": detail})),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /v1/images/pull`: the server starts the pull and answers at once.
+async fn prepare_image(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<ImageForm>,
+) -> Response {
+    let image = form.image.trim().to_string();
+    if image.is_empty() || image.len() > 512 || image.chars().any(char::is_whitespace) {
+        return refused(StatusCode::BAD_REQUEST, "not an image name");
+    }
+    relay(
+        &monitor,
+        &form.name,
+        reqwest::Method::POST,
+        "/v1/images/pull",
+        Some(json!({"image": image})),
+    )
+    .await
+}
+
+/// `GET /v1/images/pull?image=`: how that preparation goes.
+async fn image_state(State(monitor): State<Arc<Monitor>>, Json(form): Json<ImageForm>) -> Response {
+    let image = form.image.trim();
+    if image.is_empty() || image.len() > 512 || image.chars().any(char::is_whitespace) {
+        return refused(StatusCode::BAD_REQUEST, "not an image name");
+    }
+    let mut url = reqwest::Url::parse("http://x/v1/images/pull").expect("a fixed URL");
+    url.query_pairs_mut().append_pair("image", image);
+    let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+    relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
+}
+
+/// `POST /v1/drain`: pause new jobs, or take them again. Running ones finish.
+async fn set_drain(State(monitor): State<Arc<Monitor>>, Json(form): Json<DrainForm>) -> Response {
+    relay(
+        &monitor,
+        &form.name,
+        reqwest::Method::POST,
+        "/v1/drain",
+        Some(json!({"draining": form.draining})),
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1754,6 +2112,7 @@ mod tests {
             servers: vec![server("a", "https://203.0.113.10:8787", TOKEN)
                 .checked()
                 .unwrap()],
+            ..Book::default()
         };
         write_book(&dir, &book).unwrap();
         assert_eq!(read_book(&dir).unwrap(), book);
@@ -1955,7 +2314,7 @@ mod tests {
     }
 
     #[test]
-    fn a_managed_definition_becomes_a_request_with_its_secrets_left_empty() {
+    fn a_managed_definition_becomes_a_request_with_its_secrets_as_kv_names() {
         let definition = json!({
             "name": "rpa", "image": "ghcr.io/owner/rpa:1", "command": ["python", "run.py"],
             "env": {"MODE": "prod"}, "secret_env": {"API_TOKEN": null},
@@ -1969,7 +2328,7 @@ mod tests {
             json!({
                 "image": "ghcr.io/owner/rpa:1", "job_key": "rpa-{i}", "command": ["python", "run.py"],
                 "cpu": 1.5, "memory": "2g", "timeout_secs": 1800,
-                "env": {"MODE": "prod", "API_TOKEN": ""},
+                "env": {"MODE": "prod", "API_TOKEN": "{{kv.API_TOKEN}}"},
             })
         );
     }
@@ -2025,6 +2384,210 @@ mod tests {
                 .await
                 .0,
             StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn a_kv_name_becomes_its_value_and_a_missing_one_refuses_the_request() {
+        let kv: BTreeMap<String, String> = [
+            ("API_TOKEN".to_string(), "fictitious-{i}-value".to_string()),
+            ("HOST".to_string(), "example.test".to_string()),
+        ]
+        .into();
+        let request = json!({"image": "alpine", "env": {"T": "{{kv.API_TOKEN}}", "U": "https://{{ kv.HOST }}/{i}"}, "n": 1});
+        let one = with_kv(&numbered(&request, 7), &kv).unwrap();
+        assert_eq!(
+            one["env"]["T"], "fictitious-{i}-value",
+            "a value is not numbered"
+        );
+        assert_eq!(one["env"]["U"], "https://example.test/7");
+        assert_eq!(one["n"], 1);
+        let err = with_kv(&json!({"env": {"X": "{{kv.NOPE}}"}}), &kv).unwrap_err();
+        assert!(err.contains("kv.NOPE"), "{err}");
+        assert!(!err.contains("fictitious"), "{err}");
+        assert_eq!(
+            with_kv(&json!("{{kv.open"), &kv).unwrap(),
+            json!("{{kv.open")
+        );
+    }
+
+    #[tokio::test]
+    async fn values_and_templates_are_kept_named_and_a_value_is_never_shown() {
+        let (url, launcher, _mock) = worker(30).await;
+        let dir = temp_dir("kv");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": TOKEN});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let secret = "fictitious-secret-value";
+        let set = json!({"name": "API_TOKEN", "value": secret});
+        assert_eq!(
+            answer(&app, local("POST", "/api/kv", Some(set))).await.0,
+            StatusCode::OK
+        );
+        let bad = json!({"name": "bad name", "value": "x"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/kv", Some(bad))).await.0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let request = json!({"image": "alpine", "command": ["sleep", "30"], "job_key": "t-{i}", "env": {"API_TOKEN": "{{kv.API_TOKEN}}"}});
+        let template = json!({"name": "nightly", "request": request, "count": 2, "server": "s1"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/templates", Some(template)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let shared =
+            json!({"name": "bad", "request": {"image": "alpine", "job_key": "same"}, "count": 3});
+        assert_eq!(
+            answer(&app, local("POST", "/api/templates", Some(shared)))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        assert_eq!(state["kv"], json!(["API_TOKEN"]));
+        assert_eq!(state["templates"][0]["name"], "nightly");
+        assert!(
+            !state.to_string().contains(secret),
+            "the state never carries a value"
+        );
+
+        let burst = json!({"name": "s1", "request": request, "count": 2});
+        let (_, pushed) = answer(&app, local("POST", "/api/push", Some(burst))).await;
+        assert_eq!(pushed["accepted"], 2, "{pushed}");
+        assert!(
+            !pushed.to_string().contains(secret),
+            "nor the answer of a push"
+        );
+        let rows = launcher.unfinished().await.unwrap();
+        assert_eq!(rows.len(), 2);
+        let missing = json!({"name": "s1", "request": {"image": "alpine", "env": {"X": "{{kv.NOPE}}"}}, "count": 1});
+        let (status, refused_body) = answer(&app, local("POST", "/api/push", Some(missing))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused_body}");
+        assert_eq!(
+            launcher.unfinished().await.unwrap().len(),
+            2,
+            "nothing was sent"
+        );
+
+        let (_, export) = answer(&app, local("POST", "/api/export", None)).await;
+        assert_eq!(
+            export["kv"]["API_TOKEN"], secret,
+            "the export is the backup"
+        );
+        let other = Monitor::open(&temp_dir("kv-import"), None).unwrap();
+        let (_, imported) = answer(
+            &router(other.clone()),
+            local("POST", "/api/import", Some(export)),
+        )
+        .await;
+        assert_eq!(
+            (imported["values"].clone(), imported["templates"].clone()),
+            (json!(1), json!(1)),
+            "{imported}"
+        );
+        assert_eq!(other.book.lock().unwrap().kv["API_TOKEN"], secret);
+
+        let gone = json!({"name": "API_TOKEN"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/kv/remove", Some(gone)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let gone = json!({"name": "nightly"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/templates/remove", Some(gone)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(read_book(&dir).unwrap().templates.len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn it_pauses_a_server_and_prepares_an_image_after_the_page_asks() {
+        let (url, launcher, _mock) = worker(30).await;
+        let monitor = Monitor::open(&temp_dir("drain"), None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": TOKEN});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let (_, paused) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/drain",
+                Some(json!({"name": "s1", "draining": true})),
+            ),
+        )
+        .await;
+        assert_eq!(paused["ok"], true, "{paused}");
+        assert!(launcher.draining().unwrap());
+        let (_, resumed) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/drain",
+                Some(json!({"name": "s1", "draining": false})),
+            ),
+        )
+        .await;
+        assert_eq!(resumed["ok"], true, "{resumed}");
+        assert!(!launcher.draining().unwrap());
+
+        let (_, started) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/images/pull",
+                Some(json!({"name": "s1", "image": "alpine:3.20"})),
+            ),
+        )
+        .await;
+        assert_eq!(started["ok"], true, "{started}");
+        let (_, state) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/images/state",
+                Some(json!({"name": "s1", "image": "alpine:3.20"})),
+            ),
+        )
+        .await;
+        assert!(state["answer"]["state"].is_string(), "{state}");
+        let (_, refused_image) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/images/pull",
+                Some(json!({"name": "s1", "image": "busybox"})),
+            ),
+        )
+        .await;
+        assert_eq!(
+            (refused_image["ok"].clone(), refused_image["status"].clone()),
+            (json!(false), json!(403)),
+            "{refused_image}"
+        );
+        assert_eq!(
+            refused_image["code"],
+            Value::Null,
+            "an allowlist 403 is not a ban"
         );
     }
 

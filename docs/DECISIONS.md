@@ -827,3 +827,17 @@ Decision:
 
 Cost: a burst is as slow as the server's admission, one at a time there; 500 pushes take a few seconds. A secret typed for a server is in the browser's memory and in that one request, as it would be in any client of the API. The managed list needs the worker on the same PC; on Linux the monitor's user must be able to run `managed list`.
 
+## The monitor keeps values and templates, copies a request for n8n, prepares images and pauses a server (0.2.38)
+
+Context: the owner pushes the same kinds of burst again and again, some with a secret in their env, and builds the daily flow in n8n. Typing a secret into each request, or keeping it in a template, would spread it; a burst whose image was not prepared stopped at `409` and needed curl; pausing a server needed SSH or curl.
+
+Decision:
+
+- **A store of values in the monitor**, `kv` in `monitor.json` (mode 600, in the export). A request names one as `{{kv.NAME}}`; the monitor puts the value in at send time, after numbering `{i}`, so a value is never rewritten, and a name not in the store refuses the burst before anything is sent. The page and every answer show names only. It is local on purpose: a store on the server would be a second database there, and the point is that a request or a template holds no secret.
+- **Templates**: a named request, count and server, in the same file and the export. A managed container of the PC comes with its secrets as `{{kv.NAME}}`, and the page names the ones missing.
+- **Copy for n8n**, made in the page from the request on screen: a curl for n8n's Import cURL (`{i}` as 1) and an HTTP Request node to paste on the canvas (`{i}` as `{{ $json.i }}`, full response, never error, certificate check off). The token is a placeholder and each value `REPLACE_ME_NAME`: nothing secret is copied.
+- **Two more writes**, after a confirmation: `POST /v1/images/pull` (the page follows the state) and `POST /v1/drain`. The routes are the server's own; nothing on the server changes.
+- **Alerts**: the browser's Notification API, off until the person turns them on, when a server's state turns to a problem or its disk nears twice its minimum.
+
+Cost: the values sit on the PC next to the tokens, readable by whoever reads the user's files, and travel in the export. A value with `{{kv.` inside is put in as it is. The copied node needs a credential and the `REPLACE_ME_` fields filled in by hand. Alerts show only while the page is open in a tab.
+

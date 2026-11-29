@@ -452,6 +452,7 @@ Add a server on the page with its address (`https://IP:8787`), its token and its
 
 - It reads `/health`, `/v1/jobs?state=running` and `/metrics` every 15 seconds. It writes two things, after a confirmation: `DELETE /v1/jobs/{id}`, and a burst of `POST /v1/jobs`: one request sent N times, each `{i}` becoming 1 to N, each job once, the refused ones listed with their reason and `Retry-After`. A managed container of the PC can be the request: its policy stays on the PC, its secrets come by name and are typed for the server. It talks to the servers listed and nothing else.
 - Its `/docs` shows how to push a job and a burst with curl and with Python `requests`, honoring `Retry-After`.
+- It also prepares an image (`POST /v1/images/pull`) and pauses or resumes the server (`POST /v1/drain`), after a confirmation. A local store of values (`{{kv.NAME}}`) keeps secrets out of requests and templates; a template is a named burst. "Copy as curl" and "Copy as n8n node" turn the request into an n8n HTTP Request node, with no token or value in it. Alerts are the browser's own notifications, off until turned on.
 - The fingerprint is pinned: unless it matches, nothing is sent (`MONITOR_CERT_CHANGED`).
 - A `401` stops the polling of that server until you change the token or press "Try again" (`MONITOR_TOKEN_REJECTED`), so a wrong token never reaches the ban.
 - The list is `monitor.json` in your user folder (`%LOCALAPPDATA%\shutup-and-run`, `~/.config/shutup-and-run`), mode 600. Export downloads it, tokens included, and Import takes it on another PC.
