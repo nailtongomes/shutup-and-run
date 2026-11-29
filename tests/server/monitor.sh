@@ -135,7 +135,14 @@ DESC="a burst of 4 to 2 slots: 2 accepted, 2 refused no_slots with Retry-After"
 check is "$(jq -r '"\(.accepted) \(.by_answer["429 no_slots"]) \(.retry_after)"' <<<"$burst")" "2 2 15"
 DESC="the stored value reached the container, numbered copies apart"
 first="$(jq -r '.jobs[0].id' <<<"$burst")"
-check is "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "shutup-and-run-$first" | grep -E '^(N|V)=' | sort | tr '\n' ' ')" "N=1 V=$VALUE "
+# 202 comes before the container exists: wait for it.
+env_of_first=""
+for _ in $(seq 1 60); do
+  env_of_first="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "shutup-and-run-$first" 2>/dev/null | grep -E '^(N|V)=' | sort | tr '\n' ' ' || true)"
+  [[ -n "$env_of_first" ]] && break
+  sleep 0.5
+done
+check is "$env_of_first" "N=1 V=$VALUE "
 DESC="the value is in no answer, state or log of the monitor"
 check is "$(printf '%s' "$burst" | grep -c "$VALUE"; mon /api/state | grep -c "$VALUE"; grep -c "$VALUE" "$WORK/monitor.log")" "$(printf '0\n0\n0')"
 again="$(mon /api/push "$REQ")"
