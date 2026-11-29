@@ -39,6 +39,9 @@ const T = {
     export_warn: "The file carries the servers' tokens. Keep it like a password. Download it?",
     imported: "Imported: {} added, {} replaced.", bad_file: "That file is not a monitor export: {}",
     mode: "mode {}", profile: "profile {}", starting: "starting", running: "running", pull: "pull {}",
+    log: "Log", ended_title: "Ended lately", no_ended: "No job ended yet.", old_server: "This server is older than 0.2.38: it does not list ended jobs.",
+    ended_at: "ended", duration: "took", exit: "exit", reason: "reason",
+    log_refresh: "Refresh", log_download: "Download", log_close: "Close", log_empty: "(nothing printed)", log_meta: "{} · {} · the last 200 lines the container printed",
     token_placeholder: "YOUR_TOKEN", tpl_pick: "templates…", tpl_load: "Load", tpl_save: "Save as…", tpl_delete: "Delete", tpl_name: "Template name:",
     tpl_saved: "Template {} saved.", tpl_loaded: "Loaded {}.", tpl_loaded_server: "Loaded {} (made for {}).", tpl_confirm_delete: "Delete template {}?",
     local_missing: "Not in Values yet: {}. Add them before pushing.",
@@ -96,6 +99,9 @@ const T = {
     export_warn: "O arquivo traz os tokens dos servidores. Guarde como uma senha. Baixar?",
     imported: "Importado: {} adicionados, {} substituídos.", bad_file: "Esse arquivo não é uma exportação do monitor: {}",
     mode: "modo {}", profile: "perfil {}", starting: "iniciando", running: "rodando", pull: "pull {}",
+    log: "Log", ended_title: "Encerradas recentes", no_ended: "Nenhuma tarefa encerrou ainda.", old_server: "Este servidor é anterior à 0.2.38: não lista as encerradas.",
+    ended_at: "encerrou", duration: "durou", exit: "saída", reason: "motivo",
+    log_refresh: "Atualizar", log_download: "Baixar", log_close: "Fechar", log_empty: "(nada impresso)", log_meta: "{} · {} · as últimas 200 linhas que o contêiner imprimiu",
     token_placeholder: "SEU_TOKEN", tpl_pick: "templates…", tpl_load: "Carregar", tpl_save: "Salvar como…", tpl_delete: "Excluir", tpl_name: "Nome do template:",
     tpl_saved: "Template {} salvo.", tpl_loaded: "Carregado {}.", tpl_loaded_server: "Carregado {} (feito para {}).", tpl_confirm_delete: "Excluir o template {}?",
     local_missing: "Ainda não estão em Valores: {}. Adicione antes de empurrar.",
@@ -247,6 +253,7 @@ function detail(s) {
   out += `</div>`;
   out += `<div class="charts">${chartSlots(s)}${chartMemory(s)}</div>`;
   out += jobsCard(s);
+  out += endedCard(s);
   out += `<div class="cols">${imagesCard(s)}${countsCard(s)}${serverCard(s)}</div>`;
   return out;
 }
@@ -322,7 +329,29 @@ function jobsCard(s) {
       <td>${j.started_at ? esc(span(state.now - j.started_at)) : "–"}</td>
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td>
       <td>${esc(bytes(j.memory_peak_bytes))}</td>
-      <td><button type="button" class="small danger" data-cancel="${esc(j.id)}" data-key="${esc(j.job_key ?? "")}">${esc(T.cancel_job)}</button></td></tr>`;
+      <td><button type="button" class="small" data-log="${esc(j.id)}">${esc(T.log)}</button>
+        <button type="button" class="small danger" data-cancel="${esc(j.id)}" data-key="${esc(j.job_key ?? "")}">${esc(T.cancel_job)}</button></td></tr>`;
+  }
+  return out + `</tbody></table></div></div>`;
+}
+
+function endedCard(s) {
+  let out = `<div class="card"><h2>${esc(T.ended_title)}</h2>`;
+  if (!s.ended) return out + `<p class="muted small">${esc(T.old_server)}</p></div>`;
+  const jobs = s.ended.jobs || [];
+  if (!jobs.length) return out + `<p class="muted">${esc(T.no_ended)}</p></div>`;
+  out += `<div class="table-wrap"><table><thead><tr>
+    <th>${esc(T.id)}</th><th>${esc(T.job_key)}</th><th>${esc(T.ckey)}</th><th>${esc(T.image)}</th>
+    <th>${esc(T.reason)}</th><th>${esc(T.exit)}</th><th>${esc(T.ended_at)}</th><th>${esc(T.duration)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem_peak)}</th><th></th></tr></thead><tbody>`;
+  for (const j of jobs) {
+    const bad = j.reason !== "exited" || j.exit_code !== 0;
+    out += `<tr><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}</td>
+      <td class="mono">${esc(j.job_key ?? "–")}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
+      <td class="mono">${esc(j.image)}</td><td class="${bad ? "warn" : "ok"}">${esc(j.reason ?? "–")}${j.oom_killed ? " (OOM)" : ""}</td>
+      <td class="${j.exit_code === 0 ? "" : "warn"}">${esc(j.exit_code ?? "–")}</td>
+      <td>${j.ended_at ? esc(clock(j.ended_at)) : "–"}</td><td>${j.duration_secs != null ? esc(span(j.duration_secs)) : "–"}</td>
+      <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td>${esc(bytes(j.memory_peak_bytes))}</td>
+      <td><button type="button" class="small" data-log="${esc(j.id)}">${esc(T.log)}</button></td></tr>`;
   }
   return out + `</tbody></table></div></div>`;
 }
@@ -383,6 +412,8 @@ document.addEventListener("click", async (event) => {
     const r = await call("/api/servers/remove", { name: d.remove });
     flash(r.ok ? "" : r.data.error, "bad");
     refresh();
+  } else if (d.log) {
+    openLog(d.log);
   } else if (d.drain) {
     const draining = d.drain === "true";
     if (!confirm(fmt(draining ? T.confirm_pause : T.confirm_resume, selected))) return;
@@ -709,6 +740,33 @@ function alerts() {
   alertWas = now;
 }
 
+// ---- a job's log
+
+let logFor = null;
+async function openLog(id) {
+  logFor = { name: selected, id };
+  $("log-title").textContent = id;
+  $("log-meta").textContent = "…";
+  $("log-text").textContent = "";
+  if (!$("log-dialog").open) $("log-dialog").showModal();
+  const r = await call("/api/log", logFor);
+  if (!r.ok) { $("log-meta").textContent = [r.data.status, r.data.error, r.data.hint].filter(Boolean).join(" — "); return; }
+  const job = r.data.answer || {};
+  $("log-meta").textContent = fmt(T.log_meta, logFor.name, [job.reason || job.status, job.exit_code != null ? `${T.exit} ${job.exit_code}` : null].filter(Boolean).join(" · "));
+  $("log-text").textContent = job.logs || T.log_empty;
+  const pre = $("log-text"); pre.scrollTop = pre.scrollHeight;
+}
+$("log-refresh").addEventListener("click", () => logFor && openLog(logFor.id));
+$("log-close").addEventListener("click", () => $("log-dialog").close());
+$("log-download").addEventListener("click", () => {
+  if (!logFor) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("log-text").textContent], { type: "text/plain" }));
+  a.download = `shutup-and-run-${logFor.id}.log`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
 // ---- start
 
 $("add").textContent = T.add;
@@ -727,7 +785,7 @@ $("local-load").textContent = T.local_load;
 $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("push-request").value = JSON.stringify(EXAMPLE, null, 2);
-for (const [id, key] of [["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"]]) $(id).textContent = T[key];
+for (const [id, key] of [["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["log-refresh", "log_refresh"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 paintNotify();
 document.querySelectorAll("[data-t]").forEach((el) => { el.textContent = T[el.dataset.t]; });
 refresh();

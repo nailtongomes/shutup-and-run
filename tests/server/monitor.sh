@@ -120,6 +120,10 @@ DESC="the monitor cancels it (DELETE through the pinned connection)"
 check is "$(mon /api/cancel "{\"name\":\"s1\",\"id\":\"$id\"}" | jq -r .ok)" true
 DESC="the slot is free again"
 check until_state '.health.slots_used == 0' 30
+DESC="the cancelled job is in the ended list, launcher_kill"
+check until_state "[.ended.jobs[] | select(.id == \"$id\" and .reason == \"launcher_kill\")] | length == 1" 20
+DESC="its log through the monitor (GET /v1/jobs/{id}?logs=true)"
+check is "$(mon /api/log "{\"name\":\"s1\",\"id\":\"$id\"}" | jq -r '.ok and (.answer.logs | type == "string")')" true
 DESC="the charts have points"
 check until_state '(.history | length) >= 2' 20
 

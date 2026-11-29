@@ -128,6 +128,12 @@ while pending:
         time.sleep(wait)</code></pre>
 <p>The same in n8n: an HTTP Request node with <code>POST</code>, the URL <code>/v1/jobs</code>, the header <code>Authorization: Bearer ...</code> kept in a credential, and the body above with your item's <code>job_key</code>. The queue is yours: the server keeps no refused job.</p>
 
+<h2 id="logs">Ended jobs and a job's log</h2>
+<p><b>Ended lately</b> shows the last 20 jobs that ended (<code>GET /v1/jobs?state=ended</code>, from a 0.2.38 server or newer): reason, exit code, when, how long, CPU and memory peak. An older server only lacks this table.</p>
+<p><b>Log</b>, in both tables, opens the last 200 lines the container printed (<code>GET /v1/jobs/ID?logs=true</code>), of a job running or ended, with Refresh and Download. It only reads. A job that prints a secret shows it here: the log is not masked.</p>
+<pre><code>curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs?state=ended&amp;limit=20"
+curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre>
+
 <h2 id="values">Values and templates</h2>
 <p><b>Values</b> (the local store): names and values a request uses as <code>{{kv.NAME}}</code>, such as <code>"env": {"API_TOKEN": "{{kv.API_TOKEN}}"}</code>. The monitor puts the value in only when it pushes, after numbering <code>{i}</code>; a name that is not there refuses the whole burst before anything is sent. The values are in <code>monitor.json</code> (mode 600) and in the export, and the page never shows them again, nor do its answers.</p>
 <p><b>Templates</b>: "Save as…" keeps the request, the count and the server under a name; "Load" puts them back. Write secrets as <code>{{kv.NAME}}</code>, not their value, so a template keeps none. A task of this PC comes with its secrets as <code>{{kv.NAME}}</code> already, and the page says which are not in Values yet.</p>

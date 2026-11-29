@@ -76,6 +76,8 @@ input[type=number] { width: 7em; }
 #kv-name, #kv-value { flex: 1 1 160px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
 .tag { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 999px; }
+dialog#log-dialog { width: min(1000px, calc(100vw - 32px)); }
+pre.log { max-height: 60vh; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
 /* The manual, /docs */
 .doc { max-width: 52em; }
 .doc h2 { font-size: 16px; margin: 24px 0 8px; }

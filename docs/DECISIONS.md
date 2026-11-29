@@ -841,3 +841,15 @@ Decision:
 
 Cost: the values sit on the PC next to the tokens, readable by whoever reads the user's files, and travel in the export. A value with `{{kv.` inside is put in as it is. The copied node needs a credential and the `REPLACE_ME_` fields filled in by hand. Alerts show only while the page is open in a tab.
 
+## The jobs that ended, through the API; a job's log in the monitor (0.2.38)
+
+Context: from the monitor the owner saw only what runs now. A job that failed a minute ago left a trace only in `jobs` on the server, over SSH, and a quick look at what it printed needed SSH too.
+
+Decision:
+
+- **`GET /v1/jobs?state=ended&limit=N`**: the rows that ended last, newest first, at most 500 (50 by default), with how they ended and what they used. Like the running list: for the token holder, never env, command, callback or logs. Another `state` is still `400`, and `state=running` does not change.
+- **A job's log** is the route that already exists, `GET /v1/jobs/{id}?logs=true` (the last `log_lines` lines, running or ended). The monitor opens it on demand in a dialog, read only, so no confirmation. Nothing new on the server for logs.
+- **The monitor reads the ended list** with its other reads, 20 rows; from a server before 0.2.38 the `400` is not an error, the table is just not there.
+
+Cost: one more small read per server every 15 seconds. A log is not masked: a job that prints a secret shows it to whoever holds the token, as `?logs=true` always did.
+

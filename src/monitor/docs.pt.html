@@ -128,6 +128,12 @@ while pending:
         time.sleep(wait)</code></pre>
 <p>O mesmo no n8n: um nó HTTP Request com <code>POST</code>, a URL <code>/v1/jobs</code>, o header <code>Authorization: Bearer ...</code> guardado numa credencial, e o corpo acima com o <code>job_key</code> do seu item. A fila é a sua: o servidor não guarda as recusadas.</p>
 
+<h2 id="logs">Encerradas e log de uma tarefa</h2>
+<p><b>Encerradas recentes</b> mostra as 20 últimas tarefas que terminaram (<code>GET /v1/jobs?state=ended</code>, de um servidor 0.2.38 ou mais novo): motivo, código de saída, quando, quanto durou, CPU e pico de memória. Um servidor mais antigo só não mostra esta tabela.</p>
+<p><b>Log</b>, nas duas tabelas, abre as últimas 200 linhas que o contêiner imprimiu (<code>GET /v1/jobs/ID?logs=true</code>), de uma tarefa rodando ou já encerrada, com Atualizar e Baixar. É só leitura. Uma tarefa que imprime um segredo o mostra aqui: o log não é mascarado.</p>
+<pre><code>curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs?state=ended&amp;limit=20"
+curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre>
+
 <h2 id="values">Valores e templates</h2>
 <p><b>Valores</b> (o cofre local): nomes e valores que um pedido usa como <code>{{kv.NOME}}</code>, por exemplo <code>"env": {"API_TOKEN": "{{kv.API_TOKEN}}"}</code>. O monitor põe o valor só na hora de empurrar, depois de numerar <code>{i}</code>; um nome que não existe recusa a rajada inteira antes de enviar qualquer coisa. Os valores ficam no <code>monitor.json</code> (modo 600), entram na exportação e a página nunca os mostra de novo, nem nas respostas.</p>
 <p><b>Templates</b>: "Salvar como…" guarda o pedido, a quantidade e o servidor com um nome; "Carregar" põe de volta. Escreva os segredos como <code>{{kv.NOME}}</code>, não o valor: assim o template não guarda segredo. Uma tarefa deste PC carregada já vem com os segredos como <code>{{kv.NOME}}</code>, e a página avisa quais ainda faltam em Valores.</p>

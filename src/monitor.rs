@@ -475,6 +475,8 @@ struct Answer {
     health: Value,
     jobs: Value,
     metrics: Metrics,
+    /// `GET /v1/jobs?state=ended`, 0.2.38. None from an older server.
+    ended: Option<Value>,
 }
 
 /// One request with the token, its answer read up to `MAX_ANSWER`: the
@@ -598,13 +600,22 @@ async fn read(server: &Server) -> Result<Answer, Fail> {
         call(&client, server, get.clone(), jobs_path, &seen).await?,
         jobs_path,
     )?;
-    let metrics = call(&client, server, get, "/metrics", &seen).await?;
+    let metrics = call(&client, server, get.clone(), "/metrics", &seen).await?;
+    // A server before 0.2.38 answers 400 here: the rest still stands.
+    let ended = call(&client, server, get, ENDED_PATH, &seen)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     Ok(Answer {
         health,
         jobs,
         metrics: parse_metrics(&String::from_utf8_lossy(&metrics)),
+        ended,
     })
 }
+
+/// The last jobs that ended, for the page's table.
+const ENDED_PATH: &str = "/v1/jobs?state=ended&limit=20";
 
 /// The few lines of `/metrics` the page shows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -694,6 +705,7 @@ struct Seen {
     health: Option<Value>,
     jobs: Option<Value>,
     metrics: Option<Metrics>,
+    ended: Option<Value>,
     history: VecDeque<Point>,
 }
 
@@ -728,6 +740,7 @@ impl Seen {
                 self.health = Some(answer.health);
                 self.jobs = Some(answer.jobs);
                 self.metrics = Some(answer.metrics);
+                self.ended = answer.ended;
             }
             Err(Fail::Stop(code, detail)) => {
                 self.fail(code, detail, now);
@@ -833,6 +846,7 @@ impl Monitor {
                     "health": s.health,
                     "jobs": s.jobs,
                     "metrics": s.metrics,
+                    "ended": s.ended,
                     "history": s.history,
                 })
             })
@@ -922,6 +936,7 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/images/pull", post(prepare_image))
         .route("/api/images/state", post(image_state))
         .route("/api/drain", post(set_drain))
+        .route("/api/log", post(job_log))
         .route("/api/export", post(export))
         .route("/api/import", post(import))
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -1843,6 +1858,28 @@ async fn image_state(State(monitor): State<Arc<Monitor>>, Json(form): Json<Image
     relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobForm {
+    name: String,
+    id: String,
+}
+
+/// `GET /v1/jobs/{id}?logs=true`: the job and the last lines it printed,
+/// for a quick look. Read only, so no confirmation.
+async fn job_log(State(monitor): State<Arc<Monitor>>, Json(form): Json<JobForm>) -> Response {
+    let id_ok = (1..=80).contains(&form.id.len())
+        && form
+            .id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !id_ok {
+        return refused(StatusCode::BAD_REQUEST, "not a job id");
+    }
+    let path = format!("/v1/jobs/{}?logs=true", form.id);
+    relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
+}
+
 /// `POST /v1/drain`: pause new jobs, or take them again. Running ones finish.
 async fn set_drain(State(monitor): State<Arc<Monitor>>, Json(form): Json<DrainForm>) -> Response {
     relay(
@@ -2588,6 +2625,65 @@ mod tests {
             refused_image["code"],
             Value::Null,
             "an allowlist 403 is not a ban"
+        );
+    }
+
+    #[tokio::test]
+    async fn it_lists_the_jobs_that_ended_and_shows_a_jobs_log() {
+        let (url, launcher, mock) = worker(30).await;
+        let monitor = Monitor::open(&temp_dir("ended"), None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": TOKEN});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let burst =
+            json!({"name": "s1", "request": {"image": "alpine", "job_key": "e-{i}"}, "count": 1});
+        let (_, pushed) = answer(&app, local("POST", "/api/push", Some(burst))).await;
+        let id = pushed["jobs"][0]["id"].as_str().unwrap().to_string();
+        launcher.settled().await;
+        mock.set_output(&id, "line one\nfictitious output\n").await;
+
+        let (_, live) = answer(
+            &app,
+            local("POST", "/api/log", Some(json!({"name": "s1", "id": id}))),
+        )
+        .await;
+        assert_eq!(live["ok"], true, "{live}");
+        assert!(
+            live["answer"]["logs"]
+                .as_str()
+                .unwrap()
+                .contains("fictitious output"),
+            "{live}"
+        );
+
+        mock.stop(&id, 3).await;
+        let _ = launcher.job(&id, false).await.unwrap();
+        monitor.poll_all().await;
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        let ended = &state["servers"][0]["ended"]["jobs"];
+        assert_eq!(ended[0]["id"], id, "{state}");
+        assert_eq!(ended[0]["exit_code"], 3);
+        let (_, after) = answer(
+            &app,
+            local("POST", "/api/log", Some(json!({"name": "s1", "id": id}))),
+        )
+        .await;
+        assert!(
+            after["answer"]["logs"]
+                .as_str()
+                .unwrap()
+                .contains("fictitious output"),
+            "{after}"
+        );
+        let bad = json!({"name": "s1", "id": "../metrics"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/log", Some(bad))).await.0,
+            StatusCode::BAD_REQUEST
         );
     }
 

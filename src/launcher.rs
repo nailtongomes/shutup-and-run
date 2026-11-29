@@ -1318,6 +1318,11 @@ impl Launcher {
             .collect())
     }
 
+    /// The jobs that ended last, newest first, at most `limit`.
+    pub fn ended(&self, limit: usize) -> Result<Vec<crate::store::Unfinished>, LaunchError> {
+        self.store.ended(limit).map_err(store_err)
+    }
+
     /// The lines `/metrics` adds to `metrics_text`: refusals by reason since
     /// the process started, pull and start times, jobs by state.
     pub async fn metrics_more(&self) -> Result<String, LaunchError> {
