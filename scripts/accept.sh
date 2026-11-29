@@ -292,7 +292,7 @@ slots_free() {
 get_job() {
   local id="$1"
   local query="${2:-}"
-  curl -sS -m 10 -o "$WORK/status.json" -w '%{http_code}' \
+  curl -sS -m 10 -o "$WORK/job.json" -w '%{http_code}' \
     -H "Authorization: Bearer ${TOKEN}" \
     "$BASE/v1/jobs/${id}${query}" || echo 000
 }
@@ -377,10 +377,10 @@ fi
 # 202 comes before the image pull. Give the container a moment to exist.
 for _ in $(seq 1 60); do
   log_code=$(get_job "$LONG" "?logs=true")
-  grep -q 'shutup-and-run-log-marker' "$WORK/status.json" && break
+  grep -q 'shutup-and-run-log-marker' "$WORK/job.json" && break
   sleep 0.5
 done
-if [[ "$log_code" == 200 ]] && grep -q 'shutup-and-run-log-marker' "$WORK/status.json"; then
+if [[ "$log_code" == 200 ]] && grep -q 'shutup-and-run-log-marker' "$WORK/job.json"; then
   pass "logs returned"
 else
   fail "logs returned (http ${log_code})"
@@ -389,7 +389,7 @@ fi
 bash "$WORK/restart.sh"
 wait_ready
 restart_code=$(get_job "$LONG")
-if [[ "$ready" == 1 && "$restart_code" == 200 ]] && grep -q '"status"[[:space:]]*:[[:space:]]*"running"' "$WORK/status.json"; then
+if [[ "$ready" == 1 && "$restart_code" == 200 ]] && grep -q '"status"[[:space:]]*:[[:space:]]*"running"' "$WORK/job.json"; then
   pass "status survives restart"
 else
   fail "status survives restart (http ${restart_code})"
@@ -444,7 +444,7 @@ timeout_ok=0
 if [[ "$CODE" == 202 && -n "$TID" ]]; then
   for _ in $(seq 1 20); do
     st=$(get_job "$TID")
-    if [[ "$st" == 200 ]] && grep -q 'timeout_kill' "$WORK/status.json"; then
+    if [[ "$st" == 200 ]] && grep -q 'timeout_kill' "$WORK/job.json"; then
       timeout_ok=1
       break
     fi
