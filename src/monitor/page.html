@@ -16,6 +16,7 @@
     <label class="button" id="import-label"><input id="import" type="file" accept="application/json,.json" hidden><span></span></label>
     <a id="docs-link" href="/docs"></a>
     <a id="source-link" href="https://github.com/nailtongomes/shutup-and-run" rel="noreferrer" target="_blank">GitHub</a>
+    <button id="notify" type="button" class="small"></button>
     <button id="lang" type="button" class="small"></button>
     <span class="muted">v{{VERSION}}</span>
   </nav>
@@ -27,6 +28,13 @@
   <summary><h2 class="inline"><span data-t="push_title"></span> <span id="push-target" class="mono"></span></h2></summary>
   <p class="muted small" data-t="push_intro"></p>
   <div class="row">
+    <select id="tpl-list"></select>
+    <button type="button" id="tpl-load"></button>
+    <button type="button" id="tpl-save"></button>
+    <button type="button" id="tpl-delete" class="danger"></button>
+    <span id="tpl-note" class="small"></span>
+  </div>
+  <div class="row">
     <button type="button" id="local-load"></button>
     <select id="local-list" hidden></select>
     <span id="local-note" class="small"></span>
@@ -36,9 +44,36 @@
   <div class="row">
     <label><span class="muted small" data-t="push_count"></span> <input id="push-count" type="number" min="1" max="500" value="1"></label>
     <button type="button" id="push-send" class="primary"></button>
+    <button type="button" id="copy-curl"></button>
+    <button type="button" id="copy-n8n"></button>
     <a id="push-docs" href="/docs#push"></a>
   </div>
+  <div id="copy-box" hidden>
+    <p class="muted small" id="copy-note"></p>
+    <textarea id="copy-out" rows="8" readonly spellcheck="false"></textarea>
+  </div>
   <div id="push-result"></div>
+</details>
+<details id="tools-card" class="card" hidden>
+  <summary><h2 class="inline"><span data-t="tools_title"></span> <span id="tools-target" class="mono"></span></h2></summary>
+  <p class="muted small" data-t="image_intro"></p>
+  <div class="row">
+    <input id="image-name" class="mono" placeholder="ghcr.io/owner/image:tag" autocomplete="off" spellcheck="false">
+    <button type="button" id="image-pull"></button>
+    <button type="button" id="image-check"></button>
+    <span id="image-state" class="small"></span>
+  </div>
+</details>
+<details id="kv-card" class="card">
+  <summary><h2 class="inline" data-t="kv_title"></h2></summary>
+  <p class="muted small" data-t="kv_intro"></p>
+  <div id="kv-list"></div>
+  <div class="row">
+    <input id="kv-name" class="mono" placeholder="API_TOKEN" maxlength="64" autocomplete="off" spellcheck="false">
+    <input id="kv-value" type="password" autocomplete="new-password">
+    <button type="button" id="kv-save"></button>
+    <span id="kv-note" class="small"></span>
+  </div>
 </details>
 <footer id="footer" class="muted"></footer>
 
@@ -57,6 +92,17 @@
       <button type="button" id="form-cancel"></button>
     </div>
   </form>
+</dialog>
+
+<dialog id="log-dialog">
+  <h2 id="log-title" class="mono"></h2>
+  <p id="log-meta" class="muted small"></p>
+  <pre id="log-text" class="log"></pre>
+  <div class="row">
+    <button type="button" id="log-refresh"></button>
+    <button type="button" id="log-download"></button>
+    <button type="button" id="log-close" class="primary"></button>
+  </div>
 </dialog>
 </body>
 </html>

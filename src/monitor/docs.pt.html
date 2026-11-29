@@ -14,7 +14,7 @@
 <main class="doc">
 
 <h2>O que é</h2>
-<p>Uma página neste PC que acompanha os seus servidores (<code>resource_profile = "server"</code>) pela API que eles já têm: <code>GET /health</code>, <code>GET /v1/jobs?state=running</code> e <code>GET /metrics</code>, a cada 15 segundos, com o token de cada um. Ela pede duas coisas a um servidor, sempre depois de você confirmar: cancelar uma tarefa (<code>DELETE /v1/jobs/ID</code>) e empurrar tarefas (<code>POST /v1/jobs</code>, <a href="#push">abaixo</a>).</p>
+<p>Uma página neste PC que acompanha os seus servidores (<code>resource_profile = "server"</code>) pela API que eles já têm: <code>GET /health</code>, <code>GET /v1/jobs?state=running</code> e <code>GET /metrics</code>, a cada 15 segundos, com o token de cada um. Ela pede a um servidor, sempre depois de você confirmar: cancelar uma tarefa (<code>DELETE /v1/jobs/ID</code>), empurrar tarefas (<code>POST /v1/jobs</code>, <a href="#push">abaixo</a>), preparar uma imagem e pausar ou retomar (<a href="#actions">ações</a>).</p>
 <ul>
   <li>Responde só a este PC (127.0.0.1:{{PORT}}). Fala só com os servidores cadastrados, direto, sem proxy e sem nenhum outro serviço.</li>
   <li>A lista fica em <code>monitor.json</code> na sua pasta de usuário: <code>%LOCALAPPDATA%\shutup-and-run</code> no Windows, <code>~/.config/shutup-and-run</code> nos outros (modo 600). A página nunca mostra um token depois de salvo.</li>
@@ -61,7 +61,7 @@ shutup-and-run monitor --help</code></pre>
 
 <h2 id="push">Empurrar tarefas para um servidor</h2>
 <p><b>Pela página:</b> abra "Empurrar tarefas para" no servidor escolhido, escreva o pedido (o mesmo JSON de <code>POST /v1/jobs</code>), a quantidade, e clique em Empurrar. Cada <code>{i}</code> vira 1, 2, 3… Cada tarefa é enviada <b>uma vez</b>: o que o servidor recusar (sem vaga, chave ocupada, memória, disco) aparece com o motivo e o <code>Retry-After</code>, e nada fica guardado para depois. Com <code>{i}</code> no <code>job_key</code>, empurrar a mesma rajada de novo é seguro: o que o servidor já aceitou responde <code>200</code> com o mesmo id, e só as que faltavam entram.</p>
-<p><b>De uma tarefa deste PC:</b> "De uma tarefa deste PC" lista os contêineres gerenciados deste PC (<code>shutup-and-run managed list</code>) e transforma o escolhido num pedido: imagem, comando, env, CPU, memória, shm e tempo. A política (<code>once</code>, <code>interval</code>, <code>always</code>) fica aqui. Os <b>segredos</b> vêm só pelo nome, com valor vazio: preencha antes de empurrar. Eles vão para o servidor naquele pedido e não ficam guardados no monitor.</p>
+<p><b>De uma tarefa deste PC:</b> "De uma tarefa deste PC" lista os contêineres gerenciados deste PC (<code>shutup-and-run managed list</code>) e transforma o escolhido num pedido: imagem, comando, env, CPU, memória, shm e tempo. A política (<code>once</code>, <code>interval</code>, <code>always</code>) fica aqui. Os <b>segredos</b> vêm só pelo nome, como <code>{{kv.NOME}}</code>: o valor do PC nunca é lido, e o do servidor fica em <a href="#values">Valores</a>.</p>
 <p>Um primeiro envio que seria recusado para todas (imagem fora da allowlist, imagem não preparada, pedido inválido, token errado) para a rajada ali. No perfil server a imagem precisa estar preparada antes (<code>POST /v1/images/pull</code>, abaixo).</p>
 <p><b>O pedido</b>, campo a campo (todos opcionais menos <code>image</code>):</p>
 <pre><code>{
@@ -127,6 +127,30 @@ while pending:
         print(f"{len(pending)} recusadas; de novo em {wait} s")
         time.sleep(wait)</code></pre>
 <p>O mesmo no n8n: um nó HTTP Request com <code>POST</code>, a URL <code>/v1/jobs</code>, o header <code>Authorization: Bearer ...</code> guardado numa credencial, e o corpo acima com o <code>job_key</code> do seu item. A fila é a sua: o servidor não guarda as recusadas.</p>
+
+<h2 id="logs">Encerradas e log de uma tarefa</h2>
+<p><b>Encerradas recentes</b> mostra as 20 últimas tarefas que terminaram (<code>GET /v1/jobs?state=ended</code>, de um servidor 0.2.38 ou mais novo): motivo, código de saída, quando, quanto durou, CPU e pico de memória. Um servidor mais antigo só não mostra esta tabela.</p>
+<p><b>Log</b>, nas duas tabelas, abre as últimas 200 linhas que o contêiner imprimiu (<code>GET /v1/jobs/ID?logs=true</code>), de uma tarefa rodando ou já encerrada, com Atualizar e Baixar. É só leitura. Uma tarefa que imprime um segredo o mostra aqui: o log não é mascarado.</p>
+<pre><code>curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs?state=ended&amp;limit=20"
+curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre>
+
+<h2 id="values">Valores e templates</h2>
+<p><b>Valores</b> (o cofre local): nomes e valores que um pedido usa como <code>{{kv.NOME}}</code>, por exemplo <code>"env": {"API_TOKEN": "{{kv.API_TOKEN}}"}</code>. O monitor põe o valor só na hora de empurrar, depois de numerar <code>{i}</code>; um nome que não existe recusa a rajada inteira antes de enviar qualquer coisa. Os valores ficam no <code>monitor.json</code> (modo 600), entram na exportação e a página nunca os mostra de novo, nem nas respostas.</p>
+<p><b>Templates</b>: "Salvar como…" guarda o pedido, a quantidade e o servidor com um nome; "Carregar" põe de volta. Escreva os segredos como <code>{{kv.NOME}}</code>, não o valor: assim o template não guarda segredo. Uma tarefa deste PC carregada já vem com os segredos como <code>{{kv.NOME}}</code>, e a página avisa quais ainda faltam em Valores.</p>
+
+<h2 id="n8n">Levar o pedido para o n8n</h2>
+<ul>
+  <li><b>Copiar como curl</b>: no n8n, nó HTTP Request → <i>Import cURL</i>. <code>{i}</code> vira 1, o token aparece como <code>SEU_TOKEN</code> e cada <code>{{kv.NOME}}</code> como <code>REPLACE_ME_NOME</code>: nenhum segredo sai da página.</li>
+  <li><b>Copiar como nó do n8n</b>: cole direto no canvas (Ctrl+V). O corpo já vem como expressão, com <code>{i}</code> trocado por <code>{{ $json.i }}</code> (dê a cada item um campo <code>i</code>), resposta completa e "Never Error" ligados para o fluxo ler <code>429</code> e o <code>Retry-After</code>, e "Ignore SSL Issues" ligado por causa do certificado autoassinado.</li>
+  <li>Nos dois, crie uma credencial <i>Header Auth</i> com <code>Authorization</code> = <code>Bearer</code> e o token do servidor, e troque cada <code>REPLACE_ME_</code> por um valor ou uma expressão sua.</li>
+</ul>
+
+<h2 id="actions">Ações no servidor</h2>
+<ul>
+  <li><b>Preparar imagem</b>: <code>POST /v1/images/pull</code>. O servidor baixa em segundo plano; a página acompanha o estado (<code>pulling</code>, <code>ready</code>, <code>failed</code>) a cada 3 s. No perfil server uma tarefa só roda imagem preparada antes (senão <code>409 image_not_present</code>).</li>
+  <li><b>Pausar servidor</b> e <b>Retomar servidor</b>: <code>POST /v1/drain</code>. Pausado, ele recusa tarefas novas com <code>503 draining</code> e as que rodam terminam. Sempre pede confirmação.</li>
+  <li><b>Avisos</b> (no topo): avisos do próprio navegador quando um servidor fica sem resposta, o token é recusado, o certificado muda ou o disco chega perto do mínimo. Desligados até você ligar; tudo neste PC.</li>
+</ul>
 
 <h2>Comandos essenciais: pela API</h2>
 <p>De uma máquina liberada no firewall. <code>-k</code> pula a verificação do certificado; para fixar o certificado, copie o <code>cert.pem</code> do servidor e troque <code>-k</code> por <code>--cacert cert.pem</code>. O token nunca vai no comando salvo: leia de uma variável.</p>

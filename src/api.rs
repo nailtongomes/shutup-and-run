@@ -429,8 +429,16 @@ async fn list_jobs(
     State(launcher): State<Arc<Launcher>>,
     Query(query): Query<ListQuery>,
 ) -> Response {
-    if !matches!(query.state.as_deref(), None | Some("running")) {
-        return error_body(StatusCode::BAD_REQUEST, "state must be running", None);
+    match query.state.as_deref() {
+        None | Some("running") => {}
+        Some("ended") => return list_ended(&launcher, query.limit.as_deref()),
+        Some(_) => {
+            return error_body(
+                StatusCode::BAD_REQUEST,
+                "state must be running or ended",
+                None,
+            )
+        }
     }
     let slots = match launcher.slots().await {
         Ok(slots) => slots,
@@ -468,6 +476,60 @@ async fn list_jobs(
             "slots_free": slots.free,
             "jobs": jobs,
         })),
+    )
+        .into_response()
+}
+
+/// The most rows one `GET /v1/jobs?state=ended` returns, and the default.
+const ENDED_LIMIT_MAX: usize = 500;
+const ENDED_LIMIT_DEFAULT: usize = 50;
+
+/// `GET /v1/jobs?state=ended&limit=N` (0.2.38): the jobs that ended last,
+/// newest first, how they ended and what they used. Never env, command,
+/// callback or logs: `GET /v1/jobs/{id}?logs=true` is the one for a log.
+fn list_ended(launcher: &Launcher, limit: Option<&str>) -> Response {
+    let limit = match limit {
+        None => ENDED_LIMIT_DEFAULT,
+        Some(text) => match text.parse::<usize>() {
+            Ok(n) if (1..=ENDED_LIMIT_MAX).contains(&n) => n,
+            _ => {
+                return error_body(
+                    StatusCode::BAD_REQUEST,
+                    &format!("limit must be 1 to {ENDED_LIMIT_MAX}"),
+                    None,
+                )
+            }
+        },
+    };
+    let rows = match launcher.ended(limit) {
+        Ok(rows) => rows,
+        Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+    };
+    let jobs: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let job = &row.job;
+            json!({
+                "id": job.id,
+                "image": job.image,
+                "job_key": job.job_key,
+                "concurrency_key": row.concurrency_key,
+                "started_at": job.started_at,
+                "ended_at": job.ended_at,
+                "duration_secs": job.duration_secs(),
+                "exit_code": job.exit_code,
+                "reason": job.reason,
+                "oom_killed": job.oom_killed,
+                "cpu_ms": job.cpu_ms,
+                "memory_peak_bytes": job.memory_peak,
+                "network_bytes": job.network_bytes,
+                "disk_bytes": job.disk_bytes,
+            })
+        })
+        .collect();
+    (
+        StatusCode::OK,
+        Json(json!({"state": "ended", "limit": limit, "jobs": jobs})),
     )
         .into_response()
 }
@@ -583,6 +645,7 @@ struct DrainBody {
 #[derive(Debug, Deserialize, Default)]
 struct ListQuery {
     state: Option<String>,
+    limit: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -2256,6 +2319,100 @@ mod tests {
         let (status, _) = send("POST", "/local/managed", true, "action=mode_off".into()).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert!(!launcher.managed_mode().unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_jobs_that_ended_last_are_listed_newest_first_without_env_or_callback() {
+        let h = harness(4);
+        const T: Option<&str> = Some("test-token-value-ok");
+        let ip = [203, 0, 113, 10];
+        let call = |request| h.app.clone().oneshot(request);
+        let mut ids = Vec::new();
+        for n in 0..3 {
+            let body = format!(
+                r#"{{"image":"alpine","job_key":"ended-{n}","concurrency_key":"acme-{n}","env":{{"SECRET_VALUE":"fictitious-env-value"}},"command":["echo","fictitious-command"],"callback_url":"https://callback.example/fictitious"}}"#
+            );
+            let (status, job) = json_of(call(post(&body, T)).await.unwrap()).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+            ids.push(job["id"].as_str().unwrap().to_string());
+        }
+        h.launcher.settled().await;
+        for (n, id) in ids.iter().enumerate() {
+            h.clock.set(1_700_000_010 + 10 * n as u64);
+            h.mock.stop(id, n as i64).await;
+            let _ = h.launcher.job(id, false).await.unwrap();
+        }
+
+        let (status, listed) = json_of(
+            call(get_from("/v1/jobs?state=ended&limit=2", T, ip))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        assert_eq!(
+            (listed["state"].as_str(), listed["limit"].as_u64()),
+            (Some("ended"), Some(2))
+        );
+        let jobs = listed["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0]["id"], ids[2], "newest first");
+        assert_eq!(jobs[0]["exit_code"], 2);
+        assert_eq!(jobs[0]["reason"], "exited");
+        assert_eq!(jobs[0]["job_key"], "ended-2");
+        assert_eq!(jobs[0]["concurrency_key"], "acme-2");
+        assert!(jobs[0]["duration_secs"].is_i64() || jobs[0]["duration_secs"].is_u64());
+        let text = listed.to_string();
+        for never in [
+            "fictitious-env-value",
+            "fictitious-command",
+            "callback.example",
+            "SECRET_VALUE",
+        ] {
+            assert!(!text.contains(never), "{never} is in {text}");
+        }
+
+        let (status, all) =
+            json_of(call(get_from("/v1/jobs?state=ended", T, ip)).await.unwrap()).await;
+        assert_eq!(
+            (
+                status,
+                all["limit"].as_u64(),
+                all["jobs"].as_array().unwrap().len()
+            ),
+            (StatusCode::OK, Some(50), 3)
+        );
+        for bad in ["0", "501", "x"] {
+            let (status, _) = json_of(
+                call(get_from(
+                    &format!("/v1/jobs?state=ended&limit={bad}"),
+                    T,
+                    ip,
+                ))
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "limit={bad}");
+        }
+        let (status, _) = json_of(
+            call(get_from("/v1/jobs?state=ended", None, ip))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // The running list is as it was.
+        let (status, running) = json_of(
+            call(get_from("/v1/jobs?state=running", T, ip))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            (status, running["jobs"].as_array().unwrap().len()),
+            (StatusCode::OK, 0)
+        );
     }
 
     #[tokio::test]

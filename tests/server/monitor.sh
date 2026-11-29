@@ -120,18 +120,44 @@ DESC="the monitor cancels it (DELETE through the pinned connection)"
 check is "$(mon /api/cancel "{\"name\":\"s1\",\"id\":\"$id\"}" | jq -r .ok)" true
 DESC="the slot is free again"
 check until_state '.health.slots_used == 0' 30
+DESC="the cancelled job is in the ended list, launcher_kill"
+check until_state "[.ended.jobs[] | select(.id == \"$id\" and .reason == \"launcher_kill\")] | length == 1" 20
+DESC="its log through the monitor (GET /v1/jobs/{id}?logs=true)"
+check is "$(mon /api/log "{\"name\":\"s1\",\"id\":\"$id\"}" | jq -r '.ok and (.answer.logs | type == "string")')" true
 DESC="the charts have points"
 check until_state '(.history | length) >= 2' 20
 
-burst="$(mon /api/push '{"name":"s1","count":4,"request":{"image":"alpine:latest","command":["sleep","60"],"job_key":"burst-{i}","env":{"N":"{i}"}}}')"
+VALUE="fictitious-$RANDOM-value"
+mon /api/kv "{\"name\":\"MON_VALUE\",\"value\":\"$VALUE\"}" >/dev/null
+REQ='{"name":"s1","count":4,"request":{"image":"alpine:latest","command":["sleep","60"],"job_key":"burst-{i}","env":{"N":"{i}","V":"{{kv.MON_VALUE}}"}}}'
+burst="$(mon /api/push "$REQ")"
 DESC="a burst of 4 to 2 slots: 2 accepted, 2 refused no_slots with Retry-After"
 check is "$(jq -r '"\(.accepted) \(.by_answer["429 no_slots"]) \(.retry_after)"' <<<"$burst")" "2 2 15"
-again="$(mon /api/push '{"name":"s1","count":4,"request":{"image":"alpine:latest","command":["sleep","60"],"job_key":"burst-{i}","env":{"N":"{i}"}}}')"
+DESC="the stored value reached the container, numbered copies apart"
+first="$(jq -r '.jobs[0].id' <<<"$burst")"
+# 202 comes before the container exists: wait for it.
+env_of_first=""
+for _ in $(seq 1 60); do
+  env_of_first="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "shutup-and-run-$first" 2>/dev/null | grep -E '^(N|V)=' | sort | tr '\n' ' ' || true)"
+  [[ -n "$env_of_first" ]] && break
+  sleep 0.5
+done
+check is "$env_of_first" "N=1 V=$VALUE "
+DESC="the value is in no answer, state or log of the monitor"
+check is "$(printf '%s' "$burst" | grep -c "$VALUE"; mon /api/state | grep -c "$VALUE"; grep -c "$VALUE" "$WORK/monitor.log")" "$(printf '0\n0\n0')"
+again="$(mon /api/push "$REQ")"
 DESC="the same burst again: the 2 are already there, nothing new"
 check is "$(jq -r '"\(.accepted) \(.already_there)"' <<<"$again")" "0 2"
 for bid in $(jq -r '.jobs[] | .id // empty' <<<"$burst"); do api -o /dev/null -X DELETE "$URL/v1/jobs/$bid"; done
 DESC="the burst's jobs cancelled, the slots free"
 check until_state '.health.slots_used == 0' 30
+
+DESC="paused through the monitor: a push is refused 503 draining"
+mon /api/drain '{"name":"s1","draining":true}' >/dev/null
+check is "$(api -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"image":"alpine:latest","command":["true"]}' "$URL/v1/jobs")" 503
+mon /api/drain '{"name":"s1","draining":false}' >/dev/null
+DESC="resumed through the monitor"
+check until_state '.health.draining == false' 20
 
 mon /api/servers "{\"name\":\"s1\",\"url\":\"$URL\",\"token\":\"wrong-token-0123456789\",\"fingerprint\":\"$FP\"}" >/dev/null
 DESC="a wrong token: MONITOR_TOKEN_REJECTED, and the polling stops"

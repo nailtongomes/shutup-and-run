@@ -379,6 +379,12 @@ curl -s --cacert sar-cert.pem -X DELETE -H "Authorization: Bearer $SAR_TOKEN" ht
 
 # What runs now, oldest first.
 curl -s --cacert sar-cert.pem -H "Authorization: Bearer $SAR_TOKEN" 'https://SERVER_IP:8787/v1/jobs?state=running'
+
+# What ended last, newest first (0.2.38): how it ended and what it used.
+curl -s --cacert sar-cert.pem -H "Authorization: Bearer $SAR_TOKEN" 'https://SERVER_IP:8787/v1/jobs?state=ended&limit=20'
+
+# One job and the last 200 lines it printed.
+curl -s --cacert sar-cert.pem -H "Authorization: Bearer $SAR_TOKEN" 'https://SERVER_IP:8787/v1/jobs/ID?logs=true'
 ```
 
 ```json
@@ -390,6 +396,8 @@ curl -s --cacert sar-cert.pem -H "Authorization: Bearer $SAR_TOKEN" 'https://SER
 ```
 
 `phase` is `starting` while the job waits its turn or pulls its image, then `running`. `cpu_ms`, `memory_peak_bytes` and `network_bytes` come from one reading every 30 seconds: `null` in a job's first seconds.
+
+`state=ended` lists `id`, `image`, `job_key`, `concurrency_key`, `started_at`, `ended_at`, `duration_secs`, `exit_code`, `reason`, `oom_killed`, `cpu_ms`, `memory_peak_bytes`, `network_bytes` and `disk_bytes`, at most `limit` (1 to 500, 50 by default). Like the running list, never env, command or callback.
 
 `GET /metrics` (Prometheus text, with the token):
 
@@ -452,6 +460,8 @@ Add a server on the page with its address (`https://IP:8787`), its token and its
 
 - It reads `/health`, `/v1/jobs?state=running` and `/metrics` every 15 seconds. It writes two things, after a confirmation: `DELETE /v1/jobs/{id}`, and a burst of `POST /v1/jobs`: one request sent N times, each `{i}` becoming 1 to N, each job once, the refused ones listed with their reason and `Retry-After`. A managed container of the PC can be the request: its policy stays on the PC, its secrets come by name and are typed for the server. It talks to the servers listed and nothing else.
 - Its `/docs` shows how to push a job and a burst with curl and with Python `requests`, honoring `Retry-After`.
+- It lists the jobs that ended last (`GET /v1/jobs?state=ended`, from a 0.2.38 server) and shows a job's log (`GET /v1/jobs/{id}?logs=true`), running or ended.
+- It also prepares an image (`POST /v1/images/pull`) and pauses or resumes the server (`POST /v1/drain`), after a confirmation. A local store of values (`{{kv.NAME}}`) keeps secrets out of requests and templates; a template is a named burst. "Copy as curl" and "Copy as n8n node" turn the request into an n8n HTTP Request node, with no token or value in it. Alerts are the browser's own notifications, off until turned on.
 - The fingerprint is pinned: unless it matches, nothing is sent (`MONITOR_CERT_CHANGED`).
 - A `401` stops the polling of that server until you change the token or press "Try again" (`MONITOR_TOKEN_REJECTED`), so a wrong token never reaches the ban.
 - The list is `monitor.json` in your user folder (`%LOCALAPPDATA%\shutup-and-run`, `~/.config/shutup-and-run`), mode 600. Export downloads it, tokens included, and Import takes it on another PC.

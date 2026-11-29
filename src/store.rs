@@ -392,6 +392,29 @@ impl Store {
         Ok(rows)
     }
 
+    /// The jobs that ended last, newest first, with their `concurrency_key`,
+    /// for `GET /v1/jobs?state=ended`: the same shape as `unfinished`.
+    pub fn ended(&self, limit: usize) -> Result<Vec<Unfinished>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key
+                 FROM jobs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?1",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([limit as i64], |row| {
+                Ok(Unfinished {
+                    job: map_job(row)?,
+                    concurrency_key: row.get(16)?,
+                })
+            })
+            .map_err(sql)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql)?;
+        Ok(rows)
+    }
+
     /// How many ended jobs the history holds, by `reason`.
     pub fn ended_by_reason(&self) -> Result<Vec<(String, u64)>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");

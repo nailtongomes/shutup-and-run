@@ -456,7 +456,7 @@ A task, the same JSON on a push, in a poll answer, and in a manifest:
 }
 ```
 
-Only `image` is required. Unknown fields are refused. `job_key` makes a retry safe on that one machine: the same key returns the same job and starts nothing. `reason` in the result is `exited`, `timeout_kill`, `start_failed`, `interrupted` (the machine, WSL, Docker or the worker stopped under the job; it is not run again) or `launcher_kill` (canceled). `DELETE /v1/jobs/{id}` cancels a job, and `GET /v1/jobs?state=running` lists the ones running.
+Only `image` is required. Unknown fields are refused. `job_key` makes a retry safe on that one machine: the same key returns the same job and starts nothing. `reason` in the result is `exited`, `timeout_kill`, `start_failed`, `interrupted` (the machine, WSL, Docker or the worker stopped under the job; it is not run again) or `launcher_kill` (canceled). `DELETE /v1/jobs/{id}` cancels a job, `GET /v1/jobs?state=running` lists the ones running and `GET /v1/jobs?state=ended` the ones that ended last.
 
 **Pull.** With `poll_url` set, the machine POSTs to it every `poll_interval_secs` (30 seconds, and never less), only when it has a free slot, is not paused and is not short of memory or disk:
 

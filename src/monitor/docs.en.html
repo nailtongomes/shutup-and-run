@@ -14,7 +14,7 @@
 <main class="doc">
 
 <h2>What it is</h2>
-<p>A page on this PC that watches your servers (<code>resource_profile = "server"</code>) through the API they already have: <code>GET /health</code>, <code>GET /v1/jobs?state=running</code> and <code>GET /metrics</code>, every 15 seconds, with each one's token. It asks two things of a server, always after you confirm: to cancel a job (<code>DELETE /v1/jobs/ID</code>) and to take jobs (<code>POST /v1/jobs</code>, <a href="#push">below</a>).</p>
+<p>A page on this PC that watches your servers (<code>resource_profile = "server"</code>) through the API they already have: <code>GET /health</code>, <code>GET /v1/jobs?state=running</code> and <code>GET /metrics</code>, every 15 seconds, with each one's token. It asks of a server, always after you confirm: to cancel a job (<code>DELETE /v1/jobs/ID</code>), to take jobs (<code>POST /v1/jobs</code>, <a href="#push">below</a>), to prepare an image and to pause or resume (<a href="#actions">actions</a>).</p>
 <ul>
   <li>It answers this PC only (127.0.0.1:{{PORT}}). It talks only to the servers you add, directly, with no proxy and no other service.</li>
   <li>The list is <code>monitor.json</code> in your user folder: <code>%LOCALAPPDATA%\shutup-and-run</code> on Windows, <code>~/.config/shutup-and-run</code> elsewhere (mode 600). The page never shows a token once it is saved.</li>
@@ -61,7 +61,7 @@ shutup-and-run monitor --help</code></pre>
 
 <h2 id="push">Pushing jobs to a server</h2>
 <p><b>From the page:</b> open "Push jobs to" on the chosen server, write the request (the same JSON as <code>POST /v1/jobs</code>) and the count, and click Push. Every <code>{i}</code> becomes 1, 2, 3… Each job is sent <b>once</b>: what the server refuses (no slot, a busy key, memory, disk) is listed with its reason and <code>Retry-After</code>, and nothing is kept for later. With <code>{i}</code> in <code>job_key</code>, pushing the same burst again is safe: what the server already took answers <code>200</code> with the same id, and only the missing ones go in.</p>
-<p><b>From a task of this PC:</b> "From a task of this PC" lists this PC's managed containers (<code>shutup-and-run managed list</code>) and turns the one you pick into a request: image, command, env, CPU, memory, shm and timeout. Its policy (<code>once</code>, <code>interval</code>, <code>always</code>) stays here. Its <b>secrets</b> come by name only, with an empty value: fill them in before pushing. They go to the server in that request and are not kept by the monitor.</p>
+<p><b>From a task of this PC:</b> "From a task of this PC" lists this PC's managed containers (<code>shutup-and-run managed list</code>) and turns the one you pick into a request: image, command, env, CPU, memory, shm and timeout. Its policy (<code>once</code>, <code>interval</code>, <code>always</code>) stays here. Its <b>secrets</b> come by name only, as <code>{{kv.NAME}}</code>: the PC's value is never read, and the server's is kept in <a href="#values">Values</a>.</p>
 <p>A first push that every copy would get refused (an image off the allowlist, an image not prepared, an invalid request, a wrong token) stops the burst there. On the server profile the image must be prepared first (<code>POST /v1/images/pull</code>, below).</p>
 <p><b>The request</b>, field by field (all optional but <code>image</code>):</p>
 <pre><code>{
@@ -127,6 +127,30 @@ while pending:
         print(f"{len(pending)} refused; again in {wait} s")
         time.sleep(wait)</code></pre>
 <p>The same in n8n: an HTTP Request node with <code>POST</code>, the URL <code>/v1/jobs</code>, the header <code>Authorization: Bearer ...</code> kept in a credential, and the body above with your item's <code>job_key</code>. The queue is yours: the server keeps no refused job.</p>
+
+<h2 id="logs">Ended jobs and a job's log</h2>
+<p><b>Ended lately</b> shows the last 20 jobs that ended (<code>GET /v1/jobs?state=ended</code>, from a 0.2.38 server or newer): reason, exit code, when, how long, CPU and memory peak. An older server only lacks this table.</p>
+<p><b>Log</b>, in both tables, opens the last 200 lines the container printed (<code>GET /v1/jobs/ID?logs=true</code>), of a job running or ended, with Refresh and Download. It only reads. A job that prints a secret shows it here: the log is not masked.</p>
+<pre><code>curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs?state=ended&amp;limit=20"
+curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre>
+
+<h2 id="values">Values and templates</h2>
+<p><b>Values</b> (the local store): names and values a request uses as <code>{{kv.NAME}}</code>, such as <code>"env": {"API_TOKEN": "{{kv.API_TOKEN}}"}</code>. The monitor puts the value in only when it pushes, after numbering <code>{i}</code>; a name that is not there refuses the whole burst before anything is sent. The values are in <code>monitor.json</code> (mode 600) and in the export, and the page never shows them again, nor do its answers.</p>
+<p><b>Templates</b>: "Save as…" keeps the request, the count and the server under a name; "Load" puts them back. Write secrets as <code>{{kv.NAME}}</code>, not their value, so a template keeps none. A task of this PC comes with its secrets as <code>{{kv.NAME}}</code> already, and the page says which are not in Values yet.</p>
+
+<h2 id="n8n">Taking the request to n8n</h2>
+<ul>
+  <li><b>Copy as curl</b>: in n8n, an HTTP Request node → <i>Import cURL</i>. <code>{i}</code> becomes 1, the token shows as <code>YOUR_TOKEN</code> and each <code>{{kv.NAME}}</code> as <code>REPLACE_ME_NAME</code>: no secret leaves the page.</li>
+  <li><b>Copy as n8n node</b>: paste it on the canvas (Ctrl+V). The body is an expression already, <code>{i}</code> turned into <code>{{ $json.i }}</code> (give each item an <code>i</code> field), with the full response and "Never Error" on so the flow reads <code>429</code> and <code>Retry-After</code>, and "Ignore SSL Issues" on for the self-signed certificate.</li>
+  <li>For both, make a <i>Header Auth</i> credential with <code>Authorization</code> = <code>Bearer</code> and the server's token, and replace each <code>REPLACE_ME_</code> with a value or an expression of yours.</li>
+</ul>
+
+<h2 id="actions">Server actions</h2>
+<ul>
+  <li><b>Prepare image</b>: <code>POST /v1/images/pull</code>. The server pulls in the background; the page follows its state (<code>pulling</code>, <code>ready</code>, <code>failed</code>) every 3 s. On the server profile a job runs only an image prepared before (else <code>409 image_not_present</code>).</li>
+  <li><b>Pause server</b> and <b>Resume server</b>: <code>POST /v1/drain</code>. Paused, it refuses new jobs with <code>503 draining</code>, and the running ones finish. It always asks first.</li>
+  <li><b>Alerts</b> (at the top): the browser's own notifications when a server stops answering, its token is refused, its certificate changes or its disk nears the minimum. Off until you turn them on; all on this PC.</li>
+</ul>
 
 <h2>Essential commands: through the API</h2>
 <p>From a machine the firewall lets in. <code>-k</code> skips the certificate check; to pin it, copy the server's <code>cert.pem</code> and use <code>--cacert cert.pem</code> instead. The token is never in a saved command: read it from a variable.</p>
