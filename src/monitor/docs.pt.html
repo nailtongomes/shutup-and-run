@@ -61,6 +61,9 @@ shutup-and-run monitor --help</code></pre>
 
 <h2 id="push">Empurrar tarefas para um servidor</h2>
 <p><b>Pela página:</b> abra "Empurrar tarefas para" no servidor escolhido, escreva o pedido (o mesmo JSON de <code>POST /v1/jobs</code>), a quantidade, e clique em Empurrar. Cada <code>{i}</code> vira 1, 2, 3… Cada tarefa é enviada <b>uma vez</b>: o que o servidor recusar (sem vaga, chave ocupada, memória, disco) aparece com o motivo e o <code>Retry-After</code>, e nada fica guardado para depois. Com <code>{i}</code> no <code>job_key</code>, empurrar a mesma rajada de novo é seguro: o que o servidor já aceitou responde <code>200</code> com o mesmo id, e só as que faltavam entram.</p>
+<p id="run"><b>Rodar de novo: <code>{run}</code>.</b> Uma <code>job_key</code> roda <b>uma vez só</b> em um servidor, enquanto a linha dela está no histórico (<code>history_days</code>, 30 dias): enviada de novo, mesmo depois de a tarefa terminar, responde <code>200</code> com a tarefa que já rodou e não inicia nada. É isso que torna seguro o n8n reenviar até chegar o callback. Para rodar de novo de propósito, ponha <code>{run}</code> na <code>job_key</code>: o monitor troca por um valor novo a cada clique em Empurrar (a hora UTC, como <code>20261130-142205</code>), por exemplo <code>teste-{run}-{i}</code>. Quando um <code>200</code> vem de uma tarefa que já terminou, a página diz isso e oferece <b>Enviar como nova rodada</b>, que acrescenta <code>{run}</code> à <code>job_key</code> e empurra de novo, com confirmação. Com <code>{run}</code>, empurrar de novo também repete as que foram aceitas.</p>
+<p><b>Acompanhar a rajada:</b> depois de empurrar, "Esta rajada, acompanhando" lista cada tarefa aceita e muda sozinha de "ainda não vista" para rodando, ok ou falhou (motivo e saída), com um botão Log em cada uma. Vem das mesmas listas de rodando e encerradas, mais <code>GET /v1/jobs?state=ended</code> com um <code>limit</code> maior enquanto falta alguma.</p>
+<p><b>Correção em um clique:</b> se a primeira recusa for <code>409 image_not_present</code>, aparece "Preparar IMAGEM neste servidor"; se for <code>503 draining</code>, "Retomar este servidor". Os dois pedem confirmação, como nas Ações.</p>
 <p><b>De uma tarefa deste PC:</b> "De uma tarefa deste PC" lista os contêineres gerenciados deste PC (<code>shutup-and-run managed list</code>) e transforma o escolhido num pedido: imagem, comando, env, CPU, memória, shm e tempo. A política (<code>once</code>, <code>interval</code>, <code>always</code>) fica aqui. Os <b>segredos</b> vêm só pelo nome, como <code>{{kv.NOME}}</code>: o valor do PC nunca é lido, e o do servidor fica em <a href="#values">Valores</a>.</p>
 <p>Um primeiro envio que seria recusado para todas (imagem fora da allowlist, imagem não preparada, pedido inválido, token errado) para a rajada ali. No perfil server a imagem precisa estar preparada antes (<code>POST /v1/images/pull</code>, abaixo).</p>
 <p><b>O pedido</b>, campo a campo (todos opcionais menos <code>image</code>):</p>
@@ -129,8 +132,8 @@ while pending:
 <p>O mesmo no n8n: um nó HTTP Request com <code>POST</code>, a URL <code>/v1/jobs</code>, o header <code>Authorization: Bearer ...</code> guardado numa credencial, e o corpo acima com o <code>job_key</code> do seu item. A fila é a sua: o servidor não guarda as recusadas.</p>
 
 <h2 id="logs">Encerradas e log de uma tarefa</h2>
-<p><b>Encerradas recentes</b> mostra as 20 últimas tarefas que terminaram (<code>GET /v1/jobs?state=ended</code>, de um servidor 0.2.38 ou mais novo): motivo, código de saída, quando, quanto durou, CPU e pico de memória. Um servidor mais antigo só não mostra esta tabela.</p>
-<p><b>Log</b>, nas duas tabelas, abre as últimas 200 linhas que o contêiner imprimiu (<code>GET /v1/jobs/ID?logs=true</code>), de uma tarefa rodando ou já encerrada, com Atualizar e Baixar. É só leitura. Uma tarefa que imprime um segredo o mostra aqui: o log não é mascarado.</p>
+<p><b>Encerradas recentes</b> mostra as 20 últimas tarefas que terminaram (<code>GET /v1/jobs?state=ended</code>, de um servidor 0.2.38 ou mais novo): motivo, código de saída, quando, quanto durou, CPU e pico de memória. "Mostrar" 100 ou 500 pede mais ao servidor (uma vez a cada leitura, só enquanto escolhido); "só falhas" deixa as que não terminaram com <code>exited</code> e saída 0; a busca filtra por <code>job_key</code>, <code>concurrency_key</code>, imagem ou id. Com os Avisos ligados, uma tarefa que termina com falha gera um aviso. Um servidor mais antigo só não mostra esta tabela.</p>
+<p><b>Log</b>, nas tabelas, abre as últimas 200 linhas que o contêiner imprimiu (<code>GET /v1/jobs/ID?logs=true</code>), de uma tarefa rodando ou já encerrada, com Atualizar, Copiar e Baixar. Com <b>Ao vivo (5 s)</b>, de uma tarefa rodando, ele lê de novo a cada 5 segundos e acompanha o fim enquanto você estiver lá embaixo; desliga sozinho quando a tarefa termina ou a janela fecha. É só leitura. Uma tarefa que imprime um segredo o mostra aqui: o log não é mascarado.</p>
 <pre><code>curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs?state=ended&amp;limit=20"
 curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre>
 
@@ -140,8 +143,8 @@ curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre
 
 <h2 id="n8n">Levar o pedido para o n8n</h2>
 <ul>
-  <li><b>Copiar como curl</b>: no n8n, nó HTTP Request → <i>Import cURL</i>. <code>{i}</code> vira 1, o token aparece como <code>SEU_TOKEN</code> e cada <code>{{kv.NOME}}</code> como <code>REPLACE_ME_NOME</code>: nenhum segredo sai da página.</li>
-  <li><b>Copiar como nó do n8n</b>: cole direto no canvas (Ctrl+V). O corpo já vem como expressão, com <code>{i}</code> trocado por <code>{{ $json.i }}</code> (dê a cada item um campo <code>i</code>), resposta completa e "Never Error" ligados para o fluxo ler <code>429</code> e o <code>Retry-After</code>, e "Ignore SSL Issues" ligado por causa do certificado autoassinado.</li>
+  <li><b>Copiar como curl</b>: no n8n, nó HTTP Request → <i>Import cURL</i>. <code>{i}</code> vira 1, <code>{run}</code> a hora de agora, o token aparece como <code>SEU_TOKEN</code> e cada <code>{{kv.NOME}}</code> como <code>REPLACE_ME_NOME</code>: nenhum segredo sai da página.</li>
+  <li><b>Copiar como nó do n8n</b>: cole direto no canvas (Ctrl+V). O corpo já vem como expressão, com <code>{i}</code> trocado por <code>{{ $json.i }}</code> (dê a cada item um campo <code>i</code>) e <code>{run}</code> por <code>{{ $execution.id }}</code>, resposta completa e "Never Error" ligados para o fluxo ler <code>429</code> e o <code>Retry-After</code>, e "Ignore SSL Issues" ligado por causa do certificado autoassinado.</li>
   <li>Nos dois, crie uma credencial <i>Header Auth</i> com <code>Authorization</code> = <code>Bearer</code> e o token do servidor, e troque cada <code>REPLACE_ME_</code> por um valor ou uma expressão sua.</li>
 </ul>
 
@@ -149,7 +152,7 @@ curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre
 <ul>
   <li><b>Preparar imagem</b>: <code>POST /v1/images/pull</code>. O servidor baixa em segundo plano; a página acompanha o estado (<code>pulling</code>, <code>ready</code>, <code>failed</code>) a cada 3 s. No perfil server uma tarefa só roda imagem preparada antes (senão <code>409 image_not_present</code>).</li>
   <li><b>Pausar servidor</b> e <b>Retomar servidor</b>: <code>POST /v1/drain</code>. Pausado, ele recusa tarefas novas com <code>503 draining</code> e as que rodam terminam. Sempre pede confirmação.</li>
-  <li><b>Avisos</b> (no topo): avisos do próprio navegador quando um servidor fica sem resposta, o token é recusado, o certificado muda ou o disco chega perto do mínimo. Desligados até você ligar; tudo neste PC.</li>
+  <li><b>Avisos</b> (no topo): avisos do próprio navegador quando um servidor fica sem resposta, o token é recusado, o certificado muda, o disco chega perto do mínimo ou uma tarefa termina com falha. Desligados até você ligar; tudo neste PC.</li>
 </ul>
 
 <h2>Comandos essenciais: pela API</h2>

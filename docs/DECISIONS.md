@@ -853,3 +853,17 @@ Decision:
 
 Cost: one more small read per server every 15 seconds. A log is not masked: a job that prints a secret shows it to whoever holds the token, as `?logs=true` always did.
 
+## `{run}` in the monitor, not a reusable `job_key` on the server (0.2.39)
+
+Context: the owner pushed a test with `job_key` `teste`, it ended, and pushing it again started nothing: the server answered `200` with the job that ran. That is the contract (a `job_key` starts at most one container while its row is in the history), and it is what lets n8n send a task again until its callback arrives. Freeing a key once its job ended would make that repeat run the task twice.
+
+Decision:
+
+- **The server does not change.** A `job_key` stays one job per server for `history_days`.
+- **`{run}` in the monitor's burst**: like `{i}`, every `{run}` in the request's strings becomes one value per push, the UTC time (`20261130-142205`), made by the monitor process. A `job_key` with it is a new job on every push; one without it keeps the safe repeat. The page's example is `teste-{run}-{i}`; a task of this PC keeps `NAME-{i}`. The copy for n8n turns it into `{{ $execution.id }}`, the curl into the time of the copy.
+- **A `200` says what it found**: the push answer carries, for each `200`, the job's `status`, `reason`, `exit_code` and `ended_at`, and `already_ended` counts the ones that had ended. The page says the key already ran and offers "Push as a new run", which adds `{run}` to `job_key` and pushes again after the same confirmation.
+- **Following the person's burst, filtering the ended list, a live log and a one-click fix**, all from reads the monitor already makes: the burst's jobs are matched in the running and ended lists, the ended list is asked with a larger `limit` (at most 500, once per round of polling) while the person shows 100 or 500 or a burst still has jobs not seen; the live log reads `?logs=true` every 5 seconds only while its dialog is open on a running job; a refusal `image_not_present` or `draining` shows the existing prepare or resume button, behind its confirmation. A job ending in failure is one more browser alert.
+- **A server whose token was refused gets nothing more from any route of the monitor**, not only the polling and the burst, until the person changes the token or asks again: a live log or the ended list repeating a `401` would reach the ban.
+
+Cost: two pushes in the same second share a `{run}` and the second answers `200`. With `{run}` a repeated burst is not harmless: the accepted jobs run again. The UTC time in a key may read oddly next to local time. A burst of 500 followed for a while is one read of up to 500 ended rows every 15 seconds.
+

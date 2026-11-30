@@ -902,6 +902,28 @@ impl Monitor {
         self.wake.notify_one();
     }
 
+    /// A server whose polling stopped on its token gets nothing more, from
+    /// any route, until the person changes the token or asks again.
+    fn stopped(&self, name: &str) -> Option<Response> {
+        let code = {
+            let seen = self.seen.lock().expect("seen");
+            seen.get(name).and_then(|s| s.stopped.then_some(s.code))?
+        };
+        let code = code.unwrap_or(TOKEN_REJECTED);
+        Some(
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "ok": false,
+                    "code": code,
+                    "hint": crate::hints::hint(code),
+                    "error": "this server is not read until its token is fixed: nothing was sent",
+                })),
+            )
+                .into_response(),
+        )
+    }
+
     fn mark(&self, name: &str, code: &'static str, detail: String) {
         let mut seen = self.seen.lock().expect("seen");
         let s = seen.entry(name.to_string()).or_default();
@@ -937,6 +959,7 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/images/state", post(image_state))
         .route("/api/drain", post(set_drain))
         .route("/api/log", post(job_log))
+        .route("/api/ended", post(ended_jobs))
         .route("/api/export", post(export))
         .route("/api/import", post(import))
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -1180,6 +1203,9 @@ async fn cancel(State(monitor): State<Arc<Monitor>>, Json(form): Json<CancelForm
             format!("no server named {:?}", form.name),
         );
     };
+    if let Some(answer) = monitor.stopped(&server.name) {
+        return answer;
+    }
     let seen = Arc::new(Mutex::new(None));
     let client = match client(&server.url, &server.fingerprint, seen.clone()) {
         Ok(client) => client,
@@ -1230,18 +1256,31 @@ fn one() -> u32 {
     1
 }
 
-/// Every `{i}` in every string of the request becomes `i`.
-fn numbered(request: &Value, i: u32) -> Value {
+/// Every `{i}` in every string of the request becomes `i`, and every
+/// `{run}` the burst's own value: a `job_key` with it is a new job on every
+/// push, where one without it answers `200` with the job that already ran.
+fn numbered(request: &Value, i: u32, run: &str) -> Value {
     match request {
-        Value::String(text) => Value::String(text.replace("{i}", &i.to_string())),
-        Value::Array(items) => Value::Array(items.iter().map(|v| numbered(v, i)).collect()),
+        Value::String(text) => {
+            Value::String(text.replace("{i}", &i.to_string()).replace("{run}", run))
+        }
+        Value::Array(items) => Value::Array(items.iter().map(|v| numbered(v, i, run)).collect()),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(k, v)| (k.clone(), numbered(v, i)))
+                .map(|(k, v)| (k.clone(), numbered(v, i, run)))
                 .collect(),
         ),
         other => other.clone(),
     }
+}
+
+/// `{run}` of a burst sent at `unix`: its UTC time, `20261130-142205`, in
+/// the characters a `job_key` takes.
+fn run_id(unix: i64) -> String {
+    crate::status::unix_to_iso(unix)
+        .trim_end_matches('Z')
+        .replace(['-', ':'], "")
+        .replace('T', "-")
 }
 
 /// Every `{{kv.NAME}}` in every string of the request becomes the stored
@@ -1327,6 +1366,16 @@ struct Pushed {
     retry_after: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// On a `200`, the job that already had this `job_key`: `running` or
+    /// `exited`, and how and when it ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    job_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    job_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_at: Option<i64>,
     #[serde(skip)]
     code: Option<&'static str>,
 }
@@ -1352,11 +1401,13 @@ async fn push_one(
     request: &Value,
     kv: &BTreeMap<String, String>,
     i: u32,
+    run: &str,
     seen: &Mutex<Option<String>>,
 ) -> Pushed {
     // Numbered first, then the values: a value is never read for `{i}`.
     // Checked whole before the first copy, so a name is never missing here.
-    let body = with_kv(&numbered(request, i), kv).unwrap_or_else(|_| numbered(request, i));
+    let body =
+        with_kv(&numbered(request, i, run), kv).unwrap_or_else(|_| numbered(request, i, run));
     let job_key = body
         .get("job_key")
         .and_then(Value::as_str)
@@ -1369,6 +1420,10 @@ async fn push_one(
         reason: None,
         retry_after: None,
         error: None,
+        job_status: None,
+        job_reason: None,
+        exit_code: None,
+        ended_at: None,
         code: None,
     };
     match send(
@@ -1389,6 +1444,12 @@ async fn push_one(
             out.id = text("id").filter(|_| (200..300).contains(&status));
             // On a 200 `reason` is how that job ended, not a refusal.
             out.reason = text("reason").filter(|_| !(200..300).contains(&status));
+            if status == 200 {
+                out.job_status = text("status");
+                out.job_reason = text("reason");
+                out.exit_code = answer.get("exit_code").and_then(Value::as_i64);
+                out.ended_at = answer.get("ended_at").and_then(Value::as_i64);
+            }
             if !(200..300).contains(&status) {
                 out.error = Some(error_text(&bytes)).filter(|e| !e.is_empty());
             }
@@ -1427,36 +1488,22 @@ async fn push(State(monitor): State<Arc<Monitor>>, Json(form): Json<PushForm>) -
             format!("no server named {:?}", form.name),
         );
     };
-    let stopped = {
-        let seen = monitor.seen.lock().expect("seen");
-        seen.get(&server.name)
-            .and_then(|s| s.stopped.then_some(s.code))
-    };
-    if let Some(code) = stopped {
-        let code = code.unwrap_or(TOKEN_REJECTED);
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "ok": false,
-                "code": code,
-                "hint": crate::hints::hint(code),
-                "error": "this server is not read until its token is fixed: nothing was sent",
-            })),
-        )
-            .into_response();
+    if let Some(answer) = monitor.stopped(&server.name) {
+        return answer;
     }
     let seen = Arc::new(Mutex::new(None));
     let client = match client(&server.url, &server.fingerprint, seen.clone()) {
         Ok(client) => client,
         Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
     };
-    let first = push_one(&client, &server, &form.request, &kv, 1, &seen).await;
+    let run = run_id(crate::status::now_unix());
+    let first = push_one(&client, &server, &form.request, &kv, 1, &run, &seen).await;
     let mut all = vec![first.clone()];
     let stopped_early = first.ends_burst() && form.count > 1;
     if !first.ends_burst() {
         use futures_util::StreamExt;
         let rest: Vec<Pushed> = futures_util::stream::iter(2..=form.count)
-            .map(|i| push_one(&client, &server, &form.request, &kv, i, &seen))
+            .map(|i| push_one(&client, &server, &form.request, &kv, i, &run, &seen))
             .buffer_unordered(BURST_PARALLEL)
             .collect()
             .await;
@@ -1508,6 +1555,9 @@ async fn push(State(monitor): State<Arc<Monitor>>, Json(form): Json<PushForm>) -
         "sent": all.len(),
         "accepted": count(202),
         "already_there": count(200),
+        // Of those, the ones whose job had already ended: that job_key ran.
+        "already_ended": all.iter().filter(|p| p.job_status.as_deref() == Some("exited")).count(),
+        "run": run,
         "by_answer": by_answer,
         "retry_after": all.iter().filter_map(|p| p.retry_after).max(),
         "stopped_early": stopped_early,
@@ -1791,6 +1841,9 @@ async fn relay(
     let Some(server) = monitor.server(name) else {
         return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
     };
+    if let Some(answer) = monitor.stopped(&server.name) {
+        return answer;
+    }
     let seen = Arc::new(Mutex::new(None));
     let client = match client(&server.url, &server.fingerprint, seen.clone()) {
         Ok(client) => client,
@@ -1877,6 +1930,23 @@ async fn job_log(State(monitor): State<Arc<Monitor>>, Json(form): Json<JobForm>)
         return refused(StatusCode::BAD_REQUEST, "not a job id");
     }
     let path = format!("/v1/jobs/{}?logs=true", form.id);
+    relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndedForm {
+    name: String,
+    limit: u32,
+}
+
+/// `GET /v1/jobs?state=ended&limit=N`: more of the ended jobs than the
+/// polling keeps, when the person asks for them or follows a burst.
+async fn ended_jobs(State(monitor): State<Arc<Monitor>>, Json(form): Json<EndedForm>) -> Response {
+    if !(1..=500).contains(&form.limit) {
+        return refused(StatusCode::BAD_REQUEST, "limit is 1 to 500");
+    }
+    let path = format!("/v1/jobs?state=ended&limit={}", form.limit);
     relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
 }
 
@@ -2331,7 +2401,7 @@ mod tests {
     #[test]
     fn a_burst_numbers_every_copy_and_needs_i_in_a_shared_job_key() {
         let request = json!({"image": "alpine", "job_key": "lote-{i}", "env": {"N": "{i}"}, "command": ["echo", "{i}"], "cpu": 1});
-        let third = numbered(&request, 3);
+        let third = numbered(&request, 3, "r1");
         assert_eq!(third["job_key"], "lote-3");
         assert_eq!(third["env"]["N"], "3");
         assert_eq!(third["command"][1], "3");
@@ -2348,6 +2418,15 @@ mod tests {
         assert!(burst_checked(&json!(["alpine"]), 1).is_err());
         assert!(burst_checked(&request, 0).is_err());
         assert!(burst_checked(&request, MAX_BURST + 1).is_err());
+
+        let run = numbered(
+            &json!({"job_key": "teste-{run}-{i}", "env": {"R": "{run}"}}),
+            2,
+            "20261130-142205",
+        );
+        assert_eq!(run["job_key"], "teste-20261130-142205-2");
+        assert_eq!(run["env"]["R"], "20261130-142205");
+        assert_eq!(run_id(1_700_000_000), "20231114-221320");
     }
 
     #[test]
@@ -2424,6 +2503,68 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_job_key_that_ran_says_so_and_run_makes_a_new_job() {
+        let (url, launcher, _mock) = worker(30).await;
+        let monitor = Monitor::open(&temp_dir("run"), None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": TOKEN});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let once = json!({"name": "s1", "request": {"image": "alpine", "command": ["sleep", "30"], "job_key": "teste"}});
+        let (_, first) = answer(&app, local("POST", "/api/push", Some(once.clone()))).await;
+        assert_eq!(first["accepted"], 1, "{first}");
+        let id = first["jobs"][0]["id"].clone();
+        let cancel = json!({"name": "s1", "id": id});
+        let (status, body) = answer(&app, local("POST", "/api/cancel", Some(cancel))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        launcher.settled().await;
+
+        // The same key again: the job that ran, and how it ended.
+        let (_, again) = answer(&app, local("POST", "/api/push", Some(once))).await;
+        assert_eq!(
+            (
+                again["already_there"].clone(),
+                again["already_ended"].clone()
+            ),
+            (json!(1), json!(1)),
+            "{again}"
+        );
+        let job = &again["jobs"][0];
+        assert_eq!(
+            (job["job_status"].clone(), job["job_reason"].clone()),
+            (json!("exited"), json!("launcher_kill")),
+            "{job}"
+        );
+        assert!(job["ended_at"].is_i64(), "{job}");
+
+        // {run}: a new job for every push.
+        let fresh = json!({"name": "s1", "request": {"image": "alpine", "command": ["sleep", "30"], "job_key": "teste-{run}"}});
+        let (_, new) = answer(&app, local("POST", "/api/push", Some(fresh))).await;
+        assert_eq!(new["accepted"], 1, "{new}");
+        let run = new["run"].as_str().unwrap();
+        assert_eq!(run.len(), 15, "{run}");
+        assert_eq!(new["jobs"][0]["job_key"], format!("teste-{run}"));
+
+        // More of the ended ones, on request.
+        let ended = json!({"name": "s1", "limit": 100});
+        let (status, list) = answer(&app, local("POST", "/api/ended", Some(ended))).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list["answer"]["limit"], 100);
+        assert_eq!(list["answer"]["jobs"][0]["id"], id);
+        let wrong = json!({"name": "s1", "limit": 501});
+        assert_eq!(
+            answer(&app, local("POST", "/api/ended", Some(wrong)))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
     #[test]
     fn a_kv_name_becomes_its_value_and_a_missing_one_refuses_the_request() {
         let kv: BTreeMap<String, String> = [
@@ -2432,7 +2573,7 @@ mod tests {
         ]
         .into();
         let request = json!({"image": "alpine", "env": {"T": "{{kv.API_TOKEN}}", "U": "https://{{ kv.HOST }}/{i}"}, "n": 1});
-        let one = with_kv(&numbered(&request, 7), &kv).unwrap();
+        let one = with_kv(&numbered(&request, 7, "r1"), &kv).unwrap();
         assert_eq!(
             one["env"]["T"], "fictitious-{i}-value",
             "a value is not numbered"
@@ -2709,6 +2850,18 @@ mod tests {
             (status, again["code"].clone()),
             (StatusCode::CONFLICT, json!(TOKEN_REJECTED))
         );
+        // Nor the other routes: a live log or the ended list would reach the ban.
+        for (path, form) in [
+            ("/api/log", json!({"name": "s1", "id": "abc"})),
+            ("/api/ended", json!({"name": "s1", "limit": 20})),
+            ("/api/cancel", json!({"name": "s1", "id": "abc"})),
+        ] {
+            assert_eq!(
+                answer(&app, local("POST", path, Some(form))).await.0,
+                StatusCode::CONFLICT,
+                "{path}"
+            );
+        }
         assert_eq!(
             launcher.ban_until("127.0.0.1").unwrap(),
             None,

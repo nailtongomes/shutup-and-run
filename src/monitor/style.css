@@ -77,6 +77,13 @@ input[type=number] { width: 7em; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
 .tag { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 999px; }
 dialog#log-dialog { width: min(1000px, calc(100vw - 32px)); }
+.grow { flex: 1 1 auto; }
+#ended-search { flex: 0 1 260px; min-width: 0; font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+.track { max-height: 360px; overflow: auto; }
+.fix { margin: 6px 0 10px; }
+dialog label.small { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+dialog label.small span { display: inline; margin: 0; font-size: 12px; white-space: nowrap; }
+dialog label.small input { width: auto; margin: 0; }
 pre.log { max-height: 60vh; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
 /* The manual, /docs */
 .doc { max-width: 52em; }
