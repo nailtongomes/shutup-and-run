@@ -103,10 +103,25 @@ const T = {
     overview: "All servers", ov_running: "Running", ov_failed: "Failed, last ended", ov_total: "Total",
     track_done: "Done: {} ok, {} failed.", track_stats: "Took: median {}, longest {}.", track_reasons: "Why they failed: {}",
     csv: "CSV", alert_burst: "burst done: {} ok, {} failed",
+    relays_title: "Internet relays", relays_intro: "The relays of internet sharing: which PCs and phones are connected now, a one-line install for a new one, and the env that sends a container's traffic out through them. Read every 15 s on the relay's port for PCs (7000), with its token.",
+    relay_add: "+ Add relay", relays_docs: "How it works", relay_add_title: "Add a relay", relay_edit_title: "Edit relay {}",
+    r_name: "Name", r_address: "Address for PCs (HOST:7000)", r_token: "Relay token (/etc/shutup-and-run/relay_token)",
+    r_proxy: "Proxy as your containers reach it", r_proxy_note: "172.17.0.1:8080 on the relay's own server (Docker's bridge); a VPN address elsewhere. Only used to write the env.",
+    relay_none: "No relay yet.", relay_pcs: "{} of {} connected", relay_new_pc: "+ New PC", relay_env: "Env for containers", relay_confirm_remove: "Remove relay {} from this monitor? Its token leaves this PC; the values of its PCs stay.",
+    pc: "PC", pc_idle: "waiting", pc_streams: "streams", pc_busy: "refused at 140", pc_seen: "seen", pc_bytes: "received / sent", pc_value: "password in", pc_never: "not connected yet", pc_forget: "Forget",
+    pc_confirm_forget: "Forget {} in this relay's list? Its value stays in Values.", pick_note: "Tick PCs in the order to use them: the first connected one takes each new connection.",
+    i_title: "New PC for {}", i_id: "PC id (vm-1, phone-home)", i_group: "Group (PCs of one group share a password, so one login names them all)", i_group_note: "Empty: a group of its own. The password is kept in Values as INTERNET_<GROUP>.",
+    i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM, no one logs on (PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)",
+    i_make: "Make the line", i_copy: "Copy", i_once: "Shown only now: it carries the PC's password and the relay's token. Paste it on that machine and close this.", i_reused: "Same password as the other PCs of {}, kept in {}.", i_new: "New password, kept in {}.",
+    env_title: "Env for containers", env_note: "Through {} in this order. {{kv.{}}} is the password's name: the monitor puts it in when it pushes; an outside orchestrator puts its own secret there.",
+    env_mixed: "These PCs have different passwords ({}): a login of several needs one. Invite them in the same group.", env_unknown: "{} was not invited here: add its password to Values as {}.",
+    env_copy: "Copy as JSON", env_use: "Put in the push", env_copied: "Copied.", env_used: "Put in the push's env.", env_pick: "Tick at least one PC.",
+    restore_relays: "Relays",
     codes: {
       MONITOR_UNREACHABLE: "Server not answering", MONITOR_TOKEN_REJECTED: "Wrong token",
       MONITOR_BANNED: "This PC is banned on the server", MONITOR_CERT_CHANGED: "The certificate changed",
       MONITOR_SERVER_ERROR: "The server answered with an error",
+      MONITOR_RELAY_UNREACHABLE: "Relay not answering", MONITOR_RELAY_REFUSED: "The relay gives no list",
     },
   },
   pt: {
@@ -203,10 +218,25 @@ const T = {
     overview: "Todos os servidores", ov_running: "Rodando", ov_failed: "Falhas, últimas encerradas", ov_total: "Total",
     track_done: "Terminou: {} ok, {} falharam.", track_stats: "Duração: mediana {}, a mais longa {}.", track_reasons: "Por que falharam: {}",
     csv: "CSV", alert_burst: "rajada terminou: {} ok, {} falharam",
+    relays_title: "Relays de internet", relays_intro: "Os relays do empréstimo de internet: quais PCs e celulares estão conectados agora, a instalação de um novo em uma linha e o env que faz o tráfego de um contêiner sair por eles. Lido a cada 15 s na porta dos PCs do relay (7000), com o token dele.",
+    relay_add: "+ Adicionar relay", relays_docs: "Como funciona", relay_add_title: "Adicionar relay", relay_edit_title: "Editar relay {}",
+    r_name: "Nome", r_address: "Endereço para os PCs (HOST:7000)", r_token: "Token do relay (/etc/shutup-and-run/relay_token)",
+    r_proxy: "Proxy como seus contêineres o alcançam", r_proxy_note: "172.17.0.1:8080 no próprio servidor do relay (bridge do Docker); um endereço de VPN em outro lugar. Só serve para escrever o env.",
+    relay_none: "Nenhum relay ainda.", relay_pcs: "{} de {} conectados", relay_new_pc: "+ Novo PC", relay_env: "Env para contêineres", relay_confirm_remove: "Remover o relay {} deste monitor? O token sai deste PC; os valores dos PCs ficam.",
+    pc: "PC", pc_idle: "em espera", pc_streams: "conexões", pc_busy: "recusadas em 140", pc_seen: "visto", pc_bytes: "recebidos / enviados", pc_value: "senha em", pc_never: "ainda não conectou", pc_forget: "Esquecer",
+    pc_confirm_forget: "Esquecer {} na lista deste relay? O valor continua em Valores.", pick_note: "Marque os PCs na ordem de uso: o primeiro conectado leva cada conexão nova.",
+    i_title: "Novo PC para {}", i_id: "Id do PC (vm-1, celular-casa)", i_group: "Grupo (PCs de um grupo têm a mesma senha, então um login nomeia todos)", i_group_note: "Vazio: um grupo só dele. A senha fica em Valores como INTERNET_<GRUPO>.",
+    i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows, sem ninguém logado (PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)",
+    i_make: "Gerar a linha", i_copy: "Copiar", i_once: "Mostrada só agora: leva a senha do PC e o token do relay. Cole nessa máquina e feche isto.", i_reused: "Mesma senha dos outros PCs de {}, guardada em {}.", i_new: "Senha nova, guardada em {}.",
+    env_title: "Env para contêineres", env_note: "Por {} nesta ordem. {{kv.{}}} é o nome da senha: o monitor põe o valor ao empurrar; um orquestrador de fora põe o próprio segredo ali.",
+    env_mixed: "Estes PCs têm senhas diferentes ({}): um login de vários precisa de uma só. Convide-os no mesmo grupo.", env_unknown: "{} não foi convidado aqui: adicione a senha dele em Valores como {}.",
+    env_copy: "Copiar como JSON", env_use: "Pôr no envio", env_copied: "Copiado.", env_used: "Posto no env do envio.", env_pick: "Marque pelo menos um PC.",
+    restore_relays: "Relays",
     codes: {
       MONITOR_UNREACHABLE: "Servidor sem resposta", MONITOR_TOKEN_REJECTED: "Token errado",
       MONITOR_BANNED: "Este PC está banido no servidor", MONITOR_CERT_CHANGED: "O certificado mudou",
       MONITOR_SERVER_ERROR: "O servidor respondeu com erro",
+      MONITOR_RELAY_UNREACHABLE: "Relay não responde", MONITOR_RELAY_REFUSED: "O relay não dá a lista",
     },
   },
 }[LANG];
@@ -320,6 +350,7 @@ function render() {
   $("tools-card").hidden = !s;
   $("tools-target").textContent = s ? s.name : "";
   renderKv();
+  renderRelays();
   renderTemplates();
   updateTrack();
   alerts();
@@ -747,7 +778,7 @@ async function restorePreview() {
   };
   const page = Object.keys(d.page || {}).map((k) => k.replace("monitor.", ""));
   $("restore-plan").innerHTML = `<p class="muted small">${esc(meta)}</p>
-    <dl class="kv">${list(T.restore_servers, c.servers)}${list(T.restore_values, c.values)}${list(T.restore_templates, c.templates)}</dl>
+    <dl class="kv">${list(T.restore_servers, c.servers)}${list(T.restore_values, c.values)}${list(T.restore_templates, c.templates)}${c.relays ? list(T.restore_relays, c.relays) : ""}</dl>
     <p class="muted small">${esc(T.restore_legend)}${page.length ? " · " + esc(fmt(T.restore_page, page.join(", "))) : ""}</p>`;
   restoring.plan = d;
   $("restore-go").disabled = false;
@@ -760,7 +791,7 @@ restoreForm().addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!restoring || !restoring.plan) return;
   const c = restoring.plan.changes;
-  const removed = [...c.servers.remove, ...c.values.remove, ...c.templates.remove];
+  const removed = [...c.servers.remove, ...c.values.remove, ...c.templates.remove, ...((c.relays && c.relays.remove) || [])];
   if (removed.length && !confirm(fmt(T.restore_confirm_remove, removed.join(", ")))) return;
   const r = await call("/api/import", restoreBody(false));
   if (!r.ok) { $("restore-plan").innerHTML = `<p class="bad">${esc(fmt(T.restore_failed, r.data.error))}</p>`; return; }
@@ -1331,6 +1362,178 @@ $("docs-link").textContent = T.docs;
 $("docs-link").href = "/docs?lang=" + LANG;
 document.documentElement.lang = LANG === "pt" ? "pt-BR" : "en";
 $("lang").textContent = LANG === "pt" ? "EN" : "PT";
+// ---- relays of internet sharing: their PCs, a new PC, the env for containers
+
+const pick = { relay: null, ids: [] };
+function pcRows(r) {
+  const listed = Array.isArray(r.pcs) ? r.pcs : [];
+  const rows = listed.map((p) => ({ ...p }));
+  for (const id of Object.keys(r.invited || {})) if (!rows.some((p) => p.id === id)) rows.push({ id, never: true });
+  return rows;
+}
+function renderRelays() {
+  const relays = state.relays || [];
+  if (pick.relay && !relays.some((r) => r.name === pick.relay)) { pick.relay = null; pick.ids = []; }
+  $("relays-list").innerHTML = relays.length ? relays.map((r) => {
+    const rows = pcRows(r);
+    const on = rows.filter((p) => p.connected).length;
+    const head = r.code
+      ? `<span class="bad">${esc(T.codes[r.code] || r.code)}</span> <span class="muted small">${esc(r.detail)}${r.hint ? " — " + esc(r.hint) : ""}</span>`
+      : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_pcs, on, rows.length))}</span>` : `<span class="muted">${esc(T.first)}</span>`;
+    const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>${esc(T.pc)}</th><th>${esc(T.pc_idle)}</th><th>${esc(T.pc_streams)}</th><th>${esc(T.pc_busy)}</th><th>${esc(T.pc_seen)}</th><th>${esc(T.pc_bytes)}</th><th>${esc(T.pc_value)}</th><th></th></tr></thead><tbody>${rows.map((p) => {
+      const n = pick.relay === r.name ? pick.ids.indexOf(p.id) : -1;
+      const value = (r.invited || {})[p.id];
+      return `<tr><td class="pick"><button type="button" class="small" data-pick="${esc(p.id)}" data-relay="${esc(r.name)}">${n >= 0 ? `<span class="order">${n + 1}</span>` : "+"}</button></td>
+        <td class="mono"><span class="dot ${p.connected ? "ok" : p.never ? "" : "bad"}"></span> ${esc(p.id)}</td>
+        <td>${p.never ? `<span class="muted">${esc(T.pc_never)}</span>` : esc(p.idle ?? 0)}</td>
+        <td>${p.never ? "" : esc(`${p.streams ?? p.open ?? 0}/140`)}</td>
+        <td class="${p.busy ? "warn" : ""}">${p.never ? "" : esc(p.busy ?? 0)}${p.busy_secs_ago != null ? ` <span class="muted small">(${esc(span(p.busy_secs_ago))})</span>` : ""}</td>
+        <td>${p.seen_secs_ago != null ? esc(span(p.seen_secs_ago)) : ""}</td>
+        <td>${p.never ? "" : esc(`${bytes(p.received_bytes || 0)} / ${bytes(p.sent_bytes || 0)}`)}</td>
+        <td class="mono">${value ? esc(value) : ""}</td>
+        <td>${value ? `<button type="button" class="small" data-forget="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_forget)}</button>` : ""}</td></tr>`;
+    }).join("")}</tbody></table></div><p class="muted small">${esc(T.pick_note)}</p>` : "";
+    return `<div class="relay"><div class="row"><strong>${esc(r.name)}</strong> <span class="mono muted">${esc(r.address)}</span> ${head}
+      <span class="grow"></span>
+      <button type="button" class="small primary" data-invite="${esc(r.name)}">${esc(T.relay_new_pc)}</button>
+      <button type="button" class="small" data-env="${esc(r.name)}">${esc(T.relay_env)}</button>
+      <button type="button" class="small" data-relay-edit="${esc(r.name)}">${esc(T.edit)}</button>
+      <button type="button" class="small danger" data-relay-remove="${esc(r.name)}">${esc(T.remove)}</button></div>${body}</div>`;
+  }).join("") : `<p class="muted small">${esc(T.relay_none)}</p>`;
+}
+
+let envNow = null;
+function showEnv(name) {
+  const r = (state.relays || []).find((x) => x.name === name);
+  const msg = (text, cls) => { $("env-msg").className = "small " + (cls || "muted"); $("env-msg").textContent = text; };
+  $("env-box").hidden = false;
+  msg("");
+  const ids = pick.relay === name ? pick.ids : [];
+  if (!r || !ids.length) { envNow = null; $("env-out").value = ""; $("env-note").className = "small warn"; $("env-note").textContent = T.env_pick; return; }
+  const values = ids.map((id) => (r.invited || {})[id] || null);
+  const unknown = ids.find((id, i) => !values[i]);
+  const named = [...new Set(values.filter(Boolean))];
+  if (named.length > 1) { envNow = null; $("env-out").value = ""; $("env-note").className = "small bad"; $("env-note").textContent = fmt(T.env_mixed, named.join(", ")); return; }
+  const value = named[0] || "INTERNET_" + unknown.toUpperCase().replace(/[-.]/g, "_");
+  const login = `${ids.join("+")}:{{kv.${value}}}@${r.proxy}`;
+  envNow = { HTTPS_PROXY: `http://${login}`, HTTP_PROXY: `http://${login}`, PROXY_STATUS_URL: `http://${login}/status` };
+  $("env-out").value = Object.entries(envNow).map(([k, v]) => `${k}=${v}`).join("\n");
+  $("env-note").className = "small " + (unknown ? "warn" : "muted");
+  $("env-note").textContent = fmt(T.env_note, ids.join(" → "), value) + (unknown ? " " + fmt(T.env_unknown, unknown, value) : "");
+}
+$("env-copy").addEventListener("click", async () => {
+  if (!envNow) return;
+  const text = JSON.stringify({ env: envNow }, null, 2);
+  try { await navigator.clipboard.writeText(text); } catch (_) { $("env-out").value = text; $("env-out").select(); }
+  $("env-msg").className = "small ok"; $("env-msg").textContent = T.env_copied;
+});
+$("env-use").addEventListener("click", () => {
+  if (!envNow) return;
+  let request;
+  try { request = JSON.parse($("push-request").value); } catch (e) { $("env-msg").className = "small bad"; $("env-msg").textContent = fmt(T.bad_json, e.message); return; }
+  request.env = { ...(request.env || {}), ...envNow };
+  $("push-request").value = JSON.stringify(request, null, 2);
+  $("push-card").open = true;
+  $("env-msg").className = "small ok"; $("env-msg").textContent = T.env_used;
+});
+
+document.addEventListener("click", async (event) => {
+  const el = event.target.closest("button");
+  if (!el) return;
+  const d = el.dataset;
+  if (d.pick) {
+    if (pick.relay !== d.relay) { pick.relay = d.relay; pick.ids = []; }
+    const i = pick.ids.indexOf(d.pick);
+    if (i >= 0) pick.ids.splice(i, 1); else pick.ids.push(d.pick);
+    renderRelays();
+    if (!$("env-box").hidden) showEnv(d.relay);
+  } else if (d.env) {
+    showEnv(d.env);
+  } else if (d.invite) {
+    openInvite(d.invite);
+  } else if (d.relayEdit) {
+    openRelay((state.relays || []).find((r) => r.name === d.relayEdit));
+  } else if (d.relayRemove) {
+    if (!confirm(fmt(T.relay_confirm_remove, d.relayRemove))) return;
+    const r = await call("/api/relays/remove", { name: d.relayRemove });
+    flash(r.ok ? "" : r.data.error, "bad");
+    refresh();
+  } else if (d.forget) {
+    if (!confirm(fmt(T.pc_confirm_forget, d.forget))) return;
+    const r = await call("/api/relays/forget", { relay: d.relay, id: d.forget });
+    if (!r.ok) flash(r.data.error, "bad");
+    pick.ids = pick.ids.filter((id) => id !== d.forget);
+    refresh();
+  }
+});
+
+const relayField = (name) => $("relay-form").elements.namedItem(name);
+function openRelay(relay) {
+  $("relay-form").reset();
+  $("relay-title").textContent = relay ? fmt(T.relay_edit_title, relay.name) : T.relay_add_title;
+  relayField("name").value = relay ? relay.name : "";
+  relayField("name").readOnly = !!relay;
+  relayField("address").value = relay ? relay.address : "";
+  relayField("proxy").value = relay ? relay.proxy : "";
+  relayField("token").required = !relay;
+  $("relay-token-note").textContent = relay ? T.token_keep : T.token_new;
+  $("relay-error").hidden = true;
+  $("relay-dialog").showModal();
+}
+$("relay-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const r = await call("/api/relays", { name: relayField("name").value, address: relayField("address").value, token: relayField("token").value, proxy: relayField("proxy").value });
+  relayField("token").value = "";
+  if (!r.ok) { $("relay-error").textContent = r.data.error; $("relay-error").hidden = false; return; }
+  $("relay-dialog").close();
+  $("relays-card").open = true;
+  setTimeout(refresh, 800);
+});
+$("relay-cancel").addEventListener("click", () => { relayField("token").value = ""; $("relay-dialog").close(); });
+$("relay-add").addEventListener("click", () => openRelay(null));
+
+// The line is kept only while the dialog is open, and shown once.
+let invited = null;
+const inviteField = (name) => $("invite-form").elements.namedItem(name);
+function openInvite(relay) {
+  invited = null;
+  $("invite-form").reset();
+  $("invite-form").dataset.relay = relay;
+  $("invite-title").textContent = fmt(T.i_title, relay);
+  const r = (state.relays || []).find((x) => x.name === relay);
+  const groups = [...new Set(Object.values((r && r.invited) || {}).map((v) => v.replace(/^INTERNET_/, "").toLowerCase()))];
+  $("invite-groups").innerHTML = groups.map((g) => `<option value="${esc(g)}">`).join("");
+  $("invite-ask").hidden = false;
+  $("invite-out").hidden = true;
+  $("invite-go").hidden = false;
+  $("invite-copy").hidden = true;
+  $("invite-error").hidden = true;
+  $("invite-line").value = "";
+  $("invite-dialog").showModal();
+}
+function paintInvite() { if (invited) $("invite-line").value = invited.lines[inviteField("kind").value] || ""; }
+$("invite-form").addEventListener("change", (e) => { if (e.target.name === "kind") paintInvite(); });
+$("invite-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const r = await call("/api/relays/invite", { relay: $("invite-form").dataset.relay, id: inviteField("id").value, group: inviteField("group").value });
+  if (!r.ok) { $("invite-error").textContent = r.data.error; $("invite-error").hidden = false; return; }
+  invited = r.data;
+  $("invite-error").hidden = true;
+  $("invite-ask").hidden = true;
+  $("invite-out").hidden = false;
+  $("invite-go").hidden = true;
+  $("invite-copy").hidden = false;
+  $("invite-close").textContent = T.log_close;
+  $("invite-note").textContent = invited.reused ? fmt(T.i_reused, invited.group, invited.value) : fmt(T.i_new, invited.value);
+  paintInvite();
+  refresh();
+});
+$("invite-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("invite-line").value); $("invite-copy").textContent = T.env_copied; } catch (_) { $("invite-line").select(); }
+});
+$("invite-close").addEventListener("click", () => $("invite-dialog").close());
+$("invite-dialog").addEventListener("close", () => { invited = null; $("invite-line").value = ""; $("invite-copy").textContent = T.i_copy; $("invite-close").textContent = T.cancel; });
+
 $("lang").addEventListener("click", () => { store.set("monitor.lang", LANG === "pt" ? "en" : "pt"); location.reload(); });
 $("read-fp").textContent = T.read_fp;
 $("form-save").textContent = T.save;
@@ -1339,8 +1542,9 @@ $("push-send").textContent = T.push_send;
 $("local-load").textContent = T.local_load;
 $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
+$("relays-docs").href = "/docs?lang=" + LANG + "#relays";
 $("push-request").value = JSON.stringify(EXAMPLE, null, 2);
-for (const [id, key] of [["push-check", "check"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
+for (const [id, key] of [["push-check", "check"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;

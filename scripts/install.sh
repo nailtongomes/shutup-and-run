@@ -19,6 +19,9 @@
 #   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_LEND_INTERNET=1 \
 #     SHUTUP_AND_RUN_POLL_URL=https://orchestrator.example/poll bash
 # Only the internet connection, no Docker and no worker: add SHUTUP_AND_RUN_INTERNET_ONLY=1.
+# Or the one-line invitation the monitor makes (Relays, New PC), which means
+# only the internet connection:
+#   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_JOIN='sar://<id>:<password>@relay.example.com:7000?token=<token>' bash
 # The operator's relay for internet sharing, as the systemd unit shutup-and-run-relay
 # (no Docker needed; PCs dial in on 7000, containers use the proxy on Docker's
 # bridge address, 172.17.0.1:8080; docs/SERVIDOR.pt-BR.md):
@@ -79,13 +82,15 @@ fi
 # The person's yes to lending the internet: a relay given, or the poll URL
 # to ask for one.
 lend=
-if [[ -n "${SHUTUP_AND_RUN_RELAY:-}" ]]; then
+if [[ -n "${SHUTUP_AND_RUN_JOIN:-}" ]]; then
+  lend="join"
+elif [[ -n "${SHUTUP_AND_RUN_RELAY:-}" ]]; then
   lend=relay
 elif [[ "${SHUTUP_AND_RUN_LEND_INTERNET:-}" == 1 && -n "${SHUTUP_AND_RUN_POLL_URL:-}" ]]; then
   lend=discover
 fi
 internet_only=
-if [[ -n "$lend" && "${SHUTUP_AND_RUN_INTERNET_ONLY:-}" == 1 ]]; then
+if [[ -n "$lend" && "${SHUTUP_AND_RUN_INTERNET_ONLY:-}" == 1 || "$lend" == join ]]; then
   internet_only=1
 fi
 relay_server=
@@ -218,6 +223,9 @@ UNIT_END
     echo "TOKEN is in $ETC/relay_token (sudo cat it, or run this again with SHUTUP_AND_RUN_SHOW_TOKEN=1)."
   fi
   echo
+  echo "Simpler: the monitor on your PC (shutup-and-run monitor on), Relays: it lists the"
+  echo "PCs, makes one install line per new PC and the env for your containers."
+  echo
   echo "In a task:   HTTPS_PROXY=http://pc-client-01:PASSWORD@${proxy}"
   echo "Is it there: curl http://pc-client-01:PASSWORD@${proxy}/status"
   if [[ "$proxy" == 127.0.0.1:* ]]; then
@@ -231,15 +239,17 @@ fi
 # Internet sharing: `internet on` waits up to 60 s for the relay. Not
 # connected yet is not a failed install: it says why and keeps trying.
 if [[ -n "$lend" ]]; then
-  if [[ "$lend" == relay ]]; then
+  if [[ "$lend" == join ]]; then
+    on=(internet on --join "$SHUTUP_AND_RUN_JOIN" --wait 60)
+  elif [[ "$lend" == relay ]]; then
     on=(internet on --relay "$SHUTUP_AND_RUN_RELAY" --wait 60)
   else
     on=(internet on --discover "$SHUTUP_AND_RUN_POLL_URL" --wait 60)
   fi
-  if [[ -n "${SHUTUP_AND_RUN_RELAY_TOKEN:-}" ]]; then
+  if [[ "$lend" != join && -n "${SHUTUP_AND_RUN_RELAY_TOKEN:-}" ]]; then
     on+=(--token "$SHUTUP_AND_RUN_RELAY_TOKEN")
   fi
-  if [[ -n "${SHUTUP_AND_RUN_INTERNET_LOGIN:-}" ]]; then
+  if [[ "$lend" != join && -n "${SHUTUP_AND_RUN_INTERNET_LOGIN:-}" ]]; then
     on+=(--login "$SHUTUP_AND_RUN_INTERNET_LOGIN")
   fi
   set +e

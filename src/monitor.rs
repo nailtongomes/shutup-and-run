@@ -70,6 +70,10 @@ pub const CERT_CHANGED: &str = "MONITOR_CERT_CHANGED";
 pub const SERVER_ERROR: &str = "MONITOR_SERVER_ERROR";
 /// `monitor.json` cannot be read; nothing overwrites it.
 pub const FILE_INVALID: &str = "MONITOR_FILE_INVALID";
+/// A relay's port for PCs does not answer `GET /pcs`.
+pub const RELAY_UNREACHABLE: &str = "MONITOR_RELAY_UNREACHABLE";
+/// A relay answers `GET /pcs` with no list: a wrong token, or none set.
+pub const RELAY_REFUSED: &str = "MONITOR_RELAY_REFUSED";
 
 // ---------------------------------------------------------------------------
 // The list of servers
@@ -145,6 +149,9 @@ pub struct Book {
     pub kv: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub templates: Vec<Template>,
+    /// The relays of internet sharing: their PCs, read from `GET /pcs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<RelayServer>,
 }
 
 impl std::fmt::Debug for Book {
@@ -153,6 +160,7 @@ impl std::fmt::Debug for Book {
             .field("servers", &self.servers)
             .field("kv", &self.kv.keys().collect::<Vec<_>>())
             .field("templates", &self.templates)
+            .field("relays", &self.relays)
             .finish()
     }
 }
@@ -167,6 +175,95 @@ pub struct Template {
     pub count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+}
+
+/// How a relay's containers reach its proxy when the person does not say:
+/// Docker's bridge on the relay's own server.
+pub const RELAY_PROXY_DEFAULT: &str = "172.17.0.1:8080";
+pub const MAX_RELAYS: usize = 16;
+
+/// A relay of internet sharing (docs/INTERNET.md): where its PCs dial in,
+/// which is where `GET /pcs` is read, its token, and where the containers
+/// reach its proxy.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayServer {
+    pub name: String,
+    /// `host:7000`: the PCs' port, which also answers `GET /pcs`.
+    pub address: String,
+    /// What every PC sends, and the bearer of `GET /pcs`.
+    pub token: String,
+    /// `172.17.0.1:8080`: the proxy as the containers reach it.
+    pub proxy: String,
+    /// The PCs this monitor invited, each with the name of the value
+    /// (`{{kv.NAME}}`) that holds its password. PCs of one group share it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pcs: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for RelayServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayServer")
+            .field("name", &self.name)
+            .field("address", &self.address)
+            .field("token", &"***")
+            .field("proxy", &self.proxy)
+            .field("pcs", &self.pcs)
+            .finish()
+    }
+}
+
+/// 1 to `max` letters, digits, spaces, '-', '_' or '.'.
+fn plain_name(name: &str, max: usize) -> bool {
+    (1..=max).contains(&name.chars().count())
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+}
+
+impl RelayServer {
+    /// The same relay in one spelling, or why not. An error never repeats
+    /// the token.
+    pub fn checked(mut self) -> Result<RelayServer, String> {
+        use crate::internet::{valid_target, valid_word};
+        self.name = self.name.trim().to_string();
+        if !plain_name(&self.name, 40) {
+            return Err(format!(
+                "relay name {:?}: 1 to 40 letters, digits, spaces, '-', '_' or '.'",
+                self.name
+            ));
+        }
+        self.address = self.address.trim().to_string();
+        if !valid_target(&self.address) || self.address.contains(['/', '@', '?']) {
+            return Err(format!(
+                "relay address {:?}: HOST:PORT where its PCs dial in, such as 203.0.113.10:7000",
+                self.address
+            ));
+        }
+        self.token = self.token.trim().to_string();
+        if !valid_word(&self.token, 8..=256) {
+            return Err(
+                "the relay's token is 8 to 256 letters, digits, '-', '_' or '.', as in /etc/shutup-and-run/relay_token"
+                    .to_string(),
+            );
+        }
+        self.proxy = match self.proxy.trim() {
+            "" => RELAY_PROXY_DEFAULT.to_string(),
+            proxy => proxy.to_string(),
+        };
+        if !valid_target(&self.proxy) || self.proxy.contains(['/', '@', '?']) {
+            return Err(format!(
+                "proxy {:?}: HOST:PORT where the containers reach it, such as {RELAY_PROXY_DEFAULT}",
+                self.proxy
+            ));
+        }
+        for (id, kv) in &self.pcs {
+            if !valid_word(id, 1..=64) || !valid_kv_name(kv) {
+                return Err(format!("relay {}: PC {id:?} is not a PC's id", self.name));
+            }
+        }
+        Ok(self)
+    }
 }
 
 pub const MAX_KV: usize = 200;
@@ -244,10 +341,22 @@ impl Book {
         if templates.len() > MAX_TEMPLATES {
             return Err(format!("at most {MAX_TEMPLATES} templates"));
         }
+        let mut relays: Vec<RelayServer> = Vec::new();
+        for relay in self.relays {
+            let relay = relay.checked()?;
+            if relays.iter().any(|r| r.name == relay.name) {
+                return Err(format!("relay {:?} is there twice", relay.name));
+            }
+            relays.push(relay);
+        }
+        if relays.len() > MAX_RELAYS {
+            return Err(format!("at most {MAX_RELAYS} relays"));
+        }
         Ok(Book {
             servers,
             kv: self.kv,
             templates,
+            relays,
         })
     }
 }
@@ -767,8 +876,76 @@ pub struct Monitor {
     // Lock order: `book`, then `seen`.
     book: Mutex<Book>,
     seen: Mutex<HashMap<String, Seen>>,
+    /// The last `GET /pcs` of each relay, by name.
+    relays_seen: Mutex<HashMap<String, RelaySeen>>,
     wake: tokio::sync::Notify,
     log: Option<crate::wsl::Logger>,
+}
+
+/// What a relay last said: its PCs, or why not.
+#[derive(Clone, Default)]
+struct RelaySeen {
+    checked_at: Option<i64>,
+    ok_at: Option<i64>,
+    code: Option<&'static str>,
+    detail: String,
+    pcs: Value,
+}
+
+/// `GET /pcs` on the relay's port for PCs, with its token. Plain TCP, as the
+/// PCs' own link, until the relay has TLS (docs/INTERNET.md, "Next").
+async fn read_relay(relay: &RelayServer) -> Result<Value, (&'static str, String)> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .user_agent(concat!(
+            "shutup-and-run-monitor/",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .build()
+        .map_err(|e| (RELAY_UNREACHABLE, e.to_string()))?;
+    let response = client
+        .get(format!("http://{}/pcs", relay.address))
+        .bearer_auth(&relay.token)
+        .send()
+        .await
+        .map_err(|e| {
+            let why = chain(&e);
+            if e.is_connect() || e.is_timeout() {
+                (RELAY_UNREACHABLE, why)
+            } else {
+                // A relay before 0.2.41 takes the request for a PC's greeting.
+                (
+                    RELAY_UNREACHABLE,
+                    format!("{why} (a relay before 0.2.41 does not answer /pcs on this port)"),
+                )
+            }
+        })?;
+    let status = response.status();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| (RELAY_UNREACHABLE, chain(&e)))?;
+    if bytes.len() > MAX_ANSWER {
+        return Err((
+            RELAY_REFUSED,
+            "the answer is too long for a list".to_string(),
+        ));
+    }
+    match status.as_u16() {
+        200 => serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("pcs").filter(|p| p.is_array()).cloned())
+            .ok_or((RELAY_REFUSED, "the answer is not a list of PCs".to_string())),
+        401 => Err((RELAY_REFUSED, "the relay refused this token".to_string())),
+        404 => Err((
+            RELAY_REFUSED,
+            "this relay runs without a token, so it gives no list".to_string(),
+        )),
+        _ => Err((RELAY_REFUSED, format!("{status}: {}", error_text(&bytes)))),
+    }
 }
 
 impl Monitor {
@@ -780,6 +957,7 @@ impl Monitor {
             dir: dir.to_path_buf(),
             book: Mutex::new(read_book(dir)?),
             seen: Mutex::new(HashMap::new()),
+            relays_seen: Mutex::new(HashMap::new()),
             wake: tokio::sync::Notify::new(),
             log,
         }))
@@ -796,8 +974,41 @@ impl Monitor {
                 .cloned()
                 .collect()
         };
-        let results = futures_util::future::join_all(servers.iter().map(read)).await;
+        let relays: Vec<RelayServer> = self.book.lock().expect("book").relays.clone();
+        let (results, relay_results) = futures_util::future::join(
+            futures_util::future::join_all(servers.iter().map(read)),
+            futures_util::future::join_all(relays.iter().map(read_relay)),
+        )
+        .await;
         let now = crate::status::now_unix();
+        {
+            let book = self.book.lock().expect("book");
+            let mut seen = self.relays_seen.lock().expect("relays");
+            for (relay, result) in relays.iter().zip(relay_results) {
+                if !book.relays.contains(relay) {
+                    continue;
+                }
+                let s = seen.entry(relay.name.clone()).or_default();
+                s.checked_at = Some(now);
+                match result {
+                    Ok(pcs) => {
+                        s.ok_at = Some(now);
+                        s.code = None;
+                        s.detail.clear();
+                        s.pcs = pcs;
+                    }
+                    Err((code, detail)) => {
+                        if s.code != Some(code) {
+                            if let Some(log) = &self.log {
+                                log.raw(&format!("monitor: relay {}: {code} {detail}", relay.name));
+                            }
+                        }
+                        s.code = Some(code);
+                        s.detail = detail;
+                    }
+                }
+            }
+        }
         let book = self.book.lock().expect("book");
         let mut seen = self.seen.lock().expect("seen");
         for (server, result) in servers.iter().zip(results) {
@@ -852,6 +1063,26 @@ impl Monitor {
                 })
             })
             .collect();
+        let relays_seen = self.relays_seen.lock().expect("relays");
+        let relays: Vec<Value> = book
+            .relays
+            .iter()
+            .map(|relay| {
+                let s = relays_seen.get(&relay.name).cloned().unwrap_or_default();
+                json!({
+                    "name": relay.name,
+                    "address": relay.address,
+                    "proxy": relay.proxy,
+                    "invited": relay.pcs,
+                    "code": s.code,
+                    "hint": s.code.map(|code| crate::hints::hint_in(code, lang)),
+                    "detail": s.detail,
+                    "checked_at": s.checked_at,
+                    "ok_at": s.ok_at,
+                    "pcs": s.pcs,
+                })
+            })
+            .collect();
         json!({
             "version": env!("CARGO_PKG_VERSION"),
             "now": crate::status::now_unix(),
@@ -862,6 +1093,7 @@ impl Monitor {
             "servers": servers,
             "kv": book.kv.keys().collect::<Vec<_>>(),
             "templates": book.templates,
+            "relays": relays,
         })
     }
 
@@ -877,6 +1109,9 @@ impl Monitor {
         let out = change(&mut next)?;
         if next.servers.len() > MAX_SERVERS {
             return Err(format!("at most {MAX_SERVERS} servers"));
+        }
+        if next.relays.len() > MAX_RELAYS {
+            return Err(format!("at most {MAX_RELAYS} relays"));
         }
         if next.kv.len() > MAX_KV || next.templates.len() > MAX_TEMPLATES {
             return Err(format!(
@@ -961,6 +1196,10 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/drain", post(set_drain))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
+        .route("/api/relays", post(save_relay))
+        .route("/api/relays/remove", post(remove_relay))
+        .route("/api/relays/invite", post(invite_pc))
+        .route("/api/relays/forget", post(forget_pc))
         .route("/api/export", post(export))
         .route(
             "/api/import",
@@ -1982,6 +2221,11 @@ async fn import(State(monitor): State<Arc<Monitor>>, Json(form): Json<ImportForm
                 incoming.templates.iter().map(|t| &t.name),
                 replace,
             ),
+            "relays": changes(
+                book.relays.iter().map(|r| &r.name),
+                incoming.relays.iter().map(|r| &r.name),
+                replace,
+            ),
         })
     };
     let mut answer = json!({
@@ -2022,6 +2266,12 @@ async fn import(State(monitor): State<Arc<Monitor>>, Json(form): Json<ImportForm
             book.templates.retain(|t| t.name != template.name);
             book.templates.push(template);
         }
+        for relay in incoming.relays {
+            match book.relays.iter_mut().find(|r| r.name == relay.name) {
+                Some(old) => *old = relay,
+                None => book.relays.push(relay),
+            }
+        }
         Ok(())
     });
     if let Err(e) = result {
@@ -2030,8 +2280,218 @@ async fn import(State(monitor): State<Arc<Monitor>>, Json(form): Json<ImportForm
     for name in names.iter().chain(before.iter().filter(|_| replace)) {
         monitor.forget(name, true);
     }
+    monitor.relays_seen.lock().expect("relays").clear();
     answer["preview"] = json!(false);
     Json(answer).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Relays of internet sharing: their PCs, and a one-line invitation for a new
+// one. The page shows that line once, as it is made; after that only the
+// value's name, as for every other value.
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelayForm {
+    name: String,
+    address: String,
+    /// Empty when an existing relay keeps its token.
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    proxy: String,
+}
+
+async fn save_relay(State(monitor): State<Arc<Monitor>>, Json(form): Json<RelayForm>) -> Response {
+    let name = form.name.trim().to_string();
+    let result = monitor.change(|book| {
+        let old = book.relays.iter().position(|r| r.name == name);
+        let token = match (form.token.trim(), old) {
+            ("", Some(i)) => book.relays[i].token.clone(),
+            ("", None) => return Err("the relay's token is missing".to_string()),
+            (token, _) => token.to_string(),
+        };
+        let relay = RelayServer {
+            name: name.clone(),
+            address: form.address,
+            token,
+            proxy: form.proxy,
+            pcs: old.map(|i| book.relays[i].pcs.clone()).unwrap_or_default(),
+        }
+        .checked()?;
+        match old {
+            Some(i) => book.relays[i] = relay,
+            None => book.relays.push(relay),
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => {
+            monitor.relays_seen.lock().expect("relays").remove(&name);
+            monitor.wake.notify_one();
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn remove_relay(State(monitor): State<Arc<Monitor>>, Json(form): Json<Named>) -> Response {
+    let result = monitor.change(|book| {
+        let before = book.relays.len();
+        book.relays.retain(|r| r.name != form.name);
+        if book.relays.len() == before {
+            return Err(format!("no relay named {:?}", form.name));
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => {
+            monitor
+                .relays_seen
+                .lock()
+                .expect("relays")
+                .remove(&form.name);
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(e) => refused(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InviteForm {
+    relay: String,
+    /// The new PC's id on the relay: `vm-1`, `phone-home`.
+    id: String,
+    /// PCs of one group share a password, so one login names them all in
+    /// order (`vm-1+vm-2`). Empty: the PC is a group of its own.
+    #[serde(default)]
+    group: String,
+}
+
+/// 48 hex digits from the system's random source.
+fn new_password() -> Result<String, String> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 24];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "no random source".to_string())?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The value that holds a group's password: `INTERNET_HOME`.
+fn group_value(group: &str) -> String {
+    format!(
+        "INTERNET_{}",
+        group.to_ascii_uppercase().replace(['-', '.'], "_")
+    )
+}
+
+/// The install line of each kind of machine, from the invitation.
+fn install_lines(join: &str) -> Value {
+    let raw = "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts";
+    json!({
+        "windows": format!("$env:SHUTUP_AND_RUN_JOIN = \"{join}\"; irm {raw}/install.ps1 | iex"),
+        "windows_boot": format!(
+            "$env:SHUTUP_AND_RUN_JOIN = \"{join}\"; $env:SHUTUP_AND_RUN_AT_BOOT = \"1\"; irm {raw}/install.ps1 | iex"
+        ),
+        "android": format!("curl -fsSL {raw}/install-termux.sh | SHUTUP_AND_RUN_JOIN='{join}' bash"),
+        "linux": format!("curl -fsSL {raw}/install.sh | sudo SHUTUP_AND_RUN_JOIN='{join}' bash"),
+    })
+}
+
+/// A new PC for a relay: its password (the group's, when the group has
+/// one already) kept as a value, and the one line that installs it. The
+/// answer carries the password inside that line; the page shows it once.
+async fn invite_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<InviteForm>) -> Response {
+    use crate::internet::valid_word;
+    let id = form.id.trim().to_string();
+    if !valid_word(&id, 1..=64) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("PC {id:?}: 1 to 64 letters, digits, '-', '_' or '.'"),
+        );
+    }
+    let group = match form.group.trim() {
+        "" => id.clone(),
+        group => group.to_string(),
+    };
+    if !valid_word(&group, 1..=40) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("group {group:?}: 1 to 40 letters, digits, '-', '_' or '.'"),
+        );
+    }
+    let value = group_value(&group);
+    let result = monitor.change(|book| {
+        let index = book
+            .relays
+            .iter()
+            .position(|r| r.name == form.relay)
+            .ok_or_else(|| format!("no relay named {:?}", form.relay))?;
+        let reused = book
+            .kv
+            .get(&value)
+            .filter(|secret| valid_word(secret, 16..=128))
+            .cloned();
+        if book.kv.contains_key(&value) && reused.is_none() {
+            return Err(format!(
+                "the value {value} is not a PC's password (16 to 128 letters, digits, '-', '_' or '.'): rename it, or use another group"
+            ));
+        }
+        let secret = match reused.clone() {
+            Some(secret) => secret,
+            None => new_password()?,
+        };
+        book.kv.insert(value.clone(), secret.clone());
+        let relay = &mut book.relays[index];
+        relay.pcs.insert(id.clone(), value.clone());
+        Ok((
+            format!("sar://{id}:{secret}@{}?token={}", relay.address, relay.token),
+            reused.is_some(),
+        ))
+    });
+    match result {
+        Ok((join, reused)) => Json(json!({
+            "ok": true,
+            "id": id,
+            "group": group,
+            "value": value,
+            "reused": reused,
+            "join": join,
+            "lines": install_lines(&join),
+        }))
+        .into_response(),
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForgetForm {
+    relay: String,
+    id: String,
+}
+
+/// Drop a PC from the relay's invited list. Its value stays: other PCs of
+/// its group may use it.
+async fn forget_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<ForgetForm>) -> Response {
+    let result = monitor.change(|book| {
+        let relay = book
+            .relays
+            .iter_mut()
+            .find(|r| r.name == form.relay)
+            .ok_or_else(|| format!("no relay named {:?}", form.relay))?;
+        relay
+            .pcs
+            .remove(&form.id)
+            .map(|_| ())
+            .ok_or_else(|| format!("PC {:?} was not invited here", form.id))
+    });
+    match result {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => refused(StatusCode::NOT_FOUND, e),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2632,6 +3092,137 @@ mod tests {
         assert!(third.server("s9").is_some());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other_dir);
+    }
+
+    #[tokio::test]
+    async fn a_relay_lists_its_pcs_and_a_new_pc_gets_one_line_and_its_groups_password() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let relay_token = "relay-token-for-a-test";
+        let agents = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = agents.local_addr().unwrap().to_string();
+        tokio::spawn(crate::relay::accept_agents(
+            crate::relay::Relay::new(1, Some(relay_token.to_string())),
+            agents,
+        ));
+        let dir = temp_dir("relays");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let (status, body) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/relays",
+                Some(json!({"name": "home", "address": address, "token": "short"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!body.to_string().contains("short"), "{body}");
+        let (status, _) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/relays",
+                Some(json!({"name": "home", "address": address, "token": relay_token})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Two PCs of one group: one password, kept as one value.
+        let invite = |id: &str| {
+            local(
+                "POST",
+                "/api/relays/invite",
+                Some(json!({"relay": "home", "id": id, "group": "casa"})),
+            )
+        };
+        let (status, first) = answer(&app, invite("vm-1")).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["value"], "INTERNET_CASA");
+        assert_eq!(first["reused"], false);
+        let join = first["join"].as_str().unwrap();
+        let found = crate::internet::parse_join(join).unwrap();
+        assert_eq!(found.relay, address);
+        assert_eq!(found.token.as_deref(), Some(relay_token));
+        let (id, secret) = found.login.unwrap();
+        assert_eq!(id, "vm-1");
+        assert!(first["lines"]["windows_boot"]
+            .as_str()
+            .unwrap()
+            .contains("SHUTUP_AND_RUN_AT_BOOT"));
+        let (_, second) = answer(&app, invite("vm-2")).await;
+        assert_eq!(second["reused"], true);
+        assert!(second["join"].as_str().unwrap().contains(&secret));
+        assert_eq!(
+            monitor.book.lock().unwrap().kv.get("INTERNET_CASA"),
+            Some(&secret)
+        );
+
+        // vm-1 connects; the relay's list says so, and the page never
+        // carries the token or the password.
+        let mut pc = tokio::net::TcpStream::connect(&address).await.unwrap();
+        pc.write_all(
+            format!("{} vm-1 {secret} {relay_token}\n", crate::internet::HELLO).as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut greeting = String::new();
+        tokio::io::BufReader::new(&mut pc)
+            .read_line(&mut greeting)
+            .await
+            .unwrap();
+        assert!(greeting.starts_with("OK"), "{greeting}");
+        monitor.poll_all().await;
+        let state = monitor.state(crate::hints::Lang::En);
+        let relay = &state["relays"][0];
+        assert_eq!(relay["code"], Value::Null, "{relay}");
+        assert_eq!(relay["pcs"][0]["id"], "vm-1");
+        assert_eq!(relay["pcs"][0]["connected"], true);
+        assert_eq!(relay["invited"]["vm-2"], "INTERNET_CASA");
+        assert_eq!(relay["proxy"], RELAY_PROXY_DEFAULT);
+        let text = state.to_string();
+        assert!(!text.contains(relay_token) && !text.contains(&secret));
+
+        // A wrong token is said, by name.
+        let (status, _) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/relays",
+                Some(json!({"name": "home", "address": address, "token": "not-the-relay-token"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        monitor.poll_all().await;
+        let state = monitor.state(crate::hints::Lang::En);
+        assert_eq!(state["relays"][0]["code"], RELAY_REFUSED);
+        assert_eq!(
+            monitor.book.lock().unwrap().relays[0].pcs.len(),
+            2,
+            "edit keeps the PCs"
+        );
+
+        let (status, _) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/relays/forget",
+                Some(json!({"relay": "home", "id": "vm-2"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = answer(
+            &app,
+            local("POST", "/api/relays/remove", Some(json!({"name": "home"}))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(read_book(&dir).unwrap().relays.is_empty());
+        assert!(read_book(&dir).unwrap().kv.contains_key("INTERNET_CASA"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -211,6 +211,8 @@ The JSON also carries `fix`. It is the same sentence under the name 0.2.8 used; 
 | `MONITOR_CERT_CHANGED` | Compare it with `sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256` on the server, and save the new fingerprint with Edit only if it is that one. | Compare com `sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256` no servidor e salve a nova impressão digital em Editar só se for essa. |
 | `MONITOR_SERVER_ERROR` | Run `sudo shutup-and-run doctor` on the server and follow the hint of each failed line; the monitor keeps trying. | Rode `sudo shutup-and-run doctor` no servidor e siga a dica de cada linha que falhou; o monitor continua tentando. |
 | `MONITOR_FILE_INVALID` | Fix or move the monitor.json named in the error, then start `shutup-and-run monitor` again and restore your last snapshot. | Corrija ou mova o monitor.json citado no erro, inicie `shutup-and-run monitor` de novo e restaure o último snapshot. |
+| `MONITOR_RELAY_UNREACHABLE` | Check that the relay runs 0.2.41 or later (`sudo systemctl status shutup-and-run-relay`) and that this PC reaches its port for PCs, 7000, the address you saved; the monitor keeps trying. | Confira se o relay roda a 0.2.41 ou mais nova (`sudo systemctl status shutup-and-run-relay`) e se este PC alcança a porta dos PCs, 7000, no endereço salvo; o monitor continua tentando. |
+| `MONITOR_RELAY_REFUSED` | Read the relay's token with `sudo cat /etc/shutup-and-run/relay_token` on its server and save it with Edit; a relay without a token gives no list. | Leia o token do relay com `sudo cat /etc/shutup-and-run/relay_token` no servidor dele e salve em Editar; um relay sem token não dá a lista. |
 | any other | Run `shutup-and-run doctor --report` and open the issue link it prints. | Rode `shutup-and-run doctor --report` e abra o link de issue que ele imprime. |
 
 ## A task from the operator: run it here, lend the internet, or both
@@ -224,6 +226,11 @@ A person asks you, their agent, to take part in the operator's work: run contain
    ```bash
    shutup-and-run internet on --relay HOST:PORT --token TOKEN --login ID:PASSWORD --wait 60 --json
    ```
+   Or the one line the operator's monitor made for this machine (Relays, New PC), which has all three:
+   ```bash
+   shutup-and-run internet on --join 'sar://ID:PASSWORD@HOST:PORT?token=TOKEN' --wait 60 --json
+   ```
+   On a Windows machine no one logs on to (a virtual machine), add `--at-boot`, in PowerShell as an administrator: it starts at boot as SYSTEM.
    Or, when the operator's poll URL answers the discovery ([contract](INTEGRATION-CONTRACT.md#internet-discovery)), only the URL:
    ```bash
    SHUTUP_AND_RUN_POLL_TOKEN=TOKEN shutup-and-run internet on --discover POLL_URL --wait 60 --json

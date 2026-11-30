@@ -26,8 +26,10 @@ No Termux, cole a linha abaixo, com os valores do operador:
 ```sh
 pkg install -y termux-api
 curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install-termux.sh \
-  | SHUTUP_AND_RUN_RELAY=relay.exemplo.com:7000 SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN bash
+  | SHUTUP_AND_RUN_JOIN='sar://ID:SENHA@relay.exemplo.com:7000?token=TOKEN' bash
 ```
+
+O operador gera essa linha pronta no monitor dele (Relays de internet, + Novo PC, "Celular Android"): é só colar. Sem o monitor, a forma antiga continua valendo: `SHUTUP_AND_RUN_RELAY=relay.exemplo.com:7000 SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN` no lugar de `SHUTUP_AND_RUN_JOIN=...`.
 
 Ela baixa o programa, confere que o arquivo é o certo (se não for, não instala nada) e liga o compartilhamento. Termina com `connected to ...` quando o celular está conectado, ou diz o motivo.
 
@@ -35,7 +37,7 @@ Variáveis que podem ir antes de `bash`, separadas por espaço:
 
 | Variável | Para quê |
 | --- | --- |
-| `SHUTUP_AND_RUN_INTERNET_LOGIN=ID:SENHA` | o login que o operador escolheu |
+| `SHUTUP_AND_RUN_INTERNET_LOGIN=ID:SENHA` | o login que o operador escolheu (na forma antiga; o `SHUTUP_AND_RUN_JOIN` já traz) |
 | `SHUTUP_AND_RUN_MOBILE_DATA=1` | emprestar os dados móveis também; só se você concordar em gastar o plano |
 | `SHUTUP_AND_RUN_MAX_DAY=2g` | no máximo 2 GB por dia |
 

@@ -110,3 +110,10 @@ pre.log { max-height: 60vh; overflow: auto; background: var(--bg); border: 1px s
 .doc td, .doc th { white-space: normal; vertical-align: top; }
 #restore-pw[hidden] { display: none; }
 #push-checks { margin-top: 8px; }
+#relays-list .relay { border-top: 1px solid var(--line); padding: 8px 0; }
+#relays-list .relay:first-child { border-top: 0; }
+#env-out, #invite-line { width: 100%; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+#env-box { margin-top: 8px; }
+td.pick { width: 1%; }
+.order { display: inline-block; min-width: 1.4em; text-align: center; font-weight: 600; color: var(--accent); }
+button[hidden] { display: none; }
