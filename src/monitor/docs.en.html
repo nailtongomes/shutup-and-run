@@ -61,6 +61,9 @@ shutup-and-run monitor --help</code></pre>
 
 <h2 id="push">Pushing jobs to a server</h2>
 <p><b>From the page:</b> open "Push jobs to" on the chosen server, write the request (the same JSON as <code>POST /v1/jobs</code>) and the count, and click Push. Every <code>{i}</code> becomes 1, 2, 3… Each job is sent <b>once</b>: what the server refuses (no slot, a busy key, memory, disk) is listed with its reason and <code>Retry-After</code>, and nothing is kept for later. With <code>{i}</code> in <code>job_key</code>, pushing the same burst again is safe: what the server already took answers <code>200</code> with the same id, and only the missing ones go in.</p>
+<p id="run"><b>Running again: <code>{run}</code>.</b> A <code>job_key</code> runs <b>once</b> on a server, while its row is in the history (<code>history_days</code>, 30 days): sent again, even after the job ended, it answers <code>200</code> with the job that ran and starts nothing. That is what makes it safe for n8n to send again until the callback arrives. To run again on purpose, put <code>{run}</code> in <code>job_key</code>: the monitor makes it a new value on every Push (the UTC time, such as <code>20261130-142205</code>), as in <code>teste-{run}-{i}</code>. When a <code>200</code> comes from a job that already ended, the page says so and offers <b>Push as a new run</b>, which adds <code>{run}</code> to <code>job_key</code> and pushes again, after a confirmation. With <code>{run}</code>, pushing again repeats the accepted ones too.</p>
+<p><b>Following the burst:</b> after a push, "This burst, as it goes" lists each accepted job and moves it by itself from "not seen yet" to running, ok or failed (reason and exit), with a Log button on each. It comes from the same running and ended lists, plus <code>GET /v1/jobs?state=ended</code> with a larger <code>limit</code> while some are missing.</p>
+<p><b>One-click fix:</b> when the first refusal is <code>409 image_not_present</code>, "Prepare IMAGE on this server" shows; when it is <code>503 draining</code>, "Resume this server". Both ask first, as in Server actions.</p>
 <p><b>From a task of this PC:</b> "From a task of this PC" lists this PC's managed containers (<code>shutup-and-run managed list</code>) and turns the one you pick into a request: image, command, env, CPU, memory, shm and timeout. Its policy (<code>once</code>, <code>interval</code>, <code>always</code>) stays here. Its <b>secrets</b> come by name only, as <code>{{kv.NAME}}</code>: the PC's value is never read, and the server's is kept in <a href="#values">Values</a>.</p>
 <p>A first push that every copy would get refused (an image off the allowlist, an image not prepared, an invalid request, a wrong token) stops the burst there. On the server profile the image must be prepared first (<code>POST /v1/images/pull</code>, below).</p>
 <p><b>The request</b>, field by field (all optional but <code>image</code>):</p>
@@ -129,8 +132,8 @@ while pending:
 <p>The same in n8n: an HTTP Request node with <code>POST</code>, the URL <code>/v1/jobs</code>, the header <code>Authorization: Bearer ...</code> kept in a credential, and the body above with your item's <code>job_key</code>. The queue is yours: the server keeps no refused job.</p>
 
 <h2 id="logs">Ended jobs and a job's log</h2>
-<p><b>Ended lately</b> shows the last 20 jobs that ended (<code>GET /v1/jobs?state=ended</code>, from a 0.2.38 server or newer): reason, exit code, when, how long, CPU and memory peak. An older server only lacks this table.</p>
-<p><b>Log</b>, in both tables, opens the last 200 lines the container printed (<code>GET /v1/jobs/ID?logs=true</code>), of a job running or ended, with Refresh and Download. It only reads. A job that prints a secret shows it here: the log is not masked.</p>
+<p><b>Ended lately</b> shows the last 20 jobs that ended (<code>GET /v1/jobs?state=ended</code>, from a 0.2.38 server or newer): reason, exit code, when, how long, CPU and memory peak. "Show" 100 or 500 asks the server for more (once per reading, only while chosen); "only failures" keeps those that did not end <code>exited</code> with exit 0; the search filters by <code>job_key</code>, <code>concurrency_key</code>, image or id. With Alerts on, a job that ends in failure raises one. An older server only lacks this table.</p>
+<p><b>Log</b>, in the tables, opens the last 200 lines the container printed (<code>GET /v1/jobs/ID?logs=true</code>), of a job running or ended, with Refresh, Copy and Download. With <b>Live (5 s)</b>, for a running job, it reads again every 5 seconds and follows the end while you are at the bottom; it turns itself off when the job ends or the window closes. It only reads. A job that prints a secret shows it here: the log is not masked.</p>
 <pre><code>curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs?state=ended&amp;limit=20"
 curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre>
 
@@ -140,8 +143,8 @@ curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre
 
 <h2 id="n8n">Taking the request to n8n</h2>
 <ul>
-  <li><b>Copy as curl</b>: in n8n, an HTTP Request node → <i>Import cURL</i>. <code>{i}</code> becomes 1, the token shows as <code>YOUR_TOKEN</code> and each <code>{{kv.NAME}}</code> as <code>REPLACE_ME_NAME</code>: no secret leaves the page.</li>
-  <li><b>Copy as n8n node</b>: paste it on the canvas (Ctrl+V). The body is an expression already, <code>{i}</code> turned into <code>{{ $json.i }}</code> (give each item an <code>i</code> field), with the full response and "Never Error" on so the flow reads <code>429</code> and <code>Retry-After</code>, and "Ignore SSL Issues" on for the self-signed certificate.</li>
+  <li><b>Copy as curl</b>: in n8n, an HTTP Request node → <i>Import cURL</i>. <code>{i}</code> becomes 1, <code>{run}</code> the time now, the token shows as <code>YOUR_TOKEN</code> and each <code>{{kv.NAME}}</code> as <code>REPLACE_ME_NAME</code>: no secret leaves the page.</li>
+  <li><b>Copy as n8n node</b>: paste it on the canvas (Ctrl+V). The body is an expression already, <code>{i}</code> turned into <code>{{ $json.i }}</code> (give each item an <code>i</code> field) and <code>{run}</code> into <code>{{ $execution.id }}</code>, with the full response and "Never Error" on so the flow reads <code>429</code> and <code>Retry-After</code>, and "Ignore SSL Issues" on for the self-signed certificate.</li>
   <li>For both, make a <i>Header Auth</i> credential with <code>Authorization</code> = <code>Bearer</code> and the server's token, and replace each <code>REPLACE_ME_</code> with a value or an expression of yours.</li>
 </ul>
 
@@ -149,7 +152,7 @@ curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre
 <ul>
   <li><b>Prepare image</b>: <code>POST /v1/images/pull</code>. The server pulls in the background; the page follows its state (<code>pulling</code>, <code>ready</code>, <code>failed</code>) every 3 s. On the server profile a job runs only an image prepared before (else <code>409 image_not_present</code>).</li>
   <li><b>Pause server</b> and <b>Resume server</b>: <code>POST /v1/drain</code>. Paused, it refuses new jobs with <code>503 draining</code>, and the running ones finish. It always asks first.</li>
-  <li><b>Alerts</b> (at the top): the browser's own notifications when a server stops answering, its token is refused, its certificate changes or its disk nears the minimum. Off until you turn them on; all on this PC.</li>
+  <li><b>Alerts</b> (at the top): the browser's own notifications when a server stops answering, its token is refused, its certificate changes, its disk nears the minimum or a job ends in failure. Off until you turn them on; all on this PC.</li>
 </ul>
 
 <h2>Essential commands: through the API</h2>

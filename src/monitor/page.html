@@ -24,6 +24,17 @@
 <p id="flash" class="flash" hidden></p>
 <section id="servers" class="servers"></section>
 <main id="detail"></main>
+<section id="ended-card" class="card" hidden>
+  <div class="row">
+    <h2 class="inline grow" data-t="ended_title"></h2>
+    <label class="small"><input id="ended-failed" type="checkbox"> <span data-t="f_failed"></span></label>
+    <input id="ended-search" class="mono" type="search" autocomplete="off" spellcheck="false">
+    <label class="small"><span data-t="f_limit"></span> <select id="ended-limit"><option>20</option><option>100</option><option>500</option></select></label>
+    <span id="ended-count" class="small muted"></span>
+  </div>
+  <div id="ended-table"></div>
+</section>
+<div id="detail-more"></div>
 <details id="push-card" class="card" hidden>
   <summary><h2 class="inline"><span data-t="push_title"></span> <span id="push-target" class="mono"></span></h2></summary>
   <p class="muted small" data-t="push_intro"></p>
@@ -53,6 +64,7 @@
     <textarea id="copy-out" rows="8" readonly spellcheck="false"></textarea>
   </div>
   <div id="push-result"></div>
+  <div id="push-track"></div>
 </details>
 <details id="tools-card" class="card" hidden>
   <summary><h2 class="inline"><span data-t="tools_title"></span> <span id="tools-target" class="mono"></span></h2></summary>
@@ -99,7 +111,9 @@
   <p id="log-meta" class="muted small"></p>
   <pre id="log-text" class="log"></pre>
   <div class="row">
+    <label class="small" id="log-live-label"><input id="log-live" type="checkbox"> <span data-t="log_live"></span></label>
     <button type="button" id="log-refresh"></button>
+    <button type="button" id="log-copy"></button>
     <button type="button" id="log-download"></button>
     <button type="button" id="log-close" class="primary"></button>
   </div>

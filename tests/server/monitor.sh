@@ -3,8 +3,9 @@
 # resource_profile = "server" and a self-signed certificate made here, and a
 # monitor on loopback with its own HOME. The fingerprint is read and pinned;
 # a wrong one sends nothing (MONITOR_CERT_CHANGED); the right one shows the
-# slots and a running job, which the monitor cancels; a burst takes what
-# fits and is safe to send again; a wrong token stops
+# slots and a running job, which the monitor cancels; the same job_key says
+# it already ran and {run} makes a new one; a burst takes what fits and is
+# safe to send again; a wrong token stops
 # the polling before the server's ban; the export carries the list and the
 # file is mode 600. Run as root (the Docker socket).
 #
@@ -124,8 +125,22 @@ DESC="the cancelled job is in the ended list, launcher_kill"
 check until_state "[.ended.jobs[] | select(.id == \"$id\" and .reason == \"launcher_kill\")] | length == 1" 20
 DESC="its log through the monitor (GET /v1/jobs/{id}?logs=true)"
 check is "$(mon /api/log "{\"name\":\"s1\",\"id\":\"$id\"}" | jq -r '.ok and (.answer.logs | type == "string")')" true
+again_key="$(mon /api/push '{"name":"s1","request":{"image":"alpine:latest","command":["sleep","60"],"job_key":"monitor-1"}}')"
+DESC="the same job_key again: 200, and the monitor says it already ran (launcher_kill)"
+check is "$(jq -r '"\(.already_there) \(.already_ended) \(.jobs[0].job_status) \(.jobs[0].job_reason)"' <<<"$again_key")" "1 1 exited launcher_kill"
+fresh="$(mon /api/push '{"name":"s1","request":{"image":"alpine:latest","command":["sleep","60"],"job_key":"monitor-1-{run}"}}')"
+DESC="{run} in the job_key: a new job, its key the run's UTC time"
+check is "$(jq -r '"\(.accepted) \(.jobs[0].job_key == "monitor-1-\(.run)") \(.run | test("^[0-9]{8}-[0-9]{6}$"))"' <<<"$fresh")" "1 true true"
+fresh_id="$(jq -r '.jobs[0].id // empty' <<<"$fresh")"
+if [[ -n "$fresh_id" ]]; then api -o /dev/null -X DELETE "$URL/v1/jobs/$fresh_id"; fi
+DESC="more of the ended list on request (limit 100)"
+check is "$(mon /api/ended '{"name":"s1","limit":100}' | jq -r --arg id "$id" '.answer.limit == 100 and ([.answer.jobs[] | select(.id == $id)] | length == 1)')" true
+DESC="an image that is not there: image_not_present, for the page's 'prepare' button"
+check is "$(mon /api/push '{"name":"s1","request":{"image":"alpine:0.0-not-here","command":["true"]}}' | jq -r .first_problem.reason)" image_not_present
 DESC="the charts have points"
 check until_state '(.history | length) >= 2' 20
+DESC="the slots are free before the burst"
+check until_state '.health.slots_used == 0' 30
 
 VALUE="fictitious-$RANDOM-value"
 mon /api/kv "{\"name\":\"MON_VALUE\",\"value\":\"$VALUE\"}" >/dev/null
