@@ -23,7 +23,8 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
 
 ## O tamanho do servidor
 
-- Uma VPS Ubuntu pequena basta: o relay usa menos de 128 MB e quase nada de processador. Com o worker junto, o que as suas tarefas precisarem.
+- Uma VPS Ubuntu pequena basta: numa rajada de 2000 conexões o relay usou 43 MB e menos de um segundo de processador ([INTERNET.md, "How many at once"](INTERNET.md#how-many-at-once)). Com o worker junto, o que as suas tarefas precisarem. O limite de verdade são as 140 conexões de cada PC e o upload de cada casa.
+- Dê ao relay um **nome DNS** (`relay.seudominio.com`) e convide os PCs com ele, não com o IP: para levar o relay a outra máquina, basta copiar o compose e o `.env` e apontar o nome para ela. Nenhum PC precisa ser convidado de novo.
 - O que pesa é a **banda**: todo o tráfego que as tarefas fazem pelos clientes passa pelo servidor. Com as tarefas no mesmo servidor, cada byte passa uma vez (do PC para o relay); o trecho relay → tarefa é local.
 - Um PC de cliente atende bem algumas tarefas ao mesmo tempo. O limite é o **upload da internet do cliente**: tudo que os sites mandam entra no PC e sai de novo para o relay.
 
@@ -44,9 +45,10 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
    ```bash
    TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+='); echo "guarde o token: $TOKEN"
    docker run -d --name relay --restart unless-stopped \
+     --init --ulimit nofile=65536 \
      -p 7000:7000 -p 172.17.0.1:8080:8080 \
      -e SHUTUP_AND_RUN_RELAY_TOKEN="$TOKEN" \
-     ghcr.io/nailtongomes/shutup-and-run-relay
+     ghcr.io/nailtongomes/shutup-and-run-relay:0.2.42
    docker logs -f relay     # "relay ...: PCs on 0.0.0.0:7000 with a token"
    ```
 
@@ -54,7 +56,7 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
 
    ```yaml
      relay:
-       image: ghcr.io/nailtongomes/shutup-and-run-relay:latest
+       image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.42
        environment:
          SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}
        ports:
@@ -62,8 +64,18 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
          - "172.17.0.1:8080:8080"
        restart: unless-stopped
        read_only: true
-       mem_limit: 128m
+       init: true
+       mem_limit: 512m
+       ulimits:
+         nofile: 65536
+       logging:
+         driver: json-file
+         options:
+           max-size: "10m"
+           max-file: "3"
    ```
+
+   `init: true` faz um `docker compose up -d` trocar o relay na hora, não depois de 10 s. `nofile: 65536` porque cada conexão usa dois arquivos abertos: com o padrão de 1024, o relay para em umas 450 conexões. O log tem uma linha por conexão e fica em 30 MB.
 
    Os outros serviços desse compose usam o proxy em `relay:8080`; as tarefas do worker, em `172.17.0.1:8080`.
 
@@ -75,7 +87,7 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
 
    Ela cria o token (`/etc/shutup-and-run/relay_token`), o serviço (volta sozinho depois de um reinício ou de uma queda) e imprime o que passar aos clientes. O token aparece só com `SHUTUP_AND_RUN_SHOW_TOKEN=1`; senão, `sudo cat /etc/shutup-and-run/relay_token`.
 
-   **Mais simples, com o monitor no seu PC** (`shutup-and-run monitor on`, 0.2.41): em **Relays de internet**, "+ Adicionar relay" com `IP_DO_SERVIDOR:7000` e o token. A página passa a listar os PCs conectados (lidos na própria porta 7000, com o token) e, em **+ Novo PC**, gera a senha, guarda em Valores e mostra uma linha só para colar na máquina (Windows, VM Windows sem login, Android ou Linux). **Env para contêineres** monta o `HTTPS_PROXY` com os PCs na ordem que você marcar, sem a senha à vista (`{{kv.INTERNET_GRUPO}}`). Os passos 4 e 5 abaixo são a forma manual.
+   **Mais simples, com o monitor no seu PC** (`shutup-and-run monitor on`, 0.2.41): em **Relays de internet**, "+ Adicionar relay" com `IP_DO_SERVIDOR:7000` e o token. A página passa a listar os PCs (lidos na própria porta 7000, com o token): conectado há quanto tempo ou **fora há quanto tempo**, de qual endereço, quantas conexões e quantos contêineres usam cada um. Um PC que cai aparece em vermelho no título do cartão e na aba (`(1)`) em cerca de 30 s. Em **+ Novo PC**, o monitor gera a senha, guarda em Valores e mostra uma linha só para colar na máquina (Windows, VM Windows sem login, Android ou Linux). **Copiar mensagem para o cliente** leva a linha com o que ela faz, onde colar e como pausar, e o link para [INTERNET-CLIENTE.pt-BR.md](INTERNET-CLIENTE.pt-BR.md), escrito para o cliente ou para o assistente de IA dele. O id do PC é o apelido do cliente no relay (`ajus`): quantos contêineres quiser usam o mesmo login ao mesmo tempo, até 140 conexões juntas. **Env para contêineres** monta o `HTTPS_PROXY` com os PCs na ordem que você marcar, sem a senha à vista (`{{kv.INTERNET_GRUPO}}`). Os passos 4 e 5 abaixo são a forma manual.
 
 4. **O login de cada cliente.** O seu backend escolhe um id e uma senha por PC (a senha com 16 a 128 letras, números, `-`, `_` ou `.`), por exemplo:
 
@@ -124,7 +136,7 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
    "env": {"HTTPS_PROXY": "http://vm-1+vm-2+celular:A_SENHA@172.17.0.1:8080"}
    ```
 
-   Cada conexão nova sai pelo primeiro da lista que está conectado e tem vaga; enquanto o vm-1 estiver de pé, o IP é sempre o dele. Uma conexão já aberta fica no PC dela e termina com ele: o site vê o IP mudar na troca. `/status` com esse login diz qual está em uso (`"using"`).
+   Cada conexão nova sai pelo primeiro da lista que está conectado e tem vaga; enquanto o vm-1 estiver de pé, o IP é sempre o dele. Uma conexão já aberta fica no PC dela e termina com ele: o site vê o IP mudar na troca. `/status` com esse login diz qual está em uso (`"using"`). Desde a 0.2.42, quando a internet de uma casa cai, a primeira conexão espera 3 s e passa para o próximo PC, e as seguintes já vão direto (antes eram uns 35 s de `502`). Numa rajada, as conexões esperam o primeiro PC repor as suas em vez de vazar para o celular enquanto ele ainda tem vaga.
 
 ## A URL de poll diz onde está o relay
 
@@ -162,7 +174,7 @@ O segundo `curl` roda num container na rede padrão do Docker, como uma tarefa d
 
 ## Atualizar e remover
 
-- **Atualizar:** com Docker, `docker pull ghcr.io/nailtongomes/shutup-and-run-relay` e recrie o container (`docker compose pull && docker compose up -d`, no compose). Sem Docker, rode de novo a linha do relay (ou a do worker: ela reinicia o relay no binário novo). Atualize o relay e os PCs juntos: um relay 0.2.27 recusa um PC 0.2.26 com `update it`, e o PC se atualiza rodando a linha de instalação dele de novo.
+- **Atualizar:** com Docker, troque a versão na linha `image:` do compose e rode `docker compose up -d` (com `docker run`, recrie o container com a tag nova). Sem Docker, rode de novo a linha do relay (ou a do worker: ela reinicia o relay no binário novo). Atualize o relay e os PCs juntos: um relay 0.2.27 recusa um PC 0.2.26 com `update it`, e o PC se atualiza rodando a linha de instalação dele de novo.
 - **Remover:** `docker rm -f relay`; sem Docker, `curl -fsSL .../install.sh | sudo bash -s -- --uninstall` tira o worker e o relay (com `--purge`, também a configuração e o token).
 
 ## Tarefas em outro servidor
@@ -184,7 +196,8 @@ As tarefas de lá usam `http://ID:SENHA@100.64.0.5:8080`.
 | `internet on --discover` diz `answered 204 with no relay for this PC` | O seu backend não respondeu `200` com `relay` ao corpo com `"lend": "internet"`. |
 | O PC diz `INTERNET_REFUSED` com `update it` | O PC está numa versão antiga: rode a linha de instalação dele de novo. |
 | `/status` responde `401` | O id ou a senha da tarefa não são os do PC. |
-| A tarefa recebe `503` | O PC não está conectado agora (desligado, dormindo, pausado, fora do horário, bateria baixa, rede limitada). Tente de novo mais tarde. |
+| A tarefa recebe `503` | O PC não está conectado agora (desligado, dormindo, pausado, fora do horário, bateria baixa, rede limitada), ou já leva 140 conexões e nenhuma terminou em 10 s. Tente de novo mais tarde, ou use um login de vários PCs (`vm-1+vm-2`). |
+| O log do relay diz `open files limited to 1024` | Falta `ulimits: nofile: 65536` no compose (ou `--ulimit nofile=65536` no `docker run`). |
 | A tarefa não alcança `172.17.0.1:8080` | O relay foi instalado antes do Docker e ficou em `127.0.0.1`: rode a linha do relay de novo. |
 
 ## Segurança, em uma linha

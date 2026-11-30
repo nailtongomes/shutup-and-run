@@ -54,8 +54,10 @@ pub(crate) const HELLO: &str = "SAR2";
 pub const PAGE_LISTEN: &str = "127.0.0.1:8788";
 /// Idle connections kept open to the relay, each ready for one stream.
 /// Chrome opens 10 to 30 for one page; an idle one costs a socket. Sized
-/// for 10 consumers at once (docs/INTERNET.md, "How many at once").
-const IDLE_CONNECTIONS: usize = 32;
+/// for a burst of containers (docs/INTERNET.md, "How many at once"): with
+/// 32, a burst of 140 streams opened within 0.8 s at an 80 ms round trip;
+/// with 64, within 0.5 s (tests/internet/relay-load.py).
+pub(crate) const IDLE_CONNECTIONS: usize = 64;
 /// Streams open at once. Above it no idle connection is replaced.
 const MAX_STREAMS: usize = 512;
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -878,6 +880,8 @@ pub async fn serve(dir: &Path, background: bool) -> Result<ExitCode, String> {
         }
         Err(e) => return Err(e),
     };
+    // 512 streams of two files each, and the idle connections.
+    crate::relay::raise_open_files(2 * MAX_STREAMS as u64 + 2 * IDLE_CONNECTIONS as u64);
     let log = crate::wsl::Logger::open(&dir.join(LOG_FILE), !background).map_err(|e| e.0)?;
     let Some(first) = read_settings(dir).filter(|s| s.enabled) else {
         log.raw("internet: off; nothing to do");
@@ -1965,6 +1969,7 @@ pub(crate) fn unit_text(exe: &Path) -> String {
          [Service]\n\
          ExecStart={} internet serve\n\
          Restart=on-failure\n\
+         LimitNOFILE=65536\n\
          RestartSec=5\n\n\
          [Install]\n\
          WantedBy=multi-user.target\n",

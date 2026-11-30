@@ -29,7 +29,7 @@ use crate::internet::{
 };
 use base64::Engine;
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,8 +43,14 @@ const CLAIM_WAIT: Duration = Duration::from_secs(10);
 /// An idle connection that says nothing for this long is gone. PCs ping
 /// every 10 s.
 const SILENT_MAX: Duration = Duration::from_secs(35);
-/// An idle connection heard from this recently is tried first.
+/// An idle connection heard from this recently is tried first, and a PC
+/// heard from this recently is connected. PCs ping every 10 s.
 const FRESH_MS: u64 = 15_000;
+/// After a claim took one of a PC's idle connections, the PC is still
+/// connected for this long while it has none: it dials the next at once,
+/// in about one round trip. In a burst, its streams wait for it instead of
+/// going out through the next PC of a login (`Relay::choose`).
+const REFILL_MS: u64 = 3_000;
 /// A PC says `A` at once when a connection is claimed. Without it the
 /// connection is dead (the PC slept, its Wi-Fi changed) and another is tried.
 const ACK_TIMEOUT: Duration = Duration::from_secs(3);
@@ -54,8 +60,9 @@ const DIAL_REPLY: Duration = Duration::from_secs(30);
 /// After a PC's last connection is gone, its id keeps its password this
 /// long: a PC that slept a while gets its id back, not someone else.
 const RESERVE: Duration = Duration::from_secs(10 * 60);
-/// Idle connections one PC may leave here.
-const IDLE_MAX: usize = 64;
+/// Idle connections one PC may leave here: twice what a PC keeps
+/// (`internet::IDLE_CONNECTIONS`), for the dead ones not yet noticed.
+const IDLE_MAX: usize = 128;
 /// Streams one PC carries at once: 7 consumers (the owner's number) of
 /// about 20 each, which is what one Chromium held at most while loading
 /// pages (`tests/internet/load.mjs`). A client's home or phone upload is
@@ -81,6 +88,9 @@ pub(crate) fn members(login: &str) -> Option<Vec<&str>> {
 }
 const HEAD_MAX: usize = 16 * 1024;
 const SUMMARY_EVERY: Duration = Duration::from_secs(60);
+/// After a failed `accept` (no file descriptor left), before the next: a
+/// loop that does not wait burns a core until one frees.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 type Link = BufReader<TcpStream>;
 type Claim = oneshot::Sender<oneshot::Sender<Link>>;
@@ -104,6 +114,24 @@ pub(crate) struct Stats {
     received: AtomicU64,
     busy: AtomicU64,
     busy_at: AtomicU64,
+    /// Streams open now by each address that asked for them: the
+    /// operator's containers sharing this PC.
+    users: Mutex<HashMap<IpAddr, usize>>,
+}
+
+impl Stats {
+    fn user(&self, ip: IpAddr, open: bool) {
+        let mut users = self.users.lock().unwrap();
+        let count = users.entry(ip).or_insert(0);
+        if open {
+            *count += 1;
+        } else {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                users.remove(&ip);
+            }
+        }
+    }
 }
 
 /// One PC: its password and its idle connections, each held by a task that
@@ -116,6 +144,35 @@ struct Pool {
     /// `PC_STREAMS` permits: one held by each stream, from its claim to
     /// its end.
     streams: Arc<Semaphore>,
+    /// The address its newest connection came from: the owner's to see
+    /// (the log, `GET /pcs`), the one its streams leave from in most homes.
+    from: Option<IpAddr>,
+    /// When it became connected, in milliseconds since the relay started.
+    since: u64,
+    /// When a claim last took one of its idle connections.
+    taken: u64,
+    /// When one of its connections last failed to answer a claim. Until it
+    /// is heard from again, it is not connected.
+    failed: u64,
+}
+
+impl Pool {
+    /// Connected: an idle connection heard from lately, or all of them
+    /// taken a moment ago by a burst and the PC heard from lately. A PC
+    /// whose internet fell sends nothing, and stops being connected within
+    /// `FRESH_MS`; one whose connection failed a claim, at once.
+    fn alive(&mut self, now: u64) -> bool {
+        self.idle.retain(|idle| !idle.claim.is_closed());
+        let seen = self.stats.seen.load(Ordering::Relaxed);
+        if self.failed > seen {
+            return false;
+        }
+        let fresh = |at: u64| now.saturating_sub(at) <= FRESH_MS;
+        self.idle
+            .iter()
+            .any(|idle| fresh(idle.heard.load(Ordering::Relaxed)))
+            || (self.taken > 0 && fresh(seen) && now.saturating_sub(self.taken) <= REFILL_MS)
+    }
 }
 
 pub(crate) struct Relay {
@@ -200,12 +257,13 @@ impl Relay {
 
     /// Takes in an idle connection, or says why not. A new password for an
     /// id is taken only when none of its connections is alive and none was
-    /// for `reserve`.
+    /// for `reserve`. The `bool` is whether the PC was not connected before.
     #[allow(clippy::type_complexity)]
     fn register(
         &self,
         id: &str,
         secret: &str,
+        from: Option<IpAddr>,
     ) -> Result<
         (
             oneshot::Receiver<oneshot::Sender<Link>>,
@@ -224,11 +282,14 @@ impl Relay {
             arrived: Arc::new(Notify::new()),
             stats: Arc::new(Stats::default()),
             streams: Arc::new(Semaphore::new(PC_STREAMS)),
+            from: None,
+            since: 0,
+            taken: 0,
+            failed: 0,
         });
-        pool.idle.retain(|idle| !idle.claim.is_closed());
-        let first = pool.idle.is_empty();
+        let first = !pool.alive(now);
         if !same(&pool.secret, secret) {
-            let alive = !first || pool.stats.open.load(Ordering::Relaxed) > 0;
+            let alive = !pool.idle.is_empty() || pool.stats.open.load(Ordering::Relaxed) > 0;
             let quiet_ms = now.saturating_sub(pool.stats.seen.load(Ordering::Relaxed));
             if alive || (!fresh_pool && quiet_ms < self.reserve.as_millis() as u64) {
                 return Err("id in use by another PC");
@@ -241,6 +302,13 @@ impl Relay {
         let (tx, rx) = oneshot::channel();
         let heard = Arc::new(AtomicU64::new(now));
         pool.stats.seen.store(now, Ordering::Relaxed);
+        pool.failed = 0;
+        if first {
+            pool.since = now;
+        }
+        if from.is_some() {
+            pool.from = from;
+        }
         pool.idle.push(Idle {
             claim: tx,
             heard: heard.clone(),
@@ -250,9 +318,15 @@ impl Relay {
     }
 
     /// An idle connection of the PC `id`, when `secret` is its password:
-    /// the newest one heard from lately, else the newest.
-    async fn claim(&self, id: &str, secret: &str) -> Result<(Link, Arc<Stats>), ClaimError> {
-        let deadline = tokio::time::Instant::now() + CLAIM_WAIT;
+    /// the newest one heard from lately, else the newest. Waits up to
+    /// `wait` for one.
+    async fn claim(
+        &self,
+        id: &str,
+        secret: &str,
+        wait: Duration,
+    ) -> Result<(Link, Arc<Stats>), ClaimError> {
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             let (next, arrived, stats) = {
                 let now = self.now_ms();
@@ -269,6 +343,9 @@ impl Relay {
                         now.saturating_sub(idle.heard.load(Ordering::Relaxed)) <= FRESH_MS
                     })
                     .or_else(|| pool.idle.len().checked_sub(1));
+                if pick.is_some() {
+                    pool.taken = now.max(1);
+                }
                 (
                     pick.map(|i| pool.idle.remove(i)),
                     pool.arrived.clone(),
@@ -306,11 +383,27 @@ impl Relay {
         Some(pool_state(id, pool, now))
     }
 
-    /// The first PC of `names`, in order, that is connected now and has a
-    /// place among its streams; `None` while none has. Every PC of the
-    /// login the relay knows must have `secret`; one it does not know yet
-    /// (not connected since the relay started) is passed over.
-    fn choose(&self, names: &[&str], secret: &str) -> Result<Option<String>, ClaimError> {
+    /// One of the PC's connections did not answer a claim: it is not
+    /// connected until it is heard from again.
+    fn failed(&self, id: &str) {
+        let now = self.now_ms().max(1);
+        if let Some(pool) = self.pools.lock().unwrap().get_mut(id) {
+            pool.failed = now;
+        }
+    }
+
+    /// The first PC of `names`, in order, that is connected now
+    /// (`Pool::alive`) and has a place among its streams, leaving out
+    /// `skip`; `None` while none has. Every PC of the login the relay
+    /// knows must have `secret`; one it does not know yet (not connected
+    /// since the relay started) is passed over.
+    fn choose(
+        &self,
+        names: &[&str],
+        secret: &str,
+        skip: &[String],
+    ) -> Result<Option<String>, ClaimError> {
+        let now = self.now_ms();
         let mut pools = self.pools.lock().unwrap();
         let mut known = false;
         let mut chosen = None;
@@ -322,8 +415,11 @@ impl Relay {
                 return Err(ClaimError::Login);
             }
             known = true;
-            pool.idle.retain(|idle| !idle.claim.is_closed());
-            if chosen.is_none() && !pool.idle.is_empty() && pool.streams.available_permits() > 0 {
+            if chosen.is_none()
+                && !skip.iter().any(|s| s == name)
+                && pool.streams.available_permits() > 0
+                && pool.alive(now)
+            {
                 chosen = Some(name.to_string());
             }
         }
@@ -334,26 +430,48 @@ impl Relay {
         }
     }
 
-    /// `choose`, waiting up to `CLAIM_WAIT` for one of them.
+    /// `choose`, waiting until `deadline` for one of them. When none came,
+    /// each connected PC that had no place counts the refusal (`busy`).
     // shortcut: looks again every GROUP_RETRY instead of waiting on each
     // PC's `arrived`; enough for 16 PCs, upgrade if groups grow large.
-    async fn pick(&self, names: &[&str], secret: &str) -> Result<String, ClaimError> {
-        let deadline = tokio::time::Instant::now() + self.stream_wait;
+    async fn pick(
+        &self,
+        names: &[&str],
+        secret: &str,
+        skip: &[String],
+        deadline: tokio::time::Instant,
+    ) -> Result<String, ClaimError> {
         loop {
-            if let Some(name) = self.choose(names, secret)? {
+            if let Some(name) = self.choose(names, secret, skip)? {
                 return Ok(name);
             }
             if tokio::time::Instant::now() >= deadline {
+                let now = self.now_ms();
+                let mut pools = self.pools.lock().unwrap();
+                for name in names {
+                    if let Some(pool) = pools.get_mut(*name) {
+                        if pool.streams.available_permits() == 0 && pool.alive(now) {
+                            pool.stats.busy.fetch_add(1, Ordering::Relaxed);
+                            pool.stats.busy_at.store(now.max(1), Ordering::Relaxed);
+                        }
+                    }
+                }
                 return Err(ClaimError::NotConnected);
             }
             tokio::time::sleep(GROUP_RETRY).await;
         }
     }
 
+    /// A place among the PC's streams now, or `None`.
+    fn try_permit(&self, id: &str) -> Option<OwnedSemaphorePermit> {
+        let pools = self.pools.lock().unwrap();
+        pools.get(id)?.streams.clone().try_acquire_owned().ok()
+    }
+
     /// `GET /status` with a login of several PCs: the one a new stream
     /// takes now, and each of them.
     fn group_status(&self, names: &[&str], secret: &str) -> Option<serde_json::Value> {
-        let using = self.choose(names, secret).ok()?;
+        let using = self.choose(names, secret, &[]).ok()?;
         let now = self.now_ms();
         let mut pools = self.pools.lock().unwrap();
         let pcs: Vec<serde_json::Value> = names
@@ -389,19 +507,23 @@ impl Relay {
         serde_json::json!({ "pcs": list })
     }
 
-    /// One line per PC whose numbers changed: `id: idle N, open M`.
-    fn summary(&self, last: &mut HashMap<String, (usize, usize, u64)>) -> Vec<String> {
+    /// One line per PC whose numbers changed: `id: idle N, open M`, and
+    /// one for a PC that is no longer connected.
+    fn summary(&self, last: &mut HashMap<String, (usize, usize, u64, bool)>) -> Vec<String> {
+        let ms = self.now_ms();
         let mut pools = self.pools.lock().unwrap();
         let mut lines = Vec::new();
         for (id, pool) in pools.iter_mut() {
-            pool.idle.retain(|idle| !idle.claim.is_closed());
+            let alive = pool.alive(ms);
             let stats = &pool.stats;
             let now = (
                 pool.idle.len(),
                 stats.open.load(Ordering::Relaxed),
                 stats.busy.load(Ordering::Relaxed),
+                alive,
             );
-            if last.get(id) != Some(&now) {
+            let before = last.get(id).copied();
+            if before.map(|b| (b.0, b.1, b.2)) != Some((now.0, now.1, now.2)) {
                 let busy = match now.2 {
                     0 => String::new(),
                     n => format!(", {n} refused at {PC_STREAMS} streams"),
@@ -410,8 +532,15 @@ impl Relay {
                     "relay: PC {id}: {} idle, {} open{busy}",
                     now.0, now.1
                 ));
-                last.insert(id.clone(), now);
             }
+            // Every PC was connected when the relay first saw it.
+            if before.is_none_or(|b| b.3) && !alive {
+                let quiet = ms.saturating_sub(stats.seen.load(Ordering::Relaxed)) / 1000;
+                lines.push(format!(
+                    "relay: PC {id} disconnected, last heard {quiet}s ago"
+                ));
+            }
+            last.insert(id.clone(), now);
         }
         lines.sort();
         lines
@@ -419,11 +548,16 @@ impl Relay {
 }
 
 fn pool_state(id: &str, pool: &mut Pool, now: u64) -> serde_json::Value {
-    pool.idle.retain(|idle| !idle.claim.is_closed());
+    let alive = pool.alive(now);
     let stats = &pool.stats;
     serde_json::json!({
         "id": id,
-        "connected": !pool.idle.is_empty(),
+        "connected": alive,
+        // The address it dials from, and for how long it is connected.
+        "from": pool.from.map(|ip| ip.to_string()),
+        "connected_secs": alive.then(|| now.saturating_sub(pool.since) / 1000),
+        // How many addresses (the operator's containers) use it now.
+        "users": stats.users.lock().unwrap().len(),
         "idle": pool.idle.len(),
         "open": stats.open.load(Ordering::Relaxed),
         "streams": PC_STREAMS - pool.streams.available_permits(),
@@ -458,13 +592,69 @@ async fn summaries(relay: Arc<Relay>) {
 // PCs
 
 pub(crate) async fn accept_agents(relay: Arc<Relay>, listener: TcpListener) {
+    let mut said = None;
     loop {
-        let Ok((stream, peer)) = listener.accept().await else {
+        let Some((stream, peer)) = accepted(listener.accept().await, &mut said).await else {
             continue;
         };
         let relay = relay.clone();
         tokio::spawn(async move { agent(relay, stream, peer).await });
     }
+}
+
+/// The new connection, or `None` after a pause when `accept` failed. Says
+/// why at most once a minute.
+async fn accepted(
+    result: std::io::Result<(TcpStream, SocketAddr)>,
+    said: &mut Option<tokio::time::Instant>,
+) -> Option<(TcpStream, SocketAddr)> {
+    match result {
+        Ok(accepted) => Some(accepted),
+        Err(e) => {
+            if said.is_none_or(|at| at.elapsed() >= SUMMARY_EVERY) {
+                println!("relay: cannot take a connection: {e}");
+                *said = Some(tokio::time::Instant::now());
+            }
+            tokio::time::sleep(ACCEPT_PAUSE).await;
+            None
+        }
+    }
+}
+
+/// Raises the soft limit of open files to the hard one. Each stream is two
+/// of them here and on a PC, and a systemd unit or a container starts at
+/// 1024 unless told otherwise. Says the limit when it stays under
+/// `wanted`.
+pub(crate) fn raise_open_files(wanted: u64) {
+    #[cfg(unix)]
+    {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit and setrlimit only read and write `limit`.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return;
+            }
+            if limit.rlim_cur < limit.rlim_max {
+                let raised = libc::rlimit {
+                    rlim_cur: limit.rlim_max,
+                    rlim_max: limit.rlim_max,
+                };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &raised) == 0 {
+                    limit.rlim_cur = limit.rlim_max;
+                }
+            }
+        }
+        #[allow(clippy::useless_conversion)]
+        let now = u64::try_from(limit.rlim_cur).unwrap_or(u64::MAX);
+        if now < wanted {
+            println!("open files limited to {now}: each stream takes two (LimitNOFILE=65536, or ulimits nofile)");
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = wanted;
 }
 
 /// The PC's id and secret from its greeting, or why it is refused.
@@ -509,7 +699,7 @@ async fn agent(relay: Arc<Relay>, stream: TcpStream, peer: SocketAddr) {
     }
     let registered = greeting(&hello, relay.token.as_deref()).and_then(|(id, secret)| {
         relay
-            .register(&id, &secret)
+            .register(&id, &secret, Some(peer.ip()))
             .map(|registered| (id, registered))
     });
     let (claimed, heard, stats) = match registered {
@@ -581,13 +771,14 @@ pub(crate) async fn accept_proxy(
     listener: TcpListener,
     login: Option<(String, String)>,
 ) {
+    let mut said = None;
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
+        let Some((stream, peer)) = accepted(listener.accept().await, &mut said).await else {
             continue;
         };
         let relay = relay.clone();
         let login = login.clone();
-        tokio::spawn(async move { proxy(relay, stream, login).await });
+        tokio::spawn(async move { proxy(relay, stream, peer.ip(), login).await });
     }
 }
 
@@ -786,7 +977,135 @@ async fn answer_pcs(relay: &Relay, client: &mut Link, bearer: Option<String>) {
     }
 }
 
-async fn proxy(relay: Arc<Relay>, stream: TcpStream, preset: Option<(String, String)>) {
+/// Why a stream did not open: the login, or an answer to give.
+enum Refused {
+    Login,
+    Status(&'static str, String),
+}
+
+/// A stream open on a PC, its place among the PC's streams, and its stats.
+type Opened = (String, OwnedSemaphorePermit, Link, Arc<Stats>);
+
+/// Sends `C target` on a claimed connection: `true` when the PC says `A`.
+async fn ask_pc(link: &mut Link, target: &str) -> bool {
+    link.write_all(format!("C {target}\n").as_bytes())
+        .await
+        .is_ok()
+        && matches!(
+            tokio::time::timeout(ACK_TIMEOUT, next_line(link)).await,
+            Ok(Ok(line)) if line == "A"
+        )
+}
+
+/// One PC: a place among its streams, then one of its connections. A
+/// connection that does not say `A` at once is dead: the next one is
+/// tried, so a PC that just woke or changed its Wi-Fi costs a few seconds,
+/// not a 502.
+async fn open_on_pc(
+    relay: &Relay,
+    id: &str,
+    secret: &str,
+    target: &str,
+) -> Result<Opened, Refused> {
+    let permit = match relay.stream_permit(id, secret).await {
+        Ok(permit) => permit,
+        Err(ClaimError::Busy) => {
+            return Err(Refused::Status(
+                "503 Service Unavailable",
+                format!(
+                    "PC {id} carries {PC_STREAMS} streams at once, and none ended within {}s",
+                    relay.stream_wait.as_secs()
+                ),
+            ))
+        }
+        Err(_) => return Err(Refused::Login),
+    };
+    for _ in 0..ATTEMPTS {
+        let (mut link, stats) = match relay.claim(id, secret, CLAIM_WAIT).await {
+            Ok(claimed) => claimed,
+            Err(ClaimError::Login) => return Err(Refused::Login),
+            Err(ClaimError::NotConnected | ClaimError::Busy) => {
+                return Err(Refused::Status(
+                    "503 Service Unavailable",
+                    format!("PC {id} is not connected now"),
+                ))
+            }
+        };
+        if ask_pc(&mut link, target).await {
+            return Ok((id.to_string(), permit, link, stats));
+        }
+        relay.failed(id);
+    }
+    Err(Refused::Status(
+        "502 Bad Gateway",
+        format!("PC {id}: {ATTEMPTS} of its connections did not answer"),
+    ))
+}
+
+/// Several PCs: the first that is connected with a place free now. One
+/// whose connection does not answer is left out of this stream, and of
+/// the next ones until it is heard from again (`Relay::failed`): when a
+/// home's internet falls, its streams go out through the next PC within
+/// `ACK_TIMEOUT`.
+async fn open_in_group(
+    relay: &Relay,
+    names: &[&str],
+    secret: &str,
+    target: &str,
+) -> Result<Opened, Refused> {
+    let deadline = tokio::time::Instant::now() + relay.stream_wait;
+    let mut skip: Vec<String> = Vec::new();
+    loop {
+        let name = match relay.pick(names, secret, &skip, deadline).await {
+            Ok(name) => name,
+            Err(ClaimError::Login) => return Err(Refused::Login),
+            Err(_) if skip.is_empty() => {
+                return Err(Refused::Status(
+                    "503 Service Unavailable",
+                    format!(
+                        "no PC of {} is connected with a place free now",
+                        names.join("+")
+                    ),
+                ))
+            }
+            Err(_) => {
+                return Err(Refused::Status(
+                    "502 Bad Gateway",
+                    format!(
+                        "{} did not answer, and no other PC of {} is connected with a place free",
+                        skip.join(", "),
+                        names.join("+")
+                    ),
+                ))
+            }
+        };
+        // Another stream took the last place in between: choose again.
+        let Some(permit) = relay.try_permit(&name) else {
+            tokio::time::sleep(GROUP_RETRY).await;
+            continue;
+        };
+        // Its connections are all taken by a burst: it dials the next in
+        // about a round trip. None by then, the next PC.
+        match relay.claim(&name, secret, ACK_TIMEOUT).await {
+            Ok((mut link, stats)) => {
+                if ask_pc(&mut link, target).await {
+                    return Ok((name, permit, link, stats));
+                }
+                relay.failed(&name);
+            }
+            Err(ClaimError::Login) => return Err(Refused::Login),
+            Err(_) => {}
+        }
+        skip.push(name);
+    }
+}
+
+async fn proxy(
+    relay: Arc<Relay>,
+    stream: TcpStream,
+    peer: IpAddr,
+    preset: Option<(String, String)>,
+) {
     let _ = stream.set_nodelay(true);
     let mut client = BufReader::new(stream);
     let lines = match tokio::time::timeout(REPLY_TIMEOUT, read_head(&mut client)).await {
@@ -837,47 +1156,14 @@ async fn proxy(relay: Arc<Relay>, stream: TcpStream, preset: Option<(String, Str
             }
         };
     }
-    // Several PCs: the first that is connected with a place free now.
-    let id = if names.len() > 1 {
-        match relay.pick(&names, &secret).await {
-            Ok(name) => name,
-            Err(ClaimError::Login) => {
-                return answer(
-                    &mut client,
-                    "407 Proxy Authentication Required",
-                    "Proxy-Authenticate: Basic realm=\"shutup-and-run\"\r\n",
-                    "no PC with that id and password",
-                )
-                .await
-            }
-            Err(_) => {
-                return answer(
-                    &mut client,
-                    "503 Service Unavailable",
-                    "",
-                    &format!("no PC of {id} is connected with a place free now"),
-                )
-                .await
-            }
-        }
+    let opened = if names.len() > 1 {
+        open_in_group(&relay, &names, &secret, &request.target).await
     } else {
-        id
+        open_on_pc(&relay, &id, &secret, &request.target).await
     };
-    let _permit = match relay.stream_permit(&id, &secret).await {
-        Ok(permit) => permit,
-        Err(ClaimError::Busy) => {
-            return answer(
-                &mut client,
-                "503 Service Unavailable",
-                "",
-                &format!(
-                    "PC {id} carries {PC_STREAMS} streams at once, and none ended within {}s",
-                    relay.stream_wait.as_secs()
-                ),
-            )
-            .await
-        }
-        Err(_) => {
+    let (id, _permit, mut link, stats) = match opened {
+        Ok(opened) => opened,
+        Err(Refused::Login) => {
             return answer(
                 &mut client,
                 "407 Proxy Authentication Required",
@@ -886,54 +1172,7 @@ async fn proxy(relay: Arc<Relay>, stream: TcpStream, preset: Option<(String, Str
             )
             .await
         }
-    };
-    // A connection that does not say `A` at once is dead: the next one is
-    // tried, so a PC that just woke or changed its Wi-Fi costs a few
-    // seconds, not a 502.
-    let mut attempt = 0;
-    let (mut link, stats) = loop {
-        attempt += 1;
-        let (mut link, stats) = match relay.claim(&id, &secret).await {
-            Ok(claimed) => claimed,
-            Err(ClaimError::Login) => {
-                return answer(
-                    &mut client,
-                    "407 Proxy Authentication Required",
-                    "Proxy-Authenticate: Basic realm=\"shutup-and-run\"\r\n",
-                    "no PC with that id and password",
-                )
-                .await
-            }
-            Err(ClaimError::NotConnected | ClaimError::Busy) => {
-                return answer(
-                    &mut client,
-                    "503 Service Unavailable",
-                    "",
-                    &format!("PC {id} is not connected now"),
-                )
-                .await
-            }
-        };
-        let acked = link
-            .write_all(format!("C {}\n", request.target).as_bytes())
-            .await
-            .is_ok()
-            && matches!(
-                tokio::time::timeout(ACK_TIMEOUT, next_line(&mut link)).await,
-                Ok(Ok(line)) if line == "A"
-            );
-        if acked {
-            break (link, stats);
-        }
-        if attempt >= ATTEMPTS {
-            return answer(
-                &mut client,
-                "502 Bad Gateway",
-                "",
-                &format!("PC {id}: {ATTEMPTS} of its connections did not answer"),
-            )
-            .await;
-        }
+        Err(Refused::Status(status, why)) => return answer(&mut client, status, "", &why).await,
     };
     let reply = match tokio::time::timeout(DIAL_REPLY, next_line(&mut link)).await {
         Ok(Ok(line)) => line,
@@ -960,8 +1199,10 @@ async fn proxy(relay: Arc<Relay>, stream: TcpStream, preset: Option<(String, Str
         return;
     }
     stats.open.fetch_add(1, Ordering::Relaxed);
+    stats.user(peer, true);
     // A reset at the end is how many sites close; the bytes still count.
     let (up, down) = splice(&mut client, &mut link, STREAM_IDLE).await;
+    stats.user(peer, false);
     stats.open.fetch_sub(1, Ordering::Relaxed);
     stats.sent.fetch_add(up, Ordering::Relaxed);
     stats.received.fetch_add(down, Ordering::Relaxed);
@@ -1081,6 +1322,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let proxy = TcpListener::bind(proxy_addr)
         .await
         .map_err(|e| format!("{proxy_addr}: {e}"))?;
+    raise_open_files(16_384);
     let relay = Relay::new(proxy_addr.port(), token.clone());
     println!(
         "relay {}: PCs on {agents_addr}{}, proxy on {proxy_addr}",
@@ -1401,18 +1643,18 @@ mod tests {
     async fn an_id_keeps_its_password_while_its_pc_is_away_a_while() {
         const OTHER: &str = "ffffffffffffffffffffffffffffffff";
         let relay = Relay::with_reserve(8080, None, Duration::from_millis(300));
-        let (first, ..) = relay.register("pc-a", SECRET).unwrap();
+        let (first, ..) = relay.register("pc-a", SECRET, None).unwrap();
         assert!(
-            relay.register("pc-a", OTHER).is_err(),
+            relay.register("pc-a", OTHER, None).is_err(),
             "taken while connected"
         );
-        assert!(relay.register("pc-a", SECRET).is_ok());
+        assert!(relay.register("pc-a", SECRET, None).is_ok());
         assert_eq!(
-            relay.claim("pc-a", OTHER).await.err(),
+            relay.claim("pc-a", OTHER, CLAIM_WAIT).await.err(),
             Some(ClaimError::Login)
         );
         assert_eq!(
-            relay.claim("pc-b", SECRET).await.err(),
+            relay.claim("pc-b", SECRET, CLAIM_WAIT).await.err(),
             Some(ClaimError::Login)
         );
         // Every connection of pc-a gone: still its id for the reserve.
@@ -1426,12 +1668,12 @@ mod tests {
             .idle
             .clear();
         assert!(
-            relay.register("pc-a", OTHER).is_err(),
+            relay.register("pc-a", OTHER, None).is_err(),
             "taken right after it left"
         );
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(
-            relay.register("pc-a", OTHER).is_ok(),
+            relay.register("pc-a", OTHER, None).is_ok(),
             "free after the reserve"
         );
     }
@@ -1595,8 +1837,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = listener.local_addr().unwrap();
         let relay = Relay::new(proxy.port(), Some(token.to_string()));
-        let (_kept, ..) = relay.register("pc-b", SECRET).unwrap();
-        let (_away, ..) = relay.register("pc-a", OTHER_SECRET).unwrap();
+        let (_kept, ..) = relay.register("pc-b", SECRET, None).unwrap();
+        let (_away, ..) = relay.register("pc-a", OTHER_SECRET, None).unwrap();
         drop(_away);
         tokio::spawn(accept_proxy(relay, listener, None));
 
@@ -1658,22 +1900,31 @@ mod tests {
             assert_eq!(members(bad), None, "{bad}");
         }
         let relay = Relay::new(1, None);
-        let (a, ..) = relay.register("pc-a", SECRET).unwrap();
-        let (_b, ..) = relay.register("pc-b", SECRET).unwrap();
+        let (a, ..) = relay.register("pc-a", SECRET, None).unwrap();
+        let (_b, ..) = relay.register("pc-b", SECRET, None).unwrap();
         let group = ["pc-x", "pc-a", "pc-b"];
-        assert_eq!(relay.choose(&group, SECRET), Ok(Some("pc-a".to_string())));
+        assert_eq!(
+            relay.choose(&group, SECRET, &[]),
+            Ok(Some("pc-a".to_string()))
+        );
         let state = relay.group_status(&group, SECRET).unwrap();
         assert_eq!(state["using"], "pc-a");
         assert_eq!(state["id"], "pc-x+pc-a+pc-b");
         assert_eq!(state["pcs"][0]["connected"], false);
         // pc-a goes away: the next stream takes pc-b.
         drop(a);
-        assert_eq!(relay.choose(&group, SECRET), Ok(Some("pc-b".to_string())));
+        assert_eq!(
+            relay.choose(&group, SECRET, &[]),
+            Ok(Some("pc-b".to_string()))
+        );
         // One wrong password among them is a wrong login, not a skip.
-        assert_eq!(relay.choose(&group, OTHER_SECRET), Err(ClaimError::Login));
+        assert_eq!(
+            relay.choose(&group, OTHER_SECRET, &[]),
+            Err(ClaimError::Login)
+        );
         assert!(relay.group_status(&group, OTHER_SECRET).is_none());
         assert_eq!(
-            relay.choose(&["pc-x", "pc-y"], SECRET),
+            relay.choose(&["pc-x", "pc-y"], SECRET, &[]),
             Err(ClaimError::Login)
         );
         assert_eq!(
@@ -1731,12 +1982,114 @@ mod tests {
         assert!(out.contains("\"using\":\"pc-b\""), "{out}");
     }
 
+    /// A burst takes every idle connection of the first PC: its streams
+    /// wait for it to dial the next ones, they do not spill onto the next
+    /// PC (another home, another address). One whose connection failed a
+    /// claim is left out until it is heard from again.
+    #[test]
+    fn a_burst_stays_on_the_first_pc_and_a_silent_one_is_left_out() {
+        let relay = Relay::new(1, None);
+        let (_a, ..) = relay.register("pc-a", SECRET, None).unwrap();
+        let (_b, ..) = relay.register("pc-b", SECRET, None).unwrap();
+        let group = ["pc-a", "pc-b"];
+        // A burst took pc-a's only idle connection a moment ago.
+        {
+            let now = relay.now_ms().max(1);
+            let mut pools = relay.pools.lock().unwrap();
+            let pool = pools.get_mut("pc-a").unwrap();
+            pool.idle.clear();
+            pool.taken = now;
+        }
+        assert_eq!(
+            relay.choose(&group, SECRET, &[]),
+            Ok(Some("pc-a".to_string())),
+            "refilling, still the first"
+        );
+        relay.failed("pc-a");
+        assert_eq!(
+            relay.choose(&group, SECRET, &[]),
+            Ok(Some("pc-b".to_string()))
+        );
+        assert_eq!(
+            relay.choose(&group, SECRET, &["pc-b".to_string()]),
+            Ok(None)
+        );
+        // Heard from again: back first.
+        let (_a2, ..) = relay.register("pc-a", SECRET, None).unwrap();
+        assert_eq!(
+            relay.choose(&group, SECRET, &[]),
+            Ok(Some("pc-a".to_string()))
+        );
+    }
+
+    /// The internet of pc-a's home fell: its connections are open on the
+    /// relay and say nothing. A stream of `pc-a+pc-b` goes out through
+    /// pc-b after one `ACK_TIMEOUT`, and the next ones at once.
+    #[tokio::test]
+    async fn when_a_homes_internet_falls_the_next_pc_carries_within_seconds() {
+        let site = site().await;
+        let agents = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agents_addr = agents.local_addr().unwrap();
+        let proxy = relay_on(agents).await;
+        let mut silent = BufReader::new(TcpStream::connect(agents_addr).await.unwrap());
+        silent
+            .write_all(format!("{HELLO} pc-a {SECRET}\n").as_bytes())
+            .await
+            .unwrap();
+        assert!(read_line(&mut silent).await.unwrap().starts_with("OK"));
+        let mut pc = settings(agents_addr);
+        pc.id = "pc-b".to_string();
+        let (_s_tx, s_rx) = watch::channel(pc);
+        let (_h_tx, h_rx) = watch::channel(None);
+        let shared = Arc::new(Shared::default());
+        spawn_links(s_rx, h_rx, shared.clone(), test_opts());
+        wait_idle(&shared).await;
+
+        let auth = login("pc-a+pc-b", SECRET);
+        let request = format!(
+            "GET http://{site}/x HTTP/1.1\r\nHost: {site}\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
+        );
+        let began = std::time::Instant::now();
+        let out = ask(proxy, request.clone()).await;
+        assert!(out.ends_with("hello"), "{out}");
+        assert!(began.elapsed() < ACK_TIMEOUT + Duration::from_secs(2));
+        let began = std::time::Instant::now();
+        let out = ask(proxy, request).await;
+        assert!(out.ends_with("hello"), "{out}");
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "the silent PC is left out"
+        );
+        let out = ask(
+            proxy,
+            format!("GET /status HTTP/1.1\r\nAuthorization: Basic {auth}\r\n\r\n"),
+        )
+        .await;
+        assert!(out.contains("\"using\":\"pc-b\""), "{out}");
+        assert!(out.contains("\"from\":\"127.0.0.1\""), "{out}");
+    }
+
+    /// The compose file names the image of this release, not `latest`: an
+    /// update is a choice of the operator's.
+    #[test]
+    fn the_compose_file_names_this_release() {
+        let compose = include_str!("../examples/relay/compose.yml");
+        let image = format!(
+            "ghcr.io/nailtongomes/shutup-and-run-relay:{}",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(
+            compose.contains(&image),
+            "examples/relay/compose.yml: {image}"
+        );
+    }
+
     #[tokio::test]
     async fn the_list_is_on_the_agents_port_too_with_the_token() {
         let agents = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let agents_addr = agents.local_addr().unwrap();
         let relay = Relay::new(1, Some("relay-token-0123".to_string()));
-        let (_kept, ..) = relay.register("pc-a", SECRET).unwrap();
+        let (_kept, ..) = relay.register("pc-a", SECRET, None).unwrap();
         tokio::spawn(accept_agents(relay, agents));
         let out = ask(
             agents_addr,
@@ -1755,7 +2108,7 @@ mod tests {
     #[test]
     fn the_log_says_each_pcs_numbers_when_they_change() {
         let relay = Relay::new(1, None);
-        let (_kept, ..) = relay.register("pc-a", SECRET).unwrap();
+        let (_kept, ..) = relay.register("pc-a", SECRET, None).unwrap();
         let mut last = HashMap::new();
         assert_eq!(
             relay.summary(&mut last),
@@ -1765,6 +2118,14 @@ mod tests {
             relay.summary(&mut last).is_empty(),
             "nothing changed, nothing logged"
         );
+        drop(_kept);
+        let lines = relay.summary(&mut last);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("relay: PC pc-a disconnected, last heard"),
+            "{lines:?}"
+        );
+        assert!(relay.summary(&mut last).is_empty(), "said once");
     }
 
     #[test]

@@ -49,3 +49,9 @@ The shim is about 11 MiB for every slot. The daemon's extra cost is about 0.6 Mi
 Reserve **64 MiB of RAM and 0.25 CPU** for the shutup-and-run process on a worker. The process stayed under 10 MiB RSS in every scenario here, and under 5% of one core except while a local client read logs as fast as it could. 64 MiB is about seven times the measured RSS. 0.25 CPU covers the `429` burst and a busy status poller, and it is more than the reaper or an empty poll used.
 
 Keep that separate from the jobs. Each running slot also costs about **12 MiB** of Docker (one shim, plus a share of the daemon) before the container uses any of its `memory` limit. A host with `max_slots = 32` and a 2 GiB limit on each job needs room for the 32 limits, about 384 MiB of Docker overhead, and the 64 MiB above. The launcher does not get smaller or larger with `max_slots`.
+
+## The relay
+
+The relay of internet sharing (`shutup-and-run relay`) is small next to the traffic it carries. With `tests/internet/relay-load.py` (0.2.42, one 4-core machine, simulated PCs at a 50 to 120 ms round trip), a burst of 500 streams on four PCs took 27 MiB and 0.1 s of CPU, and one of 2000 took 45 MiB and 0.6 s: about 20 KB a stream. The table, and what limits first (140 streams per PC, the 10 s a stream waits for a place, the homes' upload), are in [INTERNET.md, "How many at once"](INTERNET.md#how-many-at-once).
+
+Reserve **512 MiB** (`examples/relay/compose.yml`): the kernel's socket buffers count in a container's memory, and under real traffic they are larger than in the test. Give it **65536 open files** (two per stream): with 1024 a burst of 900 spent 16 s of CPU on failed `accept`s. The machine's bandwidth is what to watch: with the containers on the relay's own server, each byte crosses its link once.

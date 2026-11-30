@@ -182,6 +182,8 @@ Wants=network-online.target
 ExecStart=${run[*]}
 Restart=always
 RestartSec=5
+# Two files per stream.
+LimitNOFILE=65536
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

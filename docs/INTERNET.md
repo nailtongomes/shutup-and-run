@@ -36,8 +36,9 @@ It makes the token (`/etc/shutup-and-run/relay_token`), the systemd unit `shutup
 Or with Docker, the release's image (about 20 MB, `ghcr.io/nailtongomes/shutup-and-run-relay`, pushed as each version and `latest`):
 
 ```bash
-docker run -d --name relay --restart unless-stopped -p 7000:7000 -p 172.17.0.1:8080:8080 \
-  -e SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN ghcr.io/nailtongomes/shutup-and-run-relay
+docker run -d --name relay --restart unless-stopped --init --ulimit nofile=65536 \
+  -p 7000:7000 -p 172.17.0.1:8080:8080 \
+  -e SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN ghcr.io/nailtongomes/shutup-and-run-relay:0.2.42
 ```
 
 The token comes from `SHUTUP_AND_RUN_RELAY_TOKEN` (or `--token-file`); without one the relay accepts any PC. To add it to a compose file you already run, paste the `relay` service of `examples/relay/compose.yml` and put `RELAY_TOKEN` in its `.env`; on its own:
@@ -49,6 +50,8 @@ docker compose up -d
 docker compose logs -f relay        # "PC <id> connected from <ip>", a line per stream, a summary per minute
 ```
 
+The compose file names this release's image (an update is changing that version and `docker compose up -d`), runs Docker's init so a stop takes a moment instead of 10 s, and gives the relay 512 MB, 65536 open files (two per stream; a container's default of 1024 stops at about 450 streams) and a log kept to 30 MB. Give the PCs a **DNS name** for the relay (`relay.example.com:7000`), not its address: moving it to another machine is then this file, its `.env` and the name, and no PC is invited again. The relay raises its own limit of open files to what the system allows when it starts (0.2.42) and says so in its log when that is under 16384; the systemd unit of `install.sh` asks for 65536.
+
 - The token keeps unknown PCs out: without it anyone who finds port 7000 can connect one. Give it to the client with the relay's address (`internet on --relay HOST:7000 --token TOKEN`), or let your poll URL hand both out (`internet on --discover`, [contract](INTEGRATION-CONTRACT.md#internet-discovery)).
 
 - `7000` is published: the PCs dial in there, with the token. Open it in the server's firewall.
@@ -57,13 +60,15 @@ docker compose logs -f relay        # "PC <id> connected from <ip>", a line per 
 
 The image is the release's own musl binary on `scratch` (`examples/relay/Dockerfile`), so what the relay speaks is what that release's PCs speak. A 0.2.27 relay refuses 0.2.26 PCs (`update it`): update the PCs with the relay. To run a build of your own, copy a musl binary (AGENTS.md) beside the Dockerfile as `shutup-and-run` and `docker build`.
 
-The relay keeps nothing on disk. A restart drops every stream; the PCs come back by themselves within seconds. Once a minute the log has a line per PC whose numbers changed: `relay: PC <id>: 32 idle, 2 open`, and `, 3 refused at 140 streams` once it refused any (0.2.32) ("How many at once").
+The relay keeps nothing on disk. A restart drops every stream; the PCs come back by themselves within seconds. Once a minute the log has a line per PC whose numbers changed: `relay: PC <id>: 64 idle, 2 open`, and `, 3 refused at 140 streams` once it refused any (0.2.32) ("How many at once"), and `relay: PC <id> disconnected, last heard 40s ago` when one is gone (0.2.42).
 
-**Which PCs are there.** `GET /pcs` on the proxy port, with the relay's token as a bearer, lists every PC the relay knows, connected first: `id`, `connected`, `idle`, `open` (streams now), `streams` (0.2.32: places taken of the 140, streams still being set up included), `busy` (streams refused for the 140, since the relay started), `busy_secs_ago` (0.2.33: how long ago the last of those was, `null` for none), `seen_secs_ago`, and `sent_bytes` and `received_bytes` (the containers', since the relay started). Never a password or an address. A relay without a token answers `404`.
+**Connected** (0.2.42) means heard from in the last 15 seconds (each idle connection pings every 10 s), or all of its idle connections taken by a burst within the last 3 seconds while it dials the next ones. A PC whose home lost its internet sends nothing, and its connections stay open on the relay until they time out: within 15 s it is no longer connected, and at once when one of them fails to answer a claim. Until 0.2.41 a PC was connected while it had any idle connection, for up to 35 s after its internet fell.
+
+**Which PCs are there.** `GET /pcs` on the proxy port, with the relay's token as a bearer, lists every PC the relay knows, connected first: `id`, `connected`, `from` (0.2.42: the address its newest connection came from, in most homes the address its streams leave from), `connected_secs` (0.2.42: connected for how long, `null` when it is not), `users` (0.2.42: how many addresses, the operator's containers, have a stream open through it now), `idle`, `open` (streams now), `streams` (0.2.32: places taken of the 140, streams still being set up included), `busy` (streams refused for the 140, since the relay started), `busy_secs_ago` (0.2.33: how long ago the last of those was, `null` for none), `seen_secs_ago` (for a PC that is not connected, how long it has been gone), and `sent_bytes` and `received_bytes` (the containers', since the relay started). Never a password. A relay without a token answers `404`.
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" http://172.17.0.1:8080/pcs
-# {"pcs":[{"busy":0,"busy_secs_ago":null,"connected":true,"id":"pc-cliente-01","idle":32,"open":3,"received_bytes":5120334,"seen_secs_ago":2,"sent_bytes":80211,"streams":3}]}
+# {"pcs":[{"busy":0,"busy_secs_ago":null,"connected":true,"connected_secs":5400,"from":"203.0.113.7","id":"pc-cliente-01","idle":64,"open":3,"received_bytes":5120334,"seen_secs_ago":2,"sent_bytes":80211,"streams":3,"users":2}]}
 ```
 
 The same `GET /pcs` answers on the PCs' port too (0.2.41), `7000`, which is open to the internet where the proxy is not: that is where the owner's monitor reads it ([The monitor](#the-monitor-relays-new-pcs-and-the-env)). Only that request, with the token; anything else there is a PC's greeting.
@@ -80,14 +85,20 @@ curl -s "http://vm-1+vm-2+phone:PASSWORD@172.17.0.1:8080/status"
 # {"connected":true,"id":"vm-1+vm-2+phone","pcs":[...],"using":"vm-1"}
 ```
 
+When a home's internet falls, its connections on the relay say nothing: the first stream to try one of them waits 3 s for its answer, then goes out through the next PC, and the PC is left out of the next streams until it is heard from again (0.2.42). Measured with `tests/internet/relay-load.py --scenario fall`, 20 streams of `vm-1+vm-2` one second after `vm-1`'s internet fell: with a 0.2.41 relay none opened (`503` after 16 s; in another run `502` after 9 s, for up to 35 s); with 0.2.42 all 20 opened through `vm-2` in 3.1 s, and those 10 s later in 0.1 s. And a burst that takes all of `vm-1`'s idle connections waits a round trip for it to dial more, instead of spilling onto `vm-2` (another home, another address) while `vm-1` still has places: a burst of 500 streams on `vm-1+vm-2+vm-3+phone` went 140, 140, 123 and 97 with 0.2.41, and 140, 140, 140 and 80 with 0.2.42.
+
 Every PC of the login that the relay knows must have that password; one it has not seen since it started is passed over. `--open 8101=vm-1+vm-2:PASSWORD` does the same for Chrome. Give the PCs one password with the same `--login ...:PASSWORD`, or as one group in the monitor. No PC on the PC side changes: this is the relay's choice, per stream.
 
 ### The monitor: relays, new PCs and the env
 
-The owner's monitor (`shutup-and-run monitor`, on their own PC, [its docs](../src/monitor/docs.en.html)) has **Internet relays**: add a relay with the address its PCs dial (`HOST:7000`), its token, and where the containers reach its proxy (`172.17.0.1:8080` by default). Every 15 seconds it reads `GET /pcs` there and lists each PC: connected, idle connections, streams of 140, refused at 140, last seen, bytes.
+The owner's monitor (`shutup-and-run monitor`, on their own PC, [its docs](../src/monitor/docs.en.html)) has **Internet relays**: add a relay with the address its PCs dial (`HOST:7000`), its token, and where the containers reach its proxy (`172.17.0.1:8080` by default). Every 15 seconds it reads `GET /pcs` there and lists each PC: connected for how long or **down for how long**, the address it comes from, streams of 140, how many containers use it, refused at 140, bytes. The relay's line sums it up (`3 of 4 connected · 57 streams · 5 containers`) and names the PCs that are down, and so does the card's title, closed or not, and the page's tab (`(1)`): a client's PC that is turned off or lost its internet shows there within about 30 seconds.
 
-- **+ New PC** asks an id, a group and the kind of machine, makes a password (or takes the group's: PCs of one group share it) and keeps it in the monitor's Values as `INTERNET_<GROUP>`, then shows, once, the one line that installs that machine: Windows, a Windows VM no one logs on to, Android (Termux) or Linux. The line carries the password and the relay's token; the page shows it only then.
+- **+ New PC** asks an id, a group and the kind of machine, makes a password (or takes the group's: PCs of one group share it) and keeps it in the monitor's Values as `INTERNET_<GROUP>`, then shows, once, the one line that installs that machine: Windows, a Windows VM no one logs on to, Android (Termux) or Linux. The line carries the password and the relay's token; the page shows it only then. **Copy a message for the client** copies the line with what it does, where to paste it, how to pause it, and a link to [INTERNET-CLIENT.md](INTERNET-CLIENT.md), written for the client or the client's AI assistant ([in Portuguese](INTERNET-CLIENTE.pt-BR.md)).
 - **Env for containers**: tick PCs in the order to use them; it writes `HTTPS_PROXY`, `HTTP_PROXY` and `PROXY_STATUS_URL` with `{{kv.INTERNET_<GROUP>}}` in place of the password. "Put in the push" adds them to the burst's request (the monitor puts the value in when it pushes); "Copy as JSON" is for an orchestrator of your own, which puts its own secret there.
+
+### One client's connection for several containers
+
+A client's PC has an id, its alias on the relay: `ajus`, `ajus-office`. Any number of containers use it at once with the same login, `http://ajus:PASSWORD@172.17.0.1:8080`, up to 140 streams together (about 7 browsers, many more `curl` or `requests` clients); the monitor shows how many containers use it now. A client with several machines gets one id each, in one group (one password), and a container names them in order, `ajus-1+ajus-2`. There is no alias on the relay apart from the ids: the login is the list.
 
 ## The client's PC
 
@@ -258,6 +269,7 @@ The PC counts what crosses the site's side of each stream: `bytes_received` (fro
 - The relay closes or restarts: each idle connection sees the end at once and dials again after 1 s, doubling up to 30 s, with up to 1 s at random so they do not knock together.
 - A phone moves to another network or gets a new address: the idle connections are dialed again at once ([Android](#android-a-phone-in-termux)).
 - The PC sleeps, its Wi-Fi changes, the internet drops: an idle connection pings every 10 s and the relay echoes; 30 s without a word and the PC drops it and dials again (the relay drops its end after 35 s).
+- A login of several PCs moves a new stream to the next PC 3 s after the first one's connection fails to answer, and leaves that PC out until it is heard from again (0.2.42).
 - In between, the relay may still hold connections that are dead. It tries first the one heard from in the last 15 s, and a claimed connection must answer `A` within 3 s; one that does not is skipped for the next, up to 3, so a request right after a wake costs a few seconds, not a `502`.
 - A stream with no byte either way for 10 minutes is closed on both sides: after a sleep its other end is gone, and it would hold one of the PC's 512 places for good.
 - An id keeps its password on the relay for 10 minutes after its last connection is gone: a PC that slept gets its id back, not whoever connected first. A relay restart forgets it; the token is what keeps others out then.
@@ -267,7 +279,7 @@ The PC counts what crosses the site's side of each stream: `bytes_received` (fro
 
 ## How many at once
 
-A PC keeps 32 idle connections to the relay and carries up to 512 streams at once. The relay lets one PC carry **140 streams at once** (0.2.31): 7 consumers at the same time (containers, Selenium or Playwright browsers), at about 20 streams each, which is what one headless Chromium held at most while loading pages. One more stream waits up to 10 seconds for one to end, then gets `503` (`PC <id> carries 140 streams at once`). A client's home or phone upload is shared by all of them, and one consumer out of control must not take it all. A browser opens 10 to 30 streams for one page and keeps some open a while, so the limit counts streams, not consumers: `curl` and `requests` take one per request.
+A PC keeps 64 idle connections to the relay (32 until 0.2.41) and carries up to 512 streams at once. The relay lets one PC carry **140 streams at once** (0.2.31): 7 consumers at the same time (containers, Selenium or Playwright browsers), at about 20 streams each, which is what one headless Chromium held at most while loading pages. One more stream waits up to 10 seconds for one to end, then gets `503` (`PC <id> carries 140 streams at once`). A client's home or phone upload is shared by all of them, and one consumer out of control must not take it all. A browser opens 10 to 30 streams for one page and keeps some open a while, so the limit counts streams, not consumers: `curl` and `requests` take one per request.
 
 Measured with `SHUTUP_AND_RUN_LOAD=1 tests/internet/local.sh` (relay and PC on one Linux server in a datacenter, 10 headless Chromium at once, each opening five sites three times):
 
@@ -287,6 +299,19 @@ With the relay's limit (0.2.31), same server:
 | 140 streams | 10 | 150 | 1 (`503`) | 1.3 s | 8.6 s | 140 |
 
 Seven streams were not enough for one browser: Chrome keeps several tunnels open between pages, and the next ones waited and failed. 140 carried seven browsers with no failure; ten went past it and one page of 150 got the `503`. Whether 140 is enough for real tasks shows on the relay: `streams` and `busy` in `GET /pcs`, and the log line's `refused at 140 streams`. A `busy` that grows means more consumers than the PC carries; send them to another PC. `busy_secs_ago` says whether that is now or was days ago.
+
+**The relay itself** (0.2.42, `tests/internet/relay-load.py`: the relay and simulated PCs with 64 idle connections on one 4-core machine, a 50 ms round trip to the PCs, each stream a CONNECT, one 32 KiB answer, then held 5 s):
+
+| Burst | PCs | Opened | Median / 95% to open | Relay memory, CPU |
+| --- | --- | --- | --- | --- |
+| 50 | 1 | all | 0.11 / 0.11 s | 10 MiB |
+| 140 | 1 | all | 0.21 / 0.28 s | 12 MiB |
+| 300, each held 15 s | 1 | 140; 160 got `503` after 10 s | 0.22 / 0.30 s | 14 MiB |
+| 500 | 4 (`vm-1+vm-2+vm-3+phone`) | all: 140, 140, 140, 80 | 0.33 / 1.15 s | 27 MiB, 0.1 s |
+| 900, each held 8 s | 4 | all; past the 560 places they waited for one | 0.44 / 8.8 s | 33 MiB, 0.3 s |
+| 2000, 120 ms, held 3 s | 4 | 1723; 277 got `503` after 10 s | 4.1 / 7.6 s | 45 MiB, 0.6 s |
+
+The relay is not what limits: about 20 KB a stream, under a second of CPU for 2000. What limits is 140 streams per PC, the 10 s a stream waits for a place, and the homes' upload. With a limit of 1024 open files (a systemd unit or a container that does not ask for more), a burst of 900 took 16 s of CPU in a loop of failed `accept`s and 28 s to open; 0.2.42 raises the limit and pauses 100 ms after a failed `accept`.
 
 Before the limit, both carried 10 browsers with no failure and in about the same time: more idle connections did not make pages faster here. What changed is the margin: 10 browsers held up to 192 streams at once, three quarters of the old 256, past which a PC starts no new idle connection; 512 leaves room for heavier pages or a few more consumers. On a client's PC the limit that counts is the home connection's upload: every page a consumer loads leaves the relay as the PC's download and comes back as its upload. A 10 Mbit/s upload is about 1 MB/s for all of them together; ten browsers on heavy pages share that. The relay's own cost is small: an idle connection is a socket and a ping every 10 s.
 
@@ -502,6 +527,7 @@ The client accepted these in the contract; this is the list to point at.
 - **Chrome may leak the datacenter's IP through WebRTC** (UDP is not carried). `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` stops that. UDP and QUIC do not go through the PC.
 - **The password is readable on the PC** (`internet.json`, the page, `internet credentials`). Anyone at the PC can read it, as they can the poll token.
 - **A login of several PCs shares one password** among them: whoever has it uses any of them. And a stream moves to the next PC only when it starts, so a site that ties a session to one IP sees it change after a failover.
+- **The relay knows each PC's address**, as any server knows who connects to it: its log and `GET /pcs` (`from`) show it to the operator, and the monitor shows it on the owner's PC.
 - **The monitor reads `GET /pcs` on port 7000 with the relay's token in the clear**, as the PCs already send it, until the link has TLS (below). The invitation line carries a PC's password and the token: paste it on that machine only.
 - **With `--login` the operator's backend holds every PC's password**, and the install line carries it in an environment variable of that PowerShell session. Keep it with the poll tokens, out of logs and tickets.
 

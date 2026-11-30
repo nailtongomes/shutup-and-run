@@ -107,12 +107,15 @@ const T = {
     relay_add: "+ Add relay", relays_docs: "How it works", relay_add_title: "Add a relay", relay_edit_title: "Edit relay {}",
     r_name: "Name", r_address: "Address for PCs (HOST:7000)", r_token: "Relay token (/etc/shutup-and-run/relay_token)",
     r_proxy: "Proxy as your containers reach it", r_proxy_note: "172.17.0.1:8080 on the relay's own server (Docker's bridge); a VPN address elsewhere. Only used to write the env.",
-    relay_none: "No relay yet.", relay_pcs: "{} of {} connected", relay_new_pc: "+ New PC", relay_env: "Env for containers", relay_confirm_remove: "Remove relay {} from this monitor? Its token leaves this PC; the values of its PCs stay.",
-    pc: "PC", pc_idle: "waiting", pc_streams: "streams", pc_busy: "refused at 140", pc_seen: "seen", pc_bytes: "received / sent", pc_value: "password in", pc_never: "not connected yet", pc_forget: "Forget",
+    relay_none: "No relay yet.", relay_new_pc: "+ New PC", relay_env: "Env for containers", relay_confirm_remove: "Remove relay {} from this monitor? Its token leaves this PC; the values of its PCs stay.",
+    pc: "PC", pc_from: "From", pc_state: "State", pc_up: "connected {}", pc_down: "down for {}", pc_users: "containers", pc_streams: "streams", pc_busy: "refused at 140", pc_bytes: "received / sent", pc_value: "password in", pc_never: "not connected yet", pc_forget: "Forget",
+    relay_sum: "{} of {} connected · {} streams · {} containers", relay_down: "Down: {}", relays_alert: "{} PC(s) down: {}",
     pc_confirm_forget: "Forget {} in this relay's list? Its value stays in Values.", pick_note: "Tick PCs in the order to use them: the first connected one takes each new connection.",
     i_title: "New PC for {}", i_id: "PC id (vm-1, phone-home)", i_group: "Group (PCs of one group share a password, so one login names them all)", i_group_note: "Empty: a group of its own. The password is kept in Values as INTERNET_<GROUP>.",
     i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM, no one logs on (PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)",
-    i_make: "Make the line", i_copy: "Copy", i_once: "Shown only now: it carries the PC's password and the relay's token. Paste it on that machine and close this.", i_reused: "Same password as the other PCs of {}, kept in {}.", i_new: "New password, kept in {}.",
+    i_make: "Make the line", i_copy: "Copy", i_message: "Copy a message for the client", i_once: "Shown only now: it carries the PC's password and the relay's token. Paste it on that machine (or send the message to its owner) and close this.",
+    i_where: { windows: "in PowerShell, as the person who uses this PC", windows_boot: "in PowerShell as administrator", android: "in Termux (install Termux from F-Droid first)", linux: "in a terminal (it asks for sudo)" },
+    i_msg: "Hello! To lend this machine's internet connection, run the line below {}. It installs shutup-and-run for internet sharing only: no task or container runs on your machine, it never reaches your own network (printers, router, other PCs), and it starts again after a restart. To see it or pause it for an hour: http://127.0.0.1:8788 on that machine; `shutup-and-run internet status` says whether it is connected. Step by step, for you or your AI assistant: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENT.md\n\n{}\n\nThis line carries a password: do not share it.", i_reused: "Same password as the other PCs of {}, kept in {}.", i_new: "New password, kept in {}.",
     env_title: "Env for containers", env_note: "Through {} in this order. {{kv.{}}} is the password's name: the monitor puts it in when it pushes; an outside orchestrator puts its own secret there.",
     env_mixed: "These PCs have different passwords ({}): a login of several needs one. Invite them in the same group.", env_unknown: "{} was not invited here: add its password to Values as {}.",
     env_copy: "Copy as JSON", env_use: "Put in the push", env_copied: "Copied.", env_used: "Put in the push's env.", env_pick: "Tick at least one PC.",
@@ -222,12 +225,15 @@ const T = {
     relay_add: "+ Adicionar relay", relays_docs: "Como funciona", relay_add_title: "Adicionar relay", relay_edit_title: "Editar relay {}",
     r_name: "Nome", r_address: "Endereço para os PCs (HOST:7000)", r_token: "Token do relay (/etc/shutup-and-run/relay_token)",
     r_proxy: "Proxy como seus contêineres o alcançam", r_proxy_note: "172.17.0.1:8080 no próprio servidor do relay (bridge do Docker); um endereço de VPN em outro lugar. Só serve para escrever o env.",
-    relay_none: "Nenhum relay ainda.", relay_pcs: "{} de {} conectados", relay_new_pc: "+ Novo PC", relay_env: "Env para contêineres", relay_confirm_remove: "Remover o relay {} deste monitor? O token sai deste PC; os valores dos PCs ficam.",
-    pc: "PC", pc_idle: "em espera", pc_streams: "conexões", pc_busy: "recusadas em 140", pc_seen: "visto", pc_bytes: "recebidos / enviados", pc_value: "senha em", pc_never: "ainda não conectou", pc_forget: "Esquecer",
+    relay_none: "Nenhum relay ainda.", relay_new_pc: "+ Novo PC", relay_env: "Env para contêineres", relay_confirm_remove: "Remover o relay {} deste monitor? O token sai deste PC; os valores dos PCs ficam.",
+    pc: "PC", pc_from: "Origem", pc_state: "Situação", pc_up: "conectado há {}", pc_down: "fora há {}", pc_users: "contêineres", pc_streams: "conexões", pc_busy: "recusadas em 140", pc_bytes: "recebidos / enviados", pc_value: "senha em", pc_never: "ainda não conectou", pc_forget: "Esquecer",
+    relay_sum: "{} de {} conectados · {} conexões · {} contêineres", relay_down: "Fora: {}", relays_alert: "{} PC(s) fora: {}",
     pc_confirm_forget: "Esquecer {} na lista deste relay? O valor continua em Valores.", pick_note: "Marque os PCs na ordem de uso: o primeiro conectado leva cada conexão nova.",
     i_title: "Novo PC para {}", i_id: "Id do PC (vm-1, celular-casa)", i_group: "Grupo (PCs de um grupo têm a mesma senha, então um login nomeia todos)", i_group_note: "Vazio: um grupo só dele. A senha fica em Valores como INTERNET_<GRUPO>.",
     i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows, sem ninguém logado (PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)",
-    i_make: "Gerar a linha", i_copy: "Copiar", i_once: "Mostrada só agora: leva a senha do PC e o token do relay. Cole nessa máquina e feche isto.", i_reused: "Mesma senha dos outros PCs de {}, guardada em {}.", i_new: "Senha nova, guardada em {}.",
+    i_make: "Gerar a linha", i_copy: "Copiar", i_message: "Copiar mensagem para o cliente", i_once: "Mostrada só agora: leva a senha do PC e o token do relay. Cole nessa máquina (ou mande a mensagem ao dono dela) e feche isto.",
+    i_where: { windows: "no PowerShell, com o usuário que usa este PC", windows_boot: "no PowerShell como administrador", android: "no Termux (instale o Termux pelo F-Droid antes)", linux: "num terminal (ele pede sudo)" },
+    i_msg: "Olá! Para emprestar a internet desta máquina, rode a linha abaixo {}. Ela instala o shutup-and-run só para compartilhar a internet: nenhuma tarefa ou contêiner roda na sua máquina, ele nunca acessa a sua rede (impressoras, roteador, outros PCs) e volta sozinho depois de reiniciar. Para ver ou pausar por 1 hora: http://127.0.0.1:8788 nessa máquina; `shutup-and-run internet status` diz se está conectado. Passo a passo, para você ou o seu assistente de IA: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENTE.pt-BR.md\n\n{}\n\nEssa linha leva uma senha: não a compartilhe.", i_reused: "Mesma senha dos outros PCs de {}, guardada em {}.", i_new: "Senha nova, guardada em {}.",
     env_title: "Env para contêineres", env_note: "Por {} nesta ordem. {{kv.{}}} é o nome da senha: o monitor põe o valor ao empurrar; um orquestrador de fora põe o próprio segredo ali.",
     env_mixed: "Estes PCs têm senhas diferentes ({}): um login de vários precisa de uma só. Convide-os no mesmo grupo.", env_unknown: "{} não foi convidado aqui: adicione a senha dele em Valores como {}.",
     env_copy: "Copiar como JSON", env_use: "Pôr no envio", env_copied: "Copiado.", env_used: "Posto no env do envio.", env_pick: "Marque pelo menos um PC.",
@@ -1371,24 +1377,36 @@ function pcRows(r) {
   for (const id of Object.keys(r.invited || {})) if (!rows.some((p) => p.id === id)) rows.push({ id, never: true });
   return rows;
 }
+// A PC the relay knew that is not connected now: a client's machine off,
+// or its internet down. Shown on the card's title too, closed or not.
+const downPcs = (r) => r.code ? [] : pcRows(r).filter((p) => !p.never && !p.connected);
 function renderRelays() {
   const relays = state.relays || [];
   if (pick.relay && !relays.some((r) => r.name === pick.relay)) { pick.relay = null; pick.ids = []; }
+  const down = relays.flatMap((r) => downPcs(r).map((p) => p.id));
+  $("relays-alert").textContent = down.length ? fmt(T.relays_alert, down.length, down.join(", ")) : "";
+  document.title = (down.length ? `(${down.length}) ` : "") + document.title.replace(/^\(\d+\) /, "");
   $("relays-list").innerHTML = relays.length ? relays.map((r) => {
     const rows = pcRows(r);
-    const on = rows.filter((p) => p.connected).length;
+    const on = rows.filter((p) => p.connected);
+    const sum = (key) => on.reduce((n, p) => n + (p[key] || 0), 0);
+    const off = downPcs(r).map((p) => p.id);
     const head = r.code
       ? `<span class="bad">${esc(T.codes[r.code] || r.code)}</span> <span class="muted small">${esc(r.detail)}${r.hint ? " — " + esc(r.hint) : ""}</span>`
-      : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_pcs, on, rows.length))}</span>` : `<span class="muted">${esc(T.first)}</span>`;
-    const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>${esc(T.pc)}</th><th>${esc(T.pc_idle)}</th><th>${esc(T.pc_streams)}</th><th>${esc(T.pc_busy)}</th><th>${esc(T.pc_seen)}</th><th>${esc(T.pc_bytes)}</th><th>${esc(T.pc_value)}</th><th></th></tr></thead><tbody>${rows.map((p) => {
+      : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_sum, on.length, rows.length, sum("streams"), sum("users")))}</span>${off.length ? ` <span class="bad">${esc(fmt(T.relay_down, off.join(", ")))}</span>` : ""}` : `<span class="muted">${esc(T.first)}</span>`;
+    const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>${esc(T.pc)}</th><th>${esc(T.pc_state)}</th><th>${esc(T.pc_from)}</th><th>${esc(T.pc_streams)}</th><th>${esc(T.pc_users)}</th><th>${esc(T.pc_busy)}</th><th>${esc(T.pc_bytes)}</th><th>${esc(T.pc_value)}</th><th></th></tr></thead><tbody>${rows.map((p) => {
       const n = pick.relay === r.name ? pick.ids.indexOf(p.id) : -1;
       const value = (r.invited || {})[p.id];
+      const stateText = p.never ? `<span class="muted">${esc(T.pc_never)}</span>`
+        : p.connected ? `<span class="ok">${esc(fmt(T.pc_up, span(p.connected_secs ?? 0)))}</span>`
+        : `<span class="bad">${esc(fmt(T.pc_down, span(p.seen_secs_ago ?? 0)))}</span>`;
       return `<tr><td class="pick"><button type="button" class="small" data-pick="${esc(p.id)}" data-relay="${esc(r.name)}">${n >= 0 ? `<span class="order">${n + 1}</span>` : "+"}</button></td>
         <td class="mono"><span class="dot ${p.connected ? "ok" : p.never ? "" : "bad"}"></span> ${esc(p.id)}</td>
-        <td>${p.never ? `<span class="muted">${esc(T.pc_never)}</span>` : esc(p.idle ?? 0)}</td>
+        <td>${stateText}</td>
+        <td class="mono">${esc(p.from || "")}</td>
         <td>${p.never ? "" : esc(`${p.streams ?? p.open ?? 0}/140`)}</td>
+        <td>${p.never ? "" : esc(p.users ?? 0)}</td>
         <td class="${p.busy ? "warn" : ""}">${p.never ? "" : esc(p.busy ?? 0)}${p.busy_secs_ago != null ? ` <span class="muted small">(${esc(span(p.busy_secs_ago))})</span>` : ""}</td>
-        <td>${p.seen_secs_ago != null ? esc(span(p.seen_secs_ago)) : ""}</td>
         <td>${p.never ? "" : esc(`${bytes(p.received_bytes || 0)} / ${bytes(p.sent_bytes || 0)}`)}</td>
         <td class="mono">${value ? esc(value) : ""}</td>
         <td>${value ? `<button type="button" class="small" data-forget="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_forget)}</button>` : ""}</td></tr>`;
@@ -1507,6 +1525,7 @@ function openInvite(relay) {
   $("invite-out").hidden = true;
   $("invite-go").hidden = false;
   $("invite-copy").hidden = true;
+  $("invite-message").hidden = true;
   $("invite-error").hidden = true;
   $("invite-line").value = "";
   $("invite-dialog").showModal();
@@ -1523,6 +1542,7 @@ $("invite-form").addEventListener("submit", async (event) => {
   $("invite-out").hidden = false;
   $("invite-go").hidden = true;
   $("invite-copy").hidden = false;
+  $("invite-message").hidden = false;
   $("invite-close").textContent = T.log_close;
   $("invite-note").textContent = invited.reused ? fmt(T.i_reused, invited.group, invited.value) : fmt(T.i_new, invited.value);
   paintInvite();
@@ -1531,8 +1551,15 @@ $("invite-form").addEventListener("submit", async (event) => {
 $("invite-copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("invite-line").value); $("invite-copy").textContent = T.env_copied; } catch (_) { $("invite-line").select(); }
 });
+// The line with what it does, how to pause it and the guide: for the
+// client, or the client's AI assistant, to run it at the machine.
+$("invite-message").addEventListener("click", async () => {
+  const kind = inviteField("kind").value;
+  const text = fmt(T.i_msg, T.i_where[kind] || "", $("invite-line").value);
+  try { await navigator.clipboard.writeText(text); $("invite-message").textContent = T.env_copied; } catch (_) { $("invite-line").value = text; $("invite-line").select(); }
+});
 $("invite-close").addEventListener("click", () => $("invite-dialog").close());
-$("invite-dialog").addEventListener("close", () => { invited = null; $("invite-line").value = ""; $("invite-copy").textContent = T.i_copy; $("invite-close").textContent = T.cancel; });
+$("invite-dialog").addEventListener("close", () => { invited = null; $("invite-line").value = ""; $("invite-copy").textContent = T.i_copy; $("invite-message").textContent = T.i_message; $("invite-close").textContent = T.cancel; });
 
 $("lang").addEventListener("click", () => { store.set("monitor.lang", LANG === "pt" ? "en" : "pt"); location.reload(); });
 $("read-fp").textContent = T.read_fp;
@@ -1544,7 +1571,7 @@ $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("relays-docs").href = "/docs?lang=" + LANG + "#relays";
 $("push-request").value = JSON.stringify(EXAMPLE, null, 2);
-for (const [id, key] of [["push-check", "check"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
+for (const [id, key] of [["push-check", "check"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;
