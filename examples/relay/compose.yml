@@ -7,17 +7,26 @@
 # below into it, and RELAY_TOKEN into its .env.
 #
 # PCs dial in on 7000, the one port published to the internet, with the
-# token (`internet on --token`). The proxy, 8080, is for your containers only:
+# token (`internet on --token`). Give them a DNS name for this server
+# (relay.example.com:7000), not its address: moving the relay to another
+# machine is then this file, its .env and the name, and no PC is invited
+# again. The proxy, 8080, is for your containers only:
 # - services of this compose file: http://ID:SECRET@relay:8080;
 # - the jobs of a shutup-and-run worker on this server (Docker's default
 #   network): http://ID:SECRET@172.17.0.1:8080, published on Docker's bridge
 #   address only, which the internet does not reach.
 # ID and SECRET are the PC's login (`internet credentials` on the PC, or the
-# `--login` you gave it). From another datacenter, publish 8080 on a VPN
-# address only, never on the internet: it goes out through someone's home.
+# `--login` you gave it); ID may name several PCs, vm-1+vm-2+phone. From
+# another datacenter, publish 8080 on a VPN address only, never on the
+# internet: it goes out through someone's home.
+#
+# Sized in docs/SIZING.md ("The relay"): 2000 streams at once took 43 MiB
+# and under a second of CPU; the limits below leave room for the kernel's
+# socket buffers, which count in the container's memory.
 services:
   relay:
-    image: ghcr.io/nailtongomes/shutup-and-run-relay:latest
+    # This release. To update: change the version, `docker compose up -d`.
+    image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.42
     environment:
       # Only PCs with this token connect.
       SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}
@@ -29,4 +38,16 @@ services:
       - "172.17.0.1:8080:8080"
     restart: unless-stopped
     read_only: true
-    mem_limit: 128m
+    # Docker's tiny init as PID 1: a stop or an update ends the relay at
+    # once instead of after 10 s.
+    init: true
+    mem_limit: 512m
+    # Two files per stream; 1024 would stop at about 450 streams.
+    ulimits:
+      nofile: 65536
+    # One line per stream: kept to 30 MB.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

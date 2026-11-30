@@ -231,6 +231,7 @@ A person asks you, their agent, to take part in the operator's work: run contain
    shutup-and-run internet on --join 'sar://ID:PASSWORD@HOST:PORT?token=TOKEN' --wait 60 --json
    ```
    On a Windows machine no one logs on to (a virtual machine), add `--at-boot`, in PowerShell as an administrator: it starts at boot as SYSTEM.
+   The operator usually sends it as a message with the install line around it; [INTERNET-CLIENT.md](INTERNET-CLIENT.md) ([in Portuguese](INTERNET-CLIENTE.pt-BR.md)) is that page for the person and their assistant: run the line unchanged, then `internet status`.
    Or, when the operator's poll URL answers the discovery ([contract](INTEGRATION-CONTRACT.md#internet-discovery)), only the URL:
    ```bash
    SHUTUP_AND_RUN_POLL_TOKEN=TOKEN shutup-and-run internet on --discover POLL_URL --wait 60 --json
