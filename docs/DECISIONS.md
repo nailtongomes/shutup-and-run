@@ -867,3 +867,19 @@ Decision:
 
 Cost: two pushes in the same second share a `{run}` and the second answers `200`. With `{run}` a repeated burst is not harmless: the accepted jobs run again. The UTC time in a key may read oddly next to local time. A burst of 500 followed for a while is one read of up to 500 ended rows every 15 seconds.
 
+## A snapshot of the monitor, sealed with a password; checks, bulk cancel and summaries from what it already reads (0.2.40)
+
+Context: the owner sets the monitor up once (servers with tokens and pins, a store of values, templates) and wants to move it to a new notebook as one restores n8n or Kestra from an export: point at a file and have the same panel. The export of 0.2.38 carried the list in the clear and only merged it. They also asked for five quick wins: know before pushing whether a burst fits, cancel a burst or a `concurrency_key` at once, find the error in a log, see every server at a glance, and a summary at the end of a burst.
+
+Decision:
+
+- **A snapshot is the export, whole**: the servers, the values, the templates and the page's own preferences (language, chosen server, ended-list filters, alerts; a fixed list of keys, `PAGE_KEYS`), marked `"snapshot": "shutup-and-run monitor snapshot"` with the version and the time. It stays the one way a token leaves `monitor.json`.
+- **Sealed with a password, optional and recommended**: AES-256-GCM under a key from PBKDF2-HMAC-SHA256, 600,000 rounds and a random salt, with `ring`, already in the build through `rustls`, so no new crate is compiled. A file's rounds are read within 100,000 to 10,000,000. The password is never stored, logged or repeated in an error, and a lost one cannot be recovered. A file without one is accepted, with a warning on the page, because a person may keep it in a vault of their own.
+- **A restore looks before it changes**: a preview lists what would be added, replaced or removed, by name only, never a value. Mirror (the monitor becomes the file) or merge (add and replace by name), all of it or none, through `Monitor::change`. The page's preferences go back to the browser. An export of 0.2.38 and 0.2.39 (the list without the mark) is still read.
+- **No CLI for it.** A second writer of `monitor.json` beside the running monitor would be overwritten by the monitor's copy in memory; the page is where the person already is, and the empty page offers the restore.
+- **The checks before a push are the page's**: Values missing, the server's state, the free slots, the jobs of the same `concurrency_key`, and one read of the image's state, the route the Check button already used. They estimate; the server decides, and its `max_jobs_per_key` and committed memory are not in its answers.
+- **Cancelling several jobs is several `DELETE`s** after one confirmation that names the count, one after another, stopping at a token, certificate or connection failure. No new route on the server or the monitor.
+- **The burst summary, the CSV, the overview, the log filter and the error marks** are made in the page from the lists it already reads. A line "looks like an error" by a word list; it is a mark for the eye, nothing acts on it.
+
+Cost: a sealed snapshot is as safe as its password; PBKDF2 slows a guess, it does not stop a weak password. A file in the clear carries every token and value. The checks can say "fits" and the server still refuse (`max_jobs_per_key`, memory committed by others in the meantime). Cancelling 200 jobs is 200 calls. The error marks miss errors in other words and mark lines that only mention one.
+
