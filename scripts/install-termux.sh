@@ -2,14 +2,17 @@
 # Internet sharing on an Android phone, in one line, in Termux (no root):
 #
 #   curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install-termux.sh \
-#     | SHUTUP_AND_RUN_RELAY=relay.example.com:7000 SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN bash
+#     | SHUTUP_AND_RUN_JOIN='sar://ID:PASSWORD@relay.example.com:7000?token=TOKEN' bash
 #
 # Downloads the release's Android binary and SHA256SUMS, checks one against
 # the other, installs it as $PREFIX/bin/shutup-and-run and, with
-# SHUTUP_AND_RUN_RELAY, runs `internet on --wait 60`: it returns once the
+# SHUTUP_AND_RUN_JOIN (or SHUTUP_AND_RUN_RELAY), runs `internet on --wait 60`: it returns once the
 # phone is connected, or says why not. Run again, it is the update: `on`
 # stops the old version and starts the new one.
 #
+#   SHUTUP_AND_RUN_JOIN           sar://ID:PASSWORD@HOST:PORT?token=TOKEN, the
+#                                 monitor's one-line invitation (Relays, New PC),
+#                                 in place of the next three
 #   SHUTUP_AND_RUN_RELAY          HOST:PORT of the operator's relay
 #   SHUTUP_AND_RUN_RELAY_TOKEN    what the relay asks of every PC, when it asks
 #   SHUTUP_AND_RUN_INTERNET_LOGIN ID:PASSWORD the operator chose
@@ -45,13 +48,16 @@ fi
 install -m 755 "$dir/$asset" "$PREFIX/bin/shutup-and-run"
 echo "installed $("$PREFIX/bin/shutup-and-run" version)"
 
-if [[ -z "${SHUTUP_AND_RUN_RELAY:-}" ]]; then
-  echo "next: shutup-and-run internet on --relay HOST:PORT --wait 60"
+if [[ -n "${SHUTUP_AND_RUN_JOIN:-}" ]]; then
+  args=(internet on --join "$SHUTUP_AND_RUN_JOIN" --wait 60)
+elif [[ -n "${SHUTUP_AND_RUN_RELAY:-}" ]]; then
+  args=(internet on --relay "$SHUTUP_AND_RUN_RELAY" --wait 60)
+  [[ -n "${SHUTUP_AND_RUN_RELAY_TOKEN:-}" ]] && args+=(--token "$SHUTUP_AND_RUN_RELAY_TOKEN")
+  [[ -n "${SHUTUP_AND_RUN_INTERNET_LOGIN:-}" ]] && args+=(--login "$SHUTUP_AND_RUN_INTERNET_LOGIN")
+else
+  echo "next: shutup-and-run internet on --join sar://... --wait 60 (or --relay HOST:PORT)"
   exit 0
 fi
-args=(internet on --relay "$SHUTUP_AND_RUN_RELAY" --wait 60)
-[[ -n "${SHUTUP_AND_RUN_RELAY_TOKEN:-}" ]] && args+=(--token "$SHUTUP_AND_RUN_RELAY_TOKEN")
-[[ -n "${SHUTUP_AND_RUN_INTERNET_LOGIN:-}" ]] && args+=(--login "$SHUTUP_AND_RUN_INTERNET_LOGIN")
 [[ "${SHUTUP_AND_RUN_MOBILE_DATA:-}" == 1 ]] && args+=(--mobile-data)
 [[ -n "${SHUTUP_AND_RUN_MAX_DAY:-}" ]] && args+=(--max-day "$SHUTUP_AND_RUN_MAX_DAY")
 exec "$PREFIX/bin/shutup-and-run" "${args[@]}"

@@ -13,7 +13,13 @@
 //!   command line, so `--open PORT=ID:SECRET` adds a port with no login that
 //!   always goes out through that PC. Keep both on a network only the
 //!   operator's containers reach. `GET /status` with a PC's login is that
-//!   PC; `GET /pcs` with the relay's token as a bearer is every PC.
+//!   PC; `GET /pcs` with the relay's token as a bearer is every PC, on this
+//!   port and on the agents' port, where the owner's monitor reaches it.
+//!
+//! A login may name several PCs in order, `vm1+vm2+phone`, when they share
+//! one password: each new stream goes out through the first of them that is
+//! connected and has a free place (`Relay::choose`). A stream already open
+//! stays on its PC and ends with it.
 //!
 //! It keeps nothing on disk. Alpha: plain TCP, see docs/INTERNET.md.
 
@@ -56,6 +62,23 @@ const IDLE_MAX: usize = 64;
 /// shared by all of them, and one consumer out of control must not take
 /// it all. One more waits for one to end, up to `CLAIM_WAIT`, then `503`.
 pub(crate) const PC_STREAMS: usize = 7 * 20;
+/// PCs one login may name, `vm1+vm2+phone`.
+pub(crate) const GROUP_MAX: usize = 16;
+/// How often a login of several PCs looks again for one that is free.
+const GROUP_RETRY: Duration = Duration::from_millis(200);
+
+/// The PCs a login names, in order: `vm1+vm2+phone`, or one id. `None`
+/// for a name no PC could have, or the same PC twice.
+pub(crate) fn members(login: &str) -> Option<Vec<&str>> {
+    let names: Vec<&str> = login.split('+').collect();
+    let ok = (1..=GROUP_MAX).contains(&names.len())
+        && names.iter().all(|name| valid_word(name, 1..=64))
+        && names
+            .iter()
+            .enumerate()
+            .all(|(i, name)| !names[..i].contains(name));
+    ok.then_some(names)
+}
 const HEAD_MAX: usize = 16 * 1024;
 const SUMMARY_EVERY: Duration = Duration::from_secs(60);
 
@@ -283,6 +306,71 @@ impl Relay {
         Some(pool_state(id, pool, now))
     }
 
+    /// The first PC of `names`, in order, that is connected now and has a
+    /// place among its streams; `None` while none has. Every PC of the
+    /// login the relay knows must have `secret`; one it does not know yet
+    /// (not connected since the relay started) is passed over.
+    fn choose(&self, names: &[&str], secret: &str) -> Result<Option<String>, ClaimError> {
+        let mut pools = self.pools.lock().unwrap();
+        let mut known = false;
+        let mut chosen = None;
+        for name in names {
+            let Some(pool) = pools.get_mut(*name) else {
+                continue;
+            };
+            if !same(&pool.secret, secret) {
+                return Err(ClaimError::Login);
+            }
+            known = true;
+            pool.idle.retain(|idle| !idle.claim.is_closed());
+            if chosen.is_none() && !pool.idle.is_empty() && pool.streams.available_permits() > 0 {
+                chosen = Some(name.to_string());
+            }
+        }
+        if known {
+            Ok(chosen)
+        } else {
+            Err(ClaimError::Login)
+        }
+    }
+
+    /// `choose`, waiting up to `CLAIM_WAIT` for one of them.
+    // shortcut: looks again every GROUP_RETRY instead of waiting on each
+    // PC's `arrived`; enough for 16 PCs, upgrade if groups grow large.
+    async fn pick(&self, names: &[&str], secret: &str) -> Result<String, ClaimError> {
+        let deadline = tokio::time::Instant::now() + self.stream_wait;
+        loop {
+            if let Some(name) = self.choose(names, secret)? {
+                return Ok(name);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ClaimError::NotConnected);
+            }
+            tokio::time::sleep(GROUP_RETRY).await;
+        }
+    }
+
+    /// `GET /status` with a login of several PCs: the one a new stream
+    /// takes now, and each of them.
+    fn group_status(&self, names: &[&str], secret: &str) -> Option<serde_json::Value> {
+        let using = self.choose(names, secret).ok()?;
+        let now = self.now_ms();
+        let mut pools = self.pools.lock().unwrap();
+        let pcs: Vec<serde_json::Value> = names
+            .iter()
+            .map(|name| match pools.get_mut(*name) {
+                Some(pool) => pool_state(name, pool, now),
+                None => serde_json::json!({"id": name, "connected": false}),
+            })
+            .collect();
+        Some(serde_json::json!({
+            "id": names.join("+"),
+            "connected": using.is_some(),
+            "using": using,
+            "pcs": pcs,
+        }))
+    }
+
     /// Every PC the relay knows, connected first, for `GET /pcs`. Never a
     /// password or an address.
     fn pcs(&self) -> serde_json::Value {
@@ -407,6 +495,18 @@ async fn agent(relay: Arc<Relay>, stream: TcpStream, peer: SocketAddr) {
     let Ok(Ok(hello)) = tokio::time::timeout(REPLY_TIMEOUT, read_line(&mut link)).await else {
         return;
     };
+    // The owner's monitor, from outside: the proxy port is not reachable
+    // there, on purpose. Only the list, with the relay's token.
+    if hello.starts_with("GET ") {
+        let Ok(Ok(rest)) = tokio::time::timeout(REPLY_TIMEOUT, read_head(&mut link)).await else {
+            return;
+        };
+        let lines: Vec<String> = std::iter::once(hello).chain(rest).collect();
+        return match parse_head(&lines) {
+            Ok(request) if request.pcs => answer_pcs(&relay, &mut link, request.bearer).await,
+            _ => answer(&mut link, "404 Not Found", "", "only GET /pcs on this port").await,
+        };
+    }
     let registered = greeting(&hello, relay.token.as_deref()).and_then(|(id, secret)| {
         relay
             .register(&id, &secret)
@@ -661,6 +761,31 @@ async fn answer_json(client: &mut Link, value: &serde_json::Value) {
         .await;
 }
 
+/// `GET /pcs`: the list, with the relay's token as a bearer.
+async fn answer_pcs(relay: &Relay, client: &mut Link, bearer: Option<String>) {
+    match (&relay.token, &bearer) {
+        (Some(token), Some(given)) if same(token, given) => answer_json(client, &relay.pcs()).await,
+        (None, _) => {
+            answer(
+                client,
+                "404 Not Found",
+                "",
+                "/pcs needs a relay with a token (--token-file or SHUTUP_AND_RUN_RELAY_TOKEN)",
+            )
+            .await
+        }
+        _ => {
+            answer(
+                client,
+                "401 Unauthorized",
+                "WWW-Authenticate: Bearer realm=\"shutup-and-run\"\r\n",
+                "Authorization: Bearer <the relay's token>",
+            )
+            .await
+        }
+    }
+}
+
 async fn proxy(relay: Arc<Relay>, stream: TcpStream, preset: Option<(String, String)>) {
     let _ = stream.set_nodelay(true);
     let mut client = BufReader::new(stream);
@@ -673,29 +798,7 @@ async fn proxy(relay: Arc<Relay>, stream: TcpStream, preset: Option<(String, Str
         Err(why) => return answer(&mut client, "400 Bad Request", "", why).await,
     };
     if request.pcs {
-        return match (&relay.token, &request.bearer) {
-            (Some(token), Some(given)) if same(token, given) => {
-                answer_json(&mut client, &relay.pcs()).await
-            }
-            (None, _) => {
-                answer(
-                    &mut client,
-                    "404 Not Found",
-                    "",
-                    "/pcs needs a relay with a token (--token-file or SHUTUP_AND_RUN_RELAY_TOKEN)",
-                )
-                .await
-            }
-            _ => {
-                answer(
-                    &mut client,
-                    "401 Unauthorized",
-                    "WWW-Authenticate: Bearer realm=\"shutup-and-run\"\r\n",
-                    "Authorization: Bearer <the relay's token>",
-                )
-                .await
-            }
-        };
+        return answer_pcs(&relay, &mut client, request.bearer).await;
     }
     let Some((id, secret)) = preset.or(request.login.clone()) else {
         return answer(
@@ -706,8 +809,22 @@ async fn proxy(relay: Arc<Relay>, stream: TcpStream, preset: Option<(String, Str
         )
         .await;
     };
+    let Some(names) = members(&id) else {
+        return answer(
+            &mut client,
+            "407 Proxy Authentication Required",
+            "Proxy-Authenticate: Basic realm=\"shutup-and-run\"\r\n",
+            "no PC with that id and password",
+        )
+        .await;
+    };
     if request.status {
-        return match relay.status(&id, &secret) {
+        let state = if names.len() > 1 {
+            relay.group_status(&names, &secret)
+        } else {
+            relay.status(&id, &secret)
+        };
+        return match state {
             Some(state) => answer_json(&mut client, &state).await,
             None => {
                 answer(
@@ -720,6 +837,32 @@ async fn proxy(relay: Arc<Relay>, stream: TcpStream, preset: Option<(String, Str
             }
         };
     }
+    // Several PCs: the first that is connected with a place free now.
+    let id = if names.len() > 1 {
+        match relay.pick(&names, &secret).await {
+            Ok(name) => name,
+            Err(ClaimError::Login) => {
+                return answer(
+                    &mut client,
+                    "407 Proxy Authentication Required",
+                    "Proxy-Authenticate: Basic realm=\"shutup-and-run\"\r\n",
+                    "no PC with that id and password",
+                )
+                .await
+            }
+            Err(_) => {
+                return answer(
+                    &mut client,
+                    "503 Service Unavailable",
+                    "",
+                    &format!("no PC of {id} is connected with a place free now"),
+                )
+                .await
+            }
+        }
+    } else {
+        id
+    };
     let _permit = match relay.stream_permit(&id, &secret).await {
         Ok(permit) => permit,
         Err(ClaimError::Busy) => {
@@ -848,23 +991,26 @@ shutup-and-run relay [--agents 0.0.0.0:7000] [--proxy 127.0.0.1:8080] [--open PO
         [--token-file PATH]
     the operator's side of `internet on`: PCs dial in on --agents; containers
     use --proxy as an HTTP proxy with user = the PC's id, password = its
-    secret. --open adds a port with no login that always goes out through
+    secret; user = vm1+vm2+phone (PCs that share one password) takes, for
+    each new stream, the first of them that is connected. --open adds a port with no login that always goes out through
     one PC (for Chrome, which takes no proxy login), on the address of
     --proxy. The proxy listens on loopback unless told otherwise: put it on
     a network only your containers reach. --token-file: a PC connects only
     with the token in that file (`internet on --token`); without it, the
     same from the environment variable SHUTUP_AND_RUN_RELAY_TOKEN. `GET /status` on
     the proxy port, with a PC's login, says whether it is connected; `GET /pcs`
-    with `Authorization: Bearer <the token>` lists every PC.
+    with `Authorization: Bearer <the token>` lists every PC, on the proxy
+    port and on --agents (for the owner's monitor).
     docs/INTERNET.md."
 }
 
-/// `8101=pc-natal:SECRET`.
+/// `8101=pc-natal:SECRET`, or `8101=vm1+vm2:SECRET` for the first of them
+/// that is connected.
 fn parse_open(text: &str) -> Result<(u16, String, String), String> {
     let (port, login) = text.split_once('=').ok_or("PORT=ID:SECRET")?;
     let (id, secret) = login.split_once(':').ok_or("PORT=ID:SECRET")?;
     let port: u16 = port.parse().map_err(|_| format!("{port} is not a port"))?;
-    if !valid_word(id, 1..=64) || !valid_word(secret, 16..=128) {
+    if members(id).is_none() || !valid_word(secret, 16..=128) {
         return Err(format!("{port}: not a PC's id and secret"));
     }
     Ok((port, id.to_string(), secret.to_string()))
@@ -982,6 +1128,7 @@ mod tests {
             relay_token: None,
             consent_at: "2026-01-01T00:00:00Z".to_string(),
             paused_until: None,
+            at_boot: false,
         }
     }
 
@@ -1494,6 +1641,114 @@ mod tests {
         let open = listener.local_addr().unwrap();
         tokio::spawn(accept_proxy(Relay::new(open.port(), None), listener, None));
         let out = ask(open, "GET /pcs HTTP/1.1\r\n\r\n".to_string()).await;
+        assert!(out.starts_with("HTTP/1.1 404"), "{out}");
+    }
+
+    #[test]
+    fn a_login_of_several_pcs_takes_the_first_that_is_connected() {
+        assert_eq!(members("vm1+vm2+phone"), Some(vec!["vm1", "vm2", "phone"]));
+        assert_eq!(members("pc-a"), Some(vec!["pc-a"]));
+        for bad in [
+            "",
+            "vm1+",
+            "vm1+vm1",
+            "vm 1",
+            "a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q",
+        ] {
+            assert_eq!(members(bad), None, "{bad}");
+        }
+        let relay = Relay::new(1, None);
+        let (a, ..) = relay.register("pc-a", SECRET).unwrap();
+        let (_b, ..) = relay.register("pc-b", SECRET).unwrap();
+        let group = ["pc-x", "pc-a", "pc-b"];
+        assert_eq!(relay.choose(&group, SECRET), Ok(Some("pc-a".to_string())));
+        let state = relay.group_status(&group, SECRET).unwrap();
+        assert_eq!(state["using"], "pc-a");
+        assert_eq!(state["id"], "pc-x+pc-a+pc-b");
+        assert_eq!(state["pcs"][0]["connected"], false);
+        // pc-a goes away: the next stream takes pc-b.
+        drop(a);
+        assert_eq!(relay.choose(&group, SECRET), Ok(Some("pc-b".to_string())));
+        // One wrong password among them is a wrong login, not a skip.
+        assert_eq!(relay.choose(&group, OTHER_SECRET), Err(ClaimError::Login));
+        assert!(relay.group_status(&group, OTHER_SECRET).is_none());
+        assert_eq!(
+            relay.choose(&["pc-x", "pc-y"], SECRET),
+            Err(ClaimError::Login)
+        );
+        assert_eq!(
+            parse_open("8101=pc-a+pc-b:0123456789abcdef").unwrap().1,
+            "pc-a+pc-b"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stream_goes_out_through_the_next_pc_when_the_first_waits() {
+        let site = site().await;
+        let agents = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agents_addr = agents.local_addr().unwrap();
+        let proxy = relay_on(agents).await;
+        let mut links = Vec::new();
+        for id in ["pc-a", "pc-b"] {
+            let mut pc = settings(agents_addr);
+            pc.id = id.to_string();
+            let (s_tx, s_rx) = watch::channel(pc);
+            let (h_tx, h_rx) = watch::channel(None);
+            let shared = Arc::new(Shared::default());
+            spawn_links(s_rx, h_rx, shared.clone(), test_opts());
+            wait_idle(&shared).await;
+            links.push((s_tx, h_tx, shared));
+        }
+        let auth = login("pc-a+pc-b", SECRET);
+        let request = format!(
+            "GET http://{site}/x HTTP/1.1\r\nHost: {site}\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
+        );
+        let out = ask(proxy, request.clone()).await;
+        assert!(out.ends_with("hello"), "{out}");
+        assert!(links[0].2.bytes().0 > 0 && links[1].2.bytes().0 == 0);
+
+        // pc-a waits (its hours, its battery): its idle connections close.
+        links[0].1.send_replace(Some(crate::lending::Hold {
+            code: "METERED_NETWORK".to_string(),
+            detail: "metered".to_string(),
+            resumes_at: None,
+        }));
+        for _ in 0..50 {
+            if links[0].2.idle() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let out = ask(proxy, request).await;
+        assert!(out.ends_with("hello"), "{out}");
+        assert!(links[1].2.bytes().0 > 0, "pc-b carried it");
+
+        let out = ask(
+            proxy,
+            format!("GET /status HTTP/1.1\r\nAuthorization: Basic {auth}\r\n\r\n"),
+        )
+        .await;
+        assert!(out.contains("\"using\":\"pc-b\""), "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_list_is_on_the_agents_port_too_with_the_token() {
+        let agents = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agents_addr = agents.local_addr().unwrap();
+        let relay = Relay::new(1, Some("relay-token-0123".to_string()));
+        let (_kept, ..) = relay.register("pc-a", SECRET).unwrap();
+        tokio::spawn(accept_agents(relay, agents));
+        let out = ask(
+            agents_addr,
+            "GET /pcs HTTP/1.1\r\nAuthorization: Bearer relay-token-0123\r\n\r\n".to_string(),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        assert!(out.contains("\"id\":\"pc-a\""), "{out}");
+        assert!(!out.contains(SECRET), "{out}");
+        let out = ask(agents_addr, "GET /pcs HTTP/1.1\r\n\r\n".to_string()).await;
+        assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+        let out = ask(agents_addr, "GET /status HTTP/1.1\r\n\r\n".to_string()).await;
         assert!(out.starts_with("HTTP/1.1 404"), "{out}");
     }
 

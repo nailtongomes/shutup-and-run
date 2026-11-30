@@ -66,9 +66,38 @@ curl -s -H "Authorization: Bearer $TOKEN" http://172.17.0.1:8080/pcs
 # {"pcs":[{"busy":0,"busy_secs_ago":null,"connected":true,"id":"pc-cliente-01","idle":32,"open":3,"received_bytes":5120334,"seen_secs_ago":2,"sent_bytes":80211,"streams":3}]}
 ```
 
+The same `GET /pcs` answers on the PCs' port too (0.2.41), `7000`, which is open to the internet where the proxy is not: that is where the owner's monitor reads it ([The monitor](#the-monitor-relays-new-pcs-and-the-env)). Only that request, with the token; anything else there is a PC's greeting.
+
 By hand: `shutup-and-run relay --agents 0.0.0.0:7000 --proxy 172.17.0.1:8080 --token-file FILE` (the proxy on a private address).
 
+### Several PCs behind one login: when one connection drops, the next (0.2.41)
+
+PCs that share one password can be named together, in the order to use them: user `vm-1+vm-2+phone` (up to 16). Each new stream goes out through the first of them that is connected and has a place among its 140; while `vm-1` is up, the site always sees `vm-1`'s IP. When `vm-1` drops, sleeps, waits (its hours, a battery, a pause) or is full, the next stream takes `vm-2`, and back to `vm-1` once it returns. A stream already open stays on its PC and ends with it, so a site sees the IP change at that moment. When none is there, the proxy waits up to 10 seconds, then `503`.
+
+```bash
+curl -x "http://vm-1+vm-2+phone:PASSWORD@172.17.0.1:8080" https://api.ipify.org
+curl -s "http://vm-1+vm-2+phone:PASSWORD@172.17.0.1:8080/status"
+# {"connected":true,"id":"vm-1+vm-2+phone","pcs":[...],"using":"vm-1"}
+```
+
+Every PC of the login that the relay knows must have that password; one it has not seen since it started is passed over. `--open 8101=vm-1+vm-2:PASSWORD` does the same for Chrome. Give the PCs one password with the same `--login ...:PASSWORD`, or as one group in the monitor. No PC on the PC side changes: this is the relay's choice, per stream.
+
+### The monitor: relays, new PCs and the env
+
+The owner's monitor (`shutup-and-run monitor`, on their own PC, [its docs](../src/monitor/docs.en.html)) has **Internet relays**: add a relay with the address its PCs dial (`HOST:7000`), its token, and where the containers reach its proxy (`172.17.0.1:8080` by default). Every 15 seconds it reads `GET /pcs` there and lists each PC: connected, idle connections, streams of 140, refused at 140, last seen, bytes.
+
+- **+ New PC** asks an id, a group and the kind of machine, makes a password (or takes the group's: PCs of one group share it) and keeps it in the monitor's Values as `INTERNET_<GROUP>`, then shows, once, the one line that installs that machine: Windows, a Windows VM no one logs on to, Android (Termux) or Linux. The line carries the password and the relay's token; the page shows it only then.
+- **Env for containers**: tick PCs in the order to use them; it writes `HTTPS_PROXY`, `HTTP_PROXY` and `PROXY_STATUS_URL` with `{{kv.INTERNET_<GROUP>}}` in place of the password. "Put in the push" adds them to the burst's request (the monitor puts the value in when it pushes); "Copy as JSON" is for an orchestrator of your own, which puts its own secret there.
+
 ## The client's PC
+
+**In one line, with the monitor's invitation (0.2.41).** When you already know the machine only lends its internet, the monitor's **+ New PC** gives one line with the relay, the login and the token inside (`sar://ID:PASSWORD@HOST:7000?token=TOKEN`). No `fit`, no worker:
+
+```powershell
+$env:SHUTUP_AND_RUN_JOIN = "sar://vm-1:PASSWORD@relay.example.com:7000?token=TOKEN"; irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
+```
+
+A Windows machine no one logs on to, such as a virtual machine on Proxmox: the same in PowerShell **as an administrator**, with `$env:SHUTUP_AND_RUN_AT_BOOT = "1"` too. `internet on --at-boot` registers the task to start at boot as SYSTEM instead of at a person's logon; SYSTEM has no desktop, so presenting and full screen are never read there (a missing reading never holds), and the battery is read as on any PC. Update it the same way, as an administrator. `internet off` removes it. Termux: `curl -fsSL .../install-termux.sh | SHUTUP_AND_RUN_JOIN='sar://...' bash`. Linux: `curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_JOIN='sar://...' bash` (internet only, no Docker). By hand: `shutup-and-run internet on --join 'sar://...' --wait 60`.
 
 The operator tells the client, or the client's AI agent, one line. Windows (PowerShell, as the user, no administrator, no WSL needed), with the `.exe` downloaded from the [latest release](https://github.com/nailtongomes/shutup-and-run/releases/latest):
 
@@ -90,7 +119,7 @@ Linux (root): `shutup-and-run internet on --relay relay.example.com:7000` writes
 | Command | What it does |
 | --- | --- |
 | `fit [--json]` | before anything: `both` (containers and the internet) or `internet`, and why |
-| `internet on (--relay HOST:PORT \| --discover URL) [--login ID:PASSWORD \| --id NAME] [--token TOKEN] [--hours "mon-fri 19-07"] [--max-day 5g] [--metered] [--wait SECONDS]` | turn on, or change; keeps the id, the password and the token of a previous `on`. `--discover` asks your URL (the poll URL serves) for the relay, the token and the login, once ([contract](INTEGRATION-CONTRACT.md#internet-discovery)). `--wait` returns once connected, or exits 1 with the code and the hint |
+| `internet on (--relay HOST:PORT \| --discover URL \| --join sar://...) [--login ID:PASSWORD \| --id NAME] [--token TOKEN] [--hours "mon-fri 19-07"] [--max-day 5g] [--metered] [--at-boot] [--wait SECONDS]` | turn on, or change; keeps the id, the password and the token of a previous `on`. `--discover` asks your URL (the poll URL serves) for the relay, the token and the login, once ([contract](INTEGRATION-CONTRACT.md#internet-discovery)). `--join` takes all three from the monitor's one line. `--at-boot` (Windows, as an administrator): at boot as SYSTEM, kept by later `on`s until `off`. `--wait` returns once connected, or exits 1 with the code and the hint |
 | `internet pause [--for 1h]`, `internet resume` | new streams wait (30m, 2h, 1d, `day`), or stop waiting; open ones go on |
 | `internet status [--json]` | `ok`, or why not, with a `hint`; bytes carried, and today's against `--max-day`. Exit 1 when on and not working |
 | `internet credentials [--json \| --env]` | the proxy address with the password, for the operator; `--env` as `HTTPS_PROXY=` and `HTTP_PROXY=` lines, for a task's env |
@@ -124,6 +153,8 @@ The binary is for 64-bit ARM, which nearly every phone sold since 2017 is (`unam
    curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install-termux.sh \
      | SHUTUP_AND_RUN_RELAY=relay.example.com:7000 SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN bash
    ```
+
+   Or with the monitor's line: `SHUTUP_AND_RUN_JOIN='sar://ID:PASSWORD@relay.example.com:7000?token=TOKEN'` in place of the relay and the token.
 
    It downloads the Android binary and `SHA256SUMS` of the latest release, refuses a binary whose sum does not match, installs it as `$PREFIX/bin/shutup-and-run` and runs `internet on ... --wait 60`, which returns once the phone is connected or says why not. `SHUTUP_AND_RUN_INTERNET_LOGIN=ID:PASSWORD` passes the operator's login, `SHUTUP_AND_RUN_MOBILE_DATA=1` allows mobile data and `SHUTUP_AND_RUN_MAX_DAY=2g` caps a day. Without `SHUTUP_AND_RUN_RELAY` it only installs. The same line is the update: `internet on` stops the process of the old version and starts the new one.
 
@@ -470,9 +501,11 @@ The client accepted these in the contract; this is the list to point at.
 - **The proxy port is the client's connection.** With the password, anyone who reaches `8080` uses it; an `--open` port needs no password at all. Keep both on a private network.
 - **Chrome may leak the datacenter's IP through WebRTC** (UDP is not carried). `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` stops that. UDP and QUIC do not go through the PC.
 - **The password is readable on the PC** (`internet.json`, the page, `internet credentials`). Anyone at the PC can read it, as they can the poll token.
+- **A login of several PCs shares one password** among them: whoever has it uses any of them. And a stream moves to the next PC only when it starts, so a site that ties a session to one IP sees it change after a failover.
+- **The monitor reads `GET /pcs` on port 7000 with the relay's token in the clear**, as the PCs already send it, until the link has TLS (below). The invitation line carries a PC's password and the token: paste it on that machine only.
 - **With `--login` the operator's backend holds every PC's password**, and the install line carries it in an environment variable of that PowerShell session. Keep it with the poll tokens, out of logs and tickets.
 
-Left out on purpose: an allowlist of destinations, strong authentication, several operators or tenants, billing, and choosing the PC automatically.
+Left out on purpose: an allowlist of destinations, strong authentication, several operators or tenants, billing, and balancing load between PCs (a login of several takes them in its order, the first that is there).
 
 ## Next, for security
 

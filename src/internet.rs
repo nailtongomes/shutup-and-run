@@ -143,6 +143,11 @@ pub struct Settings {
     /// page's button. `on` and `resume` clear it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<i64>,
+    /// Windows: started at boot as SYSTEM, with no one logged on (a
+    /// machine that only lends, such as a virtual machine), instead of at
+    /// the person's logon. `internet on --at-boot`, as an administrator.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_boot: bool,
 }
 
 impl Settings {
@@ -1177,9 +1182,9 @@ pub fn proxy_url(settings: &Settings, proxy_port: Option<u16>, reveal: bool) -> 
 
 pub fn usage() -> &'static str {
     "\
-shutup-and-run internet on (--relay HOST:PORT | --discover URL) [--login ID:PASSWORD | --id NAME]
-        [--token TOKEN] [--hours \"mon-fri 19-07\"] [--max-day 5g] [--metered]
-        [--mobile-data] [--wait SECONDS] [--json]
+shutup-and-run internet on (--relay HOST:PORT | --discover URL | --join sar://...)
+        [--login ID:PASSWORD | --id NAME] [--token TOKEN] [--hours \"mon-fri 19-07\"]
+        [--max-day 5g] [--metered] [--mobile-data] [--at-boot] [--wait SECONDS] [--json]
     lend this PC's internet connection to the operator's containers, through
     the relay the operator runs. No WSL, no Docker; a worker on this PC may
     run beside it. It starts now and at every logon (Windows: task
@@ -1194,7 +1199,11 @@ shutup-and-run internet on (--relay HOST:PORT | --discover URL) [--login ID:PASS
     what the operator's relay asks of every PC, when it asks. --discover
     asks the operator's URL (the poll URL serves) for the relay, the token
     and the login, once, with SHUTUP_AND_RUN_POLL_TOKEN as its bearer when
-    set; a flag given wins. --wait returns once connected, or exits 1 with
+    set; a flag given wins. --join takes the relay, the login and the token
+    in one line, sar://ID:PASSWORD@HOST:PORT?token=TOKEN, as the owner's
+    monitor writes it. --at-boot (Windows, as an administrator): start at
+    boot as SYSTEM, with no one logged on, for a machine that only lends
+    (a virtual machine). --wait returns once connected, or exits 1 with
     the reason.
 shutup-and-run internet pause [--for 1h] | resume
     new connections wait (30m, 2h, 1d, day; 1h when not given), or stop
@@ -1382,12 +1391,42 @@ fn parse_login(text: &str) -> Result<(String, String), String> {
     }
 }
 
+/// `--join sar://ID:PASSWORD@HOST:PORT?token=TOKEN`: the relay, the login
+/// and the token in one line, as the owner's monitor writes it for a new
+/// PC. The message never repeats the value: it carries the password.
+pub(crate) fn parse_join(text: &str) -> Result<Discovered, String> {
+    let bad = || {
+        "--join: not an invitation; it looks like sar://ID:PASSWORD@HOST:PORT?token=TOKEN, as the monitor gave it"
+            .to_string()
+    };
+    let rest = text.trim().strip_prefix("sar://").ok_or_else(bad)?;
+    let (rest, token) = match rest.split_once('?') {
+        Some((rest, query)) => (
+            rest,
+            Some(query.strip_prefix("token=").ok_or_else(bad)?.to_string()),
+        ),
+        None => (rest, None),
+    };
+    let (login, relay) = rest.rsplit_once('@').ok_or_else(bad)?;
+    let relay = relay.trim_end_matches('/');
+    if !valid_target(relay) || token.as_deref().is_some_and(|t| !valid_word(t, 8..=256)) {
+        return Err(bad());
+    }
+    let login = parse_login(login).map_err(|_| bad())?;
+    Ok(Discovered {
+        relay: relay.to_string(),
+        token,
+        login: Some(login),
+    })
+}
+
 async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     let flags = crate::wsl::parse_flags(
         args,
         &[
             "--relay",
             "--discover",
+            "--join",
             "--id",
             "--login",
             "--hours",
@@ -1395,20 +1434,40 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
             "--token",
             "--wait",
         ],
-        &["--metered", "--mobile-data", "--json"],
+        &["--metered", "--mobile-data", "--at-boot", "--json"],
     )
     .map_err(|e| e.0)?;
     if flags.has("--mobile-data") && !crate::android::PHONE {
         return Err("--mobile-data is for a phone; on a PC, --metered".to_string());
     }
-    let discovered = match (flags.get("--relay"), flags.get("--discover")) {
-        (Some(_), Some(_)) => return Err("--relay or --discover, not both".to_string()),
-        (None, None) => {
+    if flags.has("--at-boot") && !cfg!(windows) {
+        return Err(
+            "--at-boot is for Windows: on Linux the unit, and on a phone Termux:Boot, already start at boot"
+                .to_string(),
+        );
+    }
+    if flags.get("--join").is_some()
+        && ["--relay", "--discover", "--login", "--id", "--token"]
+            .iter()
+            .any(|flag| flags.get(flag).is_some())
+    {
+        return Err(
+            "--join already has the relay, the login and the token: give it alone".to_string(),
+        );
+    }
+    let discovered = match (
+        flags.get("--relay"),
+        flags.get("--discover"),
+        flags.get("--join"),
+    ) {
+        (Some(_), Some(_), _) => return Err("--relay or --discover, not both".to_string()),
+        (None, None, None) => {
             eprintln!("{}", usage());
             return Ok(ExitCode::from(2));
         }
-        (_, Some(url)) => Some(discover(url).await?),
-        (Some(_), None) => None,
+        (_, _, Some(code)) => Some(parse_join(code)?),
+        (_, Some(url), None) => Some(discover(url).await?),
+        (Some(_), None, None) => None,
     };
     let relay = match (&discovered, flags.get("--relay")) {
         (Some(found), _) => found.relay.clone(),
@@ -1484,13 +1543,15 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
         relay_token,
         consent_at: crate::status::unix_to_iso(since),
         paused_until: None,
+        // Kept while it stays on: `on --hours` must not move it to a logon.
+        at_boot: flags.has("--at-boot") || old.as_ref().is_some_and(|o| o.enabled && o.at_boot),
     };
     let same_link = old
         .as_ref()
         .is_some_and(|o| o.enabled && o.same_link(&settings));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     write_settings(dir, &settings).map_err(|e| format!("{}: {e}", dir.join(FILE).display()))?;
-    let started = start_process(dir)?;
+    let started = start_process(dir, settings.at_boot)?;
     let mut value = json!({"ok": true, "enabled": true, "relay": settings.relay,
                            "id": settings.id, "started": started});
     let mut text = format!(
@@ -1796,7 +1857,7 @@ fn credentials_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
 
 /// Starts `internet serve` now and at every logon or boot. What it did, in
 /// one line (a few on a phone).
-fn start_process(dir: &Path) -> Result<String, String> {
+fn start_process(dir: &Path, at_boot: bool) -> Result<String, String> {
     if crate::android::PHONE {
         return android_start(dir);
     }
@@ -1804,6 +1865,13 @@ fn start_process(dir: &Path) -> Result<String, String> {
         let data = crate::wsl::data_dir();
         std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
         let exe = crate::wsl::install_exe_copy(&data).map_err(|e| e.0)?;
+        if at_boot {
+            crate::wsl::register_boot_task(&exe, TASK_NAME, "internet serve --background")
+                .map_err(|e| e.0)?;
+            return Ok(format!(
+                "started; task {TASK_NAME} starts it at every boot, as SYSTEM, with no one logged on"
+            ));
+        }
         crate::wsl::register_named_task(&exe, TASK_NAME, "internet serve --background")
             .map_err(|e| e.0)?;
         return Ok(format!(
@@ -2178,6 +2246,7 @@ mod tests {
             relay_token: None,
             consent_at: "2026-01-01T00:00:00Z".to_string(),
             paused_until: None,
+            at_boot: false,
         }
     }
 
@@ -2323,6 +2392,39 @@ mod tests {
             assert_eq!(hold_now(&s, Some(&path), None, None, now, 0), None);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_invitation_is_the_relay_the_login_and_the_token_in_one_line() {
+        let found = parse_join(
+            "sar://vm-1:abcdefghijklmnop0123@relay.example.com:7000?token=relay-token-0123",
+        )
+        .unwrap();
+        assert_eq!(found.relay, "relay.example.com:7000");
+        assert_eq!(found.token.as_deref(), Some("relay-token-0123"));
+        assert_eq!(
+            found.login,
+            Some(("vm-1".to_string(), "abcdefghijklmnop0123".to_string()))
+        );
+        let open = parse_join(" sar://vm-1:abcdefghijklmnop0123@203.0.113.7:7000/ ").unwrap();
+        assert_eq!(
+            (open.relay.as_str(), open.token),
+            ("203.0.113.7:7000", None)
+        );
+        for bad in [
+            "vm-1:abcdefghijklmnop0123@relay.example.com:7000",
+            "sar://vm-1:short-pass@relay.example.com:7000",
+            "sar://vm-1:abcdefghijklmnop0123@relay.example.com",
+            "sar://vm-1:abcdefghijklmnop0123@relay.example.com:7000?tok=relay-token-0123",
+            "sar://vm-1:abcdefghijklmnop0123@relay.example.com:7000?token=x y",
+            "sar://vm1+vm2:abcdefghijklmnop0123@relay.example.com:7000",
+        ] {
+            let e = parse_join(bad).unwrap_err();
+            assert!(
+                !e.contains("abcdefghijklmnop") && !e.contains("relay-token"),
+                "{e}"
+            );
+        }
     }
 
     #[test]

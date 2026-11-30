@@ -35,6 +35,14 @@
 # and says what the worker needs. An update over it starts the task
 # shutup-and-run-internet again.
 #
+# Or the one-line invitation the owner's monitor makes (Relays, New PC). It
+# means this machine only lends the internet: no worker, no `fit`:
+#   $env:SHUTUP_AND_RUN_JOIN = "sar://<id>:<password>@relay.example.com:7000?token=<token>"
+#   irm .../install.ps1 | iex
+# On a machine no one logs on to (a virtual machine), in PowerShell as an
+# administrator, add $env:SHUTUP_AND_RUN_AT_BOOT = "1": it starts at boot as
+# SYSTEM (`internet on --at-boot`). Update it the same way, as an administrator.
+#
 # Or let the poll URL say where the relay is (docs/INTEGRATION-CONTRACT.md,
 # "Internet discovery"): the person's yes, and the URL, nothing else:
 #   $env:SHUTUP_AND_RUN_POLL_URL = "https://orchestrator.example/poll"
@@ -153,33 +161,39 @@ try {
     }
     if (-not ($env:Path -split ";" | Where-Object { $_ -eq $Dir })) { $env:Path = "$env:Path;$Dir" }
 
-    $Relay = $env:SHUTUP_AND_RUN_RELAY
+    $Join = $env:SHUTUP_AND_RUN_JOIN
+    $Relay = if ($Join) { $null } else { $env:SHUTUP_AND_RUN_RELAY }
     # The person's yes to lending the internet; the poll URL says where.
-    $Discover = (-not $Relay) -and ($env:SHUTUP_AND_RUN_LEND_INTERNET -eq "1") -and [bool]$env:SHUTUP_AND_RUN_POLL_URL
-    $Lend = [bool]$Relay -or $Discover
+    $Discover = (-not $Join) -and (-not $Relay) -and ($env:SHUTUP_AND_RUN_LEND_INTERNET -eq "1") -and [bool]$env:SHUTUP_AND_RUN_POLL_URL
+    $Lend = [bool]$Join -or [bool]$Relay -or $Discover
     if (($env:SHUTUP_AND_RUN_LEND_INTERNET -eq "1") -and -not $Lend) {
         Write-Host "SHUTUP_AND_RUN_LEND_INTERNET needs SHUTUP_AND_RUN_POLL_URL (or SHUTUP_AND_RUN_RELAY): the internet is not lent"
     }
     if ($Lend) {
-        if ($Discover) {
+        if ($Join) {
+            # The relay, the login and the token are all in it.
+            $On = @("internet", "on", "--join", $Join, "--wait", "60")
+        } elseif ($Discover) {
             $On = @("internet", "on", "--discover", $env:SHUTUP_AND_RUN_POLL_URL, "--wait", "60")
         } else {
             $On = @("internet", "on", "--relay", $Relay, "--wait", "60")
         }
-        if ($env:SHUTUP_AND_RUN_RELAY_TOKEN) { $On += @("--token", $env:SHUTUP_AND_RUN_RELAY_TOKEN) }
-        if ($env:SHUTUP_AND_RUN_INTERNET_LOGIN) { $On += @("--login", $env:SHUTUP_AND_RUN_INTERNET_LOGIN) }
+        if (-not $Join -and $env:SHUTUP_AND_RUN_RELAY_TOKEN) { $On += @("--token", $env:SHUTUP_AND_RUN_RELAY_TOKEN) }
+        if (-not $Join -and $env:SHUTUP_AND_RUN_INTERNET_LOGIN) { $On += @("--login", $env:SHUTUP_AND_RUN_INTERNET_LOGIN) }
+        if ($env:SHUTUP_AND_RUN_AT_BOOT -eq "1") { $On += @("--at-boot") }
         & $Exe @On
         # Exit 1 is on but not connected yet: the line above says why, and it
         # keeps trying by itself. Not a reason to undo the install.
         if ($LASTEXITCODE -eq 2) { throw "shutup-and-run internet on: exit code 2 (usage)" }
-        if (-not $env:SHUTUP_AND_RUN_INTERNET_LOGIN -and -not $Discover) {
+        if (-not $Join -and -not $env:SHUTUP_AND_RUN_INTERNET_LOGIN -and -not $Discover) {
             Write-Host "give the operator what this prints: shutup-and-run internet credentials"
         }
     }
     # Containers too only where WSL2 is already there and the PC has room:
     # enabling WSL2 needs an administrator and a restart, which an install
     # that lends the internet does not wait for.
-    $Worker = $env:SHUTUP_AND_RUN_POLL_URL
+    # An invitation says what this machine is for: only the internet.
+    $Worker = if ($Join) { $null } else { $env:SHUTUP_AND_RUN_POLL_URL }
     if ($Lend -and $Worker) {
         $Fit = (& $Exe fit --json) | ConvertFrom-Json
         if (-not $Fit.containers) {

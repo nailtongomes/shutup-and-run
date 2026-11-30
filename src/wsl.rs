@@ -2903,6 +2903,49 @@ fn register_task(exe: &Path) -> WslResult<()> {
 }
 
 /// Registers the logon task `name` and starts it now.
+/// The task for a machine that only lends its internet connection and
+/// that no one logs on to (a virtual machine): at boot, as SYSTEM, with the
+/// same action and settings as the logon task. Registering it needs an
+/// administrator. SYSTEM has no desktop, so the readings of a person at the
+/// PC (presenting, full screen) are missing there, and a missing reading
+/// never holds.
+pub(crate) fn boot_task_script(exe: &Path, name: &str, args: &str) -> String {
+    task_script(exe, name, args)
+        .replace(
+            "$t = New-ScheduledTaskTrigger -AtLogOn -User $u; ",
+            "$t = New-ScheduledTaskTrigger -AtStartup; \
+             $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; ",
+        )
+        .replace("-Settings $s -RunLevel Limited -Force", "-Settings $s -Principal $p -Force")
+}
+
+/// `boot_task_script`, registered and started.
+pub(crate) fn register_boot_task(exe: &Path, name: &str, args: &str) -> WslResult<()> {
+    let script = boot_task_script(exe, name, args);
+    let out = run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+        None,
+        SHORT,
+    )?;
+    if !out.ok() {
+        return Err(step_failed(
+            "registering the boot task (it needs PowerShell as an administrator)",
+            &format!("powershell -Command {script}"),
+            &out,
+        ));
+    }
+    let out = run("schtasks.exe", &["/Run", "/TN", name], None, SHORT)?;
+    if !out.ok() {
+        return Err(step_failed(
+            "schtasks /Run",
+            &format!("schtasks /Run /TN {name}"),
+            &out,
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn register_named_task(exe: &Path, name: &str, args: &str) -> WslResult<()> {
     let script = task_script(exe, name, args);
     let out = run(
@@ -4603,6 +4646,20 @@ mod tests {
         assert!(script.contains("-RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)"));
         assert!(!script.contains('"'));
         assert!(!script.contains("ONLOGON"));
+
+        // A machine that only lends: at boot, as SYSTEM, same action and settings.
+        let boot = boot_task_script(
+            Path::new(r"C:\ProgramData\shutup-and-run\shutup-and-run.exe"),
+            "shutup-and-run-internet",
+            "internet serve --background",
+        );
+        assert!(boot.contains("New-ScheduledTaskTrigger -AtStartup;"));
+        assert!(boot.contains("-UserId 'SYSTEM' -LogonType ServiceAccount"));
+        assert!(boot.contains("-Settings $s -Principal $p -Force"));
+        assert!(!boot.contains("-AtLogOn") && !boot.contains("-RunLevel Limited"));
+        assert!(boot.contains("--headless "));
+        assert!(boot.contains("-RestartCount 999"));
+        assert!(!boot.contains('"'));
 
         let checks = vec![
             check("wsl", true, "ok"),

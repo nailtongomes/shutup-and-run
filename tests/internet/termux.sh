@@ -112,11 +112,15 @@ on)
 
   "$sar" relay --agents 127.0.0.1:7000 --proxy 127.0.0.1:8080 >"$HOME/relay.log" 2>&1 &
   sleep 1
-  out=$(SHUTUP_AND_RUN_URL=file:///dist/good/$asset SHUTUP_AND_RUN_RELAY=127.0.0.1:7000 \
+  # The monitor's invitation: the relay and a login in one line (made up).
+  out=$(SHUTUP_AND_RUN_URL=file:///dist/good/$asset \
+    SHUTUP_AND_RUN_JOIN=sar://phone-ci:termux-ci-password-0123@127.0.0.1:7000 \
     SHUTUP_AND_RUN_MAX_DAY=1g bash /s/install-termux.sh) || fail "install and on: $out"
   grep -q "connected to 127.0.0.1:7000" <<<"$out" || fail "on --wait: $out"
+  grep -q "termux-ci-password" <<<"$out" && fail "on printed the invitation's password"
   "$sar" internet status --json | grep -q '"max_day_bytes":1073741824' || fail "the variables reach on"
-  pass "install-termux.sh with SHUTUP_AND_RUN_RELAY: internet on --wait, connected"
+  "$sar" internet credentials --json | grep -q '"id":"phone-ci"' || fail "the invitation's id"
+  pass "install-termux.sh with SHUTUP_AND_RUN_JOIN: internet on --wait, connected as phone-ci"
   [[ -x "$HOME/.termux/boot/shutup-and-run-internet" ]] || fail "no Termux:Boot script"
   grep -q "internet serve --background" "$HOME/.termux/boot/shutup-and-run-internet" ||
     fail "the boot script runs the process"

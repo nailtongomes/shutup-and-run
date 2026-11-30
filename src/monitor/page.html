@@ -80,6 +80,25 @@
     <span id="image-state" class="small"></span>
   </div>
 </details>
+<details id="relays-card" class="card">
+  <summary><h2 class="inline" data-t="relays_title"></h2></summary>
+  <p class="muted small" data-t="relays_intro"></p>
+  <div id="relays-list"></div>
+  <div class="row">
+    <button type="button" id="relay-add"></button>
+    <a id="relays-docs" href="/docs#relays"></a>
+  </div>
+  <div id="env-box" hidden>
+    <h3 data-t="env_title"></h3>
+    <p class="small" id="env-note"></p>
+    <textarea id="env-out" rows="6" readonly spellcheck="false"></textarea>
+    <div class="row">
+      <button type="button" id="env-copy"></button>
+      <button type="button" id="env-use"></button>
+      <span id="env-msg" class="small"></span>
+    </div>
+  </div>
+</details>
 <details id="kv-card" class="card">
   <summary><h2 class="inline" data-t="kv_title"></h2></summary>
   <p class="muted small" data-t="kv_intro"></p>
@@ -106,6 +125,52 @@
     <div class="row">
       <button type="submit" id="form-save" class="primary"></button>
       <button type="button" id="form-cancel"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="relay-dialog">
+  <form id="relay-form" method="dialog">
+    <h2 id="relay-title"></h2>
+    <label><span data-t="r_name"></span><input name="name" required maxlength="40" autocomplete="off"></label>
+    <label><span data-t="r_address"></span><input name="address" required placeholder="203.0.113.10:7000" autocomplete="off" spellcheck="false"></label>
+    <label><span data-t="r_token"></span><input name="token" type="password" autocomplete="off"></label>
+    <p class="muted small" id="relay-token-note"></p>
+    <label><span data-t="r_proxy"></span><input name="proxy" placeholder="172.17.0.1:8080" autocomplete="off" spellcheck="false"></label>
+    <p class="muted small" data-t="r_proxy_note"></p>
+    <p id="relay-error" class="bad" hidden></p>
+    <div class="row">
+      <button type="submit" id="relay-save" class="primary"></button>
+      <button type="button" id="relay-cancel"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="invite-dialog">
+  <form id="invite-form" method="dialog">
+    <h2 id="invite-title"></h2>
+    <div id="invite-ask">
+      <label><span data-t="i_id"></span><input name="id" required maxlength="64" placeholder="vm-1" autocomplete="off" spellcheck="false"></label>
+      <label><span data-t="i_group"></span><input name="group" maxlength="40" placeholder="casa" list="invite-groups" autocomplete="off" spellcheck="false"></label>
+      <datalist id="invite-groups"></datalist>
+      <p class="muted small" data-t="i_group_note"></p>
+    </div>
+    <label><span data-t="i_kind"></span><select name="kind">
+      <option value="windows" data-t="k_windows"></option>
+      <option value="windows_boot" data-t="k_windows_boot"></option>
+      <option value="android" data-t="k_android"></option>
+      <option value="linux" data-t="k_linux"></option>
+    </select></label>
+    <div id="invite-out" hidden>
+      <p class="warn small" data-t="i_once"></p>
+      <textarea id="invite-line" rows="5" readonly spellcheck="false"></textarea>
+      <p class="muted small" id="invite-note"></p>
+    </div>
+    <p id="invite-error" class="bad" hidden></p>
+    <div class="row">
+      <button type="submit" id="invite-go" class="primary"></button>
+      <button type="button" id="invite-copy" hidden></button>
+      <button type="button" id="invite-close"></button>
     </div>
   </form>
 </dialog>
