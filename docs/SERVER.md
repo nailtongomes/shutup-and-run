@@ -465,7 +465,8 @@ Add a server on the page with its address (`https://IP:8787`), its token and its
 - It also prepares an image (`POST /v1/images/pull`) and pauses or resumes the server (`POST /v1/drain`), after a confirmation. A local store of values (`{{kv.NAME}}`) keeps secrets out of requests and templates; a template is a named burst. "Copy as curl" and "Copy as n8n node" turn the request into an n8n HTTP Request node, with no token or value in it. Alerts are the browser's own notifications, off until turned on.
 - The fingerprint is pinned: unless it matches, nothing is sent (`MONITOR_CERT_CHANGED`).
 - A `401` stops the polling of that server until you change the token or press "Try again" (`MONITOR_TOKEN_REJECTED`), so a wrong token never reaches the ban.
-- The list is `monitor.json` in your user folder (`%LOCALAPPDATA%\shutup-and-run`, `~/.config/shutup-and-run`), mode 600. Export downloads it, tokens included, and Import takes it on another PC.
+- Before a push it checks what it knows (Values missing, paused, free slots, the same `concurrency_key`, the image ready) and, at the end of a burst, sums it up (ok, failed, median and longest duration, reasons) with a CSV. It cancels a burst or a `concurrency_key` after one confirmation, one `DELETE` per job. A log marks the lines that look like errors and filters lines. With two servers or more, one table shows them all.
+- The list is `monitor.json` in your user folder (`%LOCALAPPDATA%\shutup-and-run`, `~/.config/shutup-and-run`), mode 600. "Save snapshot" downloads it whole (servers, tokens, Values, templates, the page's preferences), sealed with a password if you give one (AES-256-GCM, PBKDF2); "Restore snapshot" on another PC shows what changes and then mirrors or merges it.
 
 ## What is not in the binary, and why
 

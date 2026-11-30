@@ -84,6 +84,23 @@ dialog#log-dialog { width: min(1000px, calc(100vw - 32px)); }
 dialog label.small { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
 dialog label.small span { display: inline; margin: 0; font-size: 12px; white-space: nowrap; }
 dialog label.small input { width: auto; margin: 0; }
+button.link { border: 0; background: none; padding: 0; color: var(--accent); display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+tr.total td { font-weight: 600; border-bottom: 0; }
+.row.center { justify-content: center; margin: 8px 0; }
+.keys { margin: 0 0 8px; }
+ul.checks { list-style: none; padding: 0; margin: 0 0 10px; }
+ul.checks li { margin: 3px 0; }
+ul.checks .mark { display: inline-block; width: 1.2em; font-weight: 700; }
+#log-filter { flex: 0 1 260px; min-width: 0; width: auto; font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+pre.log .err { color: var(--bad); }
+pre.log .err.hit { background: var(--warn); color: var(--card); }
+dialog label.choice { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 6px; }
+dialog label.choice input { width: auto; margin: 3px 0 0; }
+dialog label.choice span { display: inline; color: var(--text); font-size: 13px; margin: 0; }
+#restore-pw { align-items: flex-end; }
+#restore-pw button { margin-bottom: 10px; }
+#restore-plan { margin: 10px 0; }
+#restore-plan dd { word-break: break-word; }
 pre.log { max-height: 60vh; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
 /* The manual, /docs */
 .doc { max-width: 52em; }
@@ -91,3 +108,5 @@ pre.log { max-height: 60vh; overflow: auto; background: var(--bg); border: 1px s
 .doc pre { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; }
 .doc pre code { word-break: normal; white-space: pre; }
 .doc td, .doc th { white-space: normal; vertical-align: top; }
+#restore-pw[hidden] { display: none; }
+#push-checks { margin-top: 8px; }

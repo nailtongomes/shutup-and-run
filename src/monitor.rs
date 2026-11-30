@@ -12,8 +12,9 @@
 //! `status::local_only`. It talks to the servers it lists and to nothing
 //! else: no proxy, no CDN, no other service. Its list is `monitor.json`
 //! (mode 600, in the user's own folder), written only by the page; the page
-//! never shows a token again once it is saved, and the export is the one
-//! place a token leaves the file. What it reads is kept in memory only: the
+//! never shows a token again once it is saved, and the snapshot (sealed
+//! with the person's password when one is given) is the one place a token
+//! leaves the file. What it reads is kept in memory only: the
 //! last answers and 30 minutes of slots and memory.
 //!
 //! A server's certificate is self-signed, so it is pinned by its SHA-256
@@ -961,7 +962,10 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
         .route("/api/export", post(export))
-        .route("/api/import", post(import))
+        .route(
+            "/api/import",
+            post(import).layer(DefaultBodyLimit::max(SNAPSHOT_MAX_BYTES)),
+        )
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(axum::middleware::from_fn(locked_down))
         .layer(axum::middleware::from_fn(crate::status::local_only))
@@ -1675,44 +1679,342 @@ fn request_of(definition: &Value) -> (Value, Vec<String>) {
     (Value::Object(request), secrets)
 }
 
-/// The list, tokens included, as a file to keep and to import on another
-/// PC. The one way a token leaves `monitor.json`.
-async fn export(State(monitor): State<Arc<Monitor>>) -> Response {
+// ---------------------------------------------------------------------------
+// The snapshot: this monitor whole, to set it up again on another PC
+
+/// What a snapshot file says it is. An export of 0.2.38 and 0.2.39 (the
+/// list alone, without it) is read too.
+const SNAPSHOT: &str = "shutup-and-run monitor snapshot";
+/// PBKDF2-HMAC-SHA256 rounds for a new snapshot; a file may ask for more,
+/// up to the maximum, never fewer than the minimum.
+const SNAPSHOT_ROUNDS: u32 = 600_000;
+const SNAPSHOT_MIN_ROUNDS: u32 = 100_000;
+const SNAPSHOT_MAX_ROUNDS: u32 = 10_000_000;
+const SNAPSHOT_MIN_PASSWORD: usize = 8;
+/// A snapshot is the list plus a little: 200 values of 64 KiB is 13 MiB.
+const SNAPSHOT_MAX_BYTES: usize = 24 * 1024 * 1024;
+/// The page's own preferences, kept in the browser, that a snapshot carries.
+const PAGE_KEYS: [&str; 5] = [
+    "monitor.lang",
+    "monitor.selected",
+    "monitor.ended.failed",
+    "monitor.ended.limit",
+    "monitor.notify",
+];
+
+fn page_checked(page: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    page.into_iter()
+        .filter(|(k, v)| PAGE_KEYS.contains(&k.as_str()) && v.len() <= 100)
+        .collect()
+}
+
+/// AES-256-GCM under a key from the password (PBKDF2-HMAC-SHA256, a random
+/// salt): the servers, their tokens, the values and the templates, sealed.
+fn seal(plain: &[u8], password: &str) -> Result<Value, String> {
+    use base64::Engine as _;
+    use ring::rand::SecureRandom as _;
+    let random = ring::rand::SystemRandom::new();
+    let (mut salt, mut nonce) = ([0u8; 16], [0u8; 12]);
+    random
+        .fill(&mut salt)
+        .and_then(|()| random.fill(&mut nonce))
+        .map_err(|_| "no random numbers on this PC")?;
+    let key = snapshot_key(password, &salt, SNAPSHOT_ROUNDS);
+    let mut data = plain.to_vec();
+    key.seal_in_place_append_tag(
+        ring::aead::Nonce::assume_unique_for_key(nonce),
+        ring::aead::Aad::from(SNAPSHOT.as_bytes()),
+        &mut data,
+    )
+    .map_err(|_| "the snapshot could not be sealed")?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    Ok(json!({
+        "cipher": "AES-256-GCM",
+        "kdf": "PBKDF2-HMAC-SHA256",
+        "rounds": SNAPSHOT_ROUNDS,
+        "salt": b64.encode(salt),
+        "nonce": b64.encode(nonce),
+        "data": b64.encode(data),
+    }))
+}
+
+fn snapshot_key(password: &str, salt: &[u8], rounds: u32) -> ring::aead::LessSafeKey {
+    let mut key = [0u8; 32];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        std::num::NonZeroU32::new(rounds.max(1)).expect("not zero"),
+        salt,
+        password.as_bytes(),
+        &mut key,
+    );
+    ring::aead::LessSafeKey::new(
+        ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key).expect("a 32-byte key"),
+    )
+}
+
+/// The sealed part opened, or why not. An error never repeats the password.
+fn unseal(sealed: &Value, password: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let text = |key: &str| sealed.get(key).and_then(Value::as_str).unwrap_or_default();
+    if text("cipher") != "AES-256-GCM" || text("kdf") != "PBKDF2-HMAC-SHA256" {
+        return Err("sealed with something this version does not know".into());
+    }
+    let rounds = sealed.get("rounds").and_then(Value::as_u64).unwrap_or(0);
+    if !(SNAPSHOT_MIN_ROUNDS as u64..=SNAPSHOT_MAX_ROUNDS as u64).contains(&rounds) {
+        return Err("the sealed part is damaged (rounds)".into());
+    }
+    let decode = |key: &str| b64.decode(text(key)).ok();
+    let (Some(salt), Some(nonce), Some(mut data)) =
+        (decode("salt"), decode("nonce"), decode("data"))
+    else {
+        return Err("the sealed part is damaged".into());
+    };
+    let nonce: [u8; 12] = nonce
+        .try_into()
+        .map_err(|_| "the sealed part is damaged (nonce)")?;
+    let key = snapshot_key(password, &salt, rounds as u32);
+    let plain = key
+        .open_in_place(
+            ring::aead::Nonce::assume_unique_for_key(nonce),
+            ring::aead::Aad::from(SNAPSHOT.as_bytes()),
+            &mut data,
+        )
+        .map_err(|_| "wrong password, or the file was changed")?;
+    Ok(plain.to_vec())
+}
+
+/// The file as written: the list and the page's preferences, in the clear
+/// or sealed with the password.
+fn snapshot(book: &Book, page: BTreeMap<String, String>, password: &str) -> Result<Value, String> {
+    let mut body = serde_json::to_value(book).map_err(|e| e.to_string())?;
+    if !page.is_empty() {
+        body["page"] = json!(page);
+    }
+    let mut file = json!({
+        "snapshot": SNAPSHOT,
+        "version": env!("CARGO_PKG_VERSION"),
+        "saved_at": crate::status::unix_to_iso(crate::status::now_unix()),
+    });
+    if password.is_empty() {
+        for (key, value) in body.as_object().cloned().unwrap_or_default() {
+            file[key] = value;
+        }
+    } else {
+        let plain = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+        file["sealed"] = seal(&plain, password)?;
+    }
+    Ok(file)
+}
+
+struct Opened {
+    book: Book,
+    page: BTreeMap<String, String>,
+    sealed: bool,
+    saved_at: Option<String>,
+    version: Option<String>,
+}
+
+enum NotOpened {
+    NeedsPassword,
+    Bad(String),
+}
+
+/// A snapshot, or an export of 0.2.38 or 0.2.39, read and checked.
+fn open_snapshot(file: Value, password: &str) -> Result<Opened, NotOpened> {
+    let bad = |e: &str| NotOpened::Bad(e.to_string());
+    let Value::Object(mut map) = file else {
+        return Err(bad("not a JSON object"));
+    };
+    match map.remove("snapshot") {
+        None => {}
+        Some(Value::String(s)) if s == SNAPSHOT => {}
+        Some(_) => return Err(bad("not a monitor snapshot")),
+    }
+    let text = |v: Option<Value>| v.and_then(|v| v.as_str().map(str::to_string));
+    let saved_at = text(map.remove("saved_at"));
+    let version = text(map.remove("version"));
+    let sealed = map.remove("sealed");
+    let is_sealed = sealed.is_some();
+    if let Some(sealed) = sealed {
+        if !map.is_empty() {
+            return Err(bad("a sealed snapshot carries nothing in the clear"));
+        }
+        if password.is_empty() {
+            return Err(NotOpened::NeedsPassword);
+        }
+        let plain = unseal(&sealed, password).map_err(NotOpened::Bad)?;
+        map = serde_json::from_slice(&plain).map_err(|e| NotOpened::Bad(e.to_string()))?;
+    }
+    let page = match map.remove("page") {
+        Some(page) => serde_json::from_value::<BTreeMap<String, String>>(page)
+            .map_err(|e| NotOpened::Bad(format!("page: {e}")))?,
+        None => BTreeMap::new(),
+    };
+    let book = serde_json::from_value::<Book>(Value::Object(map))
+        .map_err(|e| NotOpened::Bad(e.to_string()))
+        .and_then(|b| b.checked().map_err(NotOpened::Bad))?;
+    Ok(Opened {
+        book,
+        page: page_checked(page),
+        sealed: is_sealed,
+        saved_at,
+        version,
+    })
+}
+
+/// What a restore does to one list: by name, never a value.
+fn changes<'a>(
+    now: impl Iterator<Item = &'a String> + Clone,
+    incoming: impl Iterator<Item = &'a String> + Clone,
+    replace: bool,
+) -> Value {
+    let now: Vec<&String> = now.collect();
+    let incoming: Vec<&String> = incoming.collect();
+    json!({
+        "add": incoming.iter().filter(|n| !now.contains(n)).collect::<Vec<_>>(),
+        "replace": incoming.iter().filter(|n| now.contains(n)).collect::<Vec<_>>(),
+        "remove": if replace { now.iter().filter(|n| !incoming.contains(n)).collect::<Vec<_>>() } else { Vec::new() },
+    })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ExportForm {
+    /// Empty: the file is in the clear, tokens and values readable.
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    page: BTreeMap<String, String>,
+}
+
+/// The snapshot to keep and to restore on another PC: the servers, their
+/// tokens, the values, the templates and the page's preferences. The one
+/// way a token leaves `monitor.json`.
+async fn export(State(monitor): State<Arc<Monitor>>, form: Option<Json<ExportForm>>) -> Response {
+    let form = form.map(|Json(f)| f).unwrap_or_default();
+    if !form.password.is_empty() && form.password.chars().count() < SNAPSHOT_MIN_PASSWORD {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("the password is at least {SNAPSHOT_MIN_PASSWORD} characters"),
+        );
+    }
     let book = monitor.book.lock().expect("book").clone();
+    let page = page_checked(form.page);
+    let file = tokio::task::spawn_blocking(move || snapshot(&book, page, &form.password)).await;
+    let file = match file {
+        Ok(Ok(file)) => file,
+        Ok(Err(e)) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let name = format!(
+        "attachment; filename=\"shutup-and-run-monitor-{}.json\"",
+        run_id(crate::status::now_unix())
+    );
     (
         [
-            (header::CONTENT_TYPE, "application/json"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=\"shutup-and-run-monitor.json\"",
-            ),
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (header::CONTENT_DISPOSITION, name),
         ],
-        serde_json::to_string_pretty(&book).unwrap_or_default() + "\n",
+        serde_json::to_string_pretty(&file).unwrap_or_default() + "\n",
     )
         .into_response()
 }
 
-/// An export from this or another PC: each server is added, or replaces
-/// the one of the same name. All of them or none.
-async fn import(State(monitor): State<Arc<Monitor>>, Json(book): Json<Book>) -> Response {
-    let incoming = match book.checked() {
-        Ok(book) => book,
-        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportForm {
+    file: Value,
+    #[serde(default)]
+    password: String,
+    /// The monitor becomes the snapshot: what is not in it goes. Otherwise
+    /// each server, value and template is added or replaces its namesake.
+    #[serde(default)]
+    replace: bool,
+    /// Say what it would do, change nothing.
+    #[serde(default)]
+    preview: bool,
+}
+
+/// A snapshot from this or another PC: all of it or none.
+async fn import(State(monitor): State<Arc<Monitor>>, Json(form): Json<ImportForm>) -> Response {
+    let ImportForm {
+        file,
+        password,
+        replace,
+        preview,
+    } = form;
+    let opened = tokio::task::spawn_blocking(move || open_snapshot(file, &password)).await;
+    let opened = match opened {
+        Ok(Ok(opened)) => opened,
+        Ok(Err(NotOpened::NeedsPassword)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "needs_password": true,
+                    "error": "this snapshot is sealed with a password",
+                })),
+            )
+                .into_response()
+        }
+        Ok(Err(NotOpened::Bad(e))) => return refused(StatusCode::BAD_REQUEST, e),
+        Err(e) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
+    let Opened {
+        book: incoming,
+        page,
+        sealed,
+        saved_at,
+        version,
+    } = opened;
+    let plan = {
+        let book = monitor.book.lock().expect("book");
+        json!({
+            "servers": changes(
+                book.servers.iter().map(|s| &s.name),
+                incoming.servers.iter().map(|s| &s.name),
+                replace,
+            ),
+            "values": changes(book.kv.keys(), incoming.kv.keys(), replace),
+            "templates": changes(
+                book.templates.iter().map(|t| &t.name),
+                incoming.templates.iter().map(|t| &t.name),
+                replace,
+            ),
+        })
+    };
+    let mut answer = json!({
+        "ok": true,
+        "preview": preview,
+        "replace": replace,
+        "sealed": sealed,
+        "saved_at": saved_at,
+        "version": version,
+        "page": page,
+        "changes": plan,
+    });
+    if preview {
+        return Json(answer).into_response();
+    }
+    let before: Vec<String> = monitor
+        .book
+        .lock()
+        .expect("book")
+        .servers
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
     let names: Vec<String> = incoming.servers.iter().map(|s| s.name.clone()).collect();
-    let (values, templates) = (incoming.kv.len(), incoming.templates.len());
     let result = monitor.change(|book| {
-        let (mut added, mut replaced) = (0, 0);
+        if replace {
+            *book = incoming;
+            return Ok(());
+        }
         for server in incoming.servers {
             match book.servers.iter_mut().find(|s| s.name == server.name) {
-                Some(old) => {
-                    *old = server;
-                    replaced += 1;
-                }
-                None => {
-                    book.servers.push(server);
-                    added += 1;
-                }
+                Some(old) => *old = server,
+                None => book.servers.push(server),
             }
         }
         book.kv.extend(incoming.kv);
@@ -1720,24 +2022,16 @@ async fn import(State(monitor): State<Arc<Monitor>>, Json(book): Json<Book>) -> 
             book.templates.retain(|t| t.name != template.name);
             book.templates.push(template);
         }
-        Ok((added, replaced))
+        Ok(())
     });
-    match result {
-        Ok((added, replaced)) => {
-            for name in &names {
-                monitor.forget(name, true);
-            }
-            Json(json!({
-                "ok": true,
-                "added": added,
-                "replaced": replaced,
-                "values": values,
-                "templates": templates,
-            }))
-            .into_response()
-        }
-        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    if let Err(e) = result {
+        return refused(StatusCode::BAD_REQUEST, e);
     }
+    for name in names.iter().chain(before.iter().filter(|_| replace)) {
+        monitor.forget(name, true);
+    }
+    answer["preview"] = json!(false);
+    Json(answer).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -1984,8 +2278,8 @@ shutup-and-run monitor off
 
 The list is monitor.json in %LOCALAPPDATA%\\shutup-and-run (Windows) or
 ~/.config/shutup-and-run, mode 600, with the servers' tokens. The page
-exports it and imports it on another PC. What is in /docs of the page is
-the manual."
+saves a snapshot of it (sealed with a password if you give one) and
+restores it on another PC. What is in /docs of the page is the manual."
 }
 
 pub async fn cli(args: &[String]) -> ExitCode {
@@ -2211,6 +2505,135 @@ mod tests {
         assert!(!format!("{:?}", server("a", "https://x:1", TOKEN)).contains(TOKEN));
     }
 
+    #[tokio::test]
+    async fn a_snapshot_sealed_with_a_password_restores_the_whole_monitor_elsewhere() {
+        let dir = temp_dir("snapshot");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let secret = "fictitious-value-0123456789";
+        monitor
+            .change(|book| {
+                book.servers
+                    .push(server("s1", "http://127.0.0.1:9", TOKEN).checked()?);
+                book.kv.insert("API_TOKEN".into(), secret.into());
+                book.templates.push(Template {
+                    name: "nightly".into(),
+                    request: json!({"image": "alpine", "job_key": "n-{i}"}),
+                    count: 2,
+                    server: Some("s1".into()),
+                });
+                Ok(())
+            })
+            .unwrap();
+
+        let password = "correct horse battery";
+        let short = json!({"password": "short"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/export", Some(short)))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let ask = json!({"password": password, "page": {"monitor.lang": "pt", "evil": "x"}});
+        let (status, file) = answer(&app, local("POST", "/api/export", Some(ask))).await;
+        assert_eq!(status, StatusCode::OK);
+        let text = file.to_string();
+        for clear in [TOKEN, secret, "API_TOKEN", "nightly", "127.0.0.1"] {
+            assert!(!text.contains(clear), "{clear} is sealed: {text}");
+        }
+        assert_eq!(file["snapshot"], SNAPSHOT);
+
+        // A new PC with a server of its own.
+        let other_dir = temp_dir("snapshot-restore");
+        let other = Monitor::open(&other_dir, None).unwrap();
+        let other_app = router(other.clone());
+        other
+            .change(|book| {
+                book.servers
+                    .push(server("old", "http://127.0.0.1:8", TOKEN).checked()?);
+                Ok(())
+            })
+            .unwrap();
+        let restore = |password: &str, replace: bool, preview: bool| {
+            local(
+                "POST",
+                "/api/import",
+                Some(
+                    json!({"file": file, "password": password, "replace": replace, "preview": preview}),
+                ),
+            )
+        };
+        let (status, body) = answer(&other_app, restore("", true, true)).await;
+        assert_eq!(
+            (status, body["needs_password"].clone()),
+            (StatusCode::BAD_REQUEST, json!(true))
+        );
+        let (status, body) = answer(&other_app, restore("wrong password", true, true)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!body.to_string().contains("wrong password\""), "{body}");
+        let (status, plan) = answer(&other_app, restore(password, true, true)).await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        assert_eq!(
+            (
+                plan["changes"]["servers"].clone(),
+                plan["changes"]["values"]["add"].clone(),
+                plan["page"].clone(),
+                plan["sealed"].clone(),
+            ),
+            (
+                json!({"add": ["s1"], "replace": [], "remove": ["old"]}),
+                json!(["API_TOKEN"]),
+                json!({"monitor.lang": "pt"}),
+                json!(true),
+            )
+        );
+        assert!(!plan.to_string().contains(secret), "never a value: {plan}");
+        assert!(other.server("s1").is_none(), "a preview changes nothing");
+
+        let (status, _) = answer(&other_app, restore(password, true, false)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            *other.book.lock().unwrap(),
+            *monitor.book.lock().unwrap(),
+            "a mirror"
+        );
+        assert_eq!(
+            read_book(&other_dir).unwrap(),
+            *monitor.book.lock().unwrap()
+        );
+
+        // In the clear, merged: what is there stays.
+        let (_, plain) = answer(&app, local("POST", "/api/export", None)).await;
+        assert_eq!(plain["servers"][0]["token"], TOKEN);
+        let third = Monitor::open(&temp_dir("snapshot-merge"), None).unwrap();
+        third
+            .change(|book| {
+                book.servers
+                    .push(server("old", "http://127.0.0.1:8", TOKEN).checked()?);
+                Ok(())
+            })
+            .unwrap();
+        let merge = json!({"file": plain});
+        let (status, _) = answer(
+            &router(third.clone()),
+            local("POST", "/api/import", Some(merge)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(third.server("old").is_some() && third.server("s1").is_some());
+        // An export of 0.2.39: the list alone, no mark.
+        let older = json!({"file": {"servers": [{"name": "s9", "url": "http://127.0.0.1:7", "token": TOKEN}]}});
+        let (status, _) = answer(
+            &router(third.clone()),
+            local("POST", "/api/import", Some(older)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(third.server("s9").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other_dir);
+    }
+
     #[test]
     fn the_list_is_written_mode_600_and_a_damaged_one_is_not_read_as_empty() {
         let dir = temp_dir("book");
@@ -2392,8 +2815,15 @@ mod tests {
         );
         let other = Monitor::open(&temp_dir("import"), None).unwrap();
         let other_app = router(other.clone());
-        let (status, body) = answer(&other_app, local("POST", "/api/import", Some(export))).await;
-        assert_eq!((status, body["added"].clone()), (StatusCode::OK, json!(1)));
+        let (status, body) = answer(
+            &other_app,
+            local("POST", "/api/import", Some(json!({"file": export}))),
+        )
+        .await;
+        assert_eq!(
+            (status, body["changes"]["servers"]["add"].clone()),
+            (StatusCode::OK, json!(["s1"]))
+        );
         assert_eq!(other.server("s1").unwrap().token, TOKEN);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2665,12 +3095,15 @@ mod tests {
         let other = Monitor::open(&temp_dir("kv-import"), None).unwrap();
         let (_, imported) = answer(
             &router(other.clone()),
-            local("POST", "/api/import", Some(export)),
+            local("POST", "/api/import", Some(json!({"file": export}))),
         )
         .await;
         assert_eq!(
-            (imported["values"].clone(), imported["templates"].clone()),
-            (json!(1), json!(1)),
+            (
+                imported["changes"]["values"]["add"].clone(),
+                imported["changes"]["templates"]["add"].clone()
+            ),
+            (json!(["API_TOKEN"]), json!(["nightly"])),
             "{imported}"
         );
         assert_eq!(other.book.lock().unwrap().kv["API_TOKEN"], secret);

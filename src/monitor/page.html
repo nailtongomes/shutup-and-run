@@ -23,6 +23,7 @@
 </header>
 <p id="flash" class="flash" hidden></p>
 <section id="servers" class="servers"></section>
+<section id="overview" class="card" hidden></section>
 <main id="detail"></main>
 <section id="ended-card" class="card" hidden>
   <div class="row">
@@ -31,6 +32,7 @@
     <input id="ended-search" class="mono" type="search" autocomplete="off" spellcheck="false">
     <label class="small"><span data-t="f_limit"></span> <select id="ended-limit"><option>20</option><option>100</option><option>500</option></select></label>
     <span id="ended-count" class="small muted"></span>
+    <button type="button" id="ended-csv" class="small" data-csv="ended"></button>
   </div>
   <div id="ended-table"></div>
 </section>
@@ -54,11 +56,13 @@
     <textarea id="push-request" rows="11" spellcheck="false" autocomplete="off"></textarea></label>
   <div class="row">
     <label><span class="muted small" data-t="push_count"></span> <input id="push-count" type="number" min="1" max="500" value="1"></label>
+    <button type="button" id="push-check"></button>
     <button type="button" id="push-send" class="primary"></button>
     <button type="button" id="copy-curl"></button>
     <button type="button" id="copy-n8n"></button>
     <a id="push-docs" href="/docs#push"></a>
   </div>
+  <div id="push-checks"></div>
   <div id="copy-box" hidden>
     <p class="muted small" id="copy-note"></p>
     <textarea id="copy-out" rows="8" readonly spellcheck="false"></textarea>
@@ -109,6 +113,11 @@
 <dialog id="log-dialog">
   <h2 id="log-title" class="mono"></h2>
   <p id="log-meta" class="muted small"></p>
+  <div class="row">
+    <input id="log-filter" class="mono" type="search" autocomplete="off" spellcheck="false">
+    <button type="button" id="log-first-error" class="small"></button>
+    <span id="log-count" class="small muted"></span>
+  </div>
   <pre id="log-text" class="log"></pre>
   <div class="row">
     <label class="small" id="log-live-label"><input id="log-live" type="checkbox"> <span data-t="log_live"></span></label>
@@ -117,6 +126,38 @@
     <button type="button" id="log-download"></button>
     <button type="button" id="log-close" class="primary"></button>
   </div>
+</dialog>
+
+<dialog id="snap-dialog">
+  <form id="snap-form" method="dialog">
+    <h2 data-t="snap_title"></h2>
+    <p class="muted small" data-t="snap_intro"></p>
+    <label><span data-t="snap_password"></span><input name="password" type="password" autocomplete="new-password" minlength="8"></label>
+    <label><span data-t="snap_again"></span><input name="again" type="password" autocomplete="new-password"></label>
+    <p class="muted small" data-t="snap_password_note"></p>
+    <p id="snap-error" class="bad" hidden></p>
+    <div class="row">
+      <button type="submit" id="snap-save" class="primary"></button>
+      <button type="button" id="snap-cancel"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="restore-dialog">
+  <form id="restore-form" method="dialog">
+    <h2><span data-t="restore_title"></span> <span id="restore-file" class="mono muted"></span></h2>
+    <div id="restore-pw" class="row">
+      <label class="grow"><span data-t="restore_password"></span><input name="password" type="password" autocomplete="off"></label>
+      <button type="button" id="restore-open"></button>
+    </div>
+    <label class="choice"><input type="radio" name="mode" value="mirror" checked> <span data-t="restore_mirror"></span></label>
+    <label class="choice"><input type="radio" name="mode" value="merge"> <span data-t="restore_merge"></span></label>
+    <div id="restore-plan"></div>
+    <div class="row">
+      <button type="submit" id="restore-go" class="primary" disabled></button>
+      <button type="button" id="restore-cancel"></button>
+    </div>
+  </form>
 </dialog>
 </body>
 </html>

@@ -7,7 +7,8 @@
 # it already ran and {run} makes a new one; a burst takes what fits and is
 # safe to send again; a wrong token stops
 # the polling before the server's ban; the export carries the list and the
-# file is mode 600. Run as root (the Docker socket).
+# file is mode 600; a snapshot sealed with a password restores the monitor
+# on a second one (a new PC). Run as root (the Docker socket).
 #
 #   sudo bash tests/server/monitor.sh target/release/shutup-and-run
 #
@@ -21,6 +22,8 @@ PORT=18797
 MPORT=18798
 URL="https://127.0.0.1:${PORT}"
 MON="http://127.0.0.1:${MPORT}"
+MPORT2=18799
+MON2="http://127.0.0.1:${MPORT2}"
 TOKEN="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=monitor-test" \
@@ -45,9 +48,10 @@ TOML
 
 WORKER_PID=""
 MONITOR_PID=""
+MONITOR2_PID=""
 # shellcheck disable=SC2317,SC2329
 cleanup() {
-  for pid in "$WORKER_PID" "$MONITOR_PID"; do
+  for pid in "$WORKER_PID" "$MONITOR_PID" "$MONITOR2_PID"; do
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
   done
   wait 2>/dev/null || true
@@ -188,6 +192,32 @@ DESC="the export is the backup, token included"
 check is "$(mon /api/export '{}' | jq -r --arg t "$TOKEN" '.servers[0].token == $t' 2>/dev/null || true)" true
 DESC="monitor.json is mode 600"
 check is "$(stat -c %a "$WORK/home/.config/shutup-and-run/monitor.json")" 600
+
+PASS="fictitious-pass-$RANDOM"
+sealed="$(mon /api/export "{\"password\":\"$PASS\",\"page\":{\"monitor.lang\":\"pt\"}}")"
+DESC="a snapshot sealed with a password: no token, no value, no address in the clear"
+check is "$(grep -c -e "$TOKEN" -e "$VALUE" -e "127.0.0.1" <<<"$sealed" || true) $(jq -r .snapshot <<<"$sealed")" "0 shutup-and-run monitor snapshot"
+mkdir -p "$WORK/home2"
+env -u XDG_CONFIG_HOME HOME="$WORK/home2" "$BIN" monitor serve --port "$MPORT2" >>"$WORK/monitor2.log" 2>&1 &
+MONITOR2_PID=$!
+for _ in $(seq 1 100); do curl -fsS -o /dev/null "$MON2/" 2>/dev/null && break; sleep 0.1; done
+mon2() { curl -sS -H "Origin: $MON2" -H 'Content-Type: application/json' -d "$2" "$MON2$1"; }
+restore() { # password preview
+  jq -c --arg p "$1" --argjson v "$2" '{file: ., password: $p, replace: true, preview: $v}' <<<"$sealed"
+}
+DESC="on a new PC, without the password: it asks for it"
+check is "$(mon2 /api/import "$(restore "" true)" | jq -r .needs_password)" true
+DESC="the preview names what comes, changes nothing"
+check is "$(mon2 /api/import "$(restore "$PASS" true)" | jq -c '[.changes.servers.add, .changes.values.add, .page]'; curl -sS "$MON2/api/state" | jq '.servers | length')" "$(printf '[["s1"],["MON_VALUE"],{"monitor.lang":"pt"}]\n0')"
+mon2 /api/import "$(restore "$PASS" false)" >/dev/null
+DESC="restored: the new monitor reads the server with the same token and pin"
+for _ in $(seq 1 20); do
+  [[ "$(curl -sS "$MON2/api/state" | jq -r '.servers[0].health.slots_total // empty')" == 2 ]] && break
+  sleep 1
+done
+check is "$(curl -sS "$MON2/api/state" | jq -r '"\(.servers[0].name) \(.servers[0].code) \(.servers[0].health.slots_total) \(.kv | join(","))"')" "s1 null 2 MON_VALUE"
+DESC="the restored monitor.json is the same list, mode 600"
+check is "$(cmp -s "$WORK/home/.config/shutup-and-run/monitor.json" "$WORK/home2/.config/shutup-and-run/monitor.json" && echo same) $(stat -c %a "$WORK/home2/.config/shutup-and-run/monitor.json")" "same 600"
 
 if [[ "$fail" != 0 ]]; then
   echo "--- monitor log"; tail -n 40 "$WORK/monitor.log"

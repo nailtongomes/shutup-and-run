@@ -10,7 +10,7 @@ const store = {
 const LANG = (store.get("monitor.lang") || document.documentElement.dataset.lang) === "pt" ? "pt" : "en";
 const T = {
   en: {
-    add: "+ Add server", export: "Export", import: "Import", docs: "Docs",
+    add: "+ Add server", export: "Save snapshot", import: "Restore snapshot", docs: "Docs",
     add_title: "Add a server", edit_title: "Edit {}", save: "Save", cancel: "Cancel",
     f_name: "Name", f_url: "Address (https://IP:8787)", f_token: "Token (SHUTUP_AND_RUN_TOKEN of the server)",
     f_fp: "Certificate fingerprint (SHA-256)", read_fp: "Read from the server",
@@ -36,8 +36,7 @@ const T = {
     since: "since {}", data_from: "Showing what it answered at {}.", stopped: "Not reading this server until you change the token or try again.",
     footer: "Each server is read every {} s. Charts: 30 minutes, in this process's memory only. List: {}",
     local_down: "The monitor process does not answer. Is `shutup-and-run monitor` running?",
-    export_warn: "The file carries the servers' tokens. Keep it like a password. Download it?",
-    imported: "Imported: {} added, {} replaced.", bad_file: "That file is not a monitor export: {}",
+    bad_file: "That file is not a monitor snapshot: {}",
     mode: "mode {}", profile: "profile {}", starting: "starting", running: "running", pull: "pull {}",
     log: "Log", ended_title: "Ended lately", no_ended: "No job ended yet.", old_server: "This server is older than 0.2.38: it does not list ended jobs.",
     ended_at: "ended", duration: "took", exit: "exit", reason: "reason",
@@ -73,6 +72,37 @@ const T = {
     alert_failed: "job {} failed: {}", alert_more: "and {} more",
     log_live: "Live (5 s)", log_copy: "Copy", log_copied: "Copied.", log_ended_now: "The job ended: live view off.",
     fix_image: "Prepare {} on this server", fix_resume: "Resume this server",
+    snap_title: "Save a snapshot of this monitor",
+    snap_intro: "Everything this monitor has, in one file: the servers and their tokens, the Values, the templates and this page's preferences. On another PC: install, run shutup-and-run monitor on, and press Restore snapshot.",
+    snap_password: "Password (recommended)", snap_again: "The password again",
+    snap_password_note: "At least 8 characters. With it the file is sealed (AES-256-GCM): nobody opens it without the password, and there is no way to recover it. Without one, the tokens and Values are readable in the file.",
+    snap_mismatch: "The two passwords differ.", snap_saved: "Snapshot saved: {}. Keep it somewhere safe, off this PC too.",
+    snap_clear_warn: "No password: the file carries the servers' tokens and the Values readable. Save it anyway?",
+    restore_title: "Restore a snapshot", restore_meta: "Saved {} by version {}, {}.", restore_sealed: "sealed with a password", restore_plain: "in the clear",
+    restore_old: "An export of an older version: servers, Values and templates.", restore_password: "The snapshot's password", restore_open: "Open",
+    restore_mirror: "Mirror: this monitor becomes the snapshot; what is not in it goes", restore_merge: "Merge: add, and replace by name; the rest stays",
+    restore_servers: "Servers", restore_values: "Values", restore_templates: "Templates", restore_page: "Page preferences: {}.",
+    restore_legend: "+ add · ~ replace · − remove", restore_nothing: "nothing", restore_go: "Restore",
+    restore_failed: "Could not open it: {}", restore_done: "Restored {}: {} server(s), {} value(s), {} template(s).", restore_confirm_remove: "This removes from this monitor: {}.\n\nRestore?",
+    none_restore: "Coming from another PC? Restore the snapshot you saved there.",
+    check: "Check first", check_title: "Before pushing to {}",
+    check_kv: "Missing in Values: {}. The monitor refuses the burst until they are there.",
+    check_down: "The server is not answering ({}): nothing would arrive.", check_paused: "Paused: every job would be refused (503 draining).",
+    check_short: "Short of {}: every job would be refused until it clears.",
+    check_fit: "All {} fit now: {} free slot(s) of {}.",
+    check_partial: "{} of {} fit now ({} free slot(s) of {}); the other {} are refused with 429 and may be pushed again later.",
+    check_none: "No free slot now ({} of {} in use): every job is refused with 429.",
+    check_key: "concurrency_key {}: {} running now. The server runs max_jobs_per_key of them at once (2 unless changed); the others are refused with 429 concurrency_key_busy.",
+    check_image_ready: "Image {} is ready on the server.", check_image_pulling: "Image {} is still being prepared: {}.",
+    check_image_absent: "Image {} is not on the server: under pull_policy never (the server profile's default) every job is refused.",
+    check_image_failed: "Preparing {} failed: {}.", check_image_unknown: "Could not ask the server about {}: {}",
+    cancel_burst: "Cancel the {} not ended", cancel_key: "Cancel {}", slots_by_key: "Who holds the slots", no_key: "(no key)",
+    confirm_cancel_many: "Cancel {} job(s) ({}) on {}?\n\nEach container is stopped now; each callback says launcher_kill.",
+    cancelled_many: "Cancelled {} of {}.", cancel_stopped: "Stopped: {}",
+    log_filter: "filter lines", log_first_error: "First error", log_errors: "{} line(s) look like errors", log_shown: "{} of {} lines",
+    overview: "All servers", ov_running: "Running", ov_failed: "Failed, last ended", ov_total: "Total",
+    track_done: "Done: {} ok, {} failed.", track_stats: "Took: median {}, longest {}.", track_reasons: "Why they failed: {}",
+    csv: "CSV", alert_burst: "burst done: {} ok, {} failed",
     codes: {
       MONITOR_UNREACHABLE: "Server not answering", MONITOR_TOKEN_REJECTED: "Wrong token",
       MONITOR_BANNED: "This PC is banned on the server", MONITOR_CERT_CHANGED: "The certificate changed",
@@ -80,7 +110,7 @@ const T = {
     },
   },
   pt: {
-    add: "+ Adicionar servidor", export: "Exportar", import: "Importar", docs: "Docs",
+    add: "+ Adicionar servidor", export: "Salvar snapshot", import: "Restaurar snapshot", docs: "Docs",
     add_title: "Adicionar servidor", edit_title: "Editar {}", save: "Salvar", cancel: "Cancelar",
     f_name: "Nome", f_url: "Endereço (https://IP:8787)", f_token: "Token (SHUTUP_AND_RUN_TOKEN do servidor)",
     f_fp: "Impressão digital do certificado (SHA-256)", read_fp: "Ler do servidor",
@@ -106,8 +136,7 @@ const T = {
     since: "desde {}", data_from: "Mostrando o que ele respondeu às {}.", stopped: "Este servidor não é mais lido até você trocar o token ou tentar de novo.",
     footer: "Cada servidor é lido a cada {} s. Gráficos: 30 minutos, só na memória deste processo. Lista: {}",
     local_down: "O processo do monitor não responde. O `shutup-and-run monitor` está rodando?",
-    export_warn: "O arquivo traz os tokens dos servidores. Guarde como uma senha. Baixar?",
-    imported: "Importado: {} adicionados, {} substituídos.", bad_file: "Esse arquivo não é uma exportação do monitor: {}",
+    bad_file: "Esse arquivo não é um snapshot do monitor: {}",
     mode: "modo {}", profile: "perfil {}", starting: "iniciando", running: "rodando", pull: "pull {}",
     log: "Log", ended_title: "Encerradas recentes", no_ended: "Nenhuma tarefa encerrou ainda.", old_server: "Este servidor é anterior à 0.2.38: não lista as encerradas.",
     ended_at: "encerrou", duration: "durou", exit: "saída", reason: "motivo",
@@ -143,6 +172,37 @@ const T = {
     alert_failed: "tarefa {} falhou: {}", alert_more: "e mais {}",
     log_live: "Ao vivo (5 s)", log_copy: "Copiar", log_copied: "Copiado.", log_ended_now: "A tarefa terminou: ao vivo desligado.",
     fix_image: "Preparar {} neste servidor", fix_resume: "Retomar este servidor",
+    snap_title: "Salvar um snapshot deste monitor",
+    snap_intro: "Tudo o que este monitor tem, em um arquivo: os servidores e seus tokens, os Valores, os templates e as preferências desta página. Noutro PC: instale, rode shutup-and-run monitor on e clique em Restaurar snapshot.",
+    snap_password: "Senha (recomendada)", snap_again: "A senha de novo",
+    snap_password_note: "No mínimo 8 caracteres. Com ela o arquivo fica selado (AES-256-GCM): ninguém abre sem a senha, e não há como recuperá-la. Sem senha, os tokens e os Valores ficam legíveis no arquivo.",
+    snap_mismatch: "As duas senhas são diferentes.", snap_saved: "Snapshot salvo: {}. Guarde num lugar seguro, fora deste PC também.",
+    snap_clear_warn: "Sem senha: o arquivo traz os tokens dos servidores e os Valores legíveis. Salvar assim mesmo?",
+    restore_title: "Restaurar um snapshot", restore_meta: "Salvo em {} pela versão {}, {}.", restore_sealed: "selado com senha", restore_plain: "sem senha",
+    restore_old: "Uma exportação de versão anterior: servidores, Valores e templates.", restore_password: "A senha do snapshot", restore_open: "Abrir",
+    restore_mirror: "Espelho: este monitor fica igual ao snapshot; o que não está nele sai", restore_merge: "Mesclar: adiciona e substitui pelo nome; o resto fica",
+    restore_servers: "Servidores", restore_values: "Valores", restore_templates: "Templates", restore_page: "Preferências da página: {}.",
+    restore_legend: "+ adiciona · ~ substitui · − remove", restore_nothing: "nada", restore_go: "Restaurar",
+    restore_failed: "Não deu para abrir: {}", restore_done: "Restaurado {}: {} servidor(es), {} valor(es), {} template(s).", restore_confirm_remove: "Isto remove deste monitor: {}.\n\nRestaurar?",
+    none_restore: "Vindo de outro PC? Restaure o snapshot que você salvou lá.",
+    check: "Conferir antes", check_title: "Antes de empurrar para {}",
+    check_kv: "Faltam em Valores: {}. O monitor recusa a rajada até estarem lá.",
+    check_down: "O servidor não responde ({}): nada chegaria.", check_paused: "Pausado: todas as tarefas seriam recusadas (503 draining).",
+    check_short: "Falta {}: todas as tarefas seriam recusadas até passar.",
+    check_fit: "Cabem as {} agora: {} vaga(s) livre(s) de {}.",
+    check_partial: "Cabem {} de {} agora ({} vaga(s) livre(s) de {}); as outras {} são recusadas com 429 e podem ser empurradas de novo depois.",
+    check_none: "Nenhuma vaga livre agora ({} de {} em uso): todas são recusadas com 429.",
+    check_key: "concurrency_key {}: {} rodando agora. O servidor roda max_jobs_per_key delas ao mesmo tempo (2, se não foi mudado); as outras são recusadas com 429 concurrency_key_busy.",
+    check_image_ready: "A imagem {} está pronta no servidor.", check_image_pulling: "A imagem {} ainda está sendo preparada: {}.",
+    check_image_absent: "A imagem {} não está no servidor: com pull_policy never (o padrão do perfil server) todas as tarefas são recusadas.",
+    check_image_failed: "O preparo de {} falhou: {}.", check_image_unknown: "Não deu para perguntar ao servidor sobre {}: {}",
+    cancel_burst: "Cancelar as {} não encerradas", cancel_key: "Cancelar {}", slots_by_key: "Quem ocupa as vagas", no_key: "(sem chave)",
+    confirm_cancel_many: "Cancelar {} tarefa(s) ({}) em {}?\n\nCada contêiner é parado agora; cada callback diz launcher_kill.",
+    cancelled_many: "Canceladas {} de {}.", cancel_stopped: "Parou: {}",
+    log_filter: "filtrar linhas", log_first_error: "Primeiro erro", log_errors: "{} linha(s) parecem erro", log_shown: "{} de {} linhas",
+    overview: "Todos os servidores", ov_running: "Rodando", ov_failed: "Falhas, últimas encerradas", ov_total: "Total",
+    track_done: "Terminou: {} ok, {} falharam.", track_stats: "Duração: mediana {}, a mais longa {}.", track_reasons: "Por que falharam: {}",
+    csv: "CSV", alert_burst: "rajada terminou: {} ok, {} falharam",
     codes: {
       MONITOR_UNREACHABLE: "Servidor sem resposta", MONITOR_TOKEN_REJECTED: "Token errado",
       MONITOR_BANNED: "Este PC está banido no servidor", MONITOR_CERT_CHANGED: "O certificado mudou",
@@ -171,6 +231,25 @@ function span(secs) {
 }
 const clock = (unix) => new Date(unix * 1000).toLocaleTimeString(LANG === "pt" ? "pt-BR" : "en", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const when = (unix) => new Date(unix * 1000).toLocaleString(LANG === "pt" ? "pt-BR" : "en");
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+// Rows as CSV, for a spreadsheet. A text that starts like a formula gets a
+// quote first, so opening the file runs nothing.
+function csv(rows, cols) {
+  const cell = (v) => {
+    if (v == null) return "";
+    let t = String(v);
+    if (typeof v === "string" && /^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    return /[",\r\n;]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  return [cols.join(","), ...rows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\r\n") + "\r\n";
+}
+const iso = (unix) => (unix ? new Date(unix * 1000).toISOString() : null);
 
 let state = null;
 let selected = store.get("monitor.selected");
@@ -225,8 +304,12 @@ function render() {
       <span class="small ${s.code ? "bad" : "muted"}">${line}</span>
       <span class="small muted">${age}</span></button>`;
   }).join("");
+  $("overview").innerHTML = overview(servers);
+  $("overview").hidden = servers.length < 2;
   const s = servers.find((x) => x.name === selected);
-  $("detail").innerHTML = s ? detail(s) : `<div class="card empty muted">${esc(T.none)}</div>`;
+  $("detail").innerHTML = s ? detail(s) : `<div class="card empty"><p class="muted">${esc(T.none)}</p>
+    <div class="row center"><button type="button" class="primary" data-add="">${esc(T.add)}</button>
+    <button type="button" data-restore="">${esc(T.import)}</button></div><p class="muted small">${esc(T.none_restore)}</p></div>`;
   const read = !!(s && s.health);
   $("detail-more").innerHTML = read ? `<div class="cols">${imagesCard(s)}${countsCard(s)}${serverCard(s)}</div>` : "";
   $("ended-card").hidden = !read;
@@ -240,6 +323,28 @@ function render() {
   renderTemplates();
   updateTrack();
   alerts();
+}
+
+// One line per server, when there is more than one.
+function overview(servers) {
+  if (servers.length < 2) return "";
+  let used = 0, total = 0, running = 0;
+  const rows = servers.map((s) => {
+    const h = s.health || {}, m = h.machine || {};
+    const jobs = ((s.jobs && s.jobs.jobs) || []).length;
+    const ended = (s.ended && s.ended.jobs) || [];
+    const bad = ended.filter(isBad).length;
+    if (s.health) { used += h.slots_used || 0; total += h.slots_total || 0; running += jobs; }
+    const st = s.code ? T.codes[s.code] || s.code : !s.health ? T.first : h.draining ? T.draining : T.accepting;
+    return `<tr><td><button type="button" class="link" data-select="${esc(s.name)}"><span class="dot ${level(s)}"></span>${esc(s.name)}</button></td>
+      <td class="${s.code ? "bad" : h.draining ? "warn" : ""}">${esc(st)}</td>
+      <td>${s.health ? esc(`${h.slots_used}/${h.slots_total}`) : "–"}</td><td>${s.health ? esc(jobs) : "–"}</td>
+      <td class="${bad ? "warn" : ""}">${s.ended ? esc(`${bad}/${ended.length}`) : "–"}</td>
+      <td>${esc(bytes(m.memory_available_bytes))}</td><td>${esc(bytes(m.disk_free_bytes))}</td></tr>`;
+  }).join("");
+  return `<h2>${esc(T.overview)}</h2><div class="table-wrap"><table><thead><tr><th>${esc(T.server)}</th><th>${esc(T.state)}</th>
+    <th>${esc(T.slots)}</th><th>${esc(T.ov_running)}</th><th>${esc(T.ov_failed)}</th><th>${esc(T.memory)}</th><th>${esc(T.disk)}</th></tr></thead>
+    <tbody>${rows}<tr class="total"><td>${esc(T.ov_total)}</td><td></td><td>${esc(`${used}/${total}`)}</td><td>${esc(running)}</td><td></td><td></td><td></td></tr></tbody></table></div>`;
 }
 
 function detail(s) {
@@ -341,6 +446,11 @@ function jobsCard(s) {
   const jobs = (s.jobs && s.jobs.jobs) || [];
   let out = `<div class="card"><h2>${esc(T.jobs)} <span class="muted">${jobs.length}</span></h2>`;
   if (!jobs.length) return out + `<p class="muted">${esc(T.no_jobs)}</p></div>`;
+  const byKey = {};
+  for (const j of jobs) byKey[j.concurrency_key ?? ""] = (byKey[j.concurrency_key ?? ""] || 0) + 1;
+  out += `<div class="row small keys"><span class="muted">${esc(T.slots_by_key)}:</span>${Object.entries(byKey).sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `<span class="tag"><span class="mono">${esc(k || T.no_key)}</span> <b>${esc(n)}</b>
+      <button type="button" class="small danger" data-cancel-key="${esc(k)}">${esc(fmt(T.cancel_key, n))}</button></span>`).join("")}</div>`;
   out += `<div class="table-wrap"><table><thead><tr>
     <th>${esc(T.id)}</th><th>${esc(T.job_key)}</th><th>${esc(T.ckey)}</th><th>${esc(T.image)}</th>
     <th>${esc(T.phase)}</th><th>${esc(T.running_for)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem_peak)}</th><th></th></tr></thead><tbody>`;
@@ -371,6 +481,7 @@ if (![20, 100, 500].includes(endedPrefs.limit)) endedPrefs.limit = 20;
 // per server per round of polling.
 const extra = {};
 const fetching = {};
+let endedShown = { server: null, jobs: [] };
 function endedNeed(name) {
   let need = name === selected && endedPrefs.limit > 20 ? endedPrefs.limit : 0;
   if (track && track.server === name && trackOpen()) need = Math.max(need, Math.min(500, track.jobs.length + 50));
@@ -405,6 +516,7 @@ function renderEnded(s) {
   const q = endedPrefs.search.trim().toLowerCase();
   const jobs = all.filter((j) => (!endedPrefs.failed || isBad(j))
     && (!q || [j.id, j.job_key, j.concurrency_key, j.image].some((v) => v != null && String(v).toLowerCase().includes(q))));
+  endedShown = { server: s.name, jobs };
   $("ended-count").textContent = fmt(T.ended_shown, jobs.length, all.length);
   if (!jobs.length) { $("ended-table").innerHTML = `<p class="muted">${esc(all.length ? "–" : T.no_ended)}</p>`; return; }
   let out = `<div class="table-wrap"><table><thead><tr>
@@ -493,6 +605,18 @@ document.addEventListener("click", async (event) => {
     openLog(d.log, d.server);
   } else if (d.newRun !== undefined) {
     newRun();
+  } else if (d.add !== undefined) {
+    openForm(null);
+  } else if (d.restore !== undefined) {
+    $("import").click();
+  } else if (d.cancelKey !== undefined) {
+    const s = state.servers.find((x) => x.name === selected);
+    const ids = ((s && s.jobs && s.jobs.jobs) || []).filter((j) => (j.concurrency_key ?? "") === d.cancelKey).map((j) => j.id);
+    cancelMany(selected, ids, `concurrency_key ${d.cancelKey || T.no_key}`);
+  } else if (d.cancelBurst !== undefined) {
+    if (track) cancelMany(track.server, track.jobs.filter((j) => j.state === "waiting" || j.state === "running").map((j) => j.id), track.label);
+  } else if (d.csv) {
+    csvOut(d.csv);
   } else if (d.fixImage) {
     $("image-name").value = d.fixImage;
     $("tools-card").open = true;
@@ -556,25 +680,106 @@ $("read-fp").addEventListener("click", async () => {
 $("form-cancel").addEventListener("click", () => { $("server-form").token.value = ""; $("form-dialog").close(); });
 $("add").addEventListener("click", () => openForm(null));
 
-$("export").addEventListener("click", async () => {
-  if (!confirm(T.export_warn)) return;
-  const response = await fetch("/api/export", { method: "POST" });
-  const blob = await response.blob();
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "shutup-and-run-monitor.json";
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+// ---- the snapshot: this monitor whole, to restore on another PC
+
+const PAGE_KEYS = ["monitor.lang", "monitor.selected", "monitor.ended.failed", "monitor.ended.limit", "monitor.notify"];
+function pagePrefs() {
+  const out = {};
+  for (const key of PAGE_KEYS) { const v = store.get(key); if (v != null) out[key] = v; }
+  return out;
+}
+const snapError = (text) => { $("snap-error").textContent = text; $("snap-error").hidden = !text; };
+$("export").addEventListener("click", () => { $("snap-form").reset(); snapError(""); $("snap-dialog").showModal(); });
+$("snap-cancel").addEventListener("click", () => { $("snap-form").reset(); $("snap-dialog").close(); });
+$("snap-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const f = event.target;
+  const password = f.elements.password.value;
+  if (password !== f.elements.again.value) { snapError(T.snap_mismatch); return; }
+  if (!password && !confirm(T.snap_clear_warn)) return;
+  let response;
+  try {
+    response = await fetch("/api/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password, page: pagePrefs() }) });
+  } catch (_) { snapError(T.local_down); return; }
+  if (!response.ok) { let e = String(response.status); try { e = (await response.json()).error || e; } catch (_) { /* not JSON */ } snapError(e); return; }
+  const name = `shutup-and-run-monitor-${runNow()}.json`;
+  download(await response.blob(), name);
+  f.reset(); $("snap-dialog").close();
+  flash(fmt(T.snap_saved, name), "ok");
 });
 
+// A restore is looked at first (preview), then done: all of it or none.
+let restoring = null;
+const restoreForm = () => $("restore-form");
+function restoreBody(preview) {
+  const f = restoreForm();
+  return { file: restoring.file, password: f.elements.password.value, replace: f.elements.mode.value === "mirror", preview };
+}
 $("import").addEventListener("change", async (event) => {
   const file = event.target.files[0];
   event.target.value = "";
   if (!file) return;
-  let book;
-  try { book = JSON.parse(await file.text()); } catch (e) { flash(fmt(T.bad_file, e.message), "bad"); return; }
-  const r = await call("/api/import", book);
-  flash(r.ok ? fmt(T.imported, r.data.added, r.data.replaced) : fmt(T.bad_file, r.data.error), r.ok ? "ok" : "bad");
+  let parsed;
+  try { parsed = JSON.parse(await file.text()); } catch (e) { flash(fmt(T.bad_file, e.message), "bad"); return; }
+  restoring = { file: parsed, name: file.name, plan: null };
+  restoreForm().reset();
+  restoreForm().elements.mode.value = "mirror";
+  $("restore-file").textContent = file.name;
+  $("restore-pw").hidden = !(parsed && parsed.sealed);
+  $("restore-plan").innerHTML = "";
+  $("restore-dialog").showModal();
+  if (!$("restore-pw").hidden) restoreForm().elements.password.focus(); else restorePreview();
+});
+async function restorePreview() {
+  if (!restoring) return;
+  restoring.plan = null;
+  $("restore-go").disabled = true;
+  const sealed = !!(restoring.file && restoring.file.sealed);
+  if (sealed && !restoreForm().elements.password.value) { $("restore-plan").innerHTML = ""; return; }
+  $("restore-plan").innerHTML = `<p class="muted small">…</p>`;
+  const r = await call("/api/import", restoreBody(true));
+  if (!r.ok) { $("restore-plan").innerHTML = `<p class="bad">${esc(fmt(T.restore_failed, r.data.error))}</p>`; return; }
+  const d = r.data, c = d.changes;
+  const meta = d.saved_at ? fmt(T.restore_meta, when(Date.parse(d.saved_at) / 1000), d.version || "?", d.sealed ? T.restore_sealed : T.restore_plain) : T.restore_old;
+  const list = (label, x) => {
+    const parts = [...x.add.map((n) => `<span class="ok">+ ${esc(n)}</span>`), ...x.replace.map((n) => `<span class="warn">~ ${esc(n)}</span>`), ...x.remove.map((n) => `<span class="bad">− ${esc(n)}</span>`)];
+    return `<dt>${esc(label)}</dt><dd class="mono">${parts.join(" ") || esc(T.restore_nothing)}</dd>`;
+  };
+  const page = Object.keys(d.page || {}).map((k) => k.replace("monitor.", ""));
+  $("restore-plan").innerHTML = `<p class="muted small">${esc(meta)}</p>
+    <dl class="kv">${list(T.restore_servers, c.servers)}${list(T.restore_values, c.values)}${list(T.restore_templates, c.templates)}</dl>
+    <p class="muted small">${esc(T.restore_legend)}${page.length ? " · " + esc(fmt(T.restore_page, page.join(", "))) : ""}</p>`;
+  restoring.plan = d;
+  $("restore-go").disabled = false;
+}
+$("restore-open").addEventListener("click", restorePreview);
+restoreForm().elements.password.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); restorePreview(); } });
+restoreForm().addEventListener("change", (e) => { if (e.target.name === "mode") restorePreview(); });
+$("restore-cancel").addEventListener("click", () => { restoring = null; restoreForm().reset(); $("restore-dialog").close(); });
+restoreForm().addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!restoring || !restoring.plan) return;
+  const c = restoring.plan.changes;
+  const removed = [...c.servers.remove, ...c.values.remove, ...c.templates.remove];
+  if (removed.length && !confirm(fmt(T.restore_confirm_remove, removed.join(", ")))) return;
+  const r = await call("/api/import", restoreBody(false));
+  if (!r.ok) { $("restore-plan").innerHTML = `<p class="bad">${esc(fmt(T.restore_failed, r.data.error))}</p>`; return; }
+  const name = restoring.name;
+  restoring = null;
+  restoreForm().reset();
+  $("restore-dialog").close();
+  const page = r.data.page || {};
+  for (const [key, value] of Object.entries(page)) store.set(key, value);
+  if (page["monitor.lang"] && page["monitor.lang"] !== LANG) { location.reload(); return; }
+  const n = (x) => x.add.length + x.replace.length;
+  const done = r.data.changes;
+  selected = store.get("monitor.selected") || selected;
+  endedPrefs.failed = store.get("monitor.ended.failed") === "1";
+  endedPrefs.limit = [20, 100, 500].includes(Number(store.get("monitor.ended.limit"))) ? Number(store.get("monitor.ended.limit")) : 20;
+  $("ended-failed").checked = endedPrefs.failed;
+  $("ended-limit").value = String(endedPrefs.limit);
+  paintNotify();
+  flash(fmt(T.restore_done, name, n(done.servers), n(done.values), n(done.templates)), "ok");
   refresh();
 });
 
@@ -589,12 +794,84 @@ const EXAMPLE = {
   timeout_secs: 300,
 };
 
+// What the page already knows, and one read of the image: whether the
+// burst would fit now. It changes nothing; the server decides.
+async function preflight(request, count, s) {
+  const out = [];
+  const add = (cls, text, fix) => out.push({ cls, text, fix });
+  const missing = [...new Set([...JSON.stringify(request).matchAll(KV_REF)].map((m) => m[1]))].filter((n) => !(state.kv || []).includes(n));
+  if (missing.length) add("bad", fmt(T.check_kv, missing.join(", ")));
+  if (s.code) { add("bad", fmt(T.check_down, T.codes[s.code] || s.code)); return out; }
+  const h = s.health;
+  if (!h) return out;
+  if (h.draining) add("bad", T.check_paused, `<button type="button" class="small" data-drain="false">${esc(T.fix_resume)}</button>`);
+  const sh = h.machine && h.machine.shortage;
+  if (sh) add("bad", fmt(T.check_short, sh.resource));
+  const free = h.slots_free ?? 0, total = h.slots_total ?? 0;
+  if (free >= count) add("ok", fmt(T.check_fit, count, free, total));
+  else if (free > 0) add("warn", fmt(T.check_partial, free, count, free, total, count - free));
+  else add("warn", fmt(T.check_none, h.slots_used, total));
+  const key = request.concurrency_key;
+  if (typeof key === "string" && !key.includes("{i}") && !key.includes("{run}")) {
+    const n = ((s.jobs && s.jobs.jobs) || []).filter((j) => j.concurrency_key === key).length;
+    if (n + count > 1) add(n + count > 2 ? "warn" : "muted", fmt(T.check_key, key, n));
+  }
+  const image = typeof request.image === "string" ? request.image.trim() : "";
+  if (image && !image.includes("{")) {
+    const r = await call("/api/images/state", { name: s.name, image });
+    const fix = `<button type="button" class="small" data-fix-image="${esc(image)}">${esc(fmt(T.fix_image, image))}</button>`;
+    const a = (r.ok && r.data.answer) || {};
+    if (!r.ok) add("warn", fmt(T.check_image_unknown, image, [r.data.status, r.data.error].filter(Boolean).join(" ")));
+    else if (a.state === "ready") add("ok", fmt(T.check_image_ready, image));
+    else if (a.state === "pulling") add("warn", fmt(T.check_image_pulling, image, a.pull_total_bytes ? `${Math.round((100 * (a.pull_done_bytes || 0)) / a.pull_total_bytes)}%` : "…"));
+    else if (a.state === "failed") add("bad", fmt(T.check_image_failed, image, a.error || "?"), fix);
+    else add("warn", fmt(T.check_image_absent, image), fix);
+  }
+  return out;
+}
+const MARK = { ok: "✓", warn: "!", bad: "✗", muted: "·" };
+function renderChecks(checks, server) {
+  $("push-checks").innerHTML = checks.length ? `<h3>${esc(fmt(T.check_title, server))}</h3><ul class="checks">${checks
+    .map((c) => `<li class="${c.cls}"><span class="mark">${MARK[c.cls]}</span> ${esc(c.text)}${c.fix ? " " + c.fix : ""}</li>`).join("")}</ul>` : "";
+}
+$("push-check").addEventListener("click", async () => {
+  let request;
+  try { request = JSON.parse($("push-request").value); } catch (e) { $("push-checks").innerHTML = `<p class="bad">${esc(fmt(T.bad_json, e.message))}</p>`; return; }
+  const s = state && state.servers.find((x) => x.name === selected);
+  if (!s) return;
+  $("push-check").disabled = true;
+  renderChecks(await preflight(request, Number($("push-count").value) || 1, s), s.name);
+  $("push-check").disabled = false;
+});
+
+// Several jobs cancelled after one confirmation: each its own DELETE, one
+// after another, stopping where the rest would get the same answer.
+const STOPS = ["MONITOR_TOKEN_REJECTED", "MONITOR_BANNED", "MONITOR_CERT_CHANGED", "MONITOR_UNREACHABLE"];
+async function cancelMany(server, ids, label) {
+  if (!ids.length || !confirm(fmt(T.confirm_cancel_many, ids.length, label, server))) return;
+  let done = 0, problem = null;
+  for (const id of ids) {
+    const r = await call("/api/cancel", { name: server, id });
+    if (r.ok) { done++; continue; }
+    problem = [r.data.error, r.data.hint].filter(Boolean).join(" — ");
+    if (STOPS.includes(r.data.code)) break;
+  }
+  flash(fmt(T.cancelled_many, done, ids.length) + (problem ? " " + fmt(T.cancel_stopped, problem) : ""), problem ? "warn" : "ok");
+  setTimeout(refresh, 1500);
+}
+
 async function sendBurst() {
   const out = $("push-result");
   let request;
   try { request = JSON.parse($("push-request").value); } catch (e) { out.innerHTML = `<p class="bad">${esc(fmt(T.bad_json, e.message))}</p>`; return; }
   const count = Number($("push-count").value) || 1;
-  if (!confirm(fmt(T.confirm_push, count, selected))) return;
+  const target = state.servers.find((x) => x.name === selected);
+  $("push-send").disabled = true;
+  const checks = target ? await preflight(request, count, target) : [];
+  $("push-send").disabled = false;
+  renderChecks(checks, selected);
+  const lines = checks.map((c) => `${MARK[c.cls]} ${c.text}`).join("\n");
+  if (!confirm(fmt(T.confirm_push, count, selected) + (lines ? "\n\n" + lines : ""))) return;
   const server = selected;
   $("push-send").disabled = true;
   out.innerHTML = `<p class="muted">${esc(T.pushing)}</p>`;
@@ -630,10 +907,13 @@ async function sendBurst() {
   const ids = d.jobs.filter((j) => j.id);
   track = ids.length ? {
     server,
+    label: key ? `job_key ${key}` : `${ids.length}`,
+    run: d.run,
     jobs: ids.map((j) => j.job_status === "exited"
       ? { i: j.i, job_key: j.job_key, id: j.id, state: isBad({ reason: j.job_reason, exit_code: j.exit_code }) ? "failed" : "ok", reason: j.job_reason, exit: j.exit_code }
       : { i: j.i, job_key: j.job_key, id: j.id, state: "waiting" }),
   } : null;
+  if (track) track.done = !trackOpen();
   renderTrack();
   setTimeout(refresh, 1500);
 }
@@ -666,10 +946,25 @@ function updateTrack() {
   for (const t of track.jobs) {
     if (t.state === "ok" || t.state === "failed") continue;
     const e = ended.get(t.id);
-    if (e) Object.assign(t, { state: isBad(e) ? "failed" : "ok", reason: e.reason, exit: e.exit_code, oom: e.oom_killed });
-    else if (running.has(t.id)) t.state = "running";
+    if (e) {
+      Object.assign(t, { state: isBad(e) ? "failed" : "ok", reason: e.reason, exit: e.exit_code, oom: e.oom_killed,
+        duration: e.duration_secs, cpu_ms: e.cpu_ms, memory_peak: e.memory_peak_bytes, ended_at: e.ended_at });
+    } else if (running.has(t.id)) t.state = "running";
   }
+  if (!trackOpen() && !track.done) { track.done = true; burstAlert(); }
   renderTrack();
+}
+function burstAlert() {
+  if (!alertsOn()) return;
+  const n = (c) => track.jobs.filter((j) => j.state === c).length;
+  try {
+    const note = new Notification(`${track.server}: ${fmt(T.alert_burst, n("ok"), n("failed"))}`, { tag: "monitor-burst" });
+    note.onclick = () => { window.focus(); $("push-card").open = true; $("push-track").scrollIntoView({ block: "nearest" }); note.close(); };
+  } catch (_) { /* not shown */ }
+}
+function median(sorted) {
+  const m = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2;
 }
 function renderTrack() {
   const box = $("push-track");
@@ -677,14 +972,42 @@ function renderTrack() {
   const n = (c) => track.jobs.filter((j) => j.state === c).length;
   const cls = { ok: "ok", failed: "bad", running: "warn", waiting: "muted" };
   const shown = track.jobs.slice(0, 200);
+  const open = n("waiting") + n("running");
+  const took = track.jobs.map((j) => j.duration).filter((v) => v != null).sort((a, b) => a - b);
+  const reasons = {};
+  for (const j of track.jobs.filter((x) => x.state === "failed")) {
+    const why = outcome({ reason: j.reason, exit_code: j.exit, oom_killed: j.oom });
+    reasons[why] = (reasons[why] || 0) + 1;
+  }
+  const why = Object.entries(reasons).sort((a, b) => b[1] - a[1]).map(([k, c]) => `${k} ×${c}`).join(", ");
   box.innerHTML = `<h3>${esc(T.track_title)} · ${esc(track.server)}</h3>
     <p class="small">${esc(fmt(T.track_summary, n("running"), n("ok"), n("failed"), n("waiting")))}</p>
+    ${open ? "" : `<p class="${n("failed") ? "warn" : "ok"}">${esc(fmt(T.track_done, n("ok"), n("failed")))}</p>`}
+    ${took.length ? `<p class="small muted">${esc(fmt(T.track_stats, span(median(took)), span(took[took.length - 1])))}</p>` : ""}
+    ${why ? `<p class="small warn">${esc(fmt(T.track_reasons, why))}</p>` : ""}
+    <div class="row">${open ? `<button type="button" class="small danger" data-cancel-burst="">${esc(fmt(T.cancel_burst, open))}</button>` : ""}
+      <button type="button" class="small" data-csv="burst">${esc(T.csv)}</button></div>
     <div class="table-wrap track"><table><tbody>${shown.map((j) => `<tr><td>${esc(j.i)}</td>
       <td class="mono">${esc(j.job_key ?? "–")}</td><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}</td>
       <td class="${cls[j.state]}">${esc(T["track_" + j.state])}</td>
       <td class="small muted">${j.state === "ok" || j.state === "failed" ? esc(outcome({ reason: j.reason, exit_code: j.exit, oom_killed: j.oom })) : ""}</td>
       <td><button type="button" class="small" data-log="${esc(j.id)}" data-server="${esc(track.server)}">${esc(T.log)}</button></td></tr>`).join("")}</tbody></table></div>
     ${track.jobs.length > shown.length ? `<p class="muted small">… ${esc(track.jobs.length - shown.length)}</p>` : ""}`;
+}
+
+function csvOut(which) {
+  let rows, cols, name;
+  if (which === "burst" && track) {
+    rows = track.jobs.map((j) => ({ i: j.i, job_key: j.job_key, id: j.id, state: j.state, reason: j.reason, exit_code: j.exit, oom_killed: j.oom,
+      duration_secs: j.duration, cpu_ms: j.cpu_ms, memory_peak_bytes: j.memory_peak, ended_at: iso(j.ended_at) }));
+    cols = ["i", "job_key", "id", "state", "reason", "exit_code", "oom_killed", "duration_secs", "cpu_ms", "memory_peak_bytes", "ended_at"];
+    name = `shutup-and-run-${track.server}-burst-${track.run || runNow()}.csv`;
+  } else if (which === "ended" && endedShown.server) {
+    rows = endedShown.jobs.map((j) => Object.assign({}, j, { ended_at: iso(j.ended_at) }));
+    cols = ["id", "job_key", "concurrency_key", "image", "reason", "exit_code", "oom_killed", "ended_at", "duration_secs", "cpu_ms", "memory_peak_bytes"];
+    name = `shutup-and-run-${endedShown.server}-ended-${runNow()}.csv`;
+  } else return;
+  download(new Blob([csv(rows, cols)], { type: "text/csv" }), name.replace(/[^A-Za-z0-9._-]+/g, "_"));
 }
 
 $("local-load").addEventListener("click", async () => {
@@ -906,7 +1229,10 @@ function alerts() {
       if (fresh.length) {
         const j = fresh[0];
         const more = fresh.length > 1 ? " · " + fmt(T.alert_more, fresh.length - 1) : "";
-        try { new Notification(`${s.name}: ${fmt(T.alert_failed, j.job_key || String(j.id).slice(0, 12), outcome(j))}`, { body: more.slice(3), tag: "monitor-failed-" + s.name }); } catch (_) { /* not shown */ }
+        try {
+          const note = new Notification(`${s.name}: ${fmt(T.alert_failed, j.job_key || String(j.id).slice(0, 12), outcome(j))}`, { body: more.slice(3), tag: "monitor-failed-" + s.name });
+          note.onclick = () => { window.focus(); selected = s.name; store.set("monitor.selected", selected); render(); openLog(j.id, s.name); note.close(); };
+        } catch (_) { /* not shown */ }
       }
     }
     endedSeen[s.name] = new Set(jobs.map((j) => j.id));
@@ -918,6 +1244,19 @@ function alerts() {
 let logFor = null;
 let logTimer = null;
 let logBusy = false;
+let logRaw = "";
+// A line that looks like an error, in English or Portuguese. Only a mark.
+const ERR_LINE = /\b(errors?|erros?|fail(ed|ure|s)?|falh(a|as|ou)|exception|traceback|panic(ked)?|fatal|critical|denied|refused|killed)\b/i;
+function paintLog() {
+  const pre = $("log-text");
+  const q = $("log-filter").value.trim().toLowerCase();
+  const lines = logRaw ? logRaw.replace(/\n$/, "").split("\n") : [];
+  const shown = q ? lines.filter((l) => l.toLowerCase().includes(q)) : lines;
+  const errors = lines.filter((l) => ERR_LINE.test(l)).length;
+  pre.innerHTML = !lines.length ? esc(T.log_empty) : shown.map((l) => (ERR_LINE.test(l) ? `<span class="err">${esc(l)}</span>` : esc(l))).join("\n") || "–";
+  $("log-count").textContent = [q ? fmt(T.log_shown, shown.length, lines.length) : "", errors ? fmt(T.log_errors, errors) : ""].filter(Boolean).join(" · ");
+  $("log-first-error").disabled = !errors;
+}
 function stopLive() { clearInterval(logTimer); logTimer = null; }
 // quiet: the same job again, keeping the view; it follows the end only
 // when the person was already there.
@@ -928,6 +1267,9 @@ async function openLog(id, server, quiet) {
   if (!quiet) {
     $("log-title").textContent = id;
     $("log-meta").textContent = "…";
+    $("log-filter").value = "";
+    $("log-count").textContent = "";
+    logRaw = "";
     pre.textContent = "";
     if (!$("log-dialog").open) $("log-dialog").showModal();
   }
@@ -942,7 +1284,8 @@ async function openLog(id, server, quiet) {
   if (!running && $("log-live").checked) { $("log-live").checked = false; stopLive(); meta += " · " + T.log_ended_now; }
   $("log-live").disabled = !running;
   $("log-meta").textContent = meta;
-  pre.textContent = job.logs || T.log_empty;
+  logRaw = job.logs || "";
+  paintLog();
   if (!quiet || atEnd) pre.scrollTop = pre.scrollHeight;
 }
 $("log-live").addEventListener("change", () => {
@@ -956,9 +1299,17 @@ $("log-live").addEventListener("change", () => {
 $("log-dialog").addEventListener("close", () => { stopLive(); $("log-live").checked = false; });
 $("log-refresh").addEventListener("click", () => logFor && openLog(logFor.id, logFor.name, true));
 $("log-close").addEventListener("click", () => $("log-dialog").close());
+$("log-filter").addEventListener("input", paintLog);
+$("log-first-error").addEventListener("click", () => {
+  const first = $("log-text").querySelector(".err");
+  if (!first) return;
+  first.scrollIntoView({ block: "center" });
+  first.classList.add("hit");
+  setTimeout(() => first.classList.remove("hit"), 1500);
+});
 $("log-copy").addEventListener("click", async () => {
   const pre = $("log-text");
-  try { await navigator.clipboard.writeText(pre.textContent); } catch (_) {
+  try { await navigator.clipboard.writeText(logRaw); } catch (_) {
     const range = document.createRange(); range.selectNodeContents(pre);
     const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     return;
@@ -968,11 +1319,7 @@ $("log-copy").addEventListener("click", async () => {
 });
 $("log-download").addEventListener("click", () => {
   if (!logFor) return;
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([$("log-text").textContent], { type: "text/plain" }));
-  a.download = `shutup-and-run-${logFor.id}.log`;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  download(new Blob([logRaw], { type: "text/plain" }), `shutup-and-run-${logFor.id}.log`);
 });
 
 // ---- start
@@ -993,8 +1340,9 @@ $("local-load").textContent = T.local_load;
 $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("push-request").value = JSON.stringify(EXAMPLE, null, 2);
-for (const [id, key] of [["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
+for (const [id, key] of [["push-check", "check"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
+$("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;
 $("ended-limit").value = String(endedPrefs.limit);
 paintNotify();
