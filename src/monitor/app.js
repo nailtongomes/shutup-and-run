@@ -105,8 +105,11 @@ const T = {
     csv: "CSV", alert_burst: "burst done: {} ok, {} failed",
     relays_title: "Internet relays", relays_intro: "The relays of internet sharing: which PCs and phones are connected now, a one-line install for a new one, and the env that sends a container's traffic out through them. Read every 15 s on the relay's port for PCs (7000), with its token.",
     relay_add: "+ Add relay", relays_docs: "How it works", relay_add_title: "Add a relay", relay_edit_title: "Edit relay {}",
-    r_name: "Name", r_address: "Address for PCs (HOST:7000)", r_token: "Relay token (/etc/shutup-and-run/relay_token)",
-    r_proxy: "Proxy as your containers reach it", r_proxy_note: "172.17.0.1:8080 on the relay's own server (Docker's bridge); a VPN address elsewhere. Only used to write the env.",
+    r_name: "Name", r_address: "Address for PCs (HOST:7000; with TLS, the certificate's name)", r_token: "Operator token (RELAY_ADMIN_TOKEN, or /etc/shutup-and-run/relay_admin_token; a relay without TLS may have only its one token)",
+    r_tls: "TLS: the relay has a certificate (0.2.46)", r_join: "PCs' token (RELAY_TOKEN, or /etc/shutup-and-run/relay_token): goes in the private invitations; required with TLS",
+    r_fp: "Certificate fingerprint, only for one Let's Encrypt did not sign (self-signed or your own authority)",
+    r_proxy: "Proxy as your containers reach it", r_proxy_note: "With TLS: the certificate's name, relay.example.com:8080 (empty fills it in). Without: 172.17.0.1:8080 on the relay's own server (Docker's bridge), a VPN address elsewhere. Only used to write the env.",
+    relay_cert: "certificate expires in {} day(s): is its renewal running?",
     relay_none: "No relay yet.", relay_new_pc: "+ New PC", relay_env: "Env for containers", relay_confirm_remove: "Remove relay {} from this monitor? Its token leaves this PC; the values of its PCs stay.",
     pc: "PC", pc_from: "From", pc_state: "State", pc_up: "connected {}", pc_down: "down for {}", pc_users: "containers", pc_streams: "streams", pc_busy: "refused at 140", pc_bytes: "received / sent", pc_value: "password in", pc_never: "not connected yet", pc_forget: "Forget",
     relay_sum: "{} of {} connected · {} streams · {} containers", relay_down: "Down: {}", relays_alert: "{} PC(s) down: {}",
@@ -230,8 +233,11 @@ const T = {
     csv: "CSV", alert_burst: "rajada terminou: {} ok, {} falharam",
     relays_title: "Relays de internet", relays_intro: "Os relays do empréstimo de internet: quais PCs e celulares estão conectados agora, a instalação de um novo em uma linha e o env que faz o tráfego de um contêiner sair por eles. Lido a cada 15 s na porta dos PCs do relay (7000), com o token dele.",
     relay_add: "+ Adicionar relay", relays_docs: "Como funciona", relay_add_title: "Adicionar relay", relay_edit_title: "Editar relay {}",
-    r_name: "Nome", r_address: "Endereço para os PCs (HOST:7000)", r_token: "Token do relay (/etc/shutup-and-run/relay_token)",
-    r_proxy: "Proxy como seus contêineres o alcançam", r_proxy_note: "172.17.0.1:8080 no próprio servidor do relay (bridge do Docker); um endereço de VPN em outro lugar. Só serve para escrever o env.",
+    r_name: "Nome", r_address: "Endereço para os PCs (HOST:7000; com TLS, o nome do certificado)", r_token: "Token do operador (RELAY_ADMIN_TOKEN, ou /etc/shutup-and-run/relay_admin_token; um relay sem TLS pode ter só o seu token único)",
+    r_tls: "TLS: o relay tem certificado (0.2.46)", r_join: "Token dos PCs (RELAY_TOKEN, ou /etc/shutup-and-run/relay_token): vai nos convites privados; obrigatório com TLS",
+    r_fp: "Impressão digital do certificado, só para um que o Let's Encrypt não assinou (autoassinado ou de uma autoridade sua)",
+    r_proxy: "Proxy como seus contêineres o alcançam", r_proxy_note: "Com TLS: o nome do certificado, relay.example.com:8080 (vazio preenche). Sem: 172.17.0.1:8080 no próprio servidor do relay (bridge do Docker), um endereço de VPN em outro lugar. Só serve para escrever o env.",
+    relay_cert: "o certificado vence em {} dia(s): a renovação está rodando?",
     relay_none: "Nenhum relay ainda.", relay_new_pc: "+ Novo PC", relay_env: "Env para contêineres", relay_confirm_remove: "Remover o relay {} deste monitor? O token sai deste PC; os valores dos PCs ficam.",
     pc: "PC", pc_from: "Origem", pc_state: "Situação", pc_up: "conectado há {}", pc_down: "fora há {}", pc_users: "contêineres", pc_streams: "conexões", pc_busy: "recusadas em 140", pc_bytes: "recebidos / enviados", pc_value: "senha em", pc_never: "ainda não conectou", pc_forget: "Esquecer",
     relay_sum: "{} de {} conectados · {} conexões · {} contêineres", relay_down: "Fora: {}", relays_alert: "{} PC(s) fora: {}",
@@ -1404,6 +1410,8 @@ function flagText(p) {
   const ports = Object.entries(p.ports || {}).map(([port, n]) => `${port} (${n})`).join(", ");
   return (p.flags || []).map((f) => f === "many_users" ? fmt(T.flags.many_users, p.users_hour) : `${T.flags[f] || f}${ports ? ": " + ports : ""}`);
 }
+// The relay's certificate expires within 14 days (its renewal is not running).
+const certSoon = (r) => !r.code && r.certificate && typeof r.certificate.days_left === "number" && r.certificate.days_left < 14;
 // Not connected because the PC waits (paused, battery, ...): said, not an alarm.
 const waitingPcs = (r) => r.code ? [] : pcRows(r).filter((p) => p.waiting);
 function waitText(w) {
@@ -1419,7 +1427,9 @@ function renderRelays() {
   // Something unusual to look at: a flag on a PC, or an address trying passwords.
   const flagged = relays.flatMap((r) => r.code ? [] : [...pcRows(r).filter((p) => (p.flags || []).length).map((p) => p.id), ...(r.suspects || []).map((x) => x.from)]);
   const pending = relays.flatMap((r) => r.code ? [] : pcRows(r).filter((p) => pendingPc(r, p)).map((p) => p.id));
+  const expiring = relays.filter((r) => certSoon(r)).map((r) => `${r.name}: ${fmt(T.relay_cert, r.certificate.days_left)}`);
   $("relays-alert").textContent = [
+    ...expiring,
     down.length ? fmt(T.relays_alert, down.length, down.join(", ")) : "",
     flagged.length ? fmt(T.relays_flag_alert, flagged.join(", ")) : "",
     pending.length ? fmt(T.relay_pending, pending.join(", ")) : "",
@@ -1438,9 +1448,10 @@ function renderRelays() {
     const extra = [[pending, "warn", T.relay_pending], [flagged, "bad", T.relay_flagged], [stopped, "warn", T.relay_suspended]]
       .filter(([ids]) => ids.length).map(([ids, cls, text]) => ` <span class="${cls}">${esc(fmt(text, ids.join(", ")))}</span>`).join("");
     const suspects = (r.suspects || []).map((x) => `${x.from} (${x.wrong_logins})`).join(", ");
-    const head = r.code
+    const cert = certSoon(r) ? ` <span class="bad">${esc(fmt(T.relay_cert, r.certificate.days_left))}</span>` : "";
+    const head = (r.code
       ? `<span class="bad">${esc(T.codes[r.code] || r.code)}</span> <span class="muted small">${esc(r.detail)}${r.hint ? " — " + esc(r.hint) : ""}</span>`
-      : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_sum, on.length, rows.length, sum("streams"), sum("users")))}</span>${off.length ? ` <span class="bad">${esc(fmt(T.relay_down, off.join(", ")))}</span>` : ""}${waits.length ? ` <span class="warn">${esc(fmt(T.relay_waiting, waits.join(", ")))}</span>` : ""}${extra}` : `<span class="muted">${esc(T.first)}</span>`;
+      : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_sum, on.length, rows.length, sum("streams"), sum("users")))}</span>${off.length ? ` <span class="bad">${esc(fmt(T.relay_down, off.join(", ")))}</span>` : ""}${waits.length ? ` <span class="warn">${esc(fmt(T.relay_waiting, waits.join(", ")))}</span>` : ""}${extra}` : `<span class="muted">${esc(T.first)}</span>`) + cert;
     const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>${esc(T.pc)}</th><th>${esc(T.pc_state)}</th><th>${esc(T.pc_from)}</th><th>${esc(T.pc_streams)}</th><th>${esc(T.pc_users)}</th><th>${esc(T.pc_busy)}</th><th>${esc(T.pc_bytes)}</th><th>${esc(T.pc_version)}</th><th>${esc(T.pc_value)}</th><th></th></tr></thead><tbody>${rows.map((p) => {
       const n = pick.relay === r.name ? pick.ids.indexOf(p.id) : -1;
       const value = (r.invited || {})[p.id];
@@ -1467,7 +1478,7 @@ function renderRelays() {
         <td class="mono">${value ? esc(value) : ""}</td>
         <td class="actions">${actions}${value || (r.seen || {})[p.id] != null ? `<button type="button" class="small" data-forget="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_forget)}</button>` : ""}</td></tr>`;
     }).join("")}</tbody></table></div>${suspects ? `<p class="bad small">${esc(fmt(T.relay_suspects, suspects))}</p>` : ""}<p class="muted small">${esc(T.pick_note)}</p>` : "";
-    return `<div class="relay"><div class="row"><strong>${esc(r.name)}</strong> <span class="mono muted">${esc(r.address)}</span> ${head}
+    return `<div class="relay"><div class="row"><strong>${esc(r.name)}</strong> <span class="mono muted">${esc((r.tls ? "TLS " : "") + r.address)}</span> ${head}
       <span class="grow"></span>
       <button type="button" class="small primary" data-invite="${esc(r.name)}">${esc(T.relay_new_pc)}</button>
       <button type="button" class="small" data-public="${esc(r.name)}">${esc(T.relay_public)}</button>
@@ -1491,7 +1502,8 @@ function showEnv(name) {
   if (named.length > 1) { envNow = null; $("env-out").value = ""; $("env-note").className = "small bad"; $("env-note").textContent = fmt(T.env_mixed, named.join(", ")); return; }
   const value = named[0] || "INTERNET_" + unknown.toUpperCase().replace(/[-.]/g, "_");
   const login = `${ids.join("+")}:{{kv.${value}}}@${r.proxy}`;
-  envNow = { HTTPS_PROXY: `http://${login}`, HTTP_PROXY: `http://${login}`, PROXY_STATUS_URL: `http://${login}/status`, EGRESS_PROXY_URL: `http://${login}` };
+  const scheme = r.tls ? "https" : "http";
+  envNow = { HTTPS_PROXY: `${scheme}://${login}`, HTTP_PROXY: `${scheme}://${login}`, PROXY_STATUS_URL: `${scheme}://${login}/status`, EGRESS_PROXY_URL: `${scheme}://${login}` };
   $("env-out").value = Object.entries(envNow).map(([k, v]) => `${k}=${v}`).join("\n");
   $("env-note").className = "small " + (unknown ? "warn" : "muted");
   $("env-note").textContent = fmt(T.env_note, ids.join(" → "), value) + (unknown ? " " + fmt(T.env_unknown, unknown, value) : "");
@@ -1565,21 +1577,26 @@ function openRelay(relay) {
   relayField("name").readOnly = !!relay;
   relayField("address").value = relay ? relay.address : "";
   relayField("proxy").value = relay ? relay.proxy : "";
+  relayField("tls").checked = relay ? !!relay.tls : true;
+  relayField("fingerprint").value = relay ? relay.fingerprint || "" : "";
   relayField("token").required = !relay;
   $("relay-token-note").textContent = relay ? T.token_keep : T.token_new;
+  $("relay-join-note").textContent = relay && relay.has_join_token ? T.token_keep : T.token_new;
   $("relay-error").hidden = true;
   $("relay-dialog").showModal();
 }
 $("relay-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const r = await call("/api/relays", { name: relayField("name").value, address: relayField("address").value, token: relayField("token").value, proxy: relayField("proxy").value });
+  const r = await call("/api/relays", { name: relayField("name").value, address: relayField("address").value, token: relayField("token").value, proxy: relayField("proxy").value,
+    tls: relayField("tls").checked, fingerprint: relayField("fingerprint").value, join_token: relayField("join_token").value });
   relayField("token").value = "";
+  relayField("join_token").value = "";
   if (!r.ok) { $("relay-error").textContent = r.data.error; $("relay-error").hidden = false; return; }
   $("relay-dialog").close();
   $("relays-card").open = true;
   setTimeout(refresh, 800);
 });
-$("relay-cancel").addEventListener("click", () => { relayField("token").value = ""; $("relay-dialog").close(); });
+$("relay-cancel").addEventListener("click", () => { relayField("token").value = ""; relayField("join_token").value = ""; $("relay-dialog").close(); });
 $("relay-add").addEventListener("click", () => openRelay(null));
 
 // The line is kept only while the dialog is open, and shown once.

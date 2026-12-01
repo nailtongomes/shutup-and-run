@@ -172,7 +172,7 @@ const SUMMARY_EVERY: Duration = Duration::from_secs(60);
 /// loop that does not wait burns a core until one frees.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
-type Link = BufReader<TcpStream>;
+type Link = BufReader<crate::tls::Stream>;
 type Claim = oneshot::Sender<oneshot::Sender<Link>>;
 
 /// What a PC of 0.2.43 or later says of itself, in the last word of its
@@ -403,6 +403,11 @@ pub(crate) struct Relay {
     proxy_port: u16,
     /// What every PC must send, when the operator set one.
     token: Option<String>,
+    /// What the operator's routes (`/pcs`) ask, when it is not `token`
+    /// (`--admin-token-file`; required with TLS).
+    admin_token: Option<String>,
+    /// The certificate of the two ports, unless `--plain`.
+    tls: Option<Arc<crate::tls::Server>>,
     reserve: Duration,
     /// How long a stream over `PC_STREAMS` waits for one to end.
     stream_wait: Duration,
@@ -445,6 +450,8 @@ impl Relay {
             pools: Mutex::new(HashMap::new()),
             proxy_port,
             token,
+            admin_token: None,
+            tls: None,
             reserve,
             stream_wait: CLAIM_WAIT,
             started: tokio::time::Instant::now(),
@@ -469,6 +476,35 @@ impl Relay {
         inner.proxy_from = proxy_from;
         inner.public = public;
         relay
+    }
+
+    /// `serving`, with the operator's own token and the certificate.
+    pub(crate) fn secured(
+        mut relay: Arc<Self>,
+        admin_token: Option<String>,
+        tls: Option<Arc<crate::tls::Server>>,
+    ) -> Arc<Self> {
+        let inner = Arc::get_mut(&mut relay).expect("a relay nobody holds yet");
+        inner.admin_token = admin_token;
+        inner.tls = tls;
+        relay
+    }
+
+    /// What `/pcs` and below ask: the operator's token, or, without one,
+    /// the PCs' token (a relay without TLS, as before 0.2.46).
+    fn admin_token(&self) -> Option<&str> {
+        self.admin_token.as_deref().or(self.token.as_deref())
+    }
+
+    /// The connection as the relay speaks on it: TLS when it has a
+    /// certificate and `tls` is asked, plain otherwise. `None` when the
+    /// handshake failed (said at most once a minute).
+    async fn wrap(&self, stream: TcpStream, tls: bool) -> Option<crate::tls::Stream> {
+        let _ = stream.set_nodelay(true);
+        match (&self.tls, tls) {
+            (Some(server), true) => server.accept(stream).await.ok(),
+            _ => Some(Box::new(stream)),
+        }
     }
 
     fn is_suspended(&self, id: &str) -> bool {
@@ -870,7 +906,15 @@ impl Relay {
                 pc["id"].as_str().map(str::to_owned),
             )
         });
-        serde_json::json!({ "pcs": list, "suspects": self.suspects() })
+        let mut answer = serde_json::json!({ "pcs": list, "suspects": self.suspects() });
+        if let Some(tls) = &self.tls {
+            answer["certificate"] = serde_json::json!({
+                "expires": crate::status::unix_to_iso(tls.not_after()),
+                "days_left": tls.days_left(),
+                "sha256": tls.fingerprint(),
+            });
+        }
+        answer
     }
 
     /// One line per PC whose numbers changed: `id: idle N, open M`, and
@@ -976,7 +1020,11 @@ pub(crate) async fn accept_agents(relay: Arc<Relay>, listener: TcpListener) {
             continue;
         };
         let relay = relay.clone();
-        tokio::spawn(async move { agent(relay, stream, peer).await });
+        tokio::spawn(async move {
+            if let Some(stream) = relay.wrap(stream, true).await {
+                agent(relay, stream, peer).await
+            }
+        });
     }
 }
 
@@ -1089,8 +1137,7 @@ fn greeting(hello: &str, token: Option<&str>) -> Result<(String, String, Hello),
     Ok((id.to_string(), secret.to_string(), about))
 }
 
-async fn agent(relay: Arc<Relay>, stream: TcpStream, peer: SocketAddr) {
-    let _ = stream.set_nodelay(true);
+async fn agent(relay: Arc<Relay>, stream: crate::tls::Stream, peer: SocketAddr) {
     let mut link = BufReader::new(stream);
     let Ok(Ok(hello)) = tokio::time::timeout(REPLY_TIMEOUT, read_line(&mut link)).await else {
         return;
@@ -1197,7 +1244,14 @@ pub(crate) async fn accept_proxy(
         };
         let relay = relay.clone();
         let login = login.clone();
-        tokio::spawn(async move { proxy(relay, stream, peer.ip(), login).await });
+        tokio::spawn(async move {
+            // An --open port stays plain: it answers private addresses only.
+            let tls = login.is_none();
+            if let Some(stream) = relay.wrap(stream, tls).await {
+                let secure = tls && relay.tls.is_some();
+                proxy(relay, stream, peer.ip(), login, secure).await
+            }
+        });
     }
 }
 
@@ -1415,7 +1469,7 @@ impl Admin {
 }
 
 async fn answer_admin(relay: &Relay, client: &mut Link, bearer: Option<String>, admin: Admin) {
-    match (&relay.token, &bearer) {
+    match (relay.admin_token(), &bearer) {
         (Some(token), Some(given)) if same(token, given) => {
             let known = |id: &str| {
                 relay
@@ -1453,7 +1507,7 @@ async fn answer_admin(relay: &Relay, client: &mut Link, bearer: Option<String>, 
                 client,
                 "404 Not Found",
                 "",
-                "/pcs needs a relay with a token (--token-file or SHUTUP_AND_RUN_RELAY_TOKEN)",
+                "/pcs needs a relay with a token (--admin-token-file or SHUTUP_AND_RUN_RELAY_ADMIN_TOKEN)",
             )
             .await
         }
@@ -1462,7 +1516,7 @@ async fn answer_admin(relay: &Relay, client: &mut Link, bearer: Option<String>, 
                 client,
                 "401 Unauthorized",
                 "WWW-Authenticate: Bearer realm=\"shutup-and-run\"\r\n",
-                "Authorization: Bearer <the relay's token>",
+                "Authorization: Bearer <the relay's operator token>",
             )
             .await
         }
@@ -1594,11 +1648,11 @@ async fn open_in_group(
 
 async fn proxy(
     relay: Arc<Relay>,
-    stream: TcpStream,
+    stream: crate::tls::Stream,
     peer: IpAddr,
     preset: Option<(String, String)>,
+    secure: bool,
 ) {
-    let _ = stream.set_nodelay(true);
     let mut client = BufReader::new(stream);
     let lines = match tokio::time::timeout(REPLY_TIMEOUT, read_head(&mut client)).await {
         Ok(Ok(lines)) => lines,
@@ -1628,6 +1682,17 @@ async fn proxy(
         .await;
     }
     if let Some(admin) = request.admin {
+        // With a certificate, the operator's token never crosses in the
+        // clear: not on an --open port either.
+        if relay.tls.is_some() && !secure {
+            return answer(
+                &mut client,
+                "403 Forbidden",
+                "",
+                "the operator's routes answer over TLS only, on the proxy's port or the PCs'",
+            )
+            .await;
+        }
         return answer_admin(&relay, &mut client, request.bearer, admin).await;
     }
     let Some((id, secret)) = preset.or(request.login.clone()) else {
@@ -1766,11 +1831,20 @@ pub const TOKEN_ENV: &str = "SHUTUP_AND_RUN_RELAY_TOKEN";
 pub const PROXY_FROM_ENV: &str = "SHUTUP_AND_RUN_RELAY_PROXY_FROM";
 /// `--public` from the environment: `1` takes PCs without the token.
 pub const PUBLIC_ENV: &str = "SHUTUP_AND_RUN_RELAY_PUBLIC";
+/// `--admin-token-file` from the environment: the operator's token.
+pub const ADMIN_TOKEN_ENV: &str = "SHUTUP_AND_RUN_RELAY_ADMIN_TOKEN";
+/// `--tls-cert` and `--tls-key` from the environment.
+pub const TLS_CERT_ENV: &str = "SHUTUP_AND_RUN_RELAY_TLS_CERT";
+pub const TLS_KEY_ENV: &str = "SHUTUP_AND_RUN_RELAY_TLS_KEY";
+/// `--plain` from the environment: `1` runs without TLS.
+pub const PLAIN_ENV: &str = "SHUTUP_AND_RUN_RELAY_PLAIN";
 
 pub fn usage() -> &'static str {
     "\
-shutup-and-run relay [--agents 0.0.0.0:7000] [--proxy 127.0.0.1:8080] [--open PORT=ID:SECRET,...]
-        [--token-file PATH] [--proxy-from any|ADDRESS[/BITS],...] [--public]
+shutup-and-run relay (--tls-cert PATH --tls-key PATH | --plain)
+        [--agents 0.0.0.0:7000] [--proxy 127.0.0.1:8080] [--open PORT=ID:SECRET,...]
+        [--token-file PATH] [--admin-token-file PATH]
+        [--proxy-from any|ADDRESS[/BITS],...] [--public]
     the operator's side of `internet on`: PCs dial in on --agents; containers
     use --proxy as an HTTP proxy with user = the PC's id, password = its
     secret; user = vm1+vm2+phone (PCs that share one password) takes, for
@@ -1791,6 +1865,13 @@ shutup-and-run relay [--agents 0.0.0.0:7000] [--proxy 127.0.0.1:8080] [--open PO
     the proxy port, with a PC's login, says whether it is connected; `GET /pcs`
     with `Authorization: Bearer <the token>` lists every PC, on the proxy
     port and on --agents (for the owner's monitor).
+    --tls-cert and --tls-key (PEM, such as Let's Encrypt's fullchain.pem and
+    privkey.pem; or SHUTUP_AND_RUN_RELAY_TLS_CERT and _KEY): TLS on --agents
+    and --proxy, read again when the files change; PCs join with sars://.
+    With TLS, the PCs' token and the operator's (--admin-token-file or
+    SHUTUP_AND_RUN_RELAY_ADMIN_TOKEN, for /pcs and below) are both needed,
+    and differ. --plain (or SHUTUP_AND_RUN_RELAY_PLAIN=1): no TLS, for a
+    private network or a test; one of the two is required.
     docs/INTERNET.md."
 }
 
@@ -1821,6 +1902,62 @@ pub async fn cli(args: &[String]) -> ExitCode {
     }
 }
 
+/// A token from `flag`'s file or, without the flag, from `env`, with
+/// where it came from. The message never repeats it.
+fn read_token(
+    flags: &crate::wsl::Flags,
+    flag: &str,
+    env: &str,
+) -> Result<(Option<String>, String), String> {
+    let (token, from) = match flags.get(flag) {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("{flag} {path}: {e}"))?;
+            (Some(text.trim().to_string()), format!("{flag} {path}"))
+        }
+        None => (
+            std::env::var(env)
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
+            env.to_string(),
+        ),
+    };
+    if token.as_deref().is_some_and(|t| !valid_word(t, 8..=256)) {
+        return Err(format!("{from}: 8 to 256 letters, digits, '-', '_' or '.'"));
+    }
+    Ok((token, from))
+}
+
+fn yes(env: &str) -> bool {
+    std::env::var(env).is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
+}
+
+/// The certificate, or `None` for `--plain`: one of the two, said.
+fn tls_choice(flags: &crate::wsl::Flags) -> Result<Option<Arc<crate::tls::Server>>, String> {
+    let from = |flag: &str, env: &str| {
+        flags
+            .get(flag)
+            .map(str::to_string)
+            .or_else(|| std::env::var(env).ok().filter(|v| !v.trim().is_empty()))
+    };
+    let cert = from("--tls-cert", TLS_CERT_ENV);
+    let key = from("--tls-key", TLS_KEY_ENV);
+    let plain = flags.has("--plain") || yes(PLAIN_ENV);
+    match (cert, key, plain) {
+        (Some(_), Some(_), true) => Err("--plain or a certificate, not both".to_string()),
+        (Some(cert), Some(key), false) => {
+            crate::tls::Server::open(std::path::Path::new(&cert), std::path::Path::new(&key))
+                .map(Some)
+                .map_err(|e| format!("TLS: {e}"))
+        }
+        (None, None, true) => Ok(None),
+        (None, None, false) => Err(format!(
+            "no certificate: --tls-cert and --tls-key ({TLS_CERT_ENV}, {TLS_KEY_ENV}), or --plain ({PLAIN_ENV}=1) on a private network or for a test"
+        )),
+        _ => Err("--tls-cert and --tls-key go together".to_string()),
+    }
+}
+
 async fn run(args: &[String]) -> Result<(), String> {
     let flags = crate::wsl::parse_flags(
         args,
@@ -1829,32 +1966,28 @@ async fn run(args: &[String]) -> Result<(), String> {
             "--proxy",
             "--open",
             "--token-file",
+            "--admin-token-file",
             "--proxy-from",
+            "--tls-cert",
+            "--tls-key",
         ],
-        &["--public"],
+        &["--public", "--plain"],
     )
     .map_err(|e| e.0)?;
     // From a file or the environment, so it is not on the command line for
-    // `ps` to show. The message never repeats it.
-    let (token, from) = match flags.get("--token-file") {
-        Some(path) => {
-            let text =
-                std::fs::read_to_string(path).map_err(|e| format!("--token-file {path}: {e}"))?;
-            (
-                Some(text.trim().to_string()),
-                format!("--token-file {path}"),
-            )
-        }
-        None => (
-            std::env::var(TOKEN_ENV)
-                .ok()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty()),
-            TOKEN_ENV.to_string(),
-        ),
-    };
-    if token.as_deref().is_some_and(|t| !valid_word(t, 8..=256)) {
-        return Err(format!("{from}: 8 to 256 letters, digits, '-', '_' or '.'"));
+    // `ps` to show.
+    let (token, _) = read_token(&flags, "--token-file", TOKEN_ENV)?;
+    let (admin_token, admin_from) = read_token(&flags, "--admin-token-file", ADMIN_TOKEN_ENV)?;
+    if admin_token.is_some() && admin_token == token {
+        return Err(format!(
+            "{admin_from}: the operator's token must differ from the PCs' one"
+        ));
+    }
+    let tls = tls_choice(&flags)?;
+    if tls.is_some() && (token.is_none() || admin_token.is_none()) {
+        return Err(format!(
+            "with TLS the relay needs two tokens: the PCs' ({TOKEN_ENV} or --token-file) and the operator's ({ADMIN_TOKEN_ENV} or --admin-token-file), different"
+        ));
     }
     let agents_addr = flags.get("--agents").unwrap_or("0.0.0.0:7000");
     let proxy_addr: SocketAddr = flags
@@ -1883,9 +2016,8 @@ async fn run(args: &[String]) -> Result<(), String> {
         .await
         .map_err(|e| format!("{proxy_addr}: {e}"))?;
     raise_open_files(16_384);
-    let public = flags.has("--public")
-        || std::env::var(PUBLIC_ENV).is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
-    if public && token.is_none() {
+    let public = flags.has("--public") || yes(PUBLIC_ENV);
+    if public && token.is_none() && admin_token.is_none() {
         return Err(format!(
             "--public needs a token ({TOKEN_ENV} or --token-file): it is what the operator's list and approvals ask"
         ));
@@ -1897,17 +2029,33 @@ async fn run(args: &[String]) -> Result<(), String> {
         }
         n => format!("private addresses and {n} of --proxy-from"),
     };
-    let relay = Relay::serving(proxy_addr.port(), token.clone(), proxy_from, public);
+    let secure = match &tls {
+        Some(server) => format!(
+            "TLS, certificate sha256 {}, expires {}",
+            server.fingerprint(),
+            crate::status::unix_to_iso(server.not_after())
+        ),
+        None => "PLAIN: no TLS, for a private network or a test".to_string(),
+    };
+    let relay = Relay::secured(
+        Relay::serving(proxy_addr.port(), token.clone(), proxy_from, public),
+        admin_token,
+        tls.clone(),
+    );
     println!(
-        "relay {}: PCs on {agents_addr}{}, proxy on {proxy_addr} ({from_text})",
+        "relay {}: PCs on {agents_addr}{}, proxy on {proxy_addr} ({from_text}); {secure}",
         env!("CARGO_PKG_VERSION"),
         match (token.is_some(), public) {
             (true, true) => " with a token, or from the public invitation",
             (true, false) => " with a token",
+            (false, true) => " from the public invitation",
             _ => ", any PC",
         }
     );
     tokio::spawn(summaries(relay.clone()));
+    if let Some(server) = tls {
+        tokio::spawn(crate::tls::reloading(server));
+    }
     for (port, id, secret) in open {
         let addr = SocketAddr::new(proxy_addr.ip(), port);
         let listener = TcpListener::bind(addr)
@@ -1942,6 +2090,8 @@ mod tests {
             mobile_data: false,
             max_day_bytes: None,
             relay_token: None,
+            relay_tls: false,
+            relay_pin: None,
             consent_at: "2026-01-01T00:00:00Z".to_string(),
             paused_until: None,
             at_boot: false,
@@ -2673,6 +2823,214 @@ mod tests {
         assert!(out.starts_with("HTTP/1.1 401"), "{out}");
     }
 
+    /// A request over TLS to `addr`, trusting `pin`; all it answered.
+    async fn tls_ask(addr: SocketAddr, pin: &str, request: String) -> String {
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let mut s = crate::tls::connect(tcp, &addr.to_string(), Some(pin))
+            .await
+            .unwrap();
+        s.write_all(request.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(10), s.read(&mut buf)).await
+        {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[tokio::test]
+    async fn over_tls_a_pc_and_a_container_meet_and_nothing_goes_plain() {
+        let dir = crate::tls::tests::temp_dir("relay");
+        let Some((cert, key)) = crate::tls::tests::make_cert(&dir, "relay", "relay.test", 30)
+        else {
+            return;
+        };
+        let server = crate::tls::Server::open(&cert, &key).unwrap();
+        let pin = server.fingerprint();
+        let (join, admin) = ("join-token-0123", "admin-token-0123");
+        let site = site().await;
+        let agents = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agents_addr = agents.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        let relay = Relay::secured(
+            Relay::serving(proxy.port(), Some(join.to_string()), Vec::new(), false),
+            Some(admin.to_string()),
+            Some(server),
+        );
+        tokio::spawn(accept_agents(relay.clone(), agents));
+        tokio::spawn(accept_proxy(relay.clone(), listener, None));
+
+        // A PC with the relay's certificate pinned connects.
+        let mut pc = settings(agents_addr);
+        pc.relay_token = Some(join.to_string());
+        pc.relay_tls = true;
+        pc.relay_pin = Some(pin.clone());
+        let (_s_tx, s_rx) = watch::channel(pc.clone());
+        let (_h_tx, h_rx) = watch::channel(None);
+        let shared = Arc::new(Shared::default());
+        spawn_links(s_rx, h_rx, shared.clone(), test_opts());
+        wait_idle(&shared).await;
+
+        // A container goes out through it with CONNECT, over TLS.
+        let auth = login("pc-test", SECRET);
+        let out = tls_ask(
+            proxy,
+            &pin,
+            format!(
+                "CONNECT {site} HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            out.starts_with("HTTP/1.1 200 Connection established"),
+            "{out}"
+        );
+        assert!(out.ends_with("hello"), "{out}");
+        // A wrong password is a 407, as without TLS.
+        let wrong = login("pc-test", OTHER_SECRET);
+        let out = tls_ask(
+            proxy,
+            &pin,
+            format!("CONNECT {site} HTTP/1.1\r\nProxy-Authorization: Basic {wrong}\r\n\r\n"),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 407"), "{out}");
+
+        // The PCs' token opens nothing of the operator's; the operator's does.
+        for addr in [proxy, agents_addr] {
+            let out = tls_ask(
+                addr,
+                &pin,
+                format!("GET /pcs HTTP/1.1\r\nAuthorization: Bearer {join}\r\n\r\n"),
+            )
+            .await;
+            assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+            let out = tls_ask(
+                addr,
+                &pin,
+                format!("GET /pcs HTTP/1.1\r\nAuthorization: Bearer {admin}\r\n\r\n"),
+            )
+            .await;
+            assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+            assert!(out.contains("\"days_left\":"), "{out}");
+            assert!(out.contains(&pin), "{out}");
+        }
+        let out = tls_ask(
+            proxy,
+            &pin,
+            "GET /pcs/pc-test/secret HTTP/1.1\r\nAuthorization: Bearer join-token-0123\r\n\r\n"
+                .to_string(),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+        assert!(!out.contains(SECRET), "{out}");
+
+        // A container in the clear gets no answer in the clear.
+        let out = ask(
+            proxy,
+            format!("CONNECT {site} HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n"),
+        )
+        .await;
+        assert!(!out.contains("HTTP/1.1"), "{out}");
+
+        // A PC in the clear is not taken, and says nothing it could read.
+        let mut plain = pc.clone();
+        plain.relay_tls = false;
+        plain.relay_pin = None;
+        plain.id = "pc-plain".to_string();
+        let (_p_tx, p_rx) = watch::channel(plain);
+        let (_ph_tx, ph_rx) = watch::channel(None);
+        let plain_shared = Arc::new(Shared::default());
+        spawn_links(p_rx, ph_rx, plain_shared.clone(), test_opts());
+
+        // A PC that pins another certificate, or trusts only the
+        // authorities (this one is self-signed), refuses the relay.
+        let mut pinned_wrong = pc.clone();
+        pinned_wrong.id = "pc-wrong-pin".to_string();
+        pinned_wrong.relay_pin = Some(format!("{}{}", "AB:".repeat(31), "CD"));
+        let mut roots_only = pc.clone();
+        roots_only.id = "pc-roots".to_string();
+        roots_only.relay_pin = None;
+        let mut refusing = Vec::new();
+        for settings in [pinned_wrong, roots_only] {
+            let (tx, rx) = watch::channel(settings);
+            let (htx, hrx) = watch::channel(None);
+            let shared = Arc::new(Shared::default());
+            spawn_links(rx, hrx, shared.clone(), test_opts());
+            refusing.push((tx, htx, shared));
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(plain_shared.idle(), 0);
+        for (_, _, shared) in &refusing {
+            assert_eq!(shared.idle(), 0);
+            let error = shared
+                .last_error
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_default();
+            assert!(error.contains(crate::tls::CERTIFICATE_REFUSED), "{error}");
+        }
+        let list = relay.pcs();
+        let ids: Vec<&str> = list["pcs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|pc| pc["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["pc-test"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_relay_is_tls_or_plain_by_name_and_tls_takes_two_tokens() {
+        let dir = crate::tls::tests::temp_dir("flags");
+        let Some((cert, key)) = crate::tls::tests::make_cert(&dir, "relay", "relay.test", 30)
+        else {
+            return;
+        };
+        let join = dir.join("join");
+        let admin = dir.join("admin");
+        std::fs::write(&join, "join-token-0123\n").unwrap();
+        std::fs::write(&admin, "admin-token-0123\n").unwrap();
+        let (cert, key, join, admin) = (
+            format!("--tls-cert={}", cert.display()),
+            format!("--tls-key={}", key.display()),
+            format!("--token-file={}", join.display()),
+            admin.display().to_string(),
+        );
+        let refused = |args: Vec<&str>, why: &'static str| {
+            let args: Vec<String> = ["--agents=127.0.0.1:0", "--proxy=127.0.0.1:0"]
+                .into_iter()
+                .chain(args)
+                .map(str::to_string)
+                .collect();
+            async move {
+                let e = run(&args).await.unwrap_err();
+                assert!(e.contains(why), "{args:?}: {e}");
+            }
+        };
+        refused(vec![], "no certificate").await;
+        refused(vec![&cert], "go together").await;
+        refused(vec![&cert, &key, "--plain"], "not both").await;
+        refused(vec![&cert, &key, &join], "two tokens").await;
+        let admin_flag = format!("--admin-token-file={admin}");
+        let same = format!(
+            "--admin-token-file={}",
+            join.trim_start_matches("--token-file=")
+        );
+        refused(vec![&cert, &key, &join, &same], "must differ").await;
+        refused(vec!["--plain", &join, &same], "must differ").await;
+        let missing = format!("--tls-cert={}", dir.join("none.pem").display());
+        refused(vec![&missing, &key, &join, &admin_flag], "TLS:").await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn the_operator_lists_the_pcs_with_the_relays_token() {
         let token = "relay-test-token-0123";
@@ -2914,16 +3272,22 @@ mod tests {
     /// The compose file names the image of this release, not `latest`: an
     /// update is a choice of the operator's.
     #[test]
-    fn the_compose_file_names_this_release() {
-        let compose = include_str!("../examples/relay/compose.yml");
+    fn the_compose_files_name_this_release_and_say_tls_or_plain() {
         let image = format!(
             "ghcr.io/nailtongomes/shutup-and-run-relay:{}",
             env!("CARGO_PKG_VERSION")
         );
-        assert!(
-            compose.contains(&image),
-            "examples/relay/compose.yml: {image}"
-        );
+        let production = include_str!("../examples/relay/compose.yml");
+        let dev = include_str!("../examples/relay/compose.dev.yml");
+        for (name, compose) in [("compose.yml", production), ("compose.dev.yml", dev)] {
+            assert!(compose.contains(&image), "examples/relay/{name}: {image}");
+        }
+        assert!(production.contains(TLS_CERT_ENV) && production.contains(ADMIN_TOKEN_ENV));
+        assert!(!production.contains(PLAIN_ENV));
+        assert!(dev.contains(&format!("{PLAIN_ENV}: \"1\"")));
+        // Generic: nothing of anyone's own deployment.
+        let example = include_str!("../examples/relay/.env.example");
+        assert!(example.contains("RELAY_DOMAIN=relay.example.com"));
     }
 
     #[tokio::test]

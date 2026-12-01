@@ -27,6 +27,8 @@
 # worker:
 #   $env:SHUTUP_AND_RUN_RELAY = "relay.example.com:7000"
 #   $env:SHUTUP_AND_RUN_RELAY_TOKEN = "<token>"        # only when the relay asks for one
+#   $env:SHUTUP_AND_RUN_RELAY_TLS = "1"                # a relay with a certificate (0.2.46)
+#   $env:SHUTUP_AND_RUN_RELAY_PIN = "<sha256>"         # only for a self-signed one
 #   $env:SHUTUP_AND_RUN_INTERNET_LOGIN = "<id>:<password>"   # optional: what the operator chose
 #   irm .../install.ps1 | iex
 # runs `shutup-and-run internet on --relay ... --wait 60`. With
@@ -40,7 +42,7 @@
 #
 # Or the one-line invitation the owner's monitor makes (Relays, New PC). It
 # means this machine only lends the internet: no worker, no `fit`:
-#   $env:SHUTUP_AND_RUN_JOIN = "sar://<id>:<password>@relay.example.com:7000?token=<token>"
+#   $env:SHUTUP_AND_RUN_JOIN = "sars://<id>:<password>@relay.example.com:7000?token=<token>"
 #   irm .../install.ps1 | iex
 # A relay's public invitation is "sar://relay.example.com:7000" alone: the
 # PC makes its own password and waits for the owner's approval (0.2.44).
@@ -184,6 +186,8 @@ try {
             $On = @("internet", "on", "--relay", $Relay, "--wait", "60")
         }
         if (-not $Join -and $env:SHUTUP_AND_RUN_RELAY_TOKEN) { $On += @("--token", $env:SHUTUP_AND_RUN_RELAY_TOKEN) }
+        if ($Relay -and ($env:SHUTUP_AND_RUN_RELAY_TLS -eq "1")) { $On += @("--tls") }
+        if ($Relay -and $env:SHUTUP_AND_RUN_RELAY_PIN) { $On += @("--pin", $env:SHUTUP_AND_RUN_RELAY_PIN) }
         if (-not $Join -and $env:SHUTUP_AND_RUN_INTERNET_LOGIN) { $On += @("--login", $env:SHUTUP_AND_RUN_INTERNET_LOGIN) }
         if ($env:SHUTUP_AND_RUN_AT_BOOT -eq "1") { $On += @("--at-boot") }
         & $Exe @On

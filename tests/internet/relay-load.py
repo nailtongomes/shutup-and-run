@@ -22,6 +22,11 @@ they leave when the script ends, and the relay forgets them at its restart:
   RELAY_TOKEN=... python3 tests/internet/relay-load.py \
       --agents 127.0.0.1:7000 --proxy 172.17.0.1:8080 --burst 300
 
+With --tls (0.2.46) its own relay has a throwaway self-signed certificate
+(made with `openssl`), and the PCs and the containers speak TLS to it: run
+it with and without to compare (docs/SIZING.md). With a relay already
+running, --tls trusts the authorities this machine trusts, or --cafile.
+
 Needs only Python 3.9+. Each stream takes a few open files here too:
 `ulimit -n 65536` first for bursts over a few hundred.
 """
@@ -32,7 +37,9 @@ import collections
 import os
 import secrets
 import socket
+import ssl
 import subprocess
+import tempfile
 import sys
 import time
 
@@ -78,7 +85,7 @@ class FakePC:
         rtt = self.args.rtt
         host, port = self.args.agents.rsplit(":", 1)
         await asyncio.sleep(rtt / 2)
-        r, w = await asyncio.open_connection(host, int(port))
+        r, w = await asyncio.open_connection(host, int(port), ssl=self.args.ssl)
         token = f" {self.args.token}" if self.args.token else ""
         w.write(f"{HELLO} {self.id} {self.secret}{token}\n".encode())
         await w.drain()
@@ -156,7 +163,7 @@ async def stream(args, login, secret, site_port, results):
     began = time.monotonic()
     host, port = args.proxy.rsplit(":", 1)
     try:
-        r, w = await asyncio.open_connection(host, int(port))
+        r, w = await asyncio.open_connection(host, int(port), ssl=args.ssl)
         auth = base64.b64encode(f"{login}:{secret}".encode()).decode()
         w.write(f"CONNECT 127.0.0.1:{site_port} HTTP/1.1\r\n"
                 f"Proxy-Authorization: Basic {auth}\r\n\r\n".encode())
@@ -178,7 +185,7 @@ async def stream(args, login, secret, site_port, results):
         w.close()
         results["ok"] += 1
         return opened
-    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ssl.SSLError) as e:
         results[f"error: {type(e).__name__}"] += 1
         return None
 
@@ -219,6 +226,7 @@ async def burst(args, login, secret, site_port, pid, label):
     def q(p):
         return f"{times[min(len(times) - 1, int(p * len(times)))]:.2f}s" if times else "-"
 
+    label = f"{label} ({'TLS' if args.ssl else 'plain'})"
     print(f"{label}: {args.burst} streams through {login}, {results['ok']} ok in {wall:.1f}s; "
           f"opened in {q(.5)} (median), {q(.95)} (95%), {q(1)} (slowest)")
     for why, n in sorted(results.items()):
@@ -241,8 +249,12 @@ async def main():
     a.add_argument("--hold", type=float, default=5, help="seconds each stream stays open")
     a.add_argument("--rtt", type=float, default=0.05, help="round trip to the PCs, seconds")
     a.add_argument("--idle", type=int, default=64, help="idle connections per PC")
+    a.add_argument("--tls", action="store_true", help="the relay's two ports speak TLS")
+    a.add_argument("--cafile", help="with --tls and a relay already running: its authority")
     args = a.parse_args()
     args.token = os.environ.get("RELAY_TOKEN") or ""
+    args.ssl = None
+    work = tempfile.mkdtemp()
     relay = None
     pid = 0
     prefix = ""
@@ -250,8 +262,18 @@ async def main():
         args.agents = f"127.0.0.1:{free_port()}"
         args.proxy = f"127.0.0.1:{free_port()}"
         args.token = args.token or secrets.token_hex(12)
-        env = dict(os.environ, SHUTUP_AND_RUN_RELAY_TOKEN=args.token)
-        relay = subprocess.Popen([args.binary, "relay", "--agents", args.agents, "--proxy", args.proxy],
+        env = dict(os.environ, SHUTUP_AND_RUN_RELAY_TOKEN=args.token,
+                   SHUTUP_AND_RUN_RELAY_ADMIN_TOKEN=secrets.token_hex(12))
+        secure = ["--plain"]
+        if args.tls:
+            cert, key = os.path.join(work, "cert.pem"), os.path.join(work, "key.pem")
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
+                            "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                            "-subj", "/CN=relay-load", "-addext", "subjectAltName=IP:127.0.0.1",
+                            "-keyout", key, "-out", cert], check=True, capture_output=True)
+            secure = ["--tls-cert", cert, "--tls-key", key]
+            args.ssl = ssl.create_default_context(cafile=cert)
+        relay = subprocess.Popen([args.binary, "relay", *secure, "--agents", args.agents, "--proxy", args.proxy],
                                  env=env, stdout=subprocess.DEVNULL)
         pid = relay.pid
         await asyncio.sleep(0.5)
@@ -259,6 +281,8 @@ async def main():
         a.error("--binary, or --agents and --proxy of a relay already running")
     else:
         prefix = "load-"
+        if args.tls:
+            args.ssl = ssl.create_default_context(cafile=args.cafile)
     try:
         server = await asyncio.start_server(site, "127.0.0.1", 0, backlog=4096)
         site_port = server.sockets[0].getsockname()[1]

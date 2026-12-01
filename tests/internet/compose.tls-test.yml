@@ -1,0 +1,29 @@
+# For tests/internet/tls.sh only, on top of examples/relay/compose.yml: the
+# relay image built from the binary under test, and Pebble (Let's Encrypt's
+# test server) in place of Let's Encrypt, so certbot issues and renews for
+# real, with its live/ links into archive/, without a DNS provider. Pebble
+# takes every challenge (PEBBLE_VA_ALWAYS_VALID): DNS-01 on Cloudflare is
+# the one part this does not run.
+services:
+  relay:
+    image: shutup-and-run-relay:tls-test
+    networks:
+      default:
+        aliases: [relay.test]
+
+  certbot:
+    image: certbot/certbot:v5.10.0
+    entrypoint: ["/bin/sh", "/certbot-test.sh"]
+    volumes:
+      - ${TLS_TEST_DIR:?}/certbot-test.sh:/certbot-test.sh:ro
+    depends_on: [pebble]
+
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:${PEBBLE_VERSION:-2.8.0}
+    environment:
+      PEBBLE_VA_ALWAYS_VALID: "1"
+      PEBBLE_VA_NOSLEEP: "1"
+      PEBBLE_WFE_NONCEREJECT: "0"
+    ports:
+      # The management port, for the test authority's certificates.
+      - "127.0.0.1:15000:15000"

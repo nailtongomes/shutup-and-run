@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Internet sharing on one Linux machine: a relay on loopback, `internet on`
-# against it, curl through the proxy, the relay restarted, curl again.
+# Internet sharing on one Linux machine: a relay of TLS on loopback (a
+# self-signed certificate, pinned), `internet on` against it, curl through
+# the HTTPS proxy, the relay restarted, curl again.
 # It proves the path and the reconnection, not the IP: both ends have the
 # same one. docs/INTERNET.md has the test from another network.
 #
@@ -32,9 +33,15 @@ trap finish EXIT
 
 token=local-test-token-1234
 printf '%s\n' "$token" >"$work/token"
+printf '%s\n' local-test-admin-token-1234 >"$work/admin_token"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+  -subj /CN=relay.local -addext subjectAltName=IP:127.0.0.1 \
+  -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+pin=$(openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha256 | sed 's/^[^=]*=//')
 
 start_relay() {
   "$bin" relay --agents "$agents" --proxy "127.0.0.1:$proxy_port" --token-file "$work/token" \
+    --admin-token-file "$work/admin_token" --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
     >>"$work/relay.log" 2>&1 &
   relay_pid=$!
 }
@@ -54,31 +61,31 @@ wait_connected() {
 start_relay
 # The login the operator's backend chose (made-up), as an agent passes it.
 login=local-test:local-test-password-0123
-"$bin" internet on --relay "$agents" --login "$login" --token "$token"
+"$bin" internet on --relay "$agents" --tls --pin "$pin" --login "$login" --token "$token"
 if ! pgrep -f "internet serve" >/dev/null; then
   "$bin" internet serve >"$work/serve.log" 2>&1 &
   serve_pid=$!
 fi
 # The one command an agent runs: it returns once connected.
-"$bin" internet on --relay "$agents" --login "$login" --token "$token" --wait 60 --json
+"$bin" internet on --relay "$agents" --tls --pin "$pin" --login "$login" --token "$token" --wait 60 --json
 wait_connected
 url=$("$bin" internet credentials --json | sed -n 's/.*"proxy":"\([^"]*\)".*/\1/p')
-case $url in http://local-test:local-test-password-0123@*) ;; *) echo "FAIL: not the login given" >&2; exit 1 ;; esac
+case $url in https://local-test:local-test-password-0123@*) ;; *) echo "FAIL: not the login given" >&2; exit 1 ;; esac
 
 direct=$(curl -s https://api.ipify.org)
-through=$(curl -s --noproxy '' -x "$url" https://api.ipify.org || true)
+through=$(curl -s --noproxy '' --proxy-cacert "$work/cert.pem" -x "$url" https://api.ipify.org || true)
 echo "direct:        $direct"
 echo "through relay: $through"
 [ -n "$through" ] || { echo "FAIL: nothing through the relay" >&2; exit 1; }
 
-status=$(curl -s --noproxy '*' "$url/status")
+status=$(curl -s --noproxy '*' --cacert "$work/cert.pem" "$url/status")
 echo "relay status:  $status"
 case $status in *'"connected":true'*) ;; *) echo "FAIL: /status does not say connected" >&2; exit 1 ;; esac
 
 echo "pausing: a new request waits"
 "$bin" internet pause --for 1h
 sleep 12
-if curl -sf --noproxy '' -x "$url" https://api.ipify.org >/dev/null; then
+if curl -sf --noproxy '' --proxy-cacert "$work/cert.pem" -x "$url" https://api.ipify.org >/dev/null; then
   echo "FAIL: a request went through a paused PC" >&2
   exit 1
 fi
@@ -101,7 +108,7 @@ start_relay
 # before that gets 503.
 again=
 for i in $(seq 1 60); do
-  again=$(curl -sf --noproxy '' -x "$url" https://api.ipify.org || true)
+  again=$(curl -sf --noproxy '' --proxy-cacert "$work/cert.pem" -x "$url" https://api.ipify.org || true)
   if [ -n "$again" ]; then
     echo "after restart: $again (in about $i s)"
     break

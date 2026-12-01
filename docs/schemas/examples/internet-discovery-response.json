@@ -1,5 +1,6 @@
 {
   "relay": "relay.example.com:7000",
+  "tls": true,
   "token": "example-relay-token-123",
   "login": "pc-desk-07:example-password-0123"
 }

@@ -54,4 +54,13 @@ Keep that separate from the jobs. Each running slot also costs about **12 MiB** 
 
 The relay of internet sharing (`shutup-and-run relay`) is small next to the traffic it carries. With `tests/internet/relay-load.py` (0.2.42, one 4-core machine, simulated PCs at a 50 to 120 ms round trip), a burst of 500 streams on four PCs took 27 MiB and 0.1 s of CPU, and one of 2000 took 45 MiB and 0.6 s: about 20 KB a stream. The table, and what limits first (140 streams per PC, the 10 s a stream waits for a place, the homes' upload), are in [INTERNET.md, "How many at once"](INTERNET.md#how-many-at-once).
 
+**With TLS** (0.2.46, `relay-load.py --tls` against `--plain`, the same machine and burst, simulated PCs at a 50 ms round trip, 64 idle connections each, all of them TLS too):
+
+| Burst | Relay memory, plain → TLS | Relay CPU, plain → TLS | Opened, median (95%), plain → TLS |
+| --- | --- | --- | --- |
+| 500 streams on 4 PCs | 20 → 33 MiB | 0.20 → 0.61 s | 0.38 s (1.11) → 0.86 s (1.33) |
+| 2000 streams on 15 PCs | 68 → 110 MiB | 0.80 → 2.47 s | 1.02 s (1.61) → 4.83 s (5.38) |
+
+The relay's CPU is every handshake of the burst (2000 containers and 960 idle PC connections) and the bytes encrypted twice: about half a millisecond a handshake. The longer opening times are mostly the load generator's: one Python process makes all 2000 handshakes in turn on the same machine, where in use each container makes its own. Memory grows about 40% (some 15 KB more a connection). 512 MiB still covers several thousand streams; the homes' upload stays the limit. The certificate is ECDSA (`certbot.sh`), whose handshake costs a fraction of an RSA one when hundreds of PCs reconnect after a restart.
+
 Reserve **512 MiB** (`examples/relay/compose.yml`): the kernel's socket buffers count in a container's memory, and under real traffic they are larger than in the test. Give it **65536 open files** (two per stream): with 1024 a burst of 900 spent 16 s of CPU on failed `accept`s. The machine's bandwidth is what to watch: with the containers on the relay's own server, each byte crosses its link once.

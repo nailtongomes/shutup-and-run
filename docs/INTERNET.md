@@ -3,7 +3,7 @@
 A PC that cannot run containers (no WSL, too little memory, a weak machine) can still lend its **internet connection**. The operator's containers run in a datacenter; their requests and their Chrome leave through the client's home connection, so a court's or a site's system sees the client's residential IP, not the datacenter's.
 
 ```
-container (datacenter) --HTTP proxy--> relay (operator's server) <--TCP, opened by the PC-- PC (client's home) --> site
+container (datacenter) --HTTPS proxy--> relay (operator's server) <--TLS, opened by the PC-- PC (client's home) --> site
 ```
 
 The PC dials out to a relay the operator runs and keeps 16 idle connections open to it (Chrome opens 10 to 30 for one page). Nothing is opened on the PC or its router, so it works behind NAT and CGNAT. When a container asks the relay's proxy for `host:port`, the relay sends that line down one idle connection; the PC resolves the name with its own DNS, dials the site and copies the bytes both ways. No Docker and no WSL: the `.exe` alone does it, and the same binary does it on Linux.
@@ -19,7 +19,7 @@ Alpha. Read [Risks](#risks-and-what-is-left-out) before turning it on for a clie
 | WebSocket or TCP with multiplexing (yamux, HTTP/2) | Fewer connections, but a framing layer, flow control and a new crate on both sides. |
 | **A reverse connection pool in the binary (chosen)** | One TCP connection per stream, no multiplexing: an idle connection waits for one `C host:port` line, then becomes the stream, and `tokio::io::copy_bidirectional` does the rest. About 1,600 lines of Rust on both sides (the CLI and the page included, the tests apart), no new crate, nothing more to install, bytes counted where they cross, and reconnection is the same loop as the first connection. The relay is the same binary: `shutup-and-run relay`. |
 
-The relay speaks plain HTTP proxy (`CONNECT` for HTTPS, `http://` URLs for plain HTTP), which `requests`, `curl` and Chrome all use. The PC is chosen by the proxy login: user = the PC's id, password = its secret. Chrome takes no proxy login on its command line, so the relay can also open a port with no login that always goes out through one PC (`--open PORT=ID:SECRET`).
+The relay speaks HTTP proxy (`CONNECT` for HTTPS, `http://` URLs for plain HTTP), inside TLS since 0.2.46 (an HTTPS proxy, `https://ID:SECRET@relay.example.com:8080`), which `requests`, `httpx`, `curl` and Chrome all use. The PC is chosen by the proxy login: user = the PC's id, password = its secret. Chrome takes no proxy login on its command line, so the relay can also open a port with no login that always goes out through one PC (`--open PORT=ID:SECRET`).
 
 ## The operator: the relay
 
@@ -33,60 +33,52 @@ curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/sc
 
 It makes the token (`/etc/shutup-and-run/relay_token`), the systemd unit `shutup-and-run-relay` with PCs on `0.0.0.0:7000` and the proxy on Docker's bridge address (`172.17.0.1:8080`, loopback until Docker is there; `SHUTUP_AND_RUN_RELAY_PROXY` for a VPN address), and prints what to give the clients. Install the worker first if its jobs run on the same server. The plain install line restarts the relay on the new binary; `--uninstall` removes it.
 
-Or with Docker, the release's image (about 20 MB, `ghcr.io/nailtongomes/shutup-and-run-relay`, pushed as each version and `latest`):
-
-```bash
-docker run -d --name relay --restart unless-stopped --init --ulimit nofile=65536 \
-  -p 7000:7000 -p 172.17.0.1:8080:8080 \
-  -e SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN ghcr.io/nailtongomes/shutup-and-run-relay:0.2.45
-```
-
-The token comes from `SHUTUP_AND_RUN_RELAY_TOKEN` (or `--token-file`); without one the relay accepts any PC. To add it to a compose file you already run, paste the `relay` service of `examples/relay/compose.yml` and put `RELAY_TOKEN` in its `.env`; on its own:
+Or with Docker Compose, the release's image (about 20 MB, `ghcr.io/nailtongomes/shutup-and-run-relay`, pushed as each version and `latest`, amd64 and arm64), **with TLS and a Let's Encrypt certificate it issues and renews by itself** ([TLS and certificates](#tls-and-certificates), below, step by step):
 
 ```bash
 cd examples/relay
-echo "RELAY_TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')" > .env   # what every PC must send
-docker compose up -d
-docker compose logs -f relay        # "PC <id> connected from <ip>", a line per stream, a summary per minute
+cp .env.example .env && chmod 600 .env   # your DNS name, two tokens, a Cloudflare DNS token
+docker compose up -d                     # certbot issues, then the relay starts
+docker compose logs -f relay             # "TLS, certificate sha256 ...", "PC <id> connected from <ip>", a line per stream
 ```
 
-The compose file names this release's image (an update is changing that version and `docker compose up -d`), runs Docker's init so a stop takes a moment instead of 10 s, and gives the relay 512 MB, 65536 open files (two per stream; a container's default of 1024 stops at about 450 streams) and a log kept to 30 MB. Give the PCs a **DNS name** for the relay (`relay.example.com:7000`), not its address: moving it to another machine is then this file, its `.env` and the name, and no PC is invited again. The relay raises its own limit of open files to what the system allows when it starts (0.2.42) and says so in its log when that is under 16384; the systemd unit of `install.sh` asks for 65536.
+The compose file names this release's image (an update is changing that version and `docker compose up -d`), runs Docker's init so a stop takes a moment instead of 10 s, and gives the relay 512 MB, 65536 open files (two per stream; a container's default of 1024 stops at about 450 streams) and a log kept to 30 MB. Give the PCs a **DNS name** for the relay (`relay.example.com:7000`), not its address: the certificate names it, and moving the relay to another machine is then this folder, its `.env` and the name, and no PC is invited again. The relay raises its own limit of open files to what the system allows when it starts (0.2.42) and says so in its log when that is under 16384; the systemd unit of `install.sh` asks for 65536. Without TLS, on a private network or for a test: `compose.dev.yml` (`--plain`, said in the relay's first line).
 
-- The token keeps unknown PCs out: without it anyone who finds port 7000 can connect one. Give it to the client with the relay's address (`internet on --relay HOST:7000 --token TOKEN`), or let your poll URL hand both out (`internet on --discover`, [contract](INTEGRATION-CONTRACT.md#internet-discovery)).
+- **Two tokens** (0.2.46): the PCs' token (`RELAY_TOKEN`, `SHUTUP_AND_RUN_RELAY_TOKEN` or `--token-file`) keeps unknown PCs out and goes in the private invitations (`sars://ID:PASSWORD@relay.example.com:7000?token=TOKEN`, or your poll URL hands it out with `internet on --discover`, [contract](INTEGRATION-CONTRACT.md#internet-discovery)); the operator's token (`RELAY_ADMIN_TOKEN`, `SHUTUP_AND_RUN_RELAY_ADMIN_TOKEN` or `--admin-token-file`) alone opens `/pcs` and below: the list, a PC's password, suspensions. A PC never holds it. With TLS both are required and must differ; without TLS the operator's is optional, and the PCs' token opens `/pcs` as before.
 
-- `7000` is published: the PCs dial in there, with the token. Open it in the server's firewall.
-- `8080` is the proxy. The compose file of 0.2.44 publishes it for any address (`RELAY_PROXY_FROM=any`): a container anywhere uses `http://ID:SECRET@relay.example.com:8080`, services of the same compose file `http://ID:SECRET@relay:8080`. The `docker run` line above and `install.sh` keep it on Docker's bridge address, `172.17.0.1:8080`, which the jobs of a worker on the same server reach and the internet does not.
-- **Who the proxy answers** (0.2.44): private addresses (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10 as Tailscale uses, fc00::/7: this server's containers, Docker's networks, a VPN), and those of `--proxy-from` (`SHUTUP_AND_RUN_RELAY_PROXY_FROM`, `RELAY_PROXY_FROM` in the compose's `.env`): `any`, every address, which is the compose file's default, so a container anywhere (another server, AWS Fargate, any serverless) uses `http://ID:SECRET@relay.example.com:8080` with no VPN; or a list, `198.51.100.20,198.51.100.32/28`. Every other address gets `403` before any login is read, counted once a minute in the log (`relay: proxy refused 12 connection(s) from public addresses not in --proxy-from, the last from 192.0.2.9`); the first line says which (`proxy on 0.0.0.0:8080 (any address, with a PC's password)`). Until 0.2.43 the proxy answered any address that reached it, and the docs kept it off the internet. A port of `--open` (no login) answers private addresses only, whatever the list. Docker keeps a published port's source address, which is what the relay reads; behind something that does not (a provider's proxy, Docker's userland proxy for IPv6), every connection seems to come from inside, so with a list check that an outside address gets `403`.
-- **The public invitation** (0.2.44): with `--public` (`SHUTUP_AND_RUN_RELAY_PUBLIC=1`, `RELAY_PUBLIC`, on in the compose file; it needs a token), a PC may join without the token. The line is `sar://relay.example.com:7000`, no login and no token (`internet on --join`, `SHUTUP_AND_RUN_JOIN`), and can be published: the PC makes its own id and password, and `GET /pcs` marks it `"public": true`. Nobody can use it until the operator takes its password with the token, `GET /pcs/ID/secret` (the monitor's **Approve**), because nobody else has it. A PC that sends a wrong token is still refused.
-- **Flags and suspension** (0.2.44): the relay refuses nothing on its own. `GET /pcs` has, per PC, `flags` (`mail_ports`: a stream to 25, 465, 587 or 2525; `unusual_ports`: to another port that is not 80 or 443; `many_users`: more than 20 addresses used it in the last hour), `ports` (streams by such port, since the relay started) and `users_hour`; and, for the relay, `suspects`: addresses with 20 or more wrong proxy logins in the last hour (`from`, `wrong_logins`, `last_secs_ago`). Each first time is a log line, `relay: flag: ...`. `POST /pcs/ID/suspend` (with the token) sends no new stream through that PC (`403 PC ID is suspended by the operator`; a login of several skips it) while it stays connected; `POST /pcs/ID/resume` ends that. The relay keeps suspensions in memory; the monitor keeps them and sends them again after a restart.
-- For Chrome with no login: uncomment the `command` line with `--open=8101=${PC_ID}:${PC_SECRET}` in `compose.yml`, put `PC_ID` and `PC_SECRET` in its `.env`, and add `- "172.17.0.1:8101:8101"` under `ports`; Chrome uses `--proxy-server=http://relay:8101` from the same compose file, `http://172.17.0.1:8101` from a worker's job. With `docker run`: `... ghcr.io/nailtongomes/shutup-and-run-relay --agents=0.0.0.0:7000 --proxy=0.0.0.0:8080 --open=8101=ID:SECRET` and `-p 172.17.0.1:8101:8101`.
+- `7000` is published: the PCs dial in there, over TLS, with the token. Open it in the server's firewall.
+- `8080` is the HTTPS proxy. The compose file publishes it for any address (`RELAY_PROXY_FROM=any`): a container anywhere uses `https://ID:SECRET@relay.example.com:8080`. A container on the relay's own server uses the same name, so the certificate matches, without leaving the machine: `extra_hosts: ["relay.example.com:host-gateway"]` in its compose file. `install.sh` without a certificate keeps the proxy on Docker's bridge address, `172.17.0.1:8080`, plain, which the jobs of a worker on the same server reach and the internet does not.
+- **Who the proxy answers** (0.2.44): private addresses (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10 as Tailscale uses, fc00::/7: this server's containers, Docker's networks, a VPN), and those of `--proxy-from` (`SHUTUP_AND_RUN_RELAY_PROXY_FROM`, `RELAY_PROXY_FROM` in the compose's `.env`): `any`, every address, which is the compose file's default, so a container anywhere (another server, AWS Fargate, any serverless) uses `https://ID:SECRET@relay.example.com:8080` with no VPN; or a list, `198.51.100.20,198.51.100.32/28`. Every other address gets `403` before any login is read, counted once a minute in the log (`relay: proxy refused 12 connection(s) from public addresses not in --proxy-from, the last from 192.0.2.9`); the first line says which (`proxy on 0.0.0.0:8080 (any address, with a PC's password)`). Until 0.2.43 the proxy answered any address that reached it, and the docs kept it off the internet. A port of `--open` (no login) answers private addresses only, whatever the list. Docker keeps a published port's source address, which is what the relay reads; behind something that does not (a provider's proxy, Docker's userland proxy for IPv6), every connection seems to come from inside, so with a list check that an outside address gets `403`.
+- **The public invitation** (0.2.44): with `--public` (`SHUTUP_AND_RUN_RELAY_PUBLIC=1`, `RELAY_PUBLIC`, on in the compose file; it needs a token), a PC may join without the token. The line is `sars://relay.example.com:7000` (`sar://` without TLS), no login and no token (`internet on --join`, `SHUTUP_AND_RUN_JOIN`), and can be published: the PC makes its own id and password, and `GET /pcs` marks it `"public": true`. Nobody can use it until the operator takes its password with the operator's token, `GET /pcs/ID/secret` (the monitor's **Approve**), because nobody else has it. A PC that sends a wrong token is still refused.
+- **Flags and suspension** (0.2.44): the relay refuses nothing on its own. `GET /pcs` has, per PC, `flags` (`mail_ports`: a stream to 25, 465, 587 or 2525; `unusual_ports`: to another port that is not 80 or 443; `many_users`: more than 20 addresses used it in the last hour), `ports` (streams by such port, since the relay started) and `users_hour`; and, for the relay, `suspects`: addresses with 20 or more wrong proxy logins in the last hour (`from`, `wrong_logins`, `last_secs_ago`). Each first time is a log line, `relay: flag: ...`. `POST /pcs/ID/suspend` (with the operator's token) sends no new stream through that PC (`403 PC ID is suspended by the operator`; a login of several skips it) while it stays connected; `POST /pcs/ID/resume` ends that. The relay keeps suspensions in memory; the monitor keeps them and sends them again after a restart.
+- For Chrome with no login, on the relay's own server: `--open=8101=ID:SECRET` (in the relay service, `command: [--agents=0.0.0.0:7000, --proxy=0.0.0.0:8080, "--open=8101=${PC_ID}:${PC_SECRET}"]`, `PC_ID` and `PC_SECRET` in `.env`, and `- "172.17.0.1:8101:8101"` under `ports`); Chrome uses `--proxy-server=http://172.17.0.1:8101`. That port stays plain, with or without TLS, and answers private addresses only. From elsewhere, see [Chromium and Selenium](#chromium-and-selenium-the-proxys-login).
 
 The image is the release's own musl binary on `scratch` (`examples/relay/Dockerfile`), so what the relay speaks is what that release's PCs speak. A 0.2.27 relay refuses 0.2.26 PCs (`update it`): update the PCs with the relay. To run a build of your own, copy a musl binary (AGENTS.md) beside the Dockerfile as `shutup-and-run` and `docker build`.
 
-The relay keeps nothing on disk. A restart drops every stream; the PCs come back by themselves within seconds. Once a minute the log has a line per PC whose numbers changed: `relay: PC <id>: 64 idle, 2 open`, and `, 3 refused at 140 streams` once it refused any (0.2.32) ("How many at once"), and `relay: PC <id> disconnected, last heard 40s ago` when one is gone (0.2.42), or `relay: PC <id> waits: INTERNET_PAUSED` when it began to wait (0.2.43).
+The relay keeps nothing on disk but reads its certificate. A restart drops every stream; the PCs come back by themselves within seconds. Once a minute the log has a line per PC whose numbers changed: `relay: PC <id>: 64 idle, 2 open`, and `, 3 refused at 140 streams` once it refused any (0.2.32) ("How many at once"), and `relay: PC <id> disconnected, last heard 40s ago` when one is gone (0.2.42), or `relay: PC <id> waits: INTERNET_PAUSED` when it began to wait (0.2.43).
 
 **Connected** (0.2.42) means heard from in the last 15 seconds (each idle connection pings every 10 s), or all of its idle connections taken by a burst within the last 3 seconds while it dials the next ones. A PC whose home lost its internet sends nothing, and its connections stay open on the relay until they time out: within 15 s it is no longer connected, and at once when one of them fails to answer a claim. Until 0.2.41 a PC was connected while it had any idle connection, for up to 35 s after its internet fell.
 
-**Which PCs are there.** `GET /pcs` on the proxy port, with the relay's token as a bearer, lists every PC the relay knows, connected first: `id`, `connected`, `from` (0.2.42: the address its newest connection came from, in most homes the address its streams leave from), `connected_secs` (0.2.42: connected for how long, `null` when it is not), `users` (0.2.42: how many addresses, the operator's containers, have a stream open through it now), `idle`, `open` (streams now), `streams` (0.2.32: places taken of the 140, streams still being set up included), `busy` (streams refused for the 140, since the relay started), `busy_secs_ago` (0.2.33: how long ago the last of those was, `null` for none), `seen_secs_ago` (for a PC that is not connected, how long it has been gone), `sent_bytes` and `received_bytes` (the containers', since the relay started), `version` (0.2.43: the release the PC runs, `null` for one older than 0.2.43) and `waiting` (0.2.43: while a PC is not connected because it waits, `{"code": "INTERNET_PAUSED", "resumes_secs": 3540}`; `null` otherwise). Never a password. A relay without a token answers `404`.
+**Which PCs are there.** `GET /pcs` on the proxy port, with the operator's token as a bearer, lists every PC the relay knows, connected first: `id`, `connected`, `from` (0.2.42: the address its newest connection came from, in most homes the address its streams leave from), `connected_secs` (0.2.42: connected for how long, `null` when it is not), `users` (0.2.42: how many addresses, the operator's containers, have a stream open through it now), `idle`, `open` (streams now), `streams` (0.2.32: places taken of the 140, streams still being set up included), `busy` (streams refused for the 140, since the relay started), `busy_secs_ago` (0.2.33: how long ago the last of those was, `null` for none), `seen_secs_ago` (for a PC that is not connected, how long it has been gone), `sent_bytes` and `received_bytes` (the containers', since the relay started), `version` (0.2.43: the release the PC runs, `null` for one older than 0.2.43) and `waiting` (0.2.43: while a PC is not connected because it waits, `{"code": "INTERNET_PAUSED", "resumes_secs": 3540}`; `null` otherwise). Never a password. With TLS (0.2.46) the answer also has `certificate`: `expires`, `days_left` and `sha256` of the one in use. A relay without a token answers `404`.
 
 **A PC that waits is not down** (0.2.43). When the person at the PC pauses it, a laptop is on its battery under 60%, someone presents or plays full screen, the network is metered, it is outside its `--hours` or its day's data is used, the PC closes its idle connections, as before, and keeps one more that only says why: its greeting ends with `v=0.2.43,w=INTERNET_PAUSED,r=3540` (the code of the wait and the seconds until it ends, when known). The relay never gives that connection to a container; `GET /pcs` shows the PC not connected and `waiting`, and the monitor shows it in yellow, not as down. Every greeting of a 0.2.43 PC ends with its version, `v=0.2.43`. A relay older than 0.2.43 refuses that fifth word (`not a shutup-and-run PC`); the PC greets it again without the word and connects as before, and its waits show there as down: update the relay first.
 
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" http://172.17.0.1:8080/pcs
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" https://relay.example.com:7000/pcs
 # {"pcs":[{"busy":0,"busy_secs_ago":null,"connected":true,"connected_secs":5400,"from":"203.0.113.7","id":"pc-cliente-01","idle":64,"open":3,"received_bytes":5120334,"seen_secs_ago":2,"sent_bytes":80211,"streams":3,"users":2}]}
 ```
 
-The same `GET /pcs` answers on the PCs' port too (0.2.41), `7000`, which is open to the internet where the proxy is not: that is where the owner's monitor reads it ([The monitor](#the-monitor-relays-new-pcs-and-the-env)). Only that request, with the token; anything else there is a PC's greeting.
+The same `GET /pcs` answers on the PCs' port too (0.2.41), `7000`, which is open to the internet where the proxy is not: that is where the owner's monitor reads it ([The monitor](#the-monitor-relays-new-pcs-and-the-env)). Only the operator's routes, with the operator's token; anything else there is a PC's greeting. With a certificate those routes never answer in the clear, not even on an `--open` port.
 
-By hand: `shutup-and-run relay --agents 0.0.0.0:7000 --proxy 172.17.0.1:8080 --token-file FILE` (the proxy on a private address), with `--proxy-from ADDRESS,...` for public ones.
+By hand: `shutup-and-run relay --tls-cert fullchain.pem --tls-key privkey.pem --agents 0.0.0.0:7000 --proxy 0.0.0.0:8080 --token-file FILE --admin-token-file FILE2`, with `--proxy-from ADDRESS,...` for who may use the proxy; or `--plain` in place of the two files, on a private network.
 
 ### Several PCs behind one login: when one connection drops, the next (0.2.41)
 
 PCs that share one password can be named together, in the order to use them: user `vm-1+vm-2+phone` (up to 16). Each new stream goes out through the first of them that is connected and has a place among its 140; while `vm-1` is up, the site always sees `vm-1`'s IP. When `vm-1` drops, sleeps, waits (its hours, a battery, a pause) or is full, the next stream takes `vm-2`, and back to `vm-1` once it returns. A stream already open stays on its PC and ends with it, so a site sees the IP change at that moment. When none is there, the proxy waits up to 10 seconds, then `503`.
 
 ```bash
-curl -x "http://vm-1+vm-2+phone:PASSWORD@172.17.0.1:8080" https://api.ipify.org
-curl -s "http://vm-1+vm-2+phone:PASSWORD@172.17.0.1:8080/status"
+curl -x "https://vm-1+vm-2+phone:PASSWORD@relay.example.com:8080" https://api.ipify.org
+curl -s "https://vm-1+vm-2+phone:PASSWORD@relay.example.com:8080/status"
 # {"connected":true,"id":"vm-1+vm-2+phone","pcs":[...],"using":"vm-1"}
 ```
 
@@ -96,26 +88,94 @@ Every PC of the login that the relay knows must have that password; one it has n
 
 ### The monitor: relays, new PCs and the env
 
-The owner's monitor (`shutup-and-run monitor`, on their own PC, [its docs](../src/monitor/docs.en.html)) has **Internet relays**: add a relay with the address its PCs dial (`HOST:7000`), its token, and where the containers reach its proxy (`172.17.0.1:8080` by default). Every 15 seconds it reads `GET /pcs` there and lists each PC: connected for how long or **down for how long**, the address it comes from, streams of 140, how many containers use it, refused at 140, bytes. The relay's line sums it up (`3 of 4 connected · 57 streams · 5 containers`) and names the PCs that are down, and so does the card's title, closed or not, and the page's tab (`(1)`): a client's PC that is turned off or lost its internet shows there within about 30 seconds. A PC that waits (paused at the PC, its battery, a presentation, a metered network, its hours or its day's data) shows in yellow with the reason and when it resumes, and is not counted as down (0.2.43, with relay and PC of 0.2.43). A **version** column names each PC's release, in yellow when it is not the monitor's, and "before 0.2.43" for an older one: run the client's line again to update it. The monitor remembers every PC it saw connected (in `monitor.json`): when the relay restarts, which forgets its PCs, one that was off then still shows as down instead of leaving the list (0.2.43). **Forget** takes a PC off the list.
+The owner's monitor (`shutup-and-run monitor`, on their own PC, [its docs](../src/monitor/docs.en.html)) has **Internet relays**: add a relay with the address its PCs dial (`relay.example.com:7000`), **TLS** ticked, the operator's token, the PCs' token and where the containers reach its proxy (with TLS, `relay.example.com:8080` by default; a self-signed certificate also needs its fingerprint). It reads over https and checks the certificate, and says when it expires within 14 days. Every 15 seconds it reads `GET /pcs` there and lists each PC: connected for how long or **down for how long**, the address it comes from, streams of 140, how many containers use it, refused at 140, bytes. The relay's line sums it up (`3 of 4 connected · 57 streams · 5 containers`) and names the PCs that are down, and so does the card's title, closed or not, and the page's tab (`(1)`): a client's PC that is turned off or lost its internet shows there within about 30 seconds. A PC that waits (paused at the PC, its battery, a presentation, a metered network, its hours or its day's data) shows in yellow with the reason and when it resumes, and is not counted as down (0.2.43, with relay and PC of 0.2.43). A **version** column names each PC's release, in yellow when it is not the monitor's, and "before 0.2.43" for an older one: run the client's line again to update it. The monitor remembers every PC it saw connected (in `monitor.json`): when the relay restarts, which forgets its PCs, one that was off then still shows as down instead of leaving the list (0.2.43). **Forget** takes a PC off the list.
 
 - **+ New PC** asks an id, a group and the kind of machine, makes a password (or takes the group's: PCs of one group share it) and keeps it in the monitor's Values as `INTERNET_<GROUP>`, then shows, once, the one line that installs that machine: Windows, a Windows VM no one logs on to, Android (Termux) or Linux. The line carries the password and the relay's token; the page shows it only then. **Copy a message for the client** copies the line with what it does, where to paste it, how to pause it, and a link to [INTERNET-CLIENT.md](INTERNET-CLIENT.md), written for the client or the client's AI assistant ([in Portuguese](INTERNET-CLIENTE.pt-BR.md)).
 - **Public invitation** (0.2.44), a button of the relay: the line with the relay's address only, to publish. A PC that runs it shows as **waiting for approval**; **Approve** takes its password from the relay into Values (`INTERNET_<ID>`), and it is then like an invited PC. Each PC has **Suspend** and **Release**, and the flags of `GET /pcs` (mail ports, unusual ports, many addresses) and the addresses with wrong logins are in red on the relay's line, the card and the tab's title.
-- **A container elsewhere** (0.2.44), the last kind of machine in the same dialog: `EGRESS_PROXY_URL=http://ID:PASSWORD@PROXY`, the relay's proxy address with that PC's password, for an orchestrator the monitor does not push (a secret of an AWS task). Shown with the install line, only then.
+- **A container elsewhere** (0.2.44), the last kind of machine in the same dialog: `EGRESS_PROXY_URL=https://ID:PASSWORD@PROXY` (`http://` without TLS), the relay's proxy address with that PC's password, for an orchestrator the monitor does not push (a secret of an AWS task). Shown with the install line, only then.
 - **Env for containers**: tick PCs in the order to use them; it writes `HTTPS_PROXY`, `HTTP_PROXY`, `PROXY_STATUS_URL` and `EGRESS_PROXY_URL` (0.2.44: read by images with a forwarder of their own, such as [rpa-worker-selenium](https://github.com/nailtongomes/rpa-worker-selenium), which sends Chrome, Firefox and Java through it too and stops before running when the PC is not there) with `{{kv.INTERNET_<GROUP>}}` in place of the password. "Put in the push" adds them to the burst's request (the monitor puts the value in when it pushes); "Copy as JSON" is for an orchestrator of your own, which puts its own secret there.
 
 ### One client's connection for several containers
 
-A client's PC has an id, its alias on the relay: `ajus`, `ajus-office`. Any number of containers use it at once with the same login, `http://ajus:PASSWORD@172.17.0.1:8080`, up to 140 streams together (about 7 browsers, many more `curl` or `requests` clients); the monitor shows how many containers use it now. A client with several machines gets one id each, in one group (one password), and a container names them in order, `ajus-1+ajus-2`. There is no alias on the relay apart from the ids: the login is the list.
+A client's PC has an id, its alias on the relay: `ajus`, `ajus-office`. Any number of containers use it at once with the same login, `https://ajus:PASSWORD@relay.example.com:8080`, up to 140 streams together (about 7 browsers, many more `curl` or `requests` clients); the monitor shows how many containers use it now. A client with several machines gets one id each, in one group (one password), and a container names them in order, `ajus-1+ajus-2`. There is no alias on the relay apart from the ids: the login is the list.
+
+## TLS and certificates
+
+Since 0.2.46 the relay speaks TLS on both its ports, with `rustls` (as the rest of the program), and the protocol inside is the one it was: a PC's greeting, the pings, `C host:port`, the proxy's `CONNECT`. What it covers:
+
+| Link | Over TLS | Checked by |
+| --- | --- | --- |
+| PC → relay (`7000`) | the PC's id and password, the PCs' token, every site's name, plain-`http://` pages | the PC: the authorities Mozilla trusts (built in, `webpki-roots`: nothing to install on the PC), or a pin |
+| Container → relay (`8080`) | the proxy's login, `CONNECT host:port`, plain-`http://` pages | the container's own client (curl, Python, Chrome): the system's authorities |
+| Monitor → relay (`7000`) | the operator's token, the list, a PC's password at Approve | the monitor: Mozilla's authorities, or the fingerprint |
+
+HTTPS sites stay encrypted end to end inside that, as before. No mTLS and no certificate per PC: a PC proves itself with its id, password and the PCs' token, inside TLS. **Never a fallback to plain**: a PC with `sars://` (`relay_tls` in `internet.json`) that cannot check the certificate does not connect (`INTERNET_RELAY_CERTIFICATE`), and a relay with a certificate answers nothing in the clear on its two ports. The plain mode is said by name: `relay --plain` (`SHUTUP_AND_RUN_RELAY_PLAIN=1`), `sar://` on the PC; a relay with neither a certificate nor `--plain` does not start. A TLS handshake has 10 seconds, and the first line or request after it 15, on both ports: a client that opens a port and says nothing holds it no longer.
+
+### A Let's Encrypt certificate, with Docker Compose
+
+On a Linux server with Docker, the two ports reachable from the internet, and a domain whose DNS is at Cloudflare. Nothing of the server's other services changes: no Caddy, cloudflared or ports 80 and 443 are needed, because the certificate is proved by a DNS record (the DNS-01 challenge).
+
+1. **DNS.** An `A` record for the relay's name (say `relay.example.com`) to the server's public IP, **DNS only** (the grey cloud): Cloudflare's proxy carries HTTP, not these ports.
+2. **A Cloudflare API token** for the challenge: My Profile, API Tokens, Create Token, the template "Edit zone DNS", limited to that one zone. It stays in the server's `.env`; only the `certbot` service reads it.
+3. **The folder.** `examples/relay` of this repository on the server (`compose.yml`, `certbot.sh`, `.env.example`). `cp .env.example .env`, `chmod 600 .env`, and fill in `RELAY_DOMAIN`, `RELAY_TOKEN` and `RELAY_ADMIN_TOKEN` (two different ones: `head -c 24 /dev/urandom | base64 | tr -d '/+='`), `CLOUDFLARE_API_TOKEN` and, optionally, `LETSENCRYPT_EMAIL`. Nothing of your deployment is written in the compose file: it reads `.env`.
+4. **Start.** `docker compose up -d`. The `certbot` service (`certbot/dns-cloudflare`) asks Let's Encrypt for an ECDSA certificate for `RELAY_DOMAIN`, writes the challenge's record, waits 30 s for it to spread, and stores the result in the volume `letsencrypt`; once it is there the relay starts with it. The first time takes a minute or two. `CERTBOT_SERVER=https://acme-staging-v02.api.letsencrypt.org/directory` in `.env` makes a trial run against Let's Encrypt's staging (its certificates are not trusted: remove the volume, `docker compose down -v`, before the real one).
+5. **Check.** `docker compose logs relay` starts with `TLS, certificate sha256 ..., expires ...`; from any machine, `curl -s -H "Authorization: Bearer $RELAY_ADMIN_TOKEN" https://relay.example.com:7000/pcs` answers the list, with `certificate.days_left`; the monitor's relay, with TLS ticked, shows it.
+
+**Renewal.** `certbot.sh` runs `certbot renew` every 12 hours, which renews 30 days before the certificate ends (Let's Encrypt's are valid 90 days, or less as their policy changes: nothing here assumes a length). certbot writes the new files beside the old ones in `archive/` and moves the links in `live/`, which is what the relay reads (`/certs/live/NAME/fullchain.pem` and `privkey.pem`, read-only). The relay looks at those files every 10 minutes, and at once on `docker compose kill -s HUP relay`:
+
+- a new pair that loads, with the key that is its certificate's and not expired, takes the place of the old one for **the connections that follow**. Open streams and the PCs' idle connections keep the session they have; nothing is cut, no PC reconnects. The log says `relay: certificate reloaded, sha256 ..., expires ...`.
+- a pair that does not load (half written, the wrong key, expired, garbage) **changes nothing**: the certificate in use stays, and the log says `relay: kept the certificate in use (expires ...): the new one does not load: ...`. That pair is not tried again until the files change again.
+- a renewal that fails (Cloudflare's token revoked, Let's Encrypt down) leaves `live/` as it was: certbot tries again 12 hours later. From 14 days before the end, the relay says so once a day in its log, and the monitor in red on the relay's line and the card's title. A certificate that does expire is refused by every PC and every container: they stop, and nothing falls back to plain.
+
+No restart is needed for a renewal. A restart of the relay (an update, `docker compose restart relay`) cuts every open stream, as before: the PCs come back by themselves within seconds, and the monitor sends again the suspensions it keeps.
+
+### Without Docker, or a certificate of your own
+
+- **install.sh** (`SHUTUP_AND_RUN_RELAY_SERVER=1`): with `SHUTUP_AND_RUN_RELAY_TLS_CERT` and `SHUTUP_AND_RUN_RELAY_TLS_KEY` (the paths of the PEM files, such as certbot's on the host), the systemd unit runs the relay with them; without them it runs `--plain` and says so. It makes both tokens, `/etc/shutup-and-run/relay_token` (PCs) and `relay_admin_token` (monitor). Renew with certbot on the host as usual; `systemctl kill -s HUP shutup-and-run-relay` reads at once.
+- **Any PEM certificate** works: a full chain and its key (RSA or ECDSA, PKCS#8, PKCS#1 or SEC1). A certificate Mozilla's authorities did not sign needs a **pin** at each PC and in the monitor: the SHA-256 of the certificate (`openssl x509 -in cert.pem -noout -fingerprint -sha256`), for a self-signed one; or of the authority that signed it, then the chain and the name are checked too and its renewals keep the same pin (a private authority). The invitation carries it, `sars://...?token=TOKEN&pin=AB12...`, as does `internet on --relay HOST:7000 --tls --pin AB12...` and the discovery answer's `pin`. A container then trusts that certificate itself (`curl --proxy-cacert`, `SSL_CERT_FILE` for Python). For the internet, Let's Encrypt is simpler: nothing to give anyone.
+
+A self-signed certificate for a test:
+
+```bash
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+  -subj /CN=relay.example.com -addext subjectAltName=DNS:relay.example.com \
+  -keyout privkey.pem -out fullchain.pem
+openssl x509 -in fullchain.pem -noout -fingerprint -sha256   # the pin
+```
+
+### From 0.2.45 or before
+
+No relay of this project was public before 0.2.46 by design, so there is no period with both: the relay, its PCs and the monitor change together.
+
+1. Server: update the image (or `install.sh`), and either set up the certificate as above (`compose.yml`, `.env` from `.env.example`: the old `RELAY_TOKEN` can stay the PCs' token; add a new `RELAY_ADMIN_TOKEN`) or say `--plain` (`compose.dev.yml`, or `SHUTUP_AND_RUN_RELAY_PLAIN=1`): a relay with neither stops at once and says why.
+2. Monitor: update it; edit the relay: tick TLS, the address with the certificate's name, the operator's token as the relay token and the old one as the PCs' token.
+3. PCs: a PC of 0.2.45 cannot speak TLS. Give each a new line from the monitor (**+ New PC** with its id and group keeps its password), which updates it and joins with `sars://`. A PC that is not reinvited keeps trying the old way and is refused; nothing of its connection is used meanwhile.
+4. Containers: `http://ID:SECRET@...:8080` becomes `https://ID:SECRET@relay.example.com:8080` (the monitor's env says it). A forwarder of its own, like rpa-worker-selenium's `EGRESS_PROXY_URL`, takes `https://` as it is.
+
+### Cost
+
+One TLS handshake per proxy connection of a container (one more round trip to the relay, and an ECDSA signature: a fraction of a millisecond of the relay's CPU). The PCs' handshakes happen when they open their idle connections, before any container asks, so a stream does not open slower on that side. The bytes are encrypted twice at the relay (in from one side, out to the other), with AES-GCM or ChaCha20 at gigabytes a second per core on x86 and ARM alike: the home's upload stays the limit. What it costs in memory and CPU, measured, is in [SIZING.md](SIZING.md#the-relay) (`tests/internet/relay-load.py --tls`).
+
+### Chromium and Selenium: the proxy's login
+
+`https://ID:SECRET@relay.example.com:8080` works as it is in `HTTPS_PROXY` for curl (7.52 or later), Python requests (urllib3 1.26 or later) and httpx, which log in with it. **Chromium does not**: `--proxy-server` takes no user or password, and a proxy that asks for one (`407`) stops a headless browser. What works, simplest first:
+
+- **A forwarder in the image**: rpa-worker-selenium's `EGRESS_PROXY_URL=https://ID:SECRET@relay.example.com:8080` runs a local proxy on `127.0.0.1:3128` with no login that logs in to the relay, and points Chrome, Firefox, Python and Java at it by policy. Tested in CI with that image, amd64 and arm64 (`tests/internet/tls.sh`): Python, Chrome, SeleniumBase UC and Firefox all go out through the PC.
+- **Playwright and Puppeteer** log in by themselves (`proxy: {server, username, password}`, `page.authenticate`); give the server as `https://relay.example.com:8080`.
+- **SeleniumBase** (`proxy="ID:SECRET@relay.example.com:8080"`) builds an extension that logs in; Chrome for Testing and Chromium load it, Google Chrome's own build stopped loading extensions from its command line in version 137.
+- **On the relay's server**, the `--open` port with no login, for that server's containers only.
+
+Selenium's own BiDi login hung in our test, as before.
 
 ## The client's PC
 
-**In one line, with the monitor's invitation (0.2.41).** When you already know the machine only lends its internet, the monitor's **+ New PC** gives one line with the relay, the login and the token inside (`sar://ID:PASSWORD@HOST:7000?token=TOKEN`). No `fit`, no worker:
+**In one line, with the monitor's invitation (0.2.41).** When you already know the machine only lends its internet, the monitor's **+ New PC** gives one line with the relay, the login and the token inside (`sars://ID:PASSWORD@HOST:7000?token=TOKEN`; `sar://` for a relay run with `--plain`). No `fit`, no worker:
 
 ```powershell
-$env:SHUTUP_AND_RUN_JOIN = "sar://vm-1:PASSWORD@relay.example.com:7000?token=TOKEN"; irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
+$env:SHUTUP_AND_RUN_JOIN = "sars://vm-1:PASSWORD@relay.example.com:7000?token=TOKEN"; irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
 ```
 
-A Windows machine no one logs on to, such as a virtual machine on Proxmox: the same in PowerShell **as an administrator**, with `$env:SHUTUP_AND_RUN_AT_BOOT = "1"` too. `internet on --at-boot` registers the task to start at boot as SYSTEM instead of at a person's logon; SYSTEM has no desktop, so presenting and full screen are never read there (a missing reading never holds), and the battery is read as on any PC. Update it the same way, as an administrator. `internet off` removes it. Termux: `curl -fsSL .../install-termux.sh | SHUTUP_AND_RUN_JOIN='sar://...' bash`. Linux: `curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_JOIN='sar://...' bash` (internet only, no Docker). By hand: `shutup-and-run internet on --join 'sar://...' --wait 60`.
+A Windows machine no one logs on to, such as a virtual machine on Proxmox: the same in PowerShell **as an administrator**, with `$env:SHUTUP_AND_RUN_AT_BOOT = "1"` too. `internet on --at-boot` registers the task to start at boot as SYSTEM instead of at a person's logon; SYSTEM has no desktop, so presenting and full screen are never read there (a missing reading never holds), and the battery is read as on any PC. Update it the same way, as an administrator. `internet off` removes it. Termux: `curl -fsSL .../install-termux.sh | SHUTUP_AND_RUN_JOIN='sars://...' bash`. Linux: `curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_JOIN='sars://...' bash` (internet only, no Docker). By hand: `shutup-and-run internet on --join 'sars://...' --wait 60`.
 
 The operator tells the client, or the client's AI agent, one line. Windows (PowerShell, as the user, no administrator, no WSL needed), with the `.exe` downloaded from the [latest release](https://github.com/nailtongomes/shutup-and-run/releases/latest):
 
@@ -132,12 +192,12 @@ A phone (Android, in Termux, no root): [Android](#android-a-phone-in-termux).
 
 Linux (root): `shutup-and-run internet on --relay relay.example.com:7000` writes and starts the systemd unit `shutup-and-run-internet`. Without systemd, keep `shutup-and-run internet serve` running. `install.sh` takes the same `SHUTUP_AND_RUN_RELAY`, `SHUTUP_AND_RUN_RELAY_TOKEN` and `SHUTUP_AND_RUN_INTERNET_LOGIN`, beside the worker it installs, or alone with `SHUTUP_AND_RUN_INTERNET_ONLY=1` (no Docker).
 
-**The login from the operator's backend.** `--login ID:PASSWORD` (the password 16 to 128 letters, digits, `-`, `_` or `.`) sets the id and the password the operator chose, so nothing has to come back from the PC: the task is created with `HTTPS_PROXY=http://ID:PASSWORD@relay:8080`, and the backend asks the relay's `GET /status` with the same login whether that PC is connected. Without it, the PC makes its own and `internet credentials` shows them. An agent sets it up in one command: `internet on --relay HOST:7000 --token TOKEN --login ID:PASSWORD --wait 60 --json`.
+**The login from the operator's backend.** `--login ID:PASSWORD` (the password 16 to 128 letters, digits, `-`, `_` or `.`) sets the id and the password the operator chose, so nothing has to come back from the PC: the task is created with `HTTPS_PROXY=https://ID:PASSWORD@relay.example.com:8080`, and the backend asks the relay's `GET /status` with the same login whether that PC is connected. Without it, the PC makes its own and `internet credentials` shows them. An agent sets it up in one command: `internet on --relay HOST:7000 --tls --token TOKEN --login ID:PASSWORD --wait 60 --json`.
 
 | Command | What it does |
 | --- | --- |
 | `fit [--json]` | before anything: `both` (containers and the internet) or `internet`, and why |
-| `internet on (--relay HOST:PORT \| --discover URL \| --join sar://...) [--login ID:PASSWORD \| --id NAME] [--token TOKEN] [--hours "mon-fri 19-07"] [--max-day 5g] [--metered] [--at-boot] [--wait SECONDS]` | turn on, or change; keeps the id, the password and the token of a previous `on`. `--discover` asks your URL (the poll URL serves) for the relay, the token and the login, once ([contract](INTEGRATION-CONTRACT.md#internet-discovery)). `--join` takes all three from the monitor's one line. `--at-boot` (Windows, as an administrator): at boot as SYSTEM, kept by later `on`s until `off`. `--wait` returns once connected, or exits 1 with the code and the hint |
+| `internet on (--relay HOST:PORT [--tls [--pin SHA256]] \| --discover URL \| --join sars://...) [--login ID:PASSWORD \| --id NAME] [--token TOKEN] [--hours "mon-fri 19-07"] [--max-day 5g] [--metered] [--at-boot] [--wait SECONDS]` | turn on, or change; keeps the id, the password and the token of a previous `on`. `--discover` asks your URL (the poll URL serves) for the relay, the token and the login, once ([contract](INTEGRATION-CONTRACT.md#internet-discovery)). `--join` takes all three from the monitor's one line (`sars://` is TLS, `sar://` plain TCP). `--tls`: the relay has a certificate, checked against the authorities Mozilla trusts or `--pin`; never plain instead, and kept by later `on`s to the same relay. `--at-boot` (Windows, as an administrator): at boot as SYSTEM, kept by later `on`s until `off`. `--wait` returns once connected, or exits 1 with the code and the hint |
 | `internet pause [--for 1h]`, `internet resume` | new streams wait (30m, 2h, 1d, `day`), or stop waiting; open ones go on |
 | `internet status [--json]` | `ok`, or why not, with a `hint`; bytes carried, and today's against `--max-day`. Exit 1 when on and not working |
 | `internet credentials [--json \| --env]` | the proxy address with the password, for the operator; `--env` as `HTTPS_PROXY=` and `HTTP_PROXY=` lines, for a task's env |
@@ -172,7 +232,7 @@ The binary is for 64-bit ARM, which nearly every phone sold since 2017 is (`unam
      | SHUTUP_AND_RUN_RELAY=relay.example.com:7000 SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN bash
    ```
 
-   Or with the monitor's line: `SHUTUP_AND_RUN_JOIN='sar://ID:PASSWORD@relay.example.com:7000?token=TOKEN'` in place of the relay and the token.
+   Or with the monitor's line: `SHUTUP_AND_RUN_JOIN='sars://ID:PASSWORD@relay.example.com:7000?token=TOKEN'` in place of the relay and the token.
 
    It downloads the Android binary and `SHA256SUMS` of the latest release, refuses a binary whose sum does not match, installs it as `$PREFIX/bin/shutup-and-run` and runs `internet on ... --wait 60`, which returns once the phone is connected or says why not. `SHUTUP_AND_RUN_INTERNET_LOGIN=ID:PASSWORD` passes the operator's login, `SHUTUP_AND_RUN_MOBILE_DATA=1` allows mobile data and `SHUTUP_AND_RUN_MAX_DAY=2g` caps a day. Without `SHUTUP_AND_RUN_RELAY` it only installs. The same line is the update: `internet on` stops the process of the old version and starts the new one.
 
@@ -222,7 +282,7 @@ The [risks](#risks-and-what-is-left-out) of a PC, and:
 `tests/internet/termux.sh` runs in CI: the Android build in termux/termux-docker (Android's C library and Termux's files, on x86_64), with `fit`, the worker's commands refused, `on --wait`, `status` with the network, curl over HTTP and HTTPS through the relay, the bytes, the container's network removed (offline) and back (dialed again, curl works), its interface renamed `rmnet0` (mobile data: new connections wait, then `--mobile-data` shares), without Termux:API (`TERMUX_API_MISSING` in `status`), a `termux-battery-status` that says 45% off the charger (`BATTERY_LOW`, then on a charger it shares again), a new version, `kill -9` and `off`. It cannot test a phone's radio, battery savers or IP. On a phone, with a relay on the server (the `docker run` above, `--open=8101=ID:PASSWORD` and `-p 172.17.0.1:8101:8101` for Chrome):
 
 1. Phone on Wi-Fi. In Termux: `curl https://api.ipify.org` prints the home's IP, `IP_WIFI`. `internet on --relay SERVER:7000 --token TOKEN --wait 60` says connected; `internet status` says `network: Wi-Fi (wlan0)`.
-2. Server: `curl https://api.ipify.org` prints the datacenter's IP. Through the phone, `docker run --rm curlimages/curl -s -x http://ID:PASSWORD@172.17.0.1:8080 https://api.ipify.org` prints `IP_WIFI`.
+2. Server: `curl https://api.ipify.org` prints the datacenter's IP. Through the phone, `docker run --rm curlimages/curl -s -x https://ID:PASSWORD@relay.example.com:8080 https://api.ipify.org` prints `IP_WIFI`.
 3. Selenium through the phone: `docker run -d --name chrome -p 127.0.0.1:4444:4444 --shm-size 2g selenium/standalone-chromium`, then
 
    ```python
@@ -238,7 +298,7 @@ The [risks](#risks-and-what-is-left-out) of a PC, and:
 
 4. Wi-Fi off on the phone: within 10 seconds `internet status` says `INTERNET_NOT_ON_WIFI` and `network: mobile data (...)`; step 2 answers `503` after 10 seconds.
 5. `internet on --relay SERVER:7000 --mobile-data --max-day 1g --wait 60`: connected. Termux's `curl https://api.ipify.org` prints the carrier's IP, `IP_MOBILE`; steps 2 and 3 print `IP_MOBILE`.
-6. On the server, `while sleep 5; do curl -s -m 20 -x http://ID:PASSWORD@172.17.0.1:8080 https://api.ipify.org; echo; done`, and turn Wi-Fi on: `IP_MOBILE`, a few failures for at most about 20 seconds, then `IP_WIFI`. `~/.shutup-and-run/internet.log` has `network mobile data (...) -> Wi-Fi (wlan0)`. Airplane mode for a minute and off again: `offline`, then back the same way.
+6. On the server, `while sleep 5; do curl -s -m 20 -x https://ID:PASSWORD@relay.example.com:8080 https://api.ipify.org; echo; done`, and turn Wi-Fi on: `IP_MOBILE`, a few failures for at most about 20 seconds, then `IP_WIFI`. `~/.shutup-and-run/internet.log` has `network mobile data (...) -> Wi-Fi (wlan0)`. Airplane mode for a minute and off again: `offline`, then back the same way.
 7. Screen off for 30 minutes, on the charger and then on the battery: the loop goes on. If it stops, the battery section above. With Termux:API, `internet status` says `battery: ..%, on its battery`; under 60% off the charger, step 2 answers `503`, and on the charger it works again within about a minute.
 8. Reboot the phone and unlock it without opening Termux: within a minute the loop prints the IP again.
 9. `internet status` counts the bytes; the operator's `GET /pcs` too. `internet off`: Termux's wake lock notification goes, and `/pcs` says `"connected":false`.
@@ -329,8 +389,8 @@ The case this is for: an agent or a person makes a task where the client works, 
 1. On the client's PC, once: `internet on` (or the install line above), then `shutup-and-run internet credentials --env` prints
 
    ```
-   HTTPS_PROXY=http://ID:SECRET@relay.example.com:8080
-   HTTP_PROXY=http://ID:SECRET@relay.example.com:8080
+   HTTPS_PROXY=https://ID:SECRET@relay.example.com:8080
+   HTTP_PROXY=https://ID:SECRET@relay.example.com:8080
    ```
 
    with the relay's host as the PC knows it. Replace it with the address the worker's containers reach the proxy at (below).
@@ -338,30 +398,30 @@ The case this is for: an agent or a person makes a task where the client works, 
 
    ```json
    {"image": "registry.example.com/court-robot:1",
-    "env": {"HTTPS_PROXY": "http://ID:SECRET@10.8.0.1:8080",
-            "HTTP_PROXY": "http://ID:SECRET@10.8.0.1:8080",
-            "PROXY_STATUS_URL": "http://ID:SECRET@10.8.0.1:8080/status"},
+    "env": {"HTTPS_PROXY": "https://ID:SECRET@relay.example.com:8080",
+            "HTTP_PROXY": "https://ID:SECRET@relay.example.com:8080",
+            "PROXY_STATUS_URL": "https://ID:SECRET@relay.example.com:8080/status"},
     "timeout_secs": 1800}
    ```
 
    `requests`, `httpx`, `curl` and most HTTP libraries read `HTTPS_PROXY` by themselves. Chrome does not: the image starts it with `--proxy-server` (the relay's `--open` port for that PC), or logs in from Playwright, Puppeteer or SeleniumBase. [Examples](#examples-curl-requests-selenium-playwright-puppeteer-node-n8n) has each.
 3. When the worker starts it, the task can first ask whether the PC is there: `curl -s $PROXY_STATUS_URL` answers `{"id":"ID","connected":true,"idle":16,"open":0,"seen_secs_ago":4}`, or `401` for a wrong login. Not connected: the proxy answers `503` for 10 seconds per request; the task waits and tries again, or ends and is sent again later. The worker does not retry a job.
 
-The worker's containers must reach the proxy port. On the relay's own host, the relay's install line and the compose file put it on Docker's bridge, and the worker's containers there use `172.17.0.1:8080`. On another server, put the relay and the worker on a VPN (WireGuard, Tailscale) and bind the proxy on the VPN address, or publish it for that server's fixed public address only (`--proxy-from`, 0.2.44). Or, with the compose file of 0.2.44, nothing: its proxy takes any address with a PC's login. Either way the password crosses in the clear between them.
+The worker's containers must reach the proxy port. On the relay's own host, the relay's install line and the compose file put it on Docker's bridge, and the worker's containers there use `172.17.0.1:8080`. On another server, put the relay and the worker on a VPN (WireGuard, Tailscale) and bind the proxy on the VPN address, or publish it for that server's fixed public address only (`--proxy-from`, 0.2.44). Or, with the compose file, nothing: its proxy takes any address with a PC's login, over TLS (0.2.46); with `--plain` the password crosses in the clear between them.
 
 The proxy password then sits in the job's env on the worker. A Linux worker is the operator's and trusted; never send it to a task on another client's PC.
 
 ## Examples: curl, requests, Selenium, Playwright, Puppeteer, Node, n8n
 
-The values are made up. `ID:PASSWORD` is the PC's login (`internet credentials`, or the `--login` the operator chose). `PROXY_HOST:8080` is where your containers reach the relay's proxy: `relay:8080` on the compose network, `172.17.0.1:8080` on the relay's host, a VPN address elsewhere. Each example was run against a relay and a PC from this repository (0.2.27, Python 3.13, Node 22, Chrome 153), except the ones marked *not tested here*.
+The values are made up. `ID:PASSWORD` is the PC's login (`internet credentials`, or the `--login` the operator chose). `PROXY_HOST:8080` is the relay's proxy by the name on its certificate, `relay.example.com:8080` (0.2.46: `https://`, an HTTPS proxy); a relay run with `--plain` takes the same examples with `http://`. Each example was run against a relay and a PC from this repository (0.2.27, Python 3.13, Node 22, Chrome 153, through the plain proxy), except the ones marked *not tested here*. Through the HTTPS proxy, CI runs curl, Python requests and httpx, and rpa-worker-selenium's forwarder with Chrome, SeleniumBase UC and Firefox (`tests/internet/tls.sh`); Playwright, Puppeteer and Node with `https://` are *not tested here* (Chrome accepts an `https://` proxy server; check yours once).
 
-**Is the PC there?** Before a long task: `curl -s http://ID:PASSWORD@PROXY_HOST:8080/status` answers `{"connected":true,...}`. While the PC is away (asleep, paused, outside its hours), the proxy answers `503` after 10 seconds: wait and try again, as for any flaky site.
+**Is the PC there?** Before a long task: `curl -s https://ID:PASSWORD@PROXY_HOST:8080/status` answers `{"connected":true,...}`. While the PC is away (asleep, paused, outside its hours), the proxy answers `503` after 10 seconds: wait and try again, as for any flaky site.
 
 ### Without code: the task's env
 
 ```json
-"env": {"HTTPS_PROXY": "http://ID:PASSWORD@PROXY_HOST:8080",
-        "HTTP_PROXY": "http://ID:PASSWORD@PROXY_HOST:8080"}
+"env": {"HTTPS_PROXY": "https://ID:PASSWORD@PROXY_HOST:8080",
+        "HTTP_PROXY": "https://ID:PASSWORD@PROXY_HOST:8080"}
 ```
 
 `curl`, `wget`, Python's `requests` and `httpx`, and Go's `net/http` read these by themselves. Node's built-in `fetch` reads them only with `NODE_USE_ENV_PROXY=1` in the env too (it worked on Node 22.23, with a warning that it is experimental). Chrome, Selenium, Playwright and Puppeteer do not read them: below. If the image or the machine also sets the lowercase `https_proxy`, that one wins in `curl` and `requests`: set both, or neither.
@@ -369,7 +429,7 @@ The values are made up. `ID:PASSWORD` is the PC's login (`internet credentials`,
 ### curl
 
 ```bash
-curl -x http://ID:PASSWORD@PROXY_HOST:8080 https://api.ipify.org
+curl -x https://ID:PASSWORD@PROXY_HOST:8080 https://api.ipify.org
 ```
 
 ### Python: requests and httpx
@@ -377,7 +437,7 @@ curl -x http://ID:PASSWORD@PROXY_HOST:8080 https://api.ipify.org
 ```python
 import requests, httpx
 
-proxy = "http://ID:PASSWORD@PROXY_HOST:8080"
+proxy = "https://ID:PASSWORD@PROXY_HOST:8080"
 print(requests.get("https://api.ipify.org", proxies={"https": proxy, "http": proxy}, timeout=60).text)
 
 with httpx.Client(proxy=proxy, timeout=60) as client:
@@ -423,7 +483,7 @@ Node:
 import { chromium } from "playwright";
 
 const browser = await chromium.launch({
-  proxy: { server: "http://PROXY_HOST:8080", username: "ID", password: "PASSWORD" },
+  proxy: { server: "https://PROXY_HOST:8080", username: "ID", password: "PASSWORD" },
   args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
 });
 const page = await browser.newPage();
@@ -432,7 +492,7 @@ console.log(await page.textContent("body"));
 await browser.close();
 ```
 
-Python is the same call, `p.chromium.launch(proxy={"server": "http://PROXY_HOST:8080", "username": "ID", "password": "PASSWORD"})` (*not tested here*; the Node one was).
+Python is the same call, `p.chromium.launch(proxy={"server": "https://PROXY_HOST:8080", "username": "ID", "password": "PASSWORD"})` (*not tested here*; the Node one was).
 
 ### Puppeteer
 
@@ -440,7 +500,7 @@ Python is the same call, `p.chromium.launch(proxy={"server": "http://PROXY_HOST:
 import puppeteer from "puppeteer";
 
 const browser = await puppeteer.launch({
-  args: ["--proxy-server=http://PROXY_HOST:8080",
+  args: ["--proxy-server=https://PROXY_HOST:8080",
          "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
 });
 const page = await browser.newPage();
@@ -457,7 +517,7 @@ import { ProxyAgent, fetch } from "undici";          // npm i undici
 import { HttpsProxyAgent } from "https-proxy-agent"; // npm i https-proxy-agent
 import axios from "axios";
 
-const proxy = "http://ID:PASSWORD@PROXY_HOST:8080";
+const proxy = "https://ID:PASSWORD@PROXY_HOST:8080";
 
 const res = await fetch("https://api.ipify.org", { dispatcher: new ProxyAgent(proxy) });
 console.log(await res.text());
@@ -471,7 +531,7 @@ axios's own `proxy: {host, port, auth}` option also went through in our test; th
 
 ### n8n (*not tested here*)
 
-- **HTTP Request node**: Options, Add option, **Proxy**: `http://ID:PASSWORD@PROXY_HOST:8080`. Only that node goes out through the client's PC.
+- **HTTP Request node**: Options, Add option, **Proxy**: `https://ID:PASSWORD@PROXY_HOST:8080`. Only that node goes out through the client's PC.
 - `HTTPS_PROXY` and `HTTP_PROXY` on the n8n container send every request of every workflow through the PC, the calls to your own APIs and credentials included. Prefer the node option.
 - An n8n that runs in a client's container (a task on a worker) is the same: the node option, with the address that container reaches.
 
@@ -483,15 +543,15 @@ UDP does not cross the relay. Chrome falls back from QUIC to TCP by itself; WebR
 
 The proof that matters: from a container in the datacenter, the site sees the PC's IP.
 
-1. Server: the relay (the `docker run` above, or `docker compose up -d` in `examples/relay`), with `7000` open.
-2. PC: `internet on --relay SERVER:7000 --token TOKEN` (the relay's token), then `internet status` says `ok ... connected`. `internet credentials` gives `ID` and `SECRET`.
+1. Server: the relay (`docker compose up -d` in `examples/relay`, [TLS and certificates](#tls-and-certificates)), with `7000` and `8080` open.
+2. PC: `internet on --relay relay.example.com:7000 --tls --token TOKEN` (the PCs' token), or the monitor's `sars://` line, then `internet status` says `ok ... connected`. `internet credentials` gives `ID` and `SECRET`.
 3. PC: `curl https://api.ipify.org` (Windows: `curl.exe`) prints the PC's public IP, say `177.x.y.z`.
 4. Server, the datacenter's IP for comparison: `curl https://api.ipify.org`.
 5. Server, through the PC:
 
    ```bash
-   docker run --rm curlimages/curl -s \
-     -x http://ID:SECRET@172.17.0.1:8080 https://api.ipify.org
+   docker run --rm --add-host relay.example.com:host-gateway curlimages/curl -s \
+     -x https://ID:SECRET@relay.example.com:8080 https://api.ipify.org
    ```
 
    prints `177.x.y.z`, the PC's IP, not step 4's.
@@ -517,36 +577,41 @@ The proof that matters: from a container in the datacenter, the site sees the PC
    print(driver.find_element("tag name", "body").text)  # the PC's IP
    ```
 
-   And with `requests`: `requests.get(url, proxies={"https": "http://ID:SECRET@relay:8080", "http": "http://ID:SECRET@relay:8080"})`.
+   And with `requests`: `requests.get(url, proxies={"https": "https://ID:SECRET@relay.example.com:8080", "http": "https://ID:SECRET@relay.example.com:8080"})`.
 7. Back on the PC, `internet status` counts the bytes, and the relay's log has a line per stream.
 8. Reconnection: restart the relay (`docker compose restart relay`), or put the PC to sleep for two minutes and wake it. Within a minute `internet status` is `ok` again and step 5 works, with nothing done on the PC.
 
-On one Linux machine, `sudo bash tests/internet/local.sh target/release/shutup-and-run` runs steps 2, 5 (curl) and the reconnection against a local relay. It proves the path, not the IP: both ends have the same one.
+   Or rpa-worker-selenium, which logs Chrome in by itself: `docker run --rm --shm-size 2g -e USE_XVFB=1 -e EGRESS_PROXY_URL=https://ID:SECRET@relay.example.com:8080 ghcr.io/nailtongomes/rpa-worker-selenium:latest python /app/egress_check.py` (`:latest-arm64` on ARM) checks Python, Chrome, SeleniumBase UC and Firefox.
+
+On one Linux machine, `sudo bash tests/internet/local.sh target/release/shutup-and-run` runs steps 2, 5 (curl) and the reconnection against a local relay of TLS. It proves the path, not the IP: both ends have the same one. `sudo bash tests/internet/tls.sh` (CI, with a static binary) runs the relay by Docker Compose with a certificate from certbot, a PC with `sars://`, curl, requests, httpx and rpa-worker-selenium through the HTTPS proxy, refusals (wrong password, an untrusted certificate, the clear), a renewal read without a restart, and the PC back after the relay restarts.
 
 ## Risks and what is left out
 
 The client accepted these in the contract; this is the list to point at.
 
 - **The client's IP is on every request.** A site that blocks or reports the traffic blocks or reports the client's address. The client's ISP may forbid sharing the connection in its terms. Nothing here limits which sites are reached (no allowlist of destinations).
-- **The link from the PC to the relay is plain TCP.** HTTPS stays encrypted end to end, but the password, the names of the sites and any plain-`http://` page cross the internet readable. An observer between the PC and the relay could copy the password and use the client's connection through the relay.
-- **Without `--token-file`, the relay accepts any PC.** Anyone who finds port 7000 can connect a PC under an id that is not in use. They cannot take an id that is connected with another password, or was in the last 10 minutes, and a container only reaches a PC with its exact password. After a relay restart, the first to connect sets an id's password. The token closes that; it crosses in the clear, like the password, until TLS.
-- **The proxy port is the client's connection.** With the password, anyone who reaches `8080` uses it, and the compose file of 0.2.44 publishes it for any address: the password (16 to 128 characters, random from the monitor or the PC) is the guard, and it crosses in the clear between a container and the relay. The relay counts what usually means abuse (mail ports, many addresses on one PC, addresses trying passwords) and the operator suspends a PC; it blocks nothing by itself. An `--open` port needs no password and answers private addresses only. `--proxy-from` with a list closes the proxy to the rest.
+- **The relay sees what it carries.** TLS (0.2.46) ends at the relay: the operator's server reads each PC's id and password, the names of the sites and any plain-`http://` page, as it did; HTTPS sites stay encrypted end to end. A relay run with `--plain` sends all of that across the internet readable, on purpose and said: an observer could copy a password and use the client's connection.
+- **The certificate is the one check of the relay.** A PC and the monitor trust the authorities Mozilla trusts (or a pin): whoever gets a certificate for the relay's name (the name's DNS, the Cloudflare token on the server, the server itself) can stand in for it. The Cloudflare token can edit the whole zone's DNS: limit it to that zone, keep `.env` at mode 600; a zone of its own for the relay narrows it further. A certificate that expires stops every PC and container: the renewal runs by itself, and the relay and the monitor say so 14 days before.
+- **Without a PCs' token, the relay accepts any PC.** Anyone who finds port 7000 can connect a PC under an id that is not in use. They cannot take an id that is connected with another password, or was in the last 10 minutes, and a container only reaches a PC with its exact password. After a relay restart, the first to connect sets an id's password. The token closes that; with TLS it is required. A PCs' token that leaks lets someone join PCs, nothing more: it opens none of the operator's routes.
+- **The proxy port is the client's connection.** With the password, anyone who reaches `8080` uses it, and the compose file publishes it for any address: the password (16 to 128 characters, random from the monitor or the PC) is the guard, and with TLS it crosses encrypted between a container and the relay. It is a fixed secret: one that leaks from a container's env or logs works until the operator changes it (a new line for that PC) or suspends the PC. The relay counts what usually means abuse (mail ports, many addresses on one PC, addresses trying passwords) and the operator suspends a PC; it blocks nothing by itself. An `--open` port needs no password and answers private addresses only. `--proxy-from` with a list closes the proxy to the rest.
 - **The public invitation lets anyone lend a PC**, under an id of their choosing. Nobody uses it until the operator approves it. One that joins under the id of an invited PC that is offline takes that id until it leaves: the invited PC is refused (`id in use`), and containers get `407` (another password). The relay's log and `GET /pcs` (`public`) show it.
-- **The relay's token opens the operator's routes**: the list, every PC's password (`GET /pcs/ID/secret`) and suspensions. It is in the monitor and in the private invitations, never in the public one; it crosses in the clear to port 7000.
+- **The operator's token opens the operator's routes**: the list, every PC's password (`GET /pcs/ID/secret`) and suspensions. It is in the monitor and the server's `.env` only, never in an invitation (0.2.46; before, the one token was in the private invitations too), and those routes never answer in the clear on a relay with a certificate.
 - **Chrome may leak the datacenter's IP through WebRTC** (UDP is not carried). `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` stops that. UDP and QUIC do not go through the PC.
 - **The password is readable on the PC** (`internet.json`, the page, `internet credentials`). Anyone at the PC can read it, as they can the poll token.
 - **A login of several PCs shares one password** among them: whoever has it uses any of them. And a stream moves to the next PC only when it starts, so a site that ties a session to one IP sees it change after a failover.
 - **The relay knows each PC's address**, as any server knows who connects to it: its log and `GET /pcs` (`from`) show it to the operator, and the monitor shows it on the owner's PC.
-- **The monitor reads `GET /pcs` on port 7000 with the relay's token in the clear**, as the PCs already send it, until the link has TLS (below). The invitation line carries a PC's password and the token: paste it on that machine only.
+- **The invitation line carries a PC's password and the PCs' token**: paste it on that machine only.
+- **Chromium logs in to no proxy by itself.** A forwarder in the image (rpa-worker-selenium's `EGRESS_PROXY_URL`), Playwright, Puppeteer or SeleniumBase does it ([Chromium and Selenium](#chromium-and-selenium-the-proxys-login)); an `--open` port does on the relay's own server.
 - **With `--login` the operator's backend holds every PC's password**, and the install line carries it in an environment variable of that PowerShell session. Keep it with the poll tokens, out of logs and tickets.
 
-Left out on purpose: an allowlist of destinations, strong authentication, several operators or tenants, billing, and balancing load between PCs (a login of several takes them in its order, the first that is there).
+Left out on purpose: an allowlist of destinations, strong authentication (mTLS, certificates per PC, roles), several operators or tenants, billing, and balancing load between PCs (a login of several takes them in its order, the first that is there).
 
 ## Next, for security
 
 In this order, each a small patch:
 
-1. TLS on the link, with the relay's certificate pinned in `internet.json` (`rustls` is already a dependency through `reqwest` and `axum-server`).
+1. ~~TLS on the link~~: done, 0.2.46 ([TLS and certificates](#tls-and-certificates)), with the operator's token apart from the PCs'.
 2. ~~A relay token~~: done, `relay --token-file` and `internet on --token`.
 3. A password per container instead of per PC, issued by the relay, and the `--open` ports bound to one container's network.
 4. ~~Per-PC streams at once on the relay~~: done, 140 (0.2.31). A list of destinations if the contract asks for one. (Bytes a day are limited on the PC: `--max-day`.)
+5. Suspensions kept on the relay's disk (today in its memory, sent again by the monitor while the monitor runs), and the PC refusing a few more addresses of its own network (IPv6 forms that carry a private IPv4, its own public address). Proposed, not done: each a small patch when asked.

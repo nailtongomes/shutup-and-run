@@ -26,7 +26,7 @@ No Termux, cole a linha abaixo, com os valores do operador:
 ```sh
 pkg install -y termux-api
 curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install-termux.sh \
-  | SHUTUP_AND_RUN_JOIN='sar://ID:SENHA@relay.exemplo.com:7000?token=TOKEN' bash
+  | SHUTUP_AND_RUN_JOIN='sars://ID:SENHA@relay.exemplo.com:7000?token=TOKEN' bash
 ```
 
 O operador gera essa linha pronta no monitor dele (Relays de internet, + Novo PC, "Celular Android"): é só colar. Sem o monitor, a forma antiga continua valendo: `SHUTUP_AND_RUN_RELAY=relay.exemplo.com:7000 SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN` no lugar de `SHUTUP_AND_RUN_JOIN=...`.

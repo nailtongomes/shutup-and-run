@@ -168,7 +168,7 @@ jobs:
           $tokenFile = Join-Path $env:RUNNER_TEMP "relay_token"
           Set-Content -Encoding ascii -Path $tokenFile -Value $token
           $relayLog = Join-Path $env:RUNNER_TEMP "relay.log"
-          $relay = Start-Process target\release\shutup-and-run.exe -ArgumentList "relay", "--agents", "127.0.0.1:17000", "--proxy", "127.0.0.1:18080", "--token-file", $tokenFile -PassThru -WindowStyle Hidden -RedirectStandardOutput $relayLog
+          $relay = Start-Process target\release\shutup-and-run.exe -ArgumentList "relay", "--plain", "--agents", "127.0.0.1:17000", "--proxy", "127.0.0.1:18080", "--token-file", $tokenFile -PassThru -WindowStyle Hidden -RedirectStandardOutput $relayLog
           Start-Sleep -Seconds 3
           $installed = Join-Path $env:ProgramData "shutup-and-run\shutup-and-run.exe"
           $proxy = "http://ci-pc:ci-pc-password-0123456@127.0.0.1:18080"
@@ -588,3 +588,11 @@ jobs:
           sudo bash scripts/install.sh --uninstall --purge
           test ! -e /usr/local/bin/shutup-and-run
           test ! -e /etc/shutup-and-run
+      # The relay of TLS as an operator runs it: examples/relay/compose.yml
+      # with certbot (from Pebble), a PC by sars://, curl, requests, httpx
+      # and rpa-worker-selenium (this machine's architecture) through the
+      # HTTPS proxy, a renewal read without a restart, the PC back after a
+      # restart of the relay.
+      - name: relay of TLS, its clients and rpa-worker-selenium
+        timeout-minutes: 30
+        run: sudo bash tests/internet/tls.sh "target/${TARGET}/release/shutup-and-run"

@@ -2,7 +2,7 @@
 # Internet sharing on an Android phone, in one line, in Termux (no root):
 #
 #   curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install-termux.sh \
-#     | SHUTUP_AND_RUN_JOIN='sar://ID:PASSWORD@relay.example.com:7000?token=TOKEN' bash
+#     | SHUTUP_AND_RUN_JOIN='sars://ID:PASSWORD@relay.example.com:7000?token=TOKEN' bash
 #
 # Downloads the release's Android binary and SHA256SUMS, checks one against
 # the other, installs it as $PREFIX/bin/shutup-and-run and, with
@@ -15,6 +15,7 @@
 #                                 in place of the next three
 #   SHUTUP_AND_RUN_RELAY          HOST:PORT of the operator's relay
 #   SHUTUP_AND_RUN_RELAY_TOKEN    what the relay asks of every PC, when it asks
+#   SHUTUP_AND_RUN_RELAY_TLS=1    the relay has a certificate (0.2.46); SHUTUP_AND_RUN_RELAY_PIN for a self-signed one
 #   SHUTUP_AND_RUN_INTERNET_LOGIN ID:PASSWORD the operator chose
 #   SHUTUP_AND_RUN_MOBILE_DATA=1  share mobile data too, if the person agreed
 #   SHUTUP_AND_RUN_MAX_DAY        at most this much a day, like 2g
@@ -53,9 +54,11 @@ if [[ -n "${SHUTUP_AND_RUN_JOIN:-}" ]]; then
 elif [[ -n "${SHUTUP_AND_RUN_RELAY:-}" ]]; then
   args=(internet on --relay "$SHUTUP_AND_RUN_RELAY" --wait 60)
   [[ -n "${SHUTUP_AND_RUN_RELAY_TOKEN:-}" ]] && args+=(--token "$SHUTUP_AND_RUN_RELAY_TOKEN")
+  [[ "${SHUTUP_AND_RUN_RELAY_TLS:-}" == 1 ]] && args+=(--tls)
+  [[ -n "${SHUTUP_AND_RUN_RELAY_PIN:-}" ]] && args+=(--pin "$SHUTUP_AND_RUN_RELAY_PIN")
   [[ -n "${SHUTUP_AND_RUN_INTERNET_LOGIN:-}" ]] && args+=(--login "$SHUTUP_AND_RUN_INTERNET_LOGIN")
 else
-  echo "next: shutup-and-run internet on --join sar://... --wait 60 (or --relay HOST:PORT)"
+  echo "next: shutup-and-run internet on --join sars://... --wait 60 (or --relay HOST:PORT)"
   exit 0
 fi
 [[ "${SHUTUP_AND_RUN_MOBILE_DATA:-}" == 1 ]] && args+=(--mobile-data)

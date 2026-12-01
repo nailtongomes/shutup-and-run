@@ -778,6 +778,8 @@ fn the_internet_discovery_matches_its_schemas() {
     assert_valid(&response, &parse(example.1, example.0), example.0);
     let found = crate::internet::parse_discovery(example.1.as_bytes()).expect(example.0);
     assert_eq!(found.relay, "relay.example.com:7000");
+    assert!(found.tls);
+    assert_eq!(found.pin, None);
     assert_eq!(found.token.as_deref(), Some("example-relay-token-123"));
     assert_eq!(
         found.login,
@@ -787,6 +789,9 @@ fn the_internet_discovery_matches_its_schemas() {
         ))
     );
     // The relay alone is enough; what the schema refuses, the PC refuses.
+    let pinned = json!({"relay": "relay.example.com:7000", "tls": true, "pin": "AB".repeat(32)});
+    assert_valid(&response, &pinned, "a pinned relay");
+    assert!(crate::internet::parse_discovery(pinned.to_string().as_bytes()).is_ok());
     let bare = json!({"relay": "relay.example.com:7000"});
     assert_valid(&response, &bare, "relay only");
     assert!(crate::internet::parse_discovery(bare.to_string().as_bytes()).is_ok());
@@ -795,6 +800,9 @@ fn the_internet_discovery_matches_its_schemas() {
         json!({"relay": "no-port"}),
         json!({"relay": "r.example.com:7000", "token": "short"}),
         json!({"relay": "r.example.com:7000", "login": "pc:short-password"}),
+        json!({"relay": "r.example.com:7000", "pin": "AB".repeat(32)}),
+        json!({"relay": "r.example.com:7000", "tls": true, "pin": "AB"}),
+        json!({"relay": "r.example.com:7000", "tls": "yes"}),
     ] {
         assert!(!response.is_valid(&bad), "{bad}");
         let e = crate::internet::parse_discovery(bad.to_string().as_bytes()).unwrap_err();

@@ -1,0 +1,27 @@
+# The relay without TLS, said: for a private network (a VPN, Docker's bridge)
+# or a test. Passwords and tokens cross in the clear here; on the internet use
+# compose.yml. PCs join with sar://, the env is http://.
+#
+#   RELAY_TOKEN=a-pcs-token-0123 docker compose -f compose.dev.yml up -d
+#
+# Both ports listen on loopback unless RELAY_BIND says otherwise
+# (a VPN address, or 172.17.0.1 for this server's containers).
+services:
+  relay:
+    image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.46
+    environment:
+      SHUTUP_AND_RUN_RELAY_PLAIN: "1"
+      SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}
+      # Optional: a separate token for the monitor (else RELAY_TOKEN opens /pcs).
+      SHUTUP_AND_RUN_RELAY_ADMIN_TOKEN: ${RELAY_ADMIN_TOKEN:-}
+      SHUTUP_AND_RUN_RELAY_PROXY_FROM: ${RELAY_PROXY_FROM:-}
+      SHUTUP_AND_RUN_RELAY_PUBLIC: ${RELAY_PUBLIC:-0}
+    ports:
+      - "${RELAY_BIND:-127.0.0.1}:${RELAY_AGENTS_PORT:-7000}:7000"
+      - "${RELAY_BIND:-127.0.0.1}:${RELAY_PROXY_PORT:-8080}:8080"
+    restart: unless-stopped
+    read_only: true
+    init: true
+    mem_limit: 512m
+    ulimits:
+      nofile: 65536

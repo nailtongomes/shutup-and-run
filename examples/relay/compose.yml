@@ -1,53 +1,66 @@
-# The operator's relay for `shutup-and-run internet on`. docs/SERVIDOR.pt-BR.md.
+# The operator's relay for `shutup-and-run internet on`, on the internet, with
+# TLS (0.2.46). docs/INTERNET.md, "TLS and certificates"; docs/SERVIDOR.pt-BR.md.
 #
-#   echo "RELAY_TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')" > .env
-#   docker compose up -d
+#   cp .env.example .env      # then fill it in: your name, tokens, Cloudflare
+#   chmod 600 .env
+#   docker compose up -d      # issues the certificate, then starts the relay
 #
-# Already have a compose file on your server? Paste the `relay` service
-# below into it, and RELAY_TOKEN into its .env.
+# For a private network or a test, without TLS: compose.dev.yml.
 #
-# Two ports on the internet, under a DNS name for this server (DNS only:
-# neither is HTTP for Cloudflare's proxy, cloudflared or Caddy):
-# - 7000: PCs dial in, with the token or, with RELAY_PUBLIC=1 (the default
-#   here, 0.2.44), from the public invitation: those show in the monitor as
-#   waiting for approval, and no container uses one until you approve it.
-# - 8080: the proxy, for containers anywhere (another server, AWS Fargate,
-#   any serverless), with a PC's login: http://ID:SECRET@relay.example.com:8080.
-#   RELAY_PROXY_FROM=any (the default here) takes every address; the
-#   password guards it, and the monitor shows what looks unusual (mail
-#   ports, many addresses on one PC, wrong logins) and suspends a PC.
-#   RELAY_PROXY_FROM=IP,IP/28 takes only those and private addresses.
-# Give the PCs the DNS name (relay.example.com:7000), not the address:
-# moving the relay to another machine is then this file, its .env and the
-# name, and no PC is invited again. ID and SECRET are the PC's login (the
-# monitor keeps it as a value); ID may name several PCs, vm-1+vm-2+phone.
+# Two ports on the internet, under a DNS name of yours (DNS only: neither is
+# HTTP for Cloudflare's proxy, cloudflared or Caddy, which this file does not
+# touch):
+# - 7000: PCs dial in, sars://RELAY_DOMAIN:7000, with the PCs' token or, with
+#   RELAY_PUBLIC=1, from the public invitation (approved in the monitor). The
+#   owner's monitor reads its list here too, over TLS, with the operator's
+#   token.
+# - 8080: the HTTPS proxy, for containers anywhere (another server, AWS
+#   Fargate, any serverless), with a PC's login:
+#   https://ID:SECRET@RELAY_DOMAIN:8080. RELAY_PROXY_FROM=any (the default
+#   here) takes every address; the password guards it, and the monitor shows
+#   what looks unusual and suspends a PC.
 #
-# Sized in docs/SIZING.md ("The relay"): 2000 streams at once took 43 MiB
-# and under a second of CPU; the limits below leave room for the kernel's
-# socket buffers, which count in the container's memory.
+# The certificate: the `certbot` service gets it from Let's Encrypt with the
+# DNS-01 challenge of Cloudflare (no port 80 or 443 needed) and renews it
+# twice a day when due; the relay reads the new files within 10 minutes,
+# without a restart and without dropping a connection
+# (`docker compose kill -s HUP relay` reads them at once). A renewal that
+# fails leaves the certificate in use in place; the relay's log and the
+# monitor say so from 14 days before it expires.
+#
+# Sized in docs/SIZING.md ("The relay").
 services:
   relay:
     # This release. To update: change the version, `docker compose up -d`.
-    image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.45
+    image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.46
     environment:
-      # PCs with this token connect; it is also the monitor's key to the
-      # list, approvals and suspensions. Never in the public invitation.
+      # PCs with this token connect (it goes in the private invitations).
       SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}
+      # The monitor's key to the list, approvals and suspensions; never in
+      # an invitation. Must differ from RELAY_TOKEN.
+      SHUTUP_AND_RUN_RELAY_ADMIN_TOKEN: ${RELAY_ADMIN_TOKEN:?put RELAY_ADMIN_TOKEN in .env}
+      SHUTUP_AND_RUN_RELAY_TLS_CERT: /certs/live/${RELAY_DOMAIN:?put RELAY_DOMAIN in .env}/fullchain.pem
+      SHUTUP_AND_RUN_RELAY_TLS_KEY: /certs/live/${RELAY_DOMAIN}/privkey.pem
       # Who may use the proxy: any address (with a PC's password), or a list.
       SHUTUP_AND_RUN_RELAY_PROXY_FROM: ${RELAY_PROXY_FROM:-any}
       # 1: PCs may also join from the public invitation, for approval.
       SHUTUP_AND_RUN_RELAY_PUBLIC: ${RELAY_PUBLIC:-1}
-    # Chrome takes no proxy login. A port with none, through one PC, for
-    # containers of this server only (it answers private addresses only):
-    # command: [--agents=0.0.0.0:7000, --proxy=0.0.0.0:8080, "--open=8101=${PC_ID}:${PC_SECRET}"]
-    # and, under ports: - "172.17.0.1:8101:8101"
+    volumes:
+      # certbot's live/ and archive/, read only: live/ links into archive/.
+      - letsencrypt:/certs:ro
+    depends_on:
+      certbot:
+        condition: service_healthy
     ports:
-      - "7000:7000"
-      - "8080:8080"
+      - "${RELAY_BIND:-0.0.0.0}:${RELAY_AGENTS_PORT:-7000}:7000"
+      - "${RELAY_BIND:-0.0.0.0}:${RELAY_PROXY_PORT:-8080}:8080"
+    # Containers of this server reach the proxy by its name, so the
+    # certificate matches, without leaving the machine: in their own
+    # compose file, extra_hosts: ["relay.example.com:host-gateway"].
     restart: unless-stopped
     read_only: true
-    # Docker's tiny init as PID 1: a stop or an update ends the relay at
-    # once instead of after 10 s.
+    # Docker's tiny init as PID 1: a stop ends the relay at once, and a HUP
+    # reaches it.
     init: true
     mem_limit: 512m
     # Two files per stream; 1024 would stop at about 450 streams.
@@ -59,3 +72,36 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # Let's Encrypt, DNS-01 on Cloudflare: issues on the first start, then
+  # `certbot renew` twice a day (it renews 30 days before the end).
+  certbot:
+    image: certbot/dns-cloudflare:v5.10.0
+    entrypoint: ["/bin/sh", "/certbot.sh"]
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?put RELAY_DOMAIN in .env}
+      # A Cloudflare API token with Zone / DNS / Edit on that zone only.
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:?put CLOUDFLARE_API_TOKEN in .env}
+      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:-}
+      # https://acme-staging-v02.api.letsencrypt.org/directory for a trial.
+      CERTBOT_SERVER: ${CERTBOT_SERVER:-}
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - ./certbot.sh:/certbot.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /etc/letsencrypt/live/$$RELAY_DOMAIN/fullchain.pem"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      # DNS-01 waits for the record to spread: a few minutes the first time.
+      start_period: 10m
+      start_interval: 5s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
+volumes:
+  letsencrypt:

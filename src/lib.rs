@@ -35,6 +35,7 @@ pub mod safety;
 pub mod screen;
 pub mod status;
 pub mod store;
+pub mod tls;
 pub mod wsl;
 
 #[cfg(test)]

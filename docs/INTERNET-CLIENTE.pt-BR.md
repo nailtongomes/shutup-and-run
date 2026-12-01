@@ -50,7 +50,7 @@ Uma pausa ou um desligamento não cortam o que já está aberto: as próximas co
 1. Identifique a máquina (Windows com alguém usando, Windows sem ninguém logado, Android/Termux, Linux) e confira que a linha recebida é a desse tipo. As linhas do Windows começam com `$env:SHUTUP_AND_RUN_JOIN`. A de VM tem também `SHUTUP_AND_RUN_AT_BOOT`.
 2. Rode a linha **sem mudar nada**, no lugar da tabela acima.
 3. Rode `shutup-and-run internet status`. Conectado: termine. Senão, informe o código e a frase do `hint` ao dono da máquina e ao operador.
-4. Não mostre a linha, a senha (`sar://ID:SENHA@...`) nem o token em resumos, logs ou tickets.
+4. Não mostre a linha, a senha (`sars://ID:SENHA@...`) nem o token em resumos, logs ou tickets.
 5. Não mude o firewall, o roteador nem as configurações de rede: não é preciso.
 
 Riscos que o cliente aceita no contrato: [INTERNET.md, "Risks and what is left out"](INTERNET.md#risks-and-what-is-left-out).
