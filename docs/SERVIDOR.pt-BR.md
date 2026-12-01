@@ -9,50 +9,60 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
 ```
  CASA DO CLIENTE                     SEU SERVIDOR (VPS com IP público)                INTERNET
 ┌──────────────────┐               ┌─────────────────────────────────────────┐
-│ PC Windows       │  porta 7000   │  relay ─ porta 8080 (proxy, só interna) │
+│ PC Windows       │  porta 7000   │  relay ─ porta 8080 (proxy HTTPS)       │
 │ shutup-and-run   │──────────────►│    ▲                                    │
-│ internet on      │ (o PC abre)   │    │ HTTPS_PROXY=http://ID:SENHA@...    │
-└────────┬─────────┘               │  worker shutup-and-run (opcional)       │
+│ internet on      │ (TLS, o PC    │    │ HTTPS_PROXY=https://ID:SENHA@...   │
+└────────┬─────────┘    abre)      │  worker shutup-and-run (opcional)       │
          │                         │    └─ suas tarefas: requests, Chrome    │
          │                         └─────────────────────────────────────────┘
          └───────────── sai para o site com o IP da casa ─────────────────────►  site
 ```
 
-- **7000**: os PCs chegam por ela, com o token ou pelo convite público (0.2.44).
-- **8080** é o proxy: quem chega nela com o login de um PC usa a conexão daquele cliente. No compose de produção (0.2.44) ela fica aberta para contêineres de qualquer lugar (esta VPS, outra máquina, AWS Fargate, qualquer serverless), sem VPN e sem lista de IPs: a senha do PC é a proteção, e o monitor mostra o que fugir do comum ([Abuso: observar, suspender, liberar](#abuso-observar-suspender-liberar)). Quem preferir fechar pode limitar a uma lista de IPs.
+- **7000**: os PCs chegam por ela, em TLS (0.2.46), com o token dos PCs ou pelo convite público (0.2.44).
+- **8080** é o proxy HTTPS: quem chega nela com o login de um PC usa a conexão daquele cliente. No compose de produção (0.2.44) ela fica aberta para contêineres de qualquer lugar (esta VPS, outra máquina, AWS Fargate, qualquer serverless), sem VPN e sem lista de IPs: a senha do PC é a proteção, e o monitor mostra o que fugir do comum ([Abuso: observar, suspender, liberar](#abuso-observar-suspender-liberar)). Quem preferir fechar pode limitar a uma lista de IPs.
 
 ## Produção numa VPS, do zero (Docker, Cloudflare, Caddy)
 
-O roteiro curto para uma VPS com IP público onde os outros serviços já saem por cloudflared ou Caddy. O relay fica num compose só dele e não passa por nenhum dos dois. Depois disso, um contêiner em qualquer lugar do mundo usa a internet de um cliente com uma variável de ambiente, e nada mais.
+O roteiro curto para uma VPS com IP público onde os outros serviços já saem por cloudflared ou Caddy. O relay fica num compose só dele, com **TLS** (0.2.46) e um certificado do Let's Encrypt que ele mesmo emite e renova pelo DNS da Cloudflare; não passa pelo cloudflared nem pelo Caddy, e não precisa das portas 80 e 443. Depois disso, um contêiner em qualquer lugar do mundo usa a internet de um cliente com uma variável de ambiente, e nada mais. Os detalhes (o que o TLS cobre, a renovação, certificado próprio, migração): [INTERNET.md, "TLS and certificates"](INTERNET.md#tls-and-certificates).
 
-1. **O nome.** No Cloudflare, um registro `A` `relay.seudominio.com` com o IP da VPS, em **somente DNS** (nuvem cinza). As portas 7000 e 8080 não são sites: o túnel do cloudflared e o Caddy não as levam, e a nuvem laranja as corta. Sem domínio também funciona, com o IP, mas aí trocar de máquina é convidar todos os PCs de novo; com o nome, é apontá-lo para a máquina nova.
+1. **O nome.** No Cloudflare, um registro `A` `relay.seudominio.com` com o IP da VPS, em **somente DNS** (nuvem cinza). As portas 7000 e 8080 não são sites: o túnel do cloudflared e o Caddy não as levam, e a nuvem laranja as corta. O certificado é emitido para esse nome; os PCs, o monitor e os contêineres usam o nome, nunca o IP, e trocar de máquina é apontá-lo para a nova.
 
-2. **O firewall do painel do provedor** (na Hostinger, o firewall da VPS): entrada **7000/TCP** e **8080/TCP** de qualquer lugar.
+2. **Um token de API da Cloudflare** para o desafio DNS-01: My Profile, API Tokens, Create Token, o modelo "Edit zone DNS", limitado a essa zona. Ele fica só no `.env` do servidor e só o serviço `certbot` o lê.
 
-3. **A pasta do relay**:
+3. **O firewall do painel do provedor** (na Hostinger, o firewall da VPS): entrada **7000/TCP** e **8080/TCP** de qualquer lugar.
+
+4. **A pasta do relay**:
 
    ```bash
    sudo mkdir -p /opt/relay && cd /opt/relay
-   sudo curl -fsSLO https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/examples/relay/compose.yml
-   echo "RELAY_TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')" | sudo tee .env >/dev/null && sudo chmod 600 .env
+   for f in compose.yml certbot.sh .env.example; do
+     sudo curl -fsSLO https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/examples/relay/$f
+   done
+   sudo cp .env.example .env && sudo chmod 600 .env
+   sudo nano .env   # RELAY_DOMAIN, RELAY_TOKEN, RELAY_ADMIN_TOKEN (dois diferentes), CLOUDFLARE_API_TOKEN
    sudo docker compose up -d && sudo docker compose logs relay | head -3
-   # relay 0.2.44: PCs on 0.0.0.0:7000 with a token, or from the public invitation, proxy on 0.0.0.0:8080 (any address, with a PC's password)
+   # relay 0.2.46: PCs on 0.0.0.0:7000 with a token, ... ; TLS, certificate sha256 ..., expires ...
    ```
 
-   `sudo cat /opt/relay/.env` mostra o token quando o monitor pedir. Ele é a chave do monitor (lista, aprovação, suspensão) e dos convites privados; nunca vai no convite público. A pasta toda (o compose e o `.env`) é o que copiar para levar o relay a outra máquina; o relay não guarda nada em disco.
+   Cada token: `head -c 24 /dev/urandom | base64 | tr -d '/+='`. O **`RELAY_TOKEN`** é dos PCs: vai nos convites privados. O **`RELAY_ADMIN_TOKEN`** é do operador: só o monitor o tem (lista, aprovação, suspensão), nunca vai em convite, e o token dos PCs não abre nada disso. Na primeira vez o `certbot` leva um ou dois minutos para emitir; o relay sobe em seguida. A pasta toda (o compose, o `certbot.sh` e o `.env`) é o que copiar para levar o relay a outra máquina.
 
-4. **O monitor no seu notebook** (`shutup-and-run monitor on`): em **Relays de internet**, "+ Adicionar relay" com `relay.seudominio.com:7000`, o token e, como endereço do proxy para os contêineres, `relay.seudominio.com:8080`. A lista dos PCs aparece na mesma página dos seus servidores com contêineres.
+5. **A renovação é sozinha.** O `certbot` olha duas vezes por dia e renova 30 dias antes do fim; o relay lê o certificado novo em até 10 minutos, **sem reiniciar e sem derrubar nenhuma conexão** (`sudo docker compose kill -s HUP relay` lê na hora). Se a renovação falhar (o token da Cloudflare revogado, o Let's Encrypt fora do ar), o certificado em uso continua, e a partir de 14 dias do fim o log do relay e o monitor avisam em vermelho. Um certificado vencido para todos os PCs e contêineres: nada cai para texto claro.
 
-5. **Os clientes**, de dois jeitos:
-   - **Convite público** (o botão do relay): uma linha sem senha e sem token, que pode ir no seu site, num README ou para a IA do cliente. Quem rodar empresta a internet; o PC cria a própria senha e aparece no monitor **aguardando aprovação**. Nenhum contêiner o usa antes de você **Aprovar**: aí a senha dele vai para Valores (`INTERNET_<ID>`) e ele entra no env como qualquer outro.
-   - **+ Novo PC**: você escolhe o id (o apelido do cliente, `ajus`) e o grupo; a linha leva a senha e já entra aprovado. É o jeito para um grupo de PCs com uma senha só (`vm-1+vm-2`, failover). **Copiar mensagem para o cliente** leva a linha com o que ela faz e o link para [INTERNET-CLIENTE.pt-BR.md](INTERNET-CLIENTE.pt-BR.md). O último tipo de máquina, **Um contêiner em outro lugar**, mostra `EGRESS_PROXY_URL=http://ajus:SENHA@relay.seudominio.com:8080`, para o segredo de uma tarefa fora do monitor.
+6. **O monitor no seu notebook** (`shutup-and-run monitor on`): em **Relays de internet**, "+ Adicionar relay" com `relay.seudominio.com:7000`, **TLS** marcado, o token do operador (`RELAY_ADMIN_TOKEN`), o token dos PCs (`RELAY_TOKEN`) e, como proxy para os contêineres, `relay.seudominio.com:8080` (vazio preenche). A lista dos PCs aparece na mesma página dos seus servidores com contêineres.
 
-6. **Os contêineres, em qualquer lugar.** Uma variável basta: `EGRESS_PROXY_URL=http://ID:SENHA@relay.seudominio.com:8080` (a imagem [rpa-worker-selenium](https://github.com/nailtongomes/rpa-worker-selenium) faz Python, Chrome, Firefox e Java saírem por ela, ou para antes de rodar se o PC não estiver lá), ou `HTTPS_PROXY` com o mesmo valor para outras imagens. Num servidor que o monitor empurra, **Env para contêineres** escreve as quatro com `{{kv.INTERNET_GRUPO}}`, e o monitor troca pela senha ao empurrar. Num job seu que sobe contêineres numa máquina dedicada e, sem vaga, em serverless de qualquer provedor (Fargate, Cloud Run, Azure Container Apps), é a mesma variável, tirada do seu cofre de segredos: sem VPN, sem IP fixo, sem configuração no relay.
+7. **Os clientes**, de dois jeitos:
+   - **Convite público** (o botão do relay): uma linha `sars://relay.seudominio.com:7000`, sem senha e sem token, que pode ir no seu site, num README ou para a IA do cliente. Quem rodar empresta a internet; o PC cria a própria senha e aparece no monitor **aguardando aprovação**. Nenhum contêiner o usa antes de você **Aprovar**: aí a senha dele vai para Valores (`INTERNET_<ID>`) e ele entra no env como qualquer outro.
+   - **+ Novo PC**: você escolhe o id (o apelido do cliente, `ajus`) e o grupo; a linha (`sars://ajus:SENHA@relay.seudominio.com:7000?token=...`) leva a senha e o token dos PCs e já entra aprovada. É o jeito para um grupo de PCs com uma senha só (`vm-1+vm-2`, failover). **Copiar mensagem para o cliente** leva a linha com o que ela faz e o link para [INTERNET-CLIENTE.pt-BR.md](INTERNET-CLIENTE.pt-BR.md). O último tipo de máquina, **Um contêiner em outro lugar**, mostra `EGRESS_PROXY_URL=https://ajus:SENHA@relay.seudominio.com:8080`, para o segredo de uma tarefa fora do monitor.
 
-7. **O dia a dia** está em [Abuso: observar, suspender, liberar](#abuso-observar-suspender-liberar) e [Atualizar, trocar senhas e remover](#atualizar-trocar-senhas-e-remover).
+8. **Os contêineres, em qualquer lugar.** Uma variável basta: `EGRESS_PROXY_URL=https://ID:SENHA@relay.seudominio.com:8080` (a imagem [rpa-worker-selenium](https://github.com/nailtongomes/rpa-worker-selenium), amd64 e arm64, faz Python, Chrome, Firefox e Java saírem por ela, ou para antes de rodar se o PC não estiver lá: testado no CI desta versão), ou `HTTPS_PROXY` com o mesmo valor para outras imagens (curl, requests e httpx a aceitam direto). Num servidor que o monitor empurra, **Env para contêineres** escreve as quatro com `{{kv.INTERNET_GRUPO}}`, e o monitor troca pela senha ao empurrar. Num job seu que sobe contêineres numa máquina dedicada e, sem vaga, em serverless de qualquer provedor (Fargate, Cloud Run, Azure Container Apps), é a mesma variável, tirada do seu cofre de segredos: sem VPN, sem IP fixo, sem configuração no relay. Um contêiner na própria VPS do relay usa o mesmo nome com `extra_hosts: ["relay.seudominio.com:host-gateway"]`, e o tráfego não sai da máquina. O Chrome sozinho não faz login em proxy: use o repassador da imagem, Playwright, Puppeteer ou SeleniumBase ([INTERNET.md](INTERNET.md#chromium-and-selenium-the-proxys-login)).
+
+9. **O dia a dia** está em [Abuso: observar, suspender, liberar](#abuso-observar-suspender-liberar) e [Atualizar, trocar senhas e remover](#atualizar-trocar-senhas-e-remover).
+
+**Vindo da 0.2.45** (relay sem TLS): atualize o relay com os arquivos acima (o `RELAY_TOKEN` antigo pode continuar como token dos PCs; crie o `RELAY_ADMIN_TOKEN`), edite o relay no monitor (TLS, os dois tokens) e mande a cada PC uma linha nova do monitor (**+ Novo PC** com o mesmo id e grupo mantém a senha): um PC da 0.2.45 não fala TLS. Para rede privada ou teste, sem TLS, há o `compose.dev.yml` (`--plain`, dito no log).
+
 ## O tamanho do servidor
 
-- Uma VPS Ubuntu pequena basta: numa rajada de 2000 conexões o relay usou 43 MB e menos de um segundo de processador ([INTERNET.md, "How many at once"](INTERNET.md#how-many-at-once)). Com o worker junto, o que as suas tarefas precisarem. O limite de verdade são as 140 conexões de cada PC e o upload de cada casa.
+- Uma VPS Ubuntu pequena basta: numa rajada de 2000 conexões o relay usou 68 MB e menos de um segundo de processador, e 110 MB e 2,5 s com TLS ([SIZING.md](SIZING.md#the-relay)) ([INTERNET.md, "How many at once"](INTERNET.md#how-many-at-once)). Com o worker junto, o que as suas tarefas precisarem. O limite de verdade são as 140 conexões de cada PC e o upload de cada casa.
 - Dê ao relay um **nome DNS** (`relay.seudominio.com`) e convide os PCs com ele, não com o IP: para levar o relay a outra máquina, basta copiar o compose e o `.env` e apontar o nome para ela. Nenhum PC precisa ser convidado de novo.
 - O que pesa é a **banda**: todo o tráfego que as tarefas fazem pelos clientes passa pelo servidor. Com as tarefas no mesmo servidor, cada byte passa uma vez (do PC para o relay); o trecho relay → tarefa é local.
 - Um PC de cliente atende bem algumas tarefas ao mesmo tempo. O limite é o **upload da internet do cliente**: tudo que os sites mandam entra no PC e sai de novo para o relay.
@@ -67,56 +77,32 @@ O roteiro curto para uma VPS com IP público onde os outros serviços já saem p
    curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/voce/seu-robo bash
    ```
 
-3. **O relay**, de um destes três jeitos (escolha um):
+3. **O relay**, de um destes jeitos (escolha um):
 
-   **a) Docker, um comando** (o mais simples, a imagem [`ghcr.io/nailtongomes/shutup-and-run-relay`](https://github.com/nailtongomes/shutup-and-run/pkgs/container/shutup-and-run-relay), uns 20 MB, publicada a cada release):
+   **a) Docker Compose com TLS** (o recomendado, a imagem [`ghcr.io/nailtongomes/shutup-and-run-relay`](https://github.com/nailtongomes/shutup-and-run/pkgs/container/shutup-and-run-relay), uns 20 MB, amd64 e arm64): a [Produção numa VPS](#produção-numa-vps-do-zero-docker-cloudflare-caddy) acima, com o certificado do Let's Encrypt emitido e renovado pelo compose. Num `docker compose` que você já tem, copie os serviços `relay` e `certbot` e o volume `letsencrypt` de [examples/relay/compose.yml](../examples/relay/compose.yml), o `certbot.sh` e as variáveis do `.env.example`.
+
+   **b) Sem TLS, numa rede privada ou para um teste** (uma VPN, a bridge do Docker): [examples/relay/compose.dev.yml](../examples/relay/compose.dev.yml), ou
 
    ```bash
-   TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+='); echo "guarde o token: $TOKEN"
-   docker run -d --name relay --restart unless-stopped \
-     --init --ulimit nofile=65536 \
-     -p 7000:7000 -p 172.17.0.1:8080:8080 \
-     -e SHUTUP_AND_RUN_RELAY_TOKEN="$TOKEN" \
+   docker run -d --name relay --restart unless-stopped --init --ulimit nofile=65536 \
+     -p 127.0.0.1:7000:7000 -p 172.17.0.1:8080:8080 \
+     -e SHUTUP_AND_RUN_RELAY_PLAIN=1 -e SHUTUP_AND_RUN_RELAY_TOKEN="$TOKEN" \
      ghcr.io/nailtongomes/shutup-and-run-relay:0.2.45
-   docker logs -f relay     # "relay ...: PCs on 0.0.0.0:7000 with a token"
    ```
 
-   **b) Num `docker compose` que você já tem**: cole este serviço nele e ponha `RELAY_TOKEN=...` no `.env` ao lado (o arquivo completo é [examples/relay/compose.yml](../examples/relay/compose.yml)):
+   O relay diz `PLAIN: no TLS` na primeira linha do log: senhas e tokens passam em claro. Sem certificado e sem `PLAIN` ele não sobe. Os PCs entram com `sar://` e os contêineres usam `http://`.
 
-   ```yaml
-     relay:
-       image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.45
-       environment:
-         SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}
-       ports:
-         - "7000:7000"
-         - "172.17.0.1:8080:8080"
-       restart: unless-stopped
-       read_only: true
-       init: true
-       mem_limit: 512m
-       ulimits:
-         nofile: 65536
-       logging:
-         driver: json-file
-         options:
-           max-size: "10m"
-           max-file: "3"
-   ```
-
-   `init: true` faz um `docker compose up -d` trocar o relay na hora, não depois de 10 s. `nofile: 65536` porque cada conexão usa dois arquivos abertos: com o padrão de 1024, o relay para em umas 450 conexões. O log tem uma linha por conexão e fica em 30 MB.
-
-   Os outros serviços desse compose usam o proxy em `relay:8080`; as tarefas do worker, em `172.17.0.1:8080`.
-
-   **c) Sem Docker, em uma linha** (serviço systemd `shutup-and-run-relay`):
+   **c) Sem Docker, em uma linha** (serviço systemd `shutup-and-run-relay`), com o certificado que você já tem no host (de um certbot seu, por exemplo):
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_RELAY_SERVER=1 bash
+   curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_RELAY_SERVER=1 \
+     SHUTUP_AND_RUN_RELAY_TLS_CERT=/etc/letsencrypt/live/relay.seudominio.com/fullchain.pem \
+     SHUTUP_AND_RUN_RELAY_TLS_KEY=/etc/letsencrypt/live/relay.seudominio.com/privkey.pem bash
    ```
 
-   Ela cria o token (`/etc/shutup-and-run/relay_token`), o serviço (volta sozinho depois de um reinício ou de uma queda) e imprime o que passar aos clientes. O token aparece só com `SHUTUP_AND_RUN_SHOW_TOKEN=1`; senão, `sudo cat /etc/shutup-and-run/relay_token`.
+   Ela cria os dois tokens (`/etc/shutup-and-run/relay_token`, dos PCs, e `relay_admin_token`, do monitor), o serviço (volta sozinho depois de um reinício ou de uma queda) e imprime o que passar aos clientes. Sem as duas variáveis do certificado, roda `--plain` e avisa. Os tokens aparecem só com `SHUTUP_AND_RUN_SHOW_TOKEN=1`; senão, `sudo cat`. Depois de uma renovação, `sudo systemctl kill -s HUP shutup-and-run-relay` lê o certificado novo na hora (senão, em até 10 minutos).
 
-   **Mais simples, com o monitor no seu PC** (`shutup-and-run monitor on`, 0.2.41): em **Relays de internet**, "+ Adicionar relay" com `IP_DO_SERVIDOR:7000` e o token. A página passa a listar os PCs (lidos na própria porta 7000, com o token): conectado há quanto tempo ou **fora há quanto tempo**, de qual endereço, quantas conexões e quantos contêineres usam cada um. Um PC que cai aparece em vermelho no título do cartão e na aba (`(1)`) em cerca de 30 s. Em **+ Novo PC**, o monitor gera a senha, guarda em Valores e mostra uma linha só para colar na máquina (Windows, VM Windows sem login, Android ou Linux). **Copiar mensagem para o cliente** leva a linha com o que ela faz, onde colar e como pausar, e o link para [INTERNET-CLIENTE.pt-BR.md](INTERNET-CLIENTE.pt-BR.md), escrito para o cliente ou para o assistente de IA dele. O id do PC é o apelido do cliente no relay (`ajus`): quantos contêineres quiser usam o mesmo login ao mesmo tempo, até 140 conexões juntas. **Env para contêineres** monta o `HTTPS_PROXY` com os PCs na ordem que você marcar, sem a senha à vista (`{{kv.INTERNET_GRUPO}}`). Os passos 4 e 5 abaixo são a forma manual. Para atualizar o monitor no Windows, rode `shutup-and-run monitor on` de novo: desde a 0.2.43 ele encerra o monitor que está rodando, põe a versão nova no lugar e confirma `monitor 0.2.43 running`; a linha de instalação do Windows já faz isso quando o monitor está instalado.
+   **Mais simples, com o monitor no seu PC** (`shutup-and-run monitor on`, 0.2.41): em **Relays de internet**, "+ Adicionar relay" com `relay.seudominio.com:7000`, TLS marcado e os dois tokens. A página passa a listar os PCs (lidos na própria porta 7000, com o token): conectado há quanto tempo ou **fora há quanto tempo**, de qual endereço, quantas conexões e quantos contêineres usam cada um. Um PC que cai aparece em vermelho no título do cartão e na aba (`(1)`) em cerca de 30 s. Em **+ Novo PC**, o monitor gera a senha, guarda em Valores e mostra uma linha só para colar na máquina (Windows, VM Windows sem login, Android ou Linux). **Copiar mensagem para o cliente** leva a linha com o que ela faz, onde colar e como pausar, e o link para [INTERNET-CLIENTE.pt-BR.md](INTERNET-CLIENTE.pt-BR.md), escrito para o cliente ou para o assistente de IA dele. O id do PC é o apelido do cliente no relay (`ajus`): quantos contêineres quiser usam o mesmo login ao mesmo tempo, até 140 conexões juntas. **Env para contêineres** monta o `HTTPS_PROXY` com os PCs na ordem que você marcar, sem a senha à vista (`{{kv.INTERNET_GRUPO}}`). Os passos 4 e 5 abaixo são a forma manual. Para atualizar o monitor no Windows, rode `shutup-and-run monitor on` de novo: desde a 0.2.43 ele encerra o monitor que está rodando, põe a versão nova no lugar e confirma `monitor 0.2.43 running`; a linha de instalação do Windows já faz isso quando o monitor está instalado.
 
 4. **O login de cada cliente.** O seu backend escolhe um id e uma senha por PC (a senha com 16 a 128 letras, números, `-`, `_` ou `.`), por exemplo:
 
@@ -129,9 +115,7 @@ O roteiro curto para uma VPS com IP público onde os outros serviços já saem p
 5. **No PC do cliente** (ele, ou a IA dele, num PowerShell comum, sem administrador):
 
    ```powershell
-   $env:SHUTUP_AND_RUN_RELAY = "IP_DO_SERVIDOR:7000"
-   $env:SHUTUP_AND_RUN_RELAY_TOKEN = "O_TOKEN"
-   $env:SHUTUP_AND_RUN_INTERNET_LOGIN = "pc-cliente-01:A_SENHA"
+   $env:SHUTUP_AND_RUN_JOIN = "sars://pc-cliente-01:A_SENHA@relay.seudominio.com:7000?token=O_TOKEN_DOS_PCS"
    irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
    ```
 
@@ -149,20 +133,20 @@ O roteiro curto para uma VPS com IP público onde os outros serviços já saem p
 6. **Nas suas tarefas**, o proxy vai no `env`:
 
    ```json
-   "env": {"HTTPS_PROXY": "http://pc-cliente-01:A_SENHA@172.17.0.1:8080",
-           "HTTP_PROXY": "http://pc-cliente-01:A_SENHA@172.17.0.1:8080"}
+   "env": {"HTTPS_PROXY": "https://pc-cliente-01:A_SENHA@relay.seudominio.com:8080",
+           "HTTP_PROXY": "https://pc-cliente-01:A_SENHA@relay.seudominio.com:8080"}
    ```
 
-   Antes de uma tarefa longa, veja se o PC está lá: `curl http://pc-cliente-01:A_SENHA@172.17.0.1:8080/status` responde `"connected":true`. Código para requests, Selenium, Playwright, Puppeteer, Node e n8n: [INTERNET.md, Examples](INTERNET.md#examples-curl-requests-selenium-playwright-puppeteer-node-n8n).
+   Antes de uma tarefa longa, veja se o PC está lá: `curl https://pc-cliente-01:A_SENHA@relay.seudominio.com:8080/status` responde `"connected":true`. Código para requests, Selenium, Playwright, Puppeteer, Node e n8n: [INTERNET.md, Examples](INTERNET.md#examples-curl-requests-selenium-playwright-puppeteer-node-n8n).
 
-   Todos os PCs de uma vez, com o token do relay: `curl -s -H "Authorization: Bearer $TOKEN" http://172.17.0.1:8080/pcs` lista id, se está conectado, conexões abertas agora e bytes desde que o relay subiu (nunca senha nem endereço).
+   Todos os PCs de uma vez, com o token do operador: `curl -s -H "Authorization: Bearer $RELAY_ADMIN_TOKEN" https://relay.seudominio.com:7000/pcs` lista id, se está conectado, conexões abertas agora e bytes desde que o relay subiu (nunca senha nem endereço).
 
-   Da internet (0.2.41), o mesmo `GET /pcs` responde também na porta 7000, a dos PCs, com o token: é por ali que o monitor no seu PC lê a lista, sem abrir porta nova.
+   Da internet (0.2.41), o mesmo `GET /pcs` responde também na porta 7000, a dos PCs, com o token do operador: é por ali que o monitor no seu PC lê a lista, sem abrir porta nova.
 
    **Se uma internet cair, outra assume** (0.2.41): PCs com a mesma senha entram num login só, na ordem de preferência, `vm-1+vm-2+celular`:
 
    ```json
-   "env": {"HTTPS_PROXY": "http://vm-1+vm-2+celular:A_SENHA@172.17.0.1:8080"}
+   "env": {"HTTPS_PROXY": "https://vm-1+vm-2+celular:A_SENHA@relay.seudominio.com:8080"}
    ```
 
    Cada conexão nova sai pelo primeiro da lista que está conectado e tem vaga; enquanto o vm-1 estiver de pé, o IP é sempre o dele. Uma conexão já aberta fica no PC dela e termina com ele: o site vê o IP mudar na troca. `/status` com esse login diz qual está em uso (`"using"`). Desde a 0.2.42, quando a internet de uma casa cai, a primeira conexão espera 3 s e passa para o próximo PC, e as seguintes já vão direto (antes eram uns 35 s de `502`). Numa rajada, as conexões esperam o primeiro PC repor as suas em vez de vazar para o celular enquanto ele ainda tem vaga. Desde a 0.2.43, um PC pausado pelo cliente (ou na bateria, numa apresentação, numa rede limitada) aparece no monitor em amarelo, "em espera", com o motivo e a hora em que volta, e não como fora; a coluna de versão mostra quem precisa rodar a linha de novo; e um PC que estava desligado quando o relay reiniciou continua na lista como fora. Atualize o relay antes dos PCs.
@@ -178,10 +162,10 @@ Para não passar endereço, token e login a cada cliente, o seu backend pode res
 com `Authorization: Bearer <token do poll>` quando o cliente tem um. O `"lend": "internet"` diferencia do poll de tarefas. Responda `200`:
 
 ```json
-{"relay": "IP_DO_SERVIDOR:7000", "token": "O_TOKEN_DO_RELAY", "login": "pc-cliente-01:A_SENHA"}
+{"relay": "relay.seudominio.com:7000", "tls": true, "token": "O_TOKEN_DOS_PCS", "login": "pc-cliente-01:A_SENHA"}
 ```
 
-- `relay` é obrigatório; `token`, se o seu relay pede; `login`, o que o backend escolheu para esse PC (guarde-o: é o que as tarefas usam).
+- `relay` é obrigatório; `tls: true` para um relay com certificado (0.2.46; deixe de fora só com `--plain`); `token`, o dos PCs (nunca o do operador); `login`, o que o backend escolheu para esse PC (guarde-o: é o que as tarefas usam).
 - Qualquer outra resposta, e o PC não liga nada e diz o motivo.
 - É perguntado uma vez, quando a pessoa liga. Para mudar o relay, a linha de instalação roda de novo.
 - O contrato completo: [INTEGRATION-CONTRACT.md, Internet discovery](INTEGRATION-CONTRACT.md#internet-discovery).
@@ -194,9 +178,10 @@ Com um PC conectado (passo 5), no servidor:
 
 ```bash
 curl -s https://api.ipify.org; echo        # o IP do servidor
-docker run --rm curlimages/curl -s -x http://pc-cliente-01:A_SENHA@172.17.0.1:8080 https://api.ipify.org; echo
+docker run --rm --add-host relay.seudominio.com:host-gateway curlimages/curl -s \
+  -x https://pc-cliente-01:A_SENHA@relay.seudominio.com:8080 https://api.ipify.org; echo
                                            # o IP da casa do cliente
-journalctl -u shutup-and-run-relay -n 20   # "PC pc-cliente-01 connected", uma linha por pedido
+docker compose logs relay | tail -20       # "PC pc-cliente-01 connected", uma linha por pedido
 ```
 
 O segundo `curl` roda num container na rede padrão do Docker, como uma tarefa do worker: se ele mostra o IP do cliente, as tarefas também vão.
@@ -230,9 +215,9 @@ Cada sinal também vira uma linha `relay: flag: ...` no log do relay, na primeir
 
 ## Tarefas em outro servidor
 
-Com o compose de produção (0.2.44), nada a fazer: o proxy em `relay.seudominio.com:8080` atende qualquer endereço com o login de um PC (`RELAY_PROXY_FROM=any`). Um contêiner na AWS, no Google, numa VPS de outro provedor ou no seu PC usa `http://ID:SENHA@relay.seudominio.com:8080`.
+Com o compose de produção, nada a fazer: o proxy em `relay.seudominio.com:8080` atende qualquer endereço com o login de um PC (`RELAY_PROXY_FROM=any`). Um contêiner na AWS, no Google, numa VPS de outro provedor ou no seu PC usa `https://ID:SENHA@relay.seudominio.com:8080`.
 
-O que custa: entre o contêiner e o relay, a senha do proxy e o nome dos sites passam legíveis (o conteúdo HTTPS continua cifrado de ponta a ponta), e quem tiver uma senha usa aquele PC de onde estiver. Por isso o monitor mostra muitos endereços num PC só, portas incomuns e tentativas de senha, e suspende um PC com um clique.
+O que custa: com TLS (0.2.46) a senha do proxy e o nome dos sites passam cifrados até o relay, mas quem tiver uma senha usa aquele PC de onde estiver. Por isso o monitor mostra muitos endereços num PC só, portas incomuns e tentativas de senha, e suspende um PC com um clique.
 
 Para fechar mais, quando quiser:
 
@@ -243,6 +228,9 @@ Para fechar mais, quando quiser:
 
 | O que acontece | Por quê, e o que fazer |
 | --- | --- |
+| O PC diz `INTERNET_RELAY_CERTIFICATE` | O PC não confiou no certificado: o convite usa o IP em vez do nome, o relógio do PC está errado, o certificado venceu (a renovação parou: `docker compose logs certbot`) ou é autoassinado sem `pin`. Ele nunca cai para texto claro. |
+| O relay não sobe e diz `no certificate` ou `two tokens` | Falta o certificado (`RELAY_DOMAIN`, o `certbot` ainda emitindo) ou `--plain`; com TLS, `RELAY_TOKEN` e `RELAY_ADMIN_TOKEN`, diferentes. |
+| O monitor diz que o relay recusou o token | Com TLS, o token do relay no monitor é o `RELAY_ADMIN_TOKEN`; o `RELAY_TOKEN` não abre a lista. |
 | O PC diz `INTERNET_RELAY_UNREACHABLE` | A 7000 não está liberada no firewall do provedor, ou o relay está parado: `systemctl status shutup-and-run-relay`. |
 | O PC diz `INTERNET_REFUSED` com `wrong or missing relay token` | O token do PC não é o do relay (`SHUTUP_AND_RUN_RELAY_TOKEN` do container, ou `/etc/shutup-and-run/relay_token`). |
 | `internet on --discover` diz `answered 204 with no relay for this PC` | O seu backend não respondeu `200` com `relay` ao corpo com `"lend": "internet"`. |
@@ -257,4 +245,4 @@ Para fechar mais, quando quiser:
 
 ## Segurança, em uma linha
 
-O token só no monitor e nos convites privados; cada PC com a sua senha; nenhum PC do convite público usado sem a sua aprovação; os sinais de abuso no monitor, com suspensão em um clique. A ligação PC → relay ainda não é criptografada (HTTPS continua criptografado de ponta a ponta, mas a senha do proxy e os nomes dos sites passam legíveis): os riscos e os próximos passos estão em [INTERNET.md, Risks](INTERNET.md#risks-and-what-is-left-out).
+Tudo com o relay em TLS, sem cair para texto claro; o token do operador só no monitor, o dos PCs nos convites privados; cada PC com a sua senha; nenhum PC do convite público usado sem a sua aprovação; os sinais de abuso no monitor, com suspensão em um clique. Os riscos que ficam e os próximos passos estão em [INTERNET.md, Risks](INTERNET.md#risks-and-what-is-left-out).

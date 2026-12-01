@@ -50,7 +50,7 @@ A pause or a stop does not cut what is already open: the next connections wait. 
 1. Tell which machine this is (Windows someone uses, Windows no one logs on to, Android/Termux, Linux) and check that the line received is for it. The Windows lines start with `$env:SHUTUP_AND_RUN_JOIN`; the VM's also has `SHUTUP_AND_RUN_AT_BOOT`.
 2. Run the line **unchanged**, where the table above says.
 3. Run `shutup-and-run internet status`. Connected: done. Otherwise report its code and its `hint` sentence to the machine's owner and to the operator.
-4. Do not show the line, the password (`sar://ID:PASSWORD@...`) or the token in summaries, logs or tickets.
+4. Do not show the line, the password (`sars://ID:PASSWORD@...`) or the token in summaries, logs or tickets.
 5. Do not change the firewall, the router or the network settings: none of that is needed.
 
 The risks the client accepts in the contract: [INTERNET.md, "Risks and what is left out"](INTERNET.md#risks-and-what-is-left-out).

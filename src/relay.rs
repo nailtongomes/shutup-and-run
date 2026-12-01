@@ -3272,16 +3272,22 @@ mod tests {
     /// The compose file names the image of this release, not `latest`: an
     /// update is a choice of the operator's.
     #[test]
-    fn the_compose_file_names_this_release() {
-        let compose = include_str!("../examples/relay/compose.yml");
+    fn the_compose_files_name_this_release_and_say_tls_or_plain() {
         let image = format!(
             "ghcr.io/nailtongomes/shutup-and-run-relay:{}",
             env!("CARGO_PKG_VERSION")
         );
-        assert!(
-            compose.contains(&image),
-            "examples/relay/compose.yml: {image}"
-        );
+        let production = include_str!("../examples/relay/compose.yml");
+        let dev = include_str!("../examples/relay/compose.dev.yml");
+        for (name, compose) in [("compose.yml", production), ("compose.dev.yml", dev)] {
+            assert!(compose.contains(&image), "examples/relay/{name}: {image}");
+        }
+        assert!(production.contains(TLS_CERT_ENV) && production.contains(ADMIN_TOKEN_ENV));
+        assert!(!production.contains(PLAIN_ENV));
+        assert!(dev.contains(&format!("{PLAIN_ENV}: \"1\"")));
+        // Generic: nothing of anyone's own deployment.
+        let example = include_str!("../examples/relay/.env.example");
+        assert!(example.contains("RELAY_DOMAIN=relay.example.com"));
     }
 
     #[tokio::test]

@@ -290,15 +290,13 @@ shutup-and-run demo sign --configured
 
 ### Compartilhar só a internet (sem WSL)
 
-Num servidor Linux com Docker e a porta 7000 aberta para a internet, e num PC Windows 11 **sem WSL** (`wsl --list` não mostra nada, ou o WSL nem está instalado). docs/INTERNET.md explica o porquê de cada passo.
+Num servidor Linux com Docker, as portas 7000 e 8080 abertas para a internet e um nome DNS seu com o certificado do compose de produção (0.2.46: [SERVIDOR.pt-BR.md](SERVIDOR.pt-BR.md#produção-numa-vps-do-zero-docker-cloudflare-caddy)), e num PC Windows 11 **sem WSL** (`wsl --list` não mostra nada, ou o WSL nem está instalado). docs/INTERNET.md explica o porquê de cada passo.
 
 No servidor (ou, sem Docker, a linha do relay de [SERVIDOR.pt-BR.md](SERVIDOR.pt-BR.md), passo 3, e depois o teste de dois minutos dele):
 
 ```bash
-TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+='); echo "$TOKEN"   # o TOKEN
-docker run -d --name relay --restart unless-stopped -p 7000:7000 -p 172.17.0.1:8080:8080 \
-  -e SHUTUP_AND_RUN_RELAY_TOKEN="$TOKEN" ghcr.io/nailtongomes/shutup-and-run-relay
-docker logs -f relay                  # deixe aberto
+cd examples/relay && cp .env.example .env && chmod 600 .env   # RELAY_DOMAIN, os dois tokens, a Cloudflare
+docker compose up -d && docker compose logs -f relay          # "TLS, certificate sha256 ..."; deixe aberto
 curl -s https://api.ipify.org; echo   # o IP do servidor, para comparar
 ```
 
@@ -306,7 +304,7 @@ No PC, num PowerShell comum (não de administrador), na pasta onde baixou o `.ex
 
 ```powershell
 .\shutup-and-run.exe fit                    # lend: internet (sem WSL)
-.\shutup-and-run.exe internet on --relay IP_DO_SERVIDOR:7000 --token TOKEN --wait 60   # volta com ok ... connected
+.\shutup-and-run.exe internet on --relay relay.seudominio.com:7000 --tls --token TOKEN_DOS_PCS --wait 60   # volta com ok ... connected
 .\shutup-and-run.exe internet credentials   # anote ID e SENHA
 curl.exe -s https://api.ipify.org           # o IP do PC
 ```
@@ -314,18 +312,22 @@ curl.exe -s https://api.ipify.org           # o IP do PC
 De volta ao servidor:
 
 ```bash
-docker run --rm curlimages/curl -s -x http://ID:SENHA@172.17.0.1:8080 https://api.ipify.org; echo
+docker run --rm --add-host relay.seudominio.com:host-gateway curlimages/curl -s -x https://ID:SENHA@relay.seudominio.com:8080 https://api.ipify.org; echo
 ```
 
 - [ ] O comando imprime o IP do PC, não o do servidor. O log do relay tem `PC ID connected` e uma linha `api.ipify.org:443 sent ... received ...`.
 - [ ] Chrome: pare o relay, descomente `--open=8101=${PC_ID}:${PC_SECRET}` no `compose.yml`, crie `.env` com `PC_ID=ID` e `PC_SECRET=SENHA`, `docker compose up -d`, e rode o `zenika/alpine-chrome ... --dump-dom https://api.ipify.org` de docs/INTERNET.md: o `<body>` tem o IP do PC.
-- [ ] Uma tarefa de um worker em outro servidor, com `HTTPS_PROXY` no `env` (`internet credentials --env`, com o endereço que o worker alcança), imprime o IP do PC: `{"image": "curlimages/curl", "command": ["curl", "-s", "https://api.ipify.org"], "env": {"HTTPS_PROXY": "http://ID:SENHA@ENDERECO:8080"}}`.
-- [ ] Com o login escolhido pelo operador: `internet on --relay IP_DO_SERVIDOR:7000 --token TOKEN --login pc-teste-01:uma-senha-de-teste-123 --wait 60`; no servidor, o mesmo `docker run` com `pc-teste-01:uma-senha-de-teste-123` imprime o IP do PC.
+- [ ] Uma tarefa de um worker em outro servidor, com `HTTPS_PROXY` no `env` (`internet credentials --env`, com o endereço que o worker alcança), imprime o IP do PC: `{"image": "curlimages/curl", "command": ["curl", "-s", "https://api.ipify.org"], "env": {"HTTPS_PROXY": "https://ID:SENHA@relay.seudominio.com:8080"}}`.
+- [ ] Com o login escolhido pelo operador: `internet on --relay relay.seudominio.com:7000 --tls --token TOKEN_DOS_PCS --login pc-teste-01:uma-senha-de-teste-123 --wait 60`; no servidor, o mesmo `docker run` com `pc-teste-01:uma-senha-de-teste-123` imprime o IP do PC.
 - [ ] Os exemplos de cliente (requests, Selenium, Playwright, Puppeteer, Node, n8n) estão em [INTERNET.md](INTERNET.md#examples-curl-requests-selenium-playwright-puppeteer-node-n8n): rode o da sua automação com o `ID:SENHA` acima e confira o IP do PC.
 - [ ] Em http://127.0.0.1:8788/, "Pausar 1 hora": o `docker run` acima falha (503); "Retomar agora": volta a funcionar. "Parar de compartilhar": a página diz que desligou e `internet status` diz `off`.
 - [ ] O resto da lista está em [WINDOWS-PENDING.md](WINDOWS-PENDING.md#0226-compartilhar-só-a-internet-alpha) e nas duas seções 0.2.27 seguintes (resiliência, token, limite diário; internet ao lado do worker, botões): Defender, sono, relay reiniciado, esperas, rede do PC recusada, bytes, com o worker, desligar, logon.
 
-Num Linux só (prova o caminho e a reconexão, não o IP): `sudo bash tests/internet/local.sh target/release/shutup-and-run`.
+- [ ] TLS: `internet on --relay IP_DO_SERVIDOR:7000 --tls` (o IP, não o nome) termina com `INTERNET_RELAY_CERTIFICATE` e o PC não conecta; o mesmo com `--pin` de outro certificado. Nada sai em texto claro.
+- [ ] O monitor, com o relay em TLS e os dois tokens, lista o PC; com o token dos PCs no lugar do do operador, diz que o relay recusou o token.
+- [ ] rpa-worker-selenium (`:latest`, ou `:latest-arm64` num servidor ARM) com `EGRESS_PROXY_URL=https://ID:SENHA@relay.seudominio.com:8080` e `python /app/egress_check.py`: Python, Chrome, SeleniumBase UC e Firefox saem pelo IP do PC.
+
+Num Linux só (prova o caminho e a reconexão, não o IP): `sudo bash tests/internet/local.sh target/release/shutup-and-run` (relay em TLS, certificado autoassinado com pin). O relay pelo compose com certbot (contra o Pebble), um PC com `sars://`, curl, requests, httpx e a rpa-worker-selenium pelo proxy HTTPS, uma renovação lida sem reiniciar e o PC de volta depois de reiniciar o relay: `sudo bash tests/internet/tls.sh target/x86_64-unknown-linux-musl/release/shutup-and-run` (o CI roda, em x86_64 e ARM).
 
 ## 5. Windows 11: o atalho, parar, desligar
 

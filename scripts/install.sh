@@ -14,8 +14,9 @@
 # Show the token once:  sudo SHUTUP_AND_RUN_SHOW_TOKEN=1 bash scripts/install.sh
 # Skip ufw:             sudo SHUTUP_AND_RUN_NO_UFW=1 bash scripts/install.sh
 # Lend the internet connection too, through the operator's relay (made-up values):
-#   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_RELAY=relay.example.com:7000 \
+#   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_RELAY=relay.example.com:7000 SHUTUP_AND_RUN_RELAY_TLS=1 \
 #     SHUTUP_AND_RUN_RELAY_TOKEN=<token> SHUTUP_AND_RUN_INTERNET_LOGIN=<id>:<password> bash
+# (SHUTUP_AND_RUN_RELAY_TLS=1 for a relay with a certificate, 0.2.46; SHUTUP_AND_RUN_RELAY_PIN for a self-signed one.)
 # Or let your poll URL say where the relay is (docs/INTEGRATION-CONTRACT.md):
 #   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_LEND_INTERNET=1 \
 #     SHUTUP_AND_RUN_POLL_URL=https://orchestrator.example/poll bash
@@ -283,6 +284,8 @@ if [[ -n "$lend" ]]; then
     on=(internet on --join "$SHUTUP_AND_RUN_JOIN" --wait 60)
   elif [[ "$lend" == relay ]]; then
     on=(internet on --relay "$SHUTUP_AND_RUN_RELAY" --wait 60)
+    if [[ "${SHUTUP_AND_RUN_RELAY_TLS:-}" == 1 ]]; then on+=(--tls); fi
+    if [[ -n "${SHUTUP_AND_RUN_RELAY_PIN:-}" ]]; then on+=(--pin "$SHUTUP_AND_RUN_RELAY_PIN"); fi
   else
     on=(internet on --discover "$SHUTUP_AND_RUN_POLL_URL" --wait 60)
   fi

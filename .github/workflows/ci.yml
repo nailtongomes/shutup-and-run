@@ -588,3 +588,11 @@ jobs:
           sudo bash scripts/install.sh --uninstall --purge
           test ! -e /usr/local/bin/shutup-and-run
           test ! -e /etc/shutup-and-run
+      # The relay of TLS as an operator runs it: examples/relay/compose.yml
+      # with certbot (from Pebble), a PC by sars://, curl, requests, httpx
+      # and rpa-worker-selenium (this machine's architecture) through the
+      # HTTPS proxy, a renewal read without a restart, the PC back after a
+      # restart of the relay.
+      - name: relay of TLS, its clients and rpa-worker-selenium
+        timeout-minutes: 30
+        run: sudo bash tests/internet/tls.sh "target/${TARGET}/release/shutup-and-run"

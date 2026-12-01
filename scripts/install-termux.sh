@@ -15,6 +15,7 @@
 #                                 in place of the next three
 #   SHUTUP_AND_RUN_RELAY          HOST:PORT of the operator's relay
 #   SHUTUP_AND_RUN_RELAY_TOKEN    what the relay asks of every PC, when it asks
+#   SHUTUP_AND_RUN_RELAY_TLS=1    the relay has a certificate (0.2.46); SHUTUP_AND_RUN_RELAY_PIN for a self-signed one
 #   SHUTUP_AND_RUN_INTERNET_LOGIN ID:PASSWORD the operator chose
 #   SHUTUP_AND_RUN_MOBILE_DATA=1  share mobile data too, if the person agreed
 #   SHUTUP_AND_RUN_MAX_DAY        at most this much a day, like 2g
@@ -53,6 +54,8 @@ if [[ -n "${SHUTUP_AND_RUN_JOIN:-}" ]]; then
 elif [[ -n "${SHUTUP_AND_RUN_RELAY:-}" ]]; then
   args=(internet on --relay "$SHUTUP_AND_RUN_RELAY" --wait 60)
   [[ -n "${SHUTUP_AND_RUN_RELAY_TOKEN:-}" ]] && args+=(--token "$SHUTUP_AND_RUN_RELAY_TOKEN")
+  [[ "${SHUTUP_AND_RUN_RELAY_TLS:-}" == 1 ]] && args+=(--tls)
+  [[ -n "${SHUTUP_AND_RUN_RELAY_PIN:-}" ]] && args+=(--pin "$SHUTUP_AND_RUN_RELAY_PIN")
   [[ -n "${SHUTUP_AND_RUN_INTERNET_LOGIN:-}" ]] && args+=(--login "$SHUTUP_AND_RUN_INTERNET_LOGIN")
 else
   echo "next: shutup-and-run internet on --join sars://... --wait 60 (or --relay HOST:PORT)"
