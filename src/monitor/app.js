@@ -110,15 +110,20 @@ const T = {
     relay_none: "No relay yet.", relay_new_pc: "+ New PC", relay_env: "Env for containers", relay_confirm_remove: "Remove relay {} from this monitor? Its token leaves this PC; the values of its PCs stay.",
     pc: "PC", pc_from: "From", pc_state: "State", pc_up: "connected {}", pc_down: "down for {}", pc_users: "containers", pc_streams: "streams", pc_busy: "refused at 140", pc_bytes: "received / sent", pc_value: "password in", pc_never: "not connected yet", pc_forget: "Forget",
     relay_sum: "{} of {} connected · {} streams · {} containers", relay_down: "Down: {}", relays_alert: "{} PC(s) down: {}",
-    relay_waiting: "Waiting: {}", pc_version: "version", pc_old: "before 0.2.43", pc_wait: "waiting: {}", pc_wait_until: "waiting until {}: {}",
+    relay_waiting: "Waiting: {}", relay_pending: "Waiting for approval: {}", relay_flagged: "Flags: {}", relays_flag_alert: "To look at: {}", relay_suspended: "Suspended: {}", relay_suspects: "Wrong proxy logins in the last hour: {}",
+    relay_public: "Public invitation", i_public_title: "Public invitation for {}", i_public_note: "Anyone who runs this line lends their internet to this relay: the PC makes its own password and shows here as waiting for approval. No container uses it until you approve it. The relay needs RELAY_PUBLIC=1. You can publish this line.",
+    pc_pending: "waiting for approval", pc_approve: "Approve", pc_suspend: "Suspend", pc_resume: "Release", pc_suspended: "suspended",
+    pc_confirm_approve: "Approve {}? Its password is kept in Values as {}, and containers can use it from now on.", pc_confirm_suspend: "Suspend {}? No new connection goes out through it until you release it; it stays connected, for you to look at.",
+    pc_not_applied: "Kept on this monitor; the relay did not answer ({}). It is sent again when the relay answers.",
+    flags: { mail_ports: "mail ports", unusual_ports: "unusual ports", many_users: "{} addresses in the last hour" }, pc_version: "version", pc_old: "before 0.2.43", pc_wait: "waiting: {}", pc_wait_until: "waiting until {}: {}",
     waits: { INTERNET_PAUSED: "paused at the PC", WORKER_PAUSED: "its worker is paused", OUTSIDE_LEND_HOURS: "outside its hours", BATTERY_LOW: "battery low", ON_BATTERY: "on battery", USER_PRESENTING: "someone presents or plays full screen", METERED_NETWORK: "metered network", INTERNET_DAILY_LIMIT: "the day's data is used", INTERNET_NOT_ON_WIFI: "not on Wi-Fi" },
     pc_confirm_forget: "Forget {} in this relay's list? Its value stays in Values.", pick_note: "Tick PCs in the order to use them: the first connected one takes each new connection.",
     i_title: "New PC for {}", i_id: "PC id (vm-1, phone-home)", i_group: "Group (PCs of one group share a password, so one login names them all)", i_group_note: "Empty: a group of its own. The password is kept in Values as INTERNET_<GROUP>.",
-    i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM, no one logs on (PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)",
+    i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM, no one logs on (PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)", k_container: "A container elsewhere (AWS): proxy URL",
     i_make: "Make the line", i_copy: "Copy", i_message: "Copy a message for the client", i_once: "Shown only now: it carries the PC's password and the relay's token. Paste it on that machine (or send the message to its owner) and close this.",
     i_where: { windows: "in PowerShell, as the person who uses this PC", windows_boot: "in PowerShell as administrator", android: "in Termux (install Termux from F-Droid first)", linux: "in a terminal (it asks for sudo)" },
     i_msg: "Hello! To lend this machine's internet connection, run the line below {}. It installs shutup-and-run for internet sharing only: no task or container runs on your machine, it never reaches your own network (printers, router, other PCs), and it starts again after a restart. To see it or pause it for an hour: http://127.0.0.1:8788 on that machine; `shutup-and-run internet status` says whether it is connected. Step by step, for you or your AI assistant: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENT.md\n\n{}\n\nThis line carries a password: do not share it.", i_reused: "Same password as the other PCs of {}, kept in {}.", i_new: "New password, kept in {}.",
-    env_title: "Env for containers", env_note: "Through {} in this order. {{kv.{}}} is the password's name: the monitor puts it in when it pushes; an outside orchestrator puts its own secret there.",
+    env_title: "Env for containers", env_note: "Through {} in this order. {{kv.{}}} is the password's name: the monitor puts it in when it pushes; an outside orchestrator puts its own secret there. EGRESS_PROXY_URL is read by images with a forwarder of their own, such as rpa-worker-selenium, which sends Chrome, Firefox and Java through it too.",
     env_mixed: "These PCs have different passwords ({}): a login of several needs one. Invite them in the same group.", env_unknown: "{} was not invited here: add its password to Values as {}.",
     env_copy: "Copy as JSON", env_use: "Put in the push", env_copied: "Copied.", env_used: "Put in the push's env.", env_pick: "Tick at least one PC.",
     restore_relays: "Relays",
@@ -230,15 +235,20 @@ const T = {
     relay_none: "Nenhum relay ainda.", relay_new_pc: "+ Novo PC", relay_env: "Env para contêineres", relay_confirm_remove: "Remover o relay {} deste monitor? O token sai deste PC; os valores dos PCs ficam.",
     pc: "PC", pc_from: "Origem", pc_state: "Situação", pc_up: "conectado há {}", pc_down: "fora há {}", pc_users: "contêineres", pc_streams: "conexões", pc_busy: "recusadas em 140", pc_bytes: "recebidos / enviados", pc_value: "senha em", pc_never: "ainda não conectou", pc_forget: "Esquecer",
     relay_sum: "{} de {} conectados · {} conexões · {} contêineres", relay_down: "Fora: {}", relays_alert: "{} PC(s) fora: {}",
-    relay_waiting: "Em espera: {}", pc_version: "versão", pc_old: "anterior à 0.2.43", pc_wait: "em espera: {}", pc_wait_until: "em espera até {}: {}",
+    relay_waiting: "Em espera: {}", relay_pending: "Aguardando aprovação: {}", relay_flagged: "Alertas: {}", relays_flag_alert: "Para analisar: {}", relay_suspended: "Suspensos: {}", relay_suspects: "Logins errados no proxy na última hora: {}",
+    relay_public: "Convite público", i_public_title: "Convite público de {}", i_public_note: "Quem rodar esta linha empresta a internet a este relay: o PC cria a própria senha e aparece aqui aguardando aprovação. Nenhum contêiner o usa até você aprovar. O relay precisa de RELAY_PUBLIC=1. Esta linha pode ser publicada.",
+    pc_pending: "aguardando aprovação", pc_approve: "Aprovar", pc_suspend: "Suspender", pc_resume: "Liberar", pc_suspended: "suspenso",
+    pc_confirm_approve: "Aprovar {}? A senha dele fica em Valores como {}, e os contêineres podem usá-lo a partir de agora.", pc_confirm_suspend: "Suspender {}? Nenhuma conexão nova sai por ele até você liberar; ele continua conectado, para você analisar.",
+    pc_not_applied: "Guardado neste monitor; o relay não respondeu ({}). Ele é enviado de novo quando o relay responder.",
+    flags: { mail_ports: "portas de e-mail", unusual_ports: "portas incomuns", many_users: "{} endereços na última hora" }, pc_version: "versão", pc_old: "anterior à 0.2.43", pc_wait: "em espera: {}", pc_wait_until: "em espera até {}: {}",
     waits: { INTERNET_PAUSED: "pausado no PC", WORKER_PAUSED: "o worker dele está pausado", OUTSIDE_LEND_HOURS: "fora do horário", BATTERY_LOW: "bateria baixa", ON_BATTERY: "na bateria", USER_PRESENTING: "alguém apresentando ou em tela cheia", METERED_NETWORK: "rede limitada", INTERNET_DAILY_LIMIT: "dados do dia usados", INTERNET_NOT_ON_WIFI: "fora do Wi-Fi" },
     pc_confirm_forget: "Esquecer {} na lista deste relay? O valor continua em Valores.", pick_note: "Marque os PCs na ordem de uso: o primeiro conectado leva cada conexão nova.",
     i_title: "Novo PC para {}", i_id: "Id do PC (vm-1, celular-casa)", i_group: "Grupo (PCs de um grupo têm a mesma senha, então um login nomeia todos)", i_group_note: "Vazio: um grupo só dele. A senha fica em Valores como INTERNET_<GRUPO>.",
-    i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows, sem ninguém logado (PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)",
+    i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows, sem ninguém logado (PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)", k_container: "Um contêiner em outro lugar (AWS): URL do proxy",
     i_make: "Gerar a linha", i_copy: "Copiar", i_message: "Copiar mensagem para o cliente", i_once: "Mostrada só agora: leva a senha do PC e o token do relay. Cole nessa máquina (ou mande a mensagem ao dono dela) e feche isto.",
     i_where: { windows: "no PowerShell, com o usuário que usa este PC", windows_boot: "no PowerShell como administrador", android: "no Termux (instale o Termux pelo F-Droid antes)", linux: "num terminal (ele pede sudo)" },
     i_msg: "Olá! Para emprestar a internet desta máquina, rode a linha abaixo {}. Ela instala o shutup-and-run só para compartilhar a internet: nenhuma tarefa ou contêiner roda na sua máquina, ele nunca acessa a sua rede (impressoras, roteador, outros PCs) e volta sozinho depois de reiniciar. Para ver ou pausar por 1 hora: http://127.0.0.1:8788 nessa máquina; `shutup-and-run internet status` diz se está conectado. Passo a passo, para você ou o seu assistente de IA: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENTE.pt-BR.md\n\n{}\n\nEssa linha leva uma senha: não a compartilhe.", i_reused: "Mesma senha dos outros PCs de {}, guardada em {}.", i_new: "Senha nova, guardada em {}.",
-    env_title: "Env para contêineres", env_note: "Por {} nesta ordem. {{kv.{}}} é o nome da senha: o monitor põe o valor ao empurrar; um orquestrador de fora põe o próprio segredo ali.",
+    env_title: "Env para contêineres", env_note: "Por {} nesta ordem. {{kv.{}}} é o nome da senha: o monitor põe o valor ao empurrar; um orquestrador de fora põe o próprio segredo ali. EGRESS_PROXY_URL é lida por imagens com um repassador próprio, como a rpa-worker-selenium, que faz o Chrome, o Firefox e o Java saírem por ela também.",
     env_mixed: "Estes PCs têm senhas diferentes ({}): um login de vários precisa de uma só. Convide-os no mesmo grupo.", env_unknown: "{} não foi convidado aqui: adicione a senha dele em Valores como {}.",
     env_copy: "Copiar como JSON", env_use: "Pôr no envio", env_copied: "Copiado.", env_used: "Posto no env do envio.", env_pick: "Marque pelo menos um PC.",
     restore_relays: "Relays",
@@ -1385,9 +1395,15 @@ function pcRows(r) {
   for (const id of Object.keys(r.invited || {})) if (!rows.some((p) => p.id === id)) rows.push({ id, never: true });
   return rows;
 }
+// Joined from the public invitation and not approved here yet.
+const pendingPc = (r, p) => p.public && !(r.invited || {})[p.id];
 // A PC the relay knew that is not connected now: a client's machine off,
 // or its internet down. Shown on the card's title too, closed or not.
-const downPcs = (r) => r.code ? [] : pcRows(r).filter((p) => !p.never && !p.connected && !p.waiting);
+const downPcs = (r) => r.code ? [] : pcRows(r).filter((p) => !p.never && !p.connected && !p.waiting && !pendingPc(r, p));
+function flagText(p) {
+  const ports = Object.entries(p.ports || {}).map(([port, n]) => `${port} (${n})`).join(", ");
+  return (p.flags || []).map((f) => f === "many_users" ? fmt(T.flags.many_users, p.users_hour) : `${T.flags[f] || f}${ports ? ": " + ports : ""}`);
+}
 // Not connected because the PC waits (paused, battery, ...): said, not an alarm.
 const waitingPcs = (r) => r.code ? [] : pcRows(r).filter((p) => p.waiting);
 function waitText(w) {
@@ -1400,27 +1416,48 @@ function renderRelays() {
   const relays = state.relays || [];
   if (pick.relay && !relays.some((r) => r.name === pick.relay)) { pick.relay = null; pick.ids = []; }
   const down = relays.flatMap((r) => downPcs(r).map((p) => p.id));
-  $("relays-alert").textContent = down.length ? fmt(T.relays_alert, down.length, down.join(", ")) : "";
-  document.title = (down.length ? `(${down.length}) ` : "") + document.title.replace(/^\(\d+\) /, "");
+  // Something unusual to look at: a flag on a PC, or an address trying passwords.
+  const flagged = relays.flatMap((r) => r.code ? [] : [...pcRows(r).filter((p) => (p.flags || []).length).map((p) => p.id), ...(r.suspects || []).map((x) => x.from)]);
+  const pending = relays.flatMap((r) => r.code ? [] : pcRows(r).filter((p) => pendingPc(r, p)).map((p) => p.id));
+  $("relays-alert").textContent = [
+    down.length ? fmt(T.relays_alert, down.length, down.join(", ")) : "",
+    flagged.length ? fmt(T.relays_flag_alert, flagged.join(", ")) : "",
+    pending.length ? fmt(T.relay_pending, pending.join(", ")) : "",
+  ].filter(Boolean).join(" · ");
+  const count = down.length + flagged.length;
+  document.title = (count ? `(${count}) ` : "") + document.title.replace(/^\(\d+\) /, "");
   $("relays-list").innerHTML = relays.length ? relays.map((r) => {
     const rows = pcRows(r);
     const on = rows.filter((p) => p.connected);
     const sum = (key) => on.reduce((n, p) => n + (p[key] || 0), 0);
     const off = downPcs(r).map((p) => p.id);
     const waits = waitingPcs(r).map((p) => p.id);
+    const pending = rows.filter((p) => pendingPc(r, p)).map((p) => p.id);
+    const flagged = rows.filter((p) => (p.flags || []).length).map((p) => p.id);
+    const stopped = rows.filter((p) => p.suspended || (r.suspended || []).includes(p.id)).map((p) => p.id);
+    const extra = [[pending, "warn", T.relay_pending], [flagged, "bad", T.relay_flagged], [stopped, "warn", T.relay_suspended]]
+      .filter(([ids]) => ids.length).map(([ids, cls, text]) => ` <span class="${cls}">${esc(fmt(text, ids.join(", ")))}</span>`).join("");
+    const suspects = (r.suspects || []).map((x) => `${x.from} (${x.wrong_logins})`).join(", ");
     const head = r.code
       ? `<span class="bad">${esc(T.codes[r.code] || r.code)}</span> <span class="muted small">${esc(r.detail)}${r.hint ? " — " + esc(r.hint) : ""}</span>`
-      : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_sum, on.length, rows.length, sum("streams"), sum("users")))}</span>${off.length ? ` <span class="bad">${esc(fmt(T.relay_down, off.join(", ")))}</span>` : ""}${waits.length ? ` <span class="warn">${esc(fmt(T.relay_waiting, waits.join(", ")))}</span>` : ""}` : `<span class="muted">${esc(T.first)}</span>`;
+      : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_sum, on.length, rows.length, sum("streams"), sum("users")))}</span>${off.length ? ` <span class="bad">${esc(fmt(T.relay_down, off.join(", ")))}</span>` : ""}${waits.length ? ` <span class="warn">${esc(fmt(T.relay_waiting, waits.join(", ")))}</span>` : ""}${extra}` : `<span class="muted">${esc(T.first)}</span>`;
     const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>${esc(T.pc)}</th><th>${esc(T.pc_state)}</th><th>${esc(T.pc_from)}</th><th>${esc(T.pc_streams)}</th><th>${esc(T.pc_users)}</th><th>${esc(T.pc_busy)}</th><th>${esc(T.pc_bytes)}</th><th>${esc(T.pc_version)}</th><th>${esc(T.pc_value)}</th><th></th></tr></thead><tbody>${rows.map((p) => {
       const n = pick.relay === r.name ? pick.ids.indexOf(p.id) : -1;
       const value = (r.invited || {})[p.id];
+      const suspended = p.suspended || (r.suspended || []).includes(p.id);
+      const flags = flagText(p);
+      const notes = (pendingPc(r, p) ? ` <span class="warn small">${esc(T.pc_pending)}</span>` : "")
+        + (suspended ? ` <span class="warn small">${esc(T.pc_suspended)}</span>` : "")
+        + flags.map((f) => ` <span class="bad small">${esc(f)}</span>`).join("");
+      const actions = (pendingPc(r, p) && !p.absent ? `<button type="button" class="small primary" data-approve="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_approve)}</button> ` : "")
+        + (p.never ? "" : suspended ? `<button type="button" class="small" data-resume="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_resume)}</button> ` : `<button type="button" class="small" data-suspend="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_suspend)}</button> `);
       const stateText = p.never ? `<span class="muted">${esc(T.pc_never)}</span>`
         : p.connected ? `<span class="ok">${esc(fmt(T.pc_up, span(p.connected_secs ?? 0)))}</span>`
         : p.waiting ? `<span class="warn">${esc(waitText(p.waiting))}</span>`
         : `<span class="bad">${esc(fmt(T.pc_down, span(p.seen_secs_ago ?? 0)))}</span>`;
       return `<tr><td class="pick"><button type="button" class="small" data-pick="${esc(p.id)}" data-relay="${esc(r.name)}">${n >= 0 ? `<span class="order">${n + 1}</span>` : "+"}</button></td>
         <td class="mono"><span class="dot ${p.connected ? "ok" : p.never ? "" : p.waiting ? "warn" : "bad"}"></span> ${esc(p.id)}</td>
-        <td>${stateText}</td>
+        <td>${stateText}${notes}</td>
         <td class="mono">${esc(p.from || "")}</td>
         <td>${p.never || p.absent ? "" : esc(`${p.streams ?? p.open ?? 0}/140`)}</td>
         <td>${p.never || p.absent ? "" : esc(p.users ?? 0)}</td>
@@ -1428,11 +1465,12 @@ function renderRelays() {
         <td>${p.never || p.absent ? "" : esc(`${bytes(p.received_bytes || 0)} / ${bytes(p.sent_bytes || 0)}`)}</td>
         <td class="mono ${p.version && p.version !== state.version ? "warn" : ""}">${p.never ? "" : p.version ? esc(p.version) : p.from ? `<span class="warn">${esc(T.pc_old)}</span>` : ""}</td>
         <td class="mono">${value ? esc(value) : ""}</td>
-        <td>${value || (r.seen || {})[p.id] != null ? `<button type="button" class="small" data-forget="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_forget)}</button>` : ""}</td></tr>`;
-    }).join("")}</tbody></table></div><p class="muted small">${esc(T.pick_note)}</p>` : "";
+        <td class="actions">${actions}${value || (r.seen || {})[p.id] != null ? `<button type="button" class="small" data-forget="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_forget)}</button>` : ""}</td></tr>`;
+    }).join("")}</tbody></table></div>${suspects ? `<p class="bad small">${esc(fmt(T.relay_suspects, suspects))}</p>` : ""}<p class="muted small">${esc(T.pick_note)}</p>` : "";
     return `<div class="relay"><div class="row"><strong>${esc(r.name)}</strong> <span class="mono muted">${esc(r.address)}</span> ${head}
       <span class="grow"></span>
       <button type="button" class="small primary" data-invite="${esc(r.name)}">${esc(T.relay_new_pc)}</button>
+      <button type="button" class="small" data-public="${esc(r.name)}">${esc(T.relay_public)}</button>
       <button type="button" class="small" data-env="${esc(r.name)}">${esc(T.relay_env)}</button>
       <button type="button" class="small" data-relay-edit="${esc(r.name)}">${esc(T.edit)}</button>
       <button type="button" class="small danger" data-relay-remove="${esc(r.name)}">${esc(T.remove)}</button></div>${body}</div>`;
@@ -1453,7 +1491,7 @@ function showEnv(name) {
   if (named.length > 1) { envNow = null; $("env-out").value = ""; $("env-note").className = "small bad"; $("env-note").textContent = fmt(T.env_mixed, named.join(", ")); return; }
   const value = named[0] || "INTERNET_" + unknown.toUpperCase().replace(/[-.]/g, "_");
   const login = `${ids.join("+")}:{{kv.${value}}}@${r.proxy}`;
-  envNow = { HTTPS_PROXY: `http://${login}`, HTTP_PROXY: `http://${login}`, PROXY_STATUS_URL: `http://${login}/status` };
+  envNow = { HTTPS_PROXY: `http://${login}`, HTTP_PROXY: `http://${login}`, PROXY_STATUS_URL: `http://${login}/status`, EGRESS_PROXY_URL: `http://${login}` };
   $("env-out").value = Object.entries(envNow).map(([k, v]) => `${k}=${v}`).join("\n");
   $("env-note").className = "small " + (unknown ? "warn" : "muted");
   $("env-note").textContent = fmt(T.env_note, ids.join(" → "), value) + (unknown ? " " + fmt(T.env_unknown, unknown, value) : "");
@@ -1495,6 +1533,21 @@ document.addEventListener("click", async (event) => {
     const r = await call("/api/relays/remove", { name: d.relayRemove });
     flash(r.ok ? "" : r.data.error, "bad");
     refresh();
+  } else if (d.approve) {
+    const value = "INTERNET_" + d.approve.toUpperCase().replace(/[-.]/g, "_");
+    if (!confirm(fmt(T.pc_confirm_approve, d.approve, value))) return;
+    const r = await call("/api/relays/approve", { relay: d.relay, id: d.approve });
+    flash(r.ok ? "" : r.data.error, "bad");
+    refresh();
+  } else if (d.suspend || d.resume) {
+    const id = d.suspend || d.resume;
+    if (d.suspend && !confirm(fmt(T.pc_confirm_suspend, id))) return;
+    const r = await call(d.suspend ? "/api/relays/suspend" : "/api/relays/resume", { relay: d.relay, id });
+    if (!r.ok) flash(r.data.error, "bad");
+    else if (!r.data.applied) flash(fmt(T.pc_not_applied, r.data.error || ""), "warn");
+    refresh();
+  } else if (d.public) {
+    openPublic(d.public);
   } else if (d.forget) {
     if (!confirm(fmt(T.pc_confirm_forget, d.forget))) return;
     const r = await call("/api/relays/forget", { relay: d.relay, id: d.forget });
@@ -1542,6 +1595,8 @@ function openInvite(relay) {
   $("invite-groups").innerHTML = groups.map((g) => `<option value="${esc(g)}">`).join("");
   $("invite-ask").hidden = false;
   $("invite-out").hidden = true;
+  $("invite-once").hidden = false;
+  $("invite-container").hidden = false;
   $("invite-go").hidden = false;
   $("invite-copy").hidden = true;
   $("invite-message").hidden = true;
@@ -1549,7 +1604,28 @@ function openInvite(relay) {
   $("invite-line").value = "";
   $("invite-dialog").showModal();
 }
-function paintInvite() { if (invited) $("invite-line").value = invited.lines[inviteField("kind").value] || ""; }
+async function openPublic(relay) {
+  const r = await call("/api/relays/public", { relay });
+  if (!r.ok) { flash(r.data.error, "bad"); return; }
+  openInvite(relay);
+  invited = r.data;
+  $("invite-title").textContent = fmt(T.i_public_title, relay);
+  $("invite-ask").hidden = true;
+  $("invite-out").hidden = false;
+  $("invite-once").hidden = true;
+  $("invite-container").hidden = true;
+  $("invite-go").hidden = true;
+  $("invite-copy").hidden = false;
+  $("invite-message").hidden = false;
+  $("invite-close").textContent = T.log_close;
+  $("invite-note").textContent = T.i_public_note;
+  paintInvite();
+}
+function paintInvite() {
+  if (!invited) return;
+  $("invite-line").value = invited.lines[inviteField("kind").value] || "";
+  $("invite-message").hidden = inviteField("kind").value === "container";
+}
 $("invite-form").addEventListener("change", (e) => { if (e.target.name === "kind") paintInvite(); });
 $("invite-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1574,7 +1650,9 @@ $("invite-copy").addEventListener("click", async () => {
 // client, or the client's AI assistant, to run it at the machine.
 $("invite-message").addEventListener("click", async () => {
   const kind = inviteField("kind").value;
-  const text = fmt(T.i_msg, T.i_where[kind] || "", $("invite-line").value);
+  let text = fmt(T.i_msg, T.i_where[kind] || "", $("invite-line").value);
+  // A public line carries no password: no warning about sharing it.
+  if (invited && !invited.id) text = text.slice(0, text.lastIndexOf("\n\n"));
   try { await navigator.clipboard.writeText(text); $("invite-message").textContent = T.env_copied; } catch (_) { $("invite-line").value = text; $("invite-line").select(); }
 });
 $("invite-close").addEventListener("click", () => $("invite-dialog").close());

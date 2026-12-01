@@ -42,6 +42,8 @@
 # means this machine only lends the internet: no worker, no `fit`:
 #   $env:SHUTUP_AND_RUN_JOIN = "sar://<id>:<password>@relay.example.com:7000?token=<token>"
 #   irm .../install.ps1 | iex
+# A relay's public invitation is "sar://relay.example.com:7000" alone: the
+# PC makes its own password and waits for the owner's approval (0.2.44).
 # On a machine no one logs on to (a virtual machine), in PowerShell as an
 # administrator, add $env:SHUTUP_AND_RUN_AT_BOOT = "1": it starts at boot as
 # SYSTEM (`internet on --at-boot`). Update it the same way, as an administrator.

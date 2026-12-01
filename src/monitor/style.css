@@ -117,3 +117,4 @@ pre.log { max-height: 60vh; overflow: auto; background: var(--bg); border: 1px s
 td.pick { width: 1%; }
 .order { display: inline-block; min-width: 1.4em; text-align: center; font-weight: 600; color: var(--accent); }
 button[hidden] { display: none; }
+td.actions { white-space: nowrap; }

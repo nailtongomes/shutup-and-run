@@ -1531,16 +1531,24 @@ pub(crate) fn parse_join(text: &str) -> Result<Discovered, String> {
         ),
         None => (rest, None),
     };
-    let (login, relay) = rest.rsplit_once('@').ok_or_else(bad)?;
+    // `sar://HOST:PORT` alone is a relay's public invitation (0.2.44): the
+    // PC makes its own login, and the operator approves it in the monitor.
+    let (login, relay) = match rest.rsplit_once('@') {
+        Some((login, relay)) => (Some(login), relay),
+        None => (None, rest),
+    };
     let relay = relay.trim_end_matches('/');
     if !valid_target(relay) || token.as_deref().is_some_and(|t| !valid_word(t, 8..=256)) {
         return Err(bad());
     }
-    let login = parse_login(login).map_err(|_| bad())?;
+    let login = match login {
+        Some(login) => Some(parse_login(login).map_err(|_| bad())?),
+        None => None,
+    };
     Ok(Discovered {
         relay: relay.to_string(),
         token,
-        login: Some(login),
+        login,
     })
 }
 
@@ -2536,7 +2544,15 @@ mod tests {
             (open.relay.as_str(), open.token),
             ("203.0.113.7:7000", None)
         );
+        // A public invitation: the relay alone; the PC makes its login.
+        let public = parse_join("sar://relay.example.com:7000").unwrap();
+        assert_eq!(
+            (public.relay.as_str(), public.token, public.login),
+            ("relay.example.com:7000", None, None)
+        );
         for bad in [
+            "sar://relay.example.com",
+            "sar://:7000",
             "vm-1:abcdefghijklmnop0123@relay.example.com:7000",
             "sar://vm-1:short-pass@relay.example.com:7000",
             "sar://vm-1:abcdefghijklmnop0123@relay.example.com",
