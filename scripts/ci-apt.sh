@@ -71,6 +71,13 @@ EOF
   fi
 }
 
+# ARM runners fetch from ports.ubuntu.com, which the fallbacks below do not
+# mirror: one more try there instead.
+if [[ "$(dpkg --print-architecture)" != amd64 ]]; then
+  try_install "$@" || try_install "$@"
+  exit $?
+fi
+
 if [[ "${CI_APT_FORCE_FALLBACK:-}" != 1 ]]; then
   if try_install "$@"; then
     exit 0

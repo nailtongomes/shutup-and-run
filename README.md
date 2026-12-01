@@ -111,7 +111,7 @@ The worker now polls your URL with a token of its own. Your orchestrator sees an
 
 ### Linux server, push mode
 
-Ubuntu with a public address:
+Ubuntu with a public address, x86_64 or ARM (aarch64: Oracle's Ampere, AWS Graviton; from 0.2.45):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/you/worker bash
@@ -573,9 +573,11 @@ The static binary that releases ship:
 rustup target add x86_64-unknown-linux-musl && sudo apt-get install -y musl-tools build-essential && CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --locked --target x86_64-unknown-linux-musl
 ```
 
+On an ARM machine, `aarch64-unknown-linux-musl` in both places, with `CC_aarch64_unknown_linux_musl=musl-gcc`.
+
 The pictures of the local page in this README come from `bash scripts/screenshots.sh`: a demo worker on its own history, three jobs against Docker, and Playwright in both languages, light, dark and on a phone. Run it again after a change to the page.
 
-A release is a `v*` tag pushed from `main`. It attaches the Linux binary, the Windows `.exe` and `SHA256SUMS`, publishes the image, then runs the one-line install and the smoke test on a fresh runner.
+A release is a `v*` tag pushed from `main`. It attaches the Linux binaries (x86_64 and aarch64), the Windows `.exe`, the Android one and `SHA256SUMS`, publishes the images for amd64 and arm64, then runs the one-line install and the smoke test on a fresh runner.
 
 MIT license. More reading:
 
