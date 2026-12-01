@@ -22,6 +22,7 @@
 # Or the one-line invitation the monitor makes (Relays, New PC), which means
 # only the internet connection:
 #   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_JOIN='sar://<id>:<password>@relay.example.com:7000?token=<token>' bash
+# or a relay's public invitation, 'sar://relay.example.com:7000' (0.2.44).
 # The operator's relay for internet sharing, as the systemd unit shutup-and-run-relay
 # (no Docker needed; PCs dial in on 7000, containers use the proxy on Docker's
 # bridge address, 172.17.0.1:8080; docs/SERVIDOR.pt-BR.md):

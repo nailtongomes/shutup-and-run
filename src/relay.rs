@@ -124,13 +124,35 @@ impl Net {
     }
 }
 
-/// `--proxy-from`: addresses and networks separated by commas or spaces.
+/// `--proxy-from`: addresses and networks separated by commas or spaces,
+/// or `any` for every address (a container anywhere, the password alone
+/// guards the proxy).
 pub(crate) fn parse_proxy_from(text: &str) -> Result<Vec<Net>, String> {
     text.split([',', ' '])
         .filter(|s| !s.is_empty())
-        .map(Net::parse)
-        .collect()
+        .map(|word| match word {
+            "any" => Ok(vec![Net::parse("0.0.0.0/0")?, Net::parse("::/0")?]),
+            word => Net::parse(word).map(|net| vec![net]),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|nets| nets.concat())
 }
+
+/// Ports a container's stream usually goes to. A stream to another is
+/// counted for the operator (`Stats::ports`, a flag in `GET /pcs`), never
+/// refused: mail (25, 465, 587) through a client's home is the abuse to
+/// look for.
+const USUAL_PORTS: [u16; 2] = [80, 443];
+const MAIL_PORTS: [u16; 4] = [25, 465, 587, 2525];
+/// Distinct addresses (containers) that used one PC within the last hour
+/// above which `GET /pcs` flags it: its password may be in other hands.
+const MANY_USERS: usize = 20;
+/// Wrong proxy logins from one address within the last hour from which
+/// `GET /pcs` lists it.
+const WRONG_LOGINS: u64 = 20;
+const HOUR_MS: u64 = 3_600_000;
+/// Entries kept per map of the flags, so a flood cannot grow them.
+const FLAG_ENTRIES: usize = 1024;
 
 /// The PCs a login names, in order: `vm1+vm2+phone`, or one id. `None`
 /// for a name no PC could have, or the same PC twice.
@@ -229,9 +251,75 @@ pub(crate) struct Stats {
     /// Streams open now by each address that asked for them: the
     /// operator's containers sharing this PC.
     users: Mutex<HashMap<IpAddr, usize>>,
+    /// Each address that opened a stream, and when last (milliseconds
+    /// since the relay started), for the last hour.
+    users_hour: Mutex<HashMap<IpAddr, u64>>,
+    /// Streams to a port outside `USUAL_PORTS`, by port.
+    ports: Mutex<HashMap<u16, u64>>,
 }
 
 impl Stats {
+    /// A stream from `ip` to `port`: kept for the flags. The log lines to
+    /// print, the first time this PC goes to a port, and when it crosses
+    /// `MANY_USERS`.
+    fn note(&self, id: &str, ip: IpAddr, port: u16, now: u64) -> Vec<String> {
+        let mut lines = Vec::new();
+        if !USUAL_PORTS.contains(&port) {
+            let mut ports = self.ports.lock().unwrap();
+            if ports.len() < FLAG_ENTRIES || ports.contains_key(&port) {
+                let count = ports.entry(port).or_insert(0);
+                if *count == 0 {
+                    let mail = if MAIL_PORTS.contains(&port) {
+                        " (mail)"
+                    } else {
+                        ""
+                    };
+                    lines.push(format!(
+                        "relay: flag: PC {id}: a stream to port {port}{mail}, from {ip}"
+                    ));
+                }
+                *count += 1;
+            }
+        }
+        let mut users = self.users_hour.lock().unwrap();
+        users.retain(|_, at| now.saturating_sub(*at) <= HOUR_MS);
+        let before = users.len();
+        if users.len() < FLAG_ENTRIES || users.contains_key(&ip) {
+            users.insert(ip, now);
+        }
+        if users.len() > MANY_USERS && before <= MANY_USERS {
+            lines.push(format!(
+                "relay: flag: PC {id}: {} addresses used it in the last hour",
+                users.len()
+            ));
+        }
+        lines
+    }
+
+    /// The flags of `GET /pcs`: what looks unusual, to look at, never a
+    /// refusal. And the streams by unusual port, and the addresses of the
+    /// last hour.
+    fn flags(&self, now: u64) -> (Vec<&'static str>, serde_json::Value, usize) {
+        let ports = self.ports.lock().unwrap();
+        let mut users = self.users_hour.lock().unwrap();
+        users.retain(|_, at| now.saturating_sub(*at) <= HOUR_MS);
+        let mut flags = Vec::new();
+        if ports.keys().any(|p| MAIL_PORTS.contains(p)) {
+            flags.push("mail_ports");
+        }
+        if ports.keys().any(|p| !MAIL_PORTS.contains(p)) {
+            flags.push("unusual_ports");
+        }
+        if users.len() > MANY_USERS {
+            flags.push("many_users");
+        }
+        let ports: serde_json::Map<String, serde_json::Value> = ports
+            .iter()
+            .map(|(port, count)| (port.to_string(), serde_json::json!(count)))
+            .collect();
+        (flags, serde_json::Value::Object(ports), users.len())
+    }
+
     fn user(&self, ip: IpAddr, open: bool) {
         let mut users = self.users.lock().unwrap();
         let count = users.entry(ip).or_insert(0);
@@ -270,6 +358,9 @@ struct Pool {
     version: Option<String>,
     /// Why it waits, while its one waiting connection is heard from.
     waiting: Option<Waiting>,
+    /// Its newest connection came without the relay's token, from the
+    /// public invitation (`--public`): the operator has not invited it.
+    public: bool,
 }
 
 impl Pool {
@@ -321,6 +412,15 @@ pub(crate) struct Relay {
     /// Connections to the proxy refused for their address since the last
     /// summary, and the last such address.
     refused_from: Mutex<(u64, Option<IpAddr>)>,
+    /// PCs may join without the token (`--public`), marked public.
+    public: bool,
+    /// PCs the operator suspended (`POST /pcs/ID/suspend`): connected, and
+    /// no stream goes out through them. In memory: the monitor sends them
+    /// again after a restart.
+    suspended: Mutex<std::collections::BTreeSet<String>>,
+    /// Wrong proxy logins by address, and when the last was, for the last
+    /// hour.
+    wrong: Mutex<HashMap<IpAddr, (u64, u64)>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -350,6 +450,9 @@ impl Relay {
             started: tokio::time::Instant::now(),
             proxy_from: Vec::new(),
             refused_from: Mutex::new((0, None)),
+            public: false,
+            suspended: Mutex::new(Default::default()),
+            wrong: Mutex::new(HashMap::new()),
         })
     }
 
@@ -359,12 +462,54 @@ impl Relay {
         proxy_port: u16,
         token: Option<String>,
         proxy_from: Vec<Net>,
+        public: bool,
     ) -> Arc<Self> {
         let mut relay = Self::new(proxy_port, token);
-        Arc::get_mut(&mut relay)
-            .expect("a relay nobody holds yet")
-            .proxy_from = proxy_from;
+        let inner = Arc::get_mut(&mut relay).expect("a relay nobody holds yet");
+        inner.proxy_from = proxy_from;
+        inner.public = public;
         relay
+    }
+
+    fn is_suspended(&self, id: &str) -> bool {
+        self.suspended.lock().unwrap().contains(id)
+    }
+
+    /// A wrong proxy login from `ip`. The log line, once it reaches
+    /// `WRONG_LOGINS` in the hour.
+    fn wrong_login(&self, ip: IpAddr) -> Option<String> {
+        let now = self.now_ms();
+        let mut wrong = self.wrong.lock().unwrap();
+        wrong.retain(|_, (_, at)| now.saturating_sub(*at) <= HOUR_MS);
+        if wrong.len() >= FLAG_ENTRIES && !wrong.contains_key(&ip) {
+            return None;
+        }
+        let entry = wrong.entry(ip).or_insert((0, now));
+        entry.0 += 1;
+        entry.1 = now;
+        (entry.0 == WRONG_LOGINS).then(|| {
+            format!("relay: flag: {ip}: {WRONG_LOGINS} wrong proxy logins in the last hour")
+        })
+    }
+
+    /// The addresses with `WRONG_LOGINS` or more in the last hour.
+    fn suspects(&self) -> Vec<serde_json::Value> {
+        let now = self.now_ms();
+        let mut wrong = self.wrong.lock().unwrap();
+        wrong.retain(|_, (_, at)| now.saturating_sub(*at) <= HOUR_MS);
+        let mut list: Vec<_> = wrong
+            .iter()
+            .filter(|(_, (count, _))| *count >= WRONG_LOGINS)
+            .map(|(ip, (count, at))| {
+                serde_json::json!({
+                    "from": ip.to_string(),
+                    "wrong_logins": count,
+                    "last_secs_ago": now.saturating_sub(*at) / 1000,
+                })
+            })
+            .collect();
+        list.sort_by_key(|v| std::cmp::Reverse(v["wrong_logins"].as_u64()));
+        list
     }
 
     /// Whether a connection from `ip` may use the proxy: a private address,
@@ -444,7 +589,7 @@ impl Relay {
         ),
         &'static str,
     > {
-        self.register_as(id, secret, from, &Hello::default())
+        self.register_as(id, secret, from, &Hello::default(), false)
     }
 
     /// `register`, with what the PC said of itself. A connection of a PC
@@ -457,6 +602,7 @@ impl Relay {
         secret: &str,
         from: Option<IpAddr>,
         hello: &Hello,
+        public: bool,
     ) -> Result<
         (
             oneshot::Receiver<oneshot::Sender<Link>>,
@@ -481,6 +627,7 @@ impl Relay {
             failed: 0,
             version: None,
             waiting: None,
+            public,
         });
         let first = !pool.alive(now);
         if !same(&pool.secret, secret) {
@@ -500,6 +647,7 @@ impl Relay {
         if from.is_some() {
             pool.from = from;
         }
+        pool.public = public;
         if hello.version.is_some() {
             pool.version = hello.version.clone();
         }
@@ -625,6 +773,7 @@ impl Relay {
             known = true;
             if chosen.is_none()
                 && !skip.iter().any(|s| s == name)
+                && !self.is_suspended(name)
                 && pool.streams.available_permits() > 0
                 && pool.alive(now)
             {
@@ -704,7 +853,16 @@ impl Relay {
         let mut pools = self.pools.lock().unwrap();
         let mut list: Vec<serde_json::Value> = pools
             .iter_mut()
-            .map(|(id, pool)| pool_state(id, pool, now))
+            .map(|(id, pool)| {
+                let mut state = pool_state(id, pool, now);
+                let (flags, ports, users_hour) = pool.stats.flags(now);
+                state["public"] = serde_json::json!(pool.public);
+                state["suspended"] = serde_json::json!(self.is_suspended(id));
+                state["flags"] = serde_json::json!(flags);
+                state["ports"] = ports;
+                state["users_hour"] = serde_json::json!(users_hour);
+                state
+            })
             .collect();
         list.sort_by_key(|pc| {
             (
@@ -712,7 +870,7 @@ impl Relay {
                 pc["id"].as_str().map(str::to_owned),
             )
         });
-        serde_json::json!({ "pcs": list })
+        serde_json::json!({ "pcs": list, "suspects": self.suspects() })
     }
 
     /// One line per PC whose numbers changed: `id: idle N, open M`, and
@@ -879,6 +1037,29 @@ pub(crate) fn raise_open_files(wanted: u64) {
 
 /// The PC's id, secret and what it says of itself from its greeting, or
 /// why it is refused.
+/// `greeting`, and whether the PC came without the token to a relay that
+/// takes such PCs (`--public`): it joined from the public invitation.
+fn joining(
+    hello: &str,
+    token: Option<&str>,
+    public: bool,
+) -> Result<(String, String, Hello, bool), &'static str> {
+    match greeting(hello, token) {
+        Ok((id, secret, about)) => Ok((id, secret, about, false)),
+        Err(why) if public && token.is_some() => {
+            let (id, secret, about) = greeting(hello, None)?;
+            // Only a PC that sent no token: a wrong one is still wrong.
+            let words = hello.split(' ').filter(|w| !w.contains('=')).count();
+            if words == 3 {
+                Ok((id, secret, about, true))
+            } else {
+                Err(why)
+            }
+        }
+        Err(why) => Err(why),
+    }
+}
+
 fn greeting(hello: &str, token: Option<&str>) -> Result<(String, String, Hello), &'static str> {
     let mut words: Vec<&str> = hello.split(' ').collect();
     let about = match words.last() {
@@ -916,27 +1097,34 @@ async fn agent(relay: Arc<Relay>, stream: TcpStream, peer: SocketAddr) {
     };
     // The owner's monitor, from outside: the proxy port is not reachable
     // there, on purpose. Only the list, with the relay's token.
-    if hello.starts_with("GET ") {
+    if hello.starts_with("GET ") || hello.starts_with("POST ") {
         let Ok(Ok(rest)) = tokio::time::timeout(REPLY_TIMEOUT, read_head(&mut link)).await else {
             return;
         };
         let lines: Vec<String> = std::iter::once(hello).chain(rest).collect();
         return match parse_head(&lines) {
-            Ok(request) if request.pcs => answer_pcs(&relay, &mut link, request.bearer).await,
-            _ => answer(&mut link, "404 Not Found", "", "only GET /pcs on this port").await,
+            Ok(Request {
+                admin: Some(admin),
+                bearer,
+                ..
+            }) => answer_admin(&relay, &mut link, bearer, admin).await,
+            _ => answer(&mut link, "404 Not Found", "", "only /pcs on this port").await,
         };
     }
-    let registered = greeting(&hello, relay.token.as_deref()).and_then(|(id, secret, about)| {
-        relay
-            .register_as(&id, &secret, Some(peer.ip()), &about)
-            .map(|registered| (id, about, registered))
-    });
+    let registered = joining(&hello, relay.token.as_deref(), relay.public).and_then(
+        |(id, secret, about, public)| {
+            relay
+                .register_as(&id, &secret, Some(peer.ip()), &about, public)
+                .map(|registered| (id, about, registered, public))
+        },
+    );
     let (claimed, heard, stats) = match registered {
-        Ok((id, about, (claimed, heard, stats, first))) => {
+        Ok((id, about, (claimed, heard, stats, first), public)) => {
             if let Some((code, _)) = &about.wait {
                 println!("relay: PC {id} waits: {code}");
             } else if first {
-                println!("relay: PC {id} connected from {}", peer.ip());
+                let public = if public { " (public invitation)" } else { "" };
+                println!("relay: PC {id} connected from {}{public}", peer.ip());
             }
             (claimed, heard, stats)
         }
@@ -1017,8 +1205,8 @@ struct Request {
     connect: bool,
     /// `GET /status`, sent to the relay itself: the PC's state.
     status: bool,
-    /// `GET /pcs`, sent to the relay itself: every PC, for the operator.
-    pcs: bool,
+    /// `/pcs` and below, sent to the relay itself, for the operator.
+    admin: Option<Admin>,
     /// `Authorization: Bearer`, read only for `GET /pcs`.
     bearer: Option<String>,
     target: String,
@@ -1074,11 +1262,22 @@ fn parse_head(lines: &[String]) -> Result<Request, &'static str> {
             _ => kept.push(line.clone()),
         }
     }
-    if *method == "GET" && (*uri == "/status" || *uri == "/pcs") {
+    if let Some(admin) = Admin::parse(method, uri) {
         return Ok(Request {
             connect: false,
-            status: *uri == "/status",
-            pcs: *uri == "/pcs",
+            status: false,
+            admin: Some(admin),
+            target: String::new(),
+            head: Vec::new(),
+            login: None,
+            bearer,
+        });
+    }
+    if *method == "GET" && *uri == "/status" {
+        return Ok(Request {
+            connect: false,
+            status: true,
+            admin: None,
             target: String::new(),
             head: Vec::new(),
             login: login.or(site_login),
@@ -1092,7 +1291,7 @@ fn parse_head(lines: &[String]) -> Result<Request, &'static str> {
         return Ok(Request {
             connect: true,
             status: false,
-            pcs: false,
+            admin: None,
             target: uri.to_string(),
             head: Vec::new(),
             login,
@@ -1127,7 +1326,7 @@ fn parse_head(lines: &[String]) -> Result<Request, &'static str> {
     Ok(Request {
         connect: false,
         status: false,
-        pcs: false,
+        admin: None,
         target,
         head: head.into_bytes(),
         login,
@@ -1183,10 +1382,72 @@ async fn answer_json(client: &mut Link, value: &serde_json::Value) {
         .await;
 }
 
-/// `GET /pcs`: the list, with the relay's token as a bearer.
-async fn answer_pcs(relay: &Relay, client: &mut Link, bearer: Option<String>) {
+/// What the operator asks the relay, with its token as a bearer:
+/// `GET /pcs`, the list; `GET /pcs/ID/secret`, a PC's password, to use a
+/// PC that joined from the public invitation (the monitor's Approve);
+/// `POST /pcs/ID/suspend` and `/resume`.
+#[derive(Debug, PartialEq, Eq)]
+enum Admin {
+    List,
+    Secret(String),
+    Suspend(String),
+    Resume(String),
+}
+
+impl Admin {
+    fn parse(method: &str, uri: &str) -> Option<Admin> {
+        if method == "GET" && uri == "/pcs" {
+            return Some(Admin::List);
+        }
+        let rest = uri.strip_prefix("/pcs/")?;
+        let (id, action) = rest.split_once('/')?;
+        if !valid_word(id, 1..=64) {
+            return None;
+        }
+        let id = id.to_string();
+        match (method, action) {
+            ("GET", "secret") => Some(Admin::Secret(id)),
+            ("POST", "suspend") => Some(Admin::Suspend(id)),
+            ("POST", "resume") => Some(Admin::Resume(id)),
+            _ => None,
+        }
+    }
+}
+
+async fn answer_admin(relay: &Relay, client: &mut Link, bearer: Option<String>, admin: Admin) {
     match (&relay.token, &bearer) {
-        (Some(token), Some(given)) if same(token, given) => answer_json(client, &relay.pcs()).await,
+        (Some(token), Some(given)) if same(token, given) => {
+            let known = |id: &str| {
+                relay
+                    .pools
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .map(|p| p.secret.clone())
+            };
+            match admin {
+                Admin::List => answer_json(client, &relay.pcs()).await,
+                Admin::Secret(id) => match known(&id) {
+                    Some(secret) => {
+                        println!("relay: the operator took the password of PC {id}");
+                        answer_json(client, &serde_json::json!({"id": id, "secret": secret})).await
+                    }
+                    None => answer(client, "404 Not Found", "", "no PC with that id").await,
+                },
+                Admin::Suspend(id) => {
+                    if relay.suspended.lock().unwrap().insert(id.clone()) {
+                        println!("relay: PC {id} suspended by the operator");
+                    }
+                    answer_json(client, &serde_json::json!({"id": id, "suspended": true})).await
+                }
+                Admin::Resume(id) => {
+                    if relay.suspended.lock().unwrap().remove(&id) {
+                        println!("relay: PC {id} resumed by the operator");
+                    }
+                    answer_json(client, &serde_json::json!({"id": id, "suspended": false})).await
+                }
+            }
+        }
         (None, _) => {
             answer(
                 client,
@@ -1347,6 +1608,16 @@ async fn proxy(
         Ok(request) => request,
         Err(why) => return answer(&mut client, "400 Bad Request", "", why).await,
     };
+    // A port of --open needs no login: never for a public address.
+    if preset.is_some() && crate::internet::is_public(peer) {
+        return answer(
+            &mut client,
+            "403 Forbidden",
+            "",
+            "a port with no login answers private addresses only",
+        )
+        .await;
+    }
     if !relay.admits(peer) {
         return answer(
             &mut client,
@@ -1356,8 +1627,8 @@ async fn proxy(
         )
         .await;
     }
-    if request.pcs {
-        return answer_pcs(&relay, &mut client, request.bearer).await;
+    if let Some(admin) = request.admin {
+        return answer_admin(&relay, &mut client, request.bearer, admin).await;
     }
     let Some((id, secret)) = preset.or(request.login.clone()) else {
         return answer(
@@ -1369,6 +1640,9 @@ async fn proxy(
         .await;
     };
     let Some(names) = members(&id) else {
+        if let Some(line) = relay.wrong_login(peer) {
+            println!("{line}");
+        }
         return answer(
             &mut client,
             "407 Proxy Authentication Required",
@@ -1386,6 +1660,9 @@ async fn proxy(
         return match state {
             Some(state) => answer_json(&mut client, &state).await,
             None => {
+                if let Some(line) = relay.wrong_login(peer) {
+                    println!("{line}");
+                }
                 answer(
                     &mut client,
                     "401 Unauthorized",
@@ -1396,6 +1673,15 @@ async fn proxy(
             }
         };
     }
+    if names.iter().all(|name| relay.is_suspended(name)) {
+        return answer(
+            &mut client,
+            "403 Forbidden",
+            "",
+            &format!("PC {id} is suspended by the operator"),
+        )
+        .await;
+    }
     let opened = if names.len() > 1 {
         open_in_group(&relay, &names, &secret, &request.target).await
     } else {
@@ -1404,13 +1690,16 @@ async fn proxy(
     let (id, _permit, mut link, stats) = match opened {
         Ok(opened) => opened,
         Err(Refused::Login) => {
+            if let Some(line) = relay.wrong_login(peer) {
+                println!("{line}");
+            }
             return answer(
                 &mut client,
                 "407 Proxy Authentication Required",
                 "Proxy-Authenticate: Basic realm=\"shutup-and-run\"\r\n",
                 "no PC with that id and password",
             )
-            .await
+            .await;
         }
         Err(Refused::Status(status, why)) => return answer(&mut client, status, "", &why).await,
     };
@@ -1440,6 +1729,14 @@ async fn proxy(
     }
     stats.open.fetch_add(1, Ordering::Relaxed);
     stats.user(peer, true);
+    let port = request
+        .target
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .unwrap_or(0);
+    for line in stats.note(&id, peer, port, relay.now_ms()) {
+        println!("{line}");
+    }
     // A reset at the end is how many sites close; the bytes still count.
     let (up, down) = splice(&mut client, &mut link, STREAM_IDLE).await;
     stats.user(peer, false);
@@ -1467,11 +1764,13 @@ async fn next_line(link: &mut Link) -> Result<String, String> {
 pub const TOKEN_ENV: &str = "SHUTUP_AND_RUN_RELAY_TOKEN";
 /// `--proxy-from` from the environment, for a compose file.
 pub const PROXY_FROM_ENV: &str = "SHUTUP_AND_RUN_RELAY_PROXY_FROM";
+/// `--public` from the environment: `1` takes PCs without the token.
+pub const PUBLIC_ENV: &str = "SHUTUP_AND_RUN_RELAY_PUBLIC";
 
 pub fn usage() -> &'static str {
     "\
 shutup-and-run relay [--agents 0.0.0.0:7000] [--proxy 127.0.0.1:8080] [--open PORT=ID:SECRET,...]
-        [--token-file PATH] [--proxy-from ADDRESS[/BITS],...]
+        [--token-file PATH] [--proxy-from any|ADDRESS[/BITS],...] [--public]
     the operator's side of `internet on`: PCs dial in on --agents; containers
     use --proxy as an HTTP proxy with user = the PC's id, password = its
     secret; user = vm1+vm2+phone (PCs that share one password) takes, for
@@ -1481,7 +1780,12 @@ shutup-and-run relay [--agents 0.0.0.0:7000] [--proxy 127.0.0.1:8080] [--open PO
     a network only your containers reach. It answers only private addresses
     (your containers, Docker's bridges, a VPN) and those of --proxy-from (or
     SHUTUP_AND_RUN_RELAY_PROXY_FROM): the public addresses of your own
-    servers elsewhere, such as a cloud's NAT gateway. --token-file: a PC connects only
+    servers elsewhere, or `any` for a container anywhere, where the PC's
+    password alone guards it. --public (or SHUTUP_AND_RUN_RELAY_PUBLIC=1):
+    a PC may join without the token, from a public invitation; GET /pcs
+    marks it public, and nobody uses it until the operator takes its
+    password (GET /pcs/ID/secret). POST /pcs/ID/suspend and /resume, with
+    the token, stop and allow streams through a PC. --token-file: a PC connects only
     with the token in that file (`internet on --token`); without it, the
     same from the environment variable SHUTUP_AND_RUN_RELAY_TOKEN. `GET /status` on
     the proxy port, with a PC's login, says whether it is connected; `GET /pcs`
@@ -1527,7 +1831,7 @@ async fn run(args: &[String]) -> Result<(), String> {
             "--token-file",
             "--proxy-from",
         ],
-        &[],
+        &["--public"],
     )
     .map_err(|e| e.0)?;
     // From a file or the environment, so it is not on the command line for
@@ -1579,18 +1883,28 @@ async fn run(args: &[String]) -> Result<(), String> {
         .await
         .map_err(|e| format!("{proxy_addr}: {e}"))?;
     raise_open_files(16_384);
+    let public = flags.has("--public")
+        || std::env::var(PUBLIC_ENV).is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+    if public && token.is_none() {
+        return Err(format!(
+            "--public needs a token ({TOKEN_ENV} or --token-file): it is what the operator's list and approvals ask"
+        ));
+    }
     let from_text = match proxy_from.len() {
         0 => "private addresses only".to_string(),
+        _ if proxy_from.iter().any(|net| net.bits == 0) => {
+            "any address, with a PC's password".to_string()
+        }
         n => format!("private addresses and {n} of --proxy-from"),
     };
-    let relay = Relay::serving(proxy_addr.port(), token.clone(), proxy_from);
+    let relay = Relay::serving(proxy_addr.port(), token.clone(), proxy_from, public);
     println!(
         "relay {}: PCs on {agents_addr}{}, proxy on {proxy_addr} ({from_text})",
         env!("CARGO_PKG_VERSION"),
-        if token.is_some() {
-            " with a token"
-        } else {
-            ", any PC"
+        match (token.is_some(), public) {
+            (true, true) => " with a token, or from the public invitation",
+            (true, false) => " with a token",
+            _ => ", any PC",
         }
     );
     tokio::spawn(summaries(relay.clone()));
@@ -1868,11 +2182,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pc_from_the_public_invitation_is_approved_flagged_suspended_and_resumed() {
+        let token = "relay-test-token-0123";
+        // The greeting: no token joins a --public relay, marked public; a
+        // wrong token never does.
+        let hello = format!("SAR2 pc-x {SECRET}");
+        assert!(
+            joining(&format!("{hello} v=0.2.44"), Some(token), true)
+                .unwrap()
+                .3
+        );
+        assert!(joining(&hello, Some(token), true).unwrap().3);
+        assert!(joining(&hello, Some(token), false).is_err());
+        assert!(joining(&format!("{hello} wrong-token-0123"), Some(token), true).is_err());
+        assert!(
+            !joining(&format!("{hello} {token} v=0.2.44"), Some(token), true)
+                .unwrap()
+                .3
+        );
+
+        let agents = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agents_addr = agents.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        let relay = Relay::serving(
+            proxy.port(),
+            Some(token.to_string()),
+            parse_proxy_from("any").unwrap(),
+            true,
+        );
+        tokio::spawn(accept_agents(relay.clone(), agents));
+        tokio::spawn(accept_proxy(relay.clone(), listener, None));
+        // A PC with no token: the public invitation.
+        let (_s_tx, s_rx) = watch::channel(settings(agents_addr));
+        let (_h_tx, h_rx) = watch::channel(None);
+        let shared = Arc::new(Shared::default());
+        spawn_links(s_rx, h_rx, shared.clone(), test_opts());
+        wait_idle(&shared).await;
+
+        let admin = |method: &str, path: &str| {
+            format!("{method} {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n")
+        };
+        let body = |out: &str| -> serde_json::Value {
+            serde_json::from_str(out.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+        };
+        let out = ask(agents_addr, admin("GET", "/pcs")).await;
+        let pcs = body(&out);
+        assert_eq!(pcs["pcs"][0]["public"], true, "{out}");
+        assert_eq!(pcs["pcs"][0]["suspended"], false);
+        assert!(!out.contains(SECRET), "the list never has a password");
+        // Approve: the operator takes its password, with the token only.
+        let out = ask(agents_addr, admin("GET", "/pcs/pc-test/secret")).await;
+        assert_eq!(body(&out)["secret"], SECRET, "{out}");
+        let out = ask(
+            agents_addr,
+            "GET /pcs/pc-test/secret HTTP/1.1\r\n\r\n".to_string(),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+        let out = ask(agents_addr, admin("GET", "/pcs/nobody/secret")).await;
+        assert!(out.starts_with("HTTP/1.1 404"), "{out}");
+
+        // A stream to a port that is not 80 or 443 raises a flag.
+        let site = site().await;
+        let auth = login("pc-test", SECRET);
+        let connect =
+            format!("CONNECT {site} HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n");
+        let out = ask(proxy, format!("{connect}GET / HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+        assert!(out.contains("hello"), "{out}");
+        let pcs = body(&ask(proxy, admin("GET", "/pcs")).await);
+        assert_eq!(pcs["pcs"][0]["flags"], serde_json::json!(["unusual_ports"]));
+        assert_eq!(pcs["pcs"][0]["ports"][site.port().to_string()], 1);
+        assert_eq!(pcs["pcs"][0]["users_hour"], 1);
+
+        // Suspended: connected, and no stream; resumed: streams again.
+        let out = ask(agents_addr, admin("POST", "/pcs/pc-test/suspend")).await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        let out = ask(proxy, connect.clone()).await;
+        assert!(
+            out.starts_with("HTTP/1.1 403") && out.contains("suspended"),
+            "{out}"
+        );
+        let pcs = body(&ask(proxy, admin("GET", "/pcs")).await);
+        assert_eq!(pcs["pcs"][0]["suspended"], true);
+        assert_eq!(pcs["pcs"][0]["connected"], true);
+        ask(proxy, admin("POST", "/pcs/pc-test/resume")).await;
+        let out = ask(proxy, format!("{connect}GET / HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+        assert!(out.contains("hello"), "{out}");
+
+        // Wrong logins from one address: listed once they reach the limit.
+        let wrong = login("pc-test", OTHER_SECRET);
+        for _ in 0..WRONG_LOGINS {
+            ask(
+                proxy,
+                format!("CONNECT {site} HTTP/1.1\r\nProxy-Authorization: Basic {wrong}\r\n\r\n"),
+            )
+            .await;
+        }
+        let pcs = body(&ask(proxy, admin("GET", "/pcs")).await);
+        assert_eq!(pcs["suspects"][0]["from"], "127.0.0.1", "{pcs}");
+        assert_eq!(pcs["suspects"][0]["wrong_logins"], WRONG_LOGINS);
+    }
+
+    #[test]
+    fn many_addresses_on_one_pc_and_mail_ports_are_flags() {
+        let stats = Stats::default();
+        let mut lines = Vec::new();
+        for i in 0..=MANY_USERS {
+            let ip: IpAddr = format!("10.0.0.{i}").parse().unwrap();
+            lines.extend(stats.note("pc", ip, 443, 1_000));
+        }
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        lines.extend(stats.note("pc", "10.0.0.1".parse().unwrap(), 25, 2_000));
+        assert!(lines[1].contains("port 25 (mail)"), "{lines:?}");
+        let (flags, ports, users) = stats.flags(2_000);
+        assert_eq!(flags, vec!["mail_ports", "many_users"]);
+        assert_eq!(ports["25"], 1);
+        assert_eq!(users, MANY_USERS + 1);
+        // An hour later the addresses are gone; the ports stay.
+        let (flags, _, users) = stats.flags(2_000 + HOUR_MS + 1);
+        assert_eq!((flags, users), (vec!["mail_ports"], 0));
+        assert_eq!(Admin::parse("GET", "/pcs"), Some(Admin::List));
+        assert_eq!(
+            Admin::parse("POST", "/pcs/vm-1/suspend"),
+            Some(Admin::Suspend("vm-1".into()))
+        );
+        assert_eq!(Admin::parse("GET", "/pcs/vm-1/suspend"), None);
+        assert_eq!(Admin::parse("GET", "/pcs/a b/secret"), None);
+    }
+
+    #[tokio::test]
     async fn the_proxy_answers_private_addresses_and_those_it_was_given() {
         let ip = |text: &str| text.parse::<IpAddr>().unwrap();
         let from = parse_proxy_from("8.8.8.8, 1.1.1.0/28,2606:4700::/32").unwrap();
         assert_eq!(from.len(), 3);
-        let relay = Relay::serving(8080, None, from);
+        let relay = Relay::serving(8080, None, from, false);
         // Containers, Docker's bridges, a VPN: always.
         for private in [
             "127.0.0.1",

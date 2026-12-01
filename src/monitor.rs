@@ -212,6 +212,11 @@ pub struct RelayServer {
     /// list instead of showing as down.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seen: BTreeMap<String, i64>,
+    /// PCs the person suspended here: the relay keeps them in memory only,
+    /// so the monitor sends them again when the relay's list says one is
+    /// not suspended (after a restart).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub suspended: std::collections::BTreeSet<String>,
 }
 
 impl std::fmt::Debug for RelayServer {
@@ -223,6 +228,7 @@ impl std::fmt::Debug for RelayServer {
             .field("proxy", &self.proxy)
             .field("pcs", &self.pcs)
             .field("seen", &self.seen)
+            .field("suspended", &self.suspended)
             .finish()
     }
 }
@@ -904,6 +910,8 @@ struct RelaySeen {
     code: Option<&'static str>,
     detail: String,
     pcs: Value,
+    /// Addresses with many wrong proxy logins in the last hour.
+    suspects: Value,
     /// The PCs connected at the last answer.
     up: std::collections::BTreeSet<String>,
 }
@@ -918,9 +926,10 @@ fn connected_ids(pcs: &Value) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// `GET /pcs` on the relay's port for PCs, with its token. Plain TCP, as the
-/// PCs' own link, until the relay has TLS (docs/INTERNET.md, "Next").
-async fn read_relay(relay: &RelayServer) -> Result<Value, (&'static str, String)> {
+/// `GET /pcs` on the relay's port for PCs, with its token: the PCs and the
+/// suspects. Plain TCP, as the PCs' own link, until the relay has TLS
+/// (docs/INTERNET.md, "Next").
+async fn read_relay(relay: &RelayServer) -> Result<(Value, Value), (&'static str, String)> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -963,7 +972,10 @@ async fn read_relay(relay: &RelayServer) -> Result<Value, (&'static str, String)
     match status.as_u16() {
         200 => serde_json::from_slice::<Value>(&bytes)
             .ok()
-            .and_then(|v| v.get("pcs").filter(|p| p.is_array()).cloned())
+            .and_then(|v| {
+                let pcs = v.get("pcs").filter(|p| p.is_array()).cloned()?;
+                Some((pcs, v.get("suspects").cloned().unwrap_or(json!([]))))
+            })
             .ok_or((RELAY_REFUSED, "the answer is not a list of PCs".to_string())),
         401 => Err((RELAY_REFUSED, "the relay refused this token".to_string())),
         404 => Err((
@@ -972,6 +984,46 @@ async fn read_relay(relay: &RelayServer) -> Result<Value, (&'static str, String)
         )),
         _ => Err((RELAY_REFUSED, format!("{status}: {}", error_text(&bytes)))),
     }
+}
+
+/// What the person asks a relay from the page, with its token:
+/// `GET /pcs/ID/secret` (Approve), `POST /pcs/ID/suspend` and `/resume`.
+/// Once, never again by itself, but for a suspension the relay forgot.
+async fn ask_relay(
+    relay: &RelayServer,
+    method: reqwest::Method,
+    path: &str,
+) -> Result<Value, String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .request(method, format!("http://{}{path}", relay.address))
+        .bearer_auth(&relay.token)
+        .header("content-length", "0")
+        .send()
+        .await
+        .map_err(|e| format!("relay {}: {}", relay.name, chain(&e)))?;
+    let status = response.status();
+    let bytes = response.bytes().await.map_err(|e| chain(&e))?;
+    if bytes.len() > MAX_ANSWER {
+        return Err(format!("relay {}: the answer is too long", relay.name));
+    }
+    if !status.is_success() {
+        let why = match status.as_u16() {
+            404 if path.ends_with("/secret") => {
+                "the relay does not know this PC now: it must be connected".to_string()
+            }
+            404 => "this relay does not answer that (it needs 0.2.44)".to_string(),
+            _ => format!("{status}: {}", error_text(&bytes)),
+        };
+        return Err(format!("relay {}: {why}", relay.name));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| format!("relay {}: not a JSON answer", relay.name))
 }
 
 impl Monitor {
@@ -1009,6 +1061,7 @@ impl Monitor {
         let now = crate::status::now_unix();
         // (relay, PC, when it was last seen connected) to keep in monitor.json.
         let mut sightings: Vec<(String, String, i64)> = Vec::new();
+        let mut again: Vec<(RelayServer, String)> = Vec::new();
         {
             let book = self.book.lock().expect("book");
             let mut seen = self.relays_seen.lock().expect("relays");
@@ -1019,7 +1072,16 @@ impl Monitor {
                 let s = seen.entry(relay.name.clone()).or_default();
                 s.checked_at = Some(now);
                 match result {
-                    Ok(pcs) => {
+                    Ok((pcs, suspects)) => {
+                        // Suspended here and not on the relay: it restarted.
+                        for pc in pcs.as_array().into_iter().flatten() {
+                            if let Some(id) = pc["id"].as_str() {
+                                if relay.suspended.contains(id) && pc["suspended"] == false {
+                                    again.push((relay.clone(), id.to_string()));
+                                }
+                            }
+                        }
+                        s.suspects = suspects;
                         let up = connected_ids(&pcs);
                         for id in up.difference(&s.up) {
                             sightings.push((relay.name.clone(), id.clone(), now));
@@ -1046,6 +1108,17 @@ impl Monitor {
                         s.detail = detail;
                     }
                 }
+            }
+        }
+        for (relay, id) in again {
+            let path = format!("/pcs/{id}/suspend");
+            let done = ask_relay(&relay, reqwest::Method::POST, &path).await;
+            if let Some(log) = &self.log {
+                log.raw(&format!(
+                    "monitor: relay {}: PC {id} suspended again{}",
+                    relay.name,
+                    done.err().map(|e| format!(": {e}")).unwrap_or_default()
+                ));
             }
         }
         if !sightings.is_empty() {
@@ -1127,6 +1200,8 @@ impl Monitor {
                     "proxy": relay.proxy,
                     "invited": relay.pcs,
                     "seen": relay.seen,
+                    "suspended": relay.suspended,
+                    "suspects": s.suspects,
                     "code": s.code,
                     "hint": s.code.map(|code| crate::hints::hint_in(code, lang)),
                     "detail": s.detail,
@@ -1253,6 +1328,10 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/relays/remove", post(remove_relay))
         .route("/api/relays/invite", post(invite_pc))
         .route("/api/relays/forget", post(forget_pc))
+        .route("/api/relays/approve", post(approve_pc))
+        .route("/api/relays/suspend", post(suspend_pc))
+        .route("/api/relays/resume", post(resume_pc))
+        .route("/api/relays/public", post(public_invite))
         .route("/api/export", post(export))
         .route(
             "/api/import",
@@ -2371,6 +2450,9 @@ async fn save_relay(State(monitor): State<Arc<Monitor>>, Json(form): Json<RelayF
             proxy: form.proxy,
             pcs: old.map(|i| book.relays[i].pcs.clone()).unwrap_or_default(),
             seen: old.map(|i| book.relays[i].seen.clone()).unwrap_or_default(),
+            suspended: old
+                .map(|i| book.relays[i].suspended.clone())
+                .unwrap_or_default(),
         }
         .checked()?;
         match old {
@@ -2554,6 +2636,149 @@ async fn forget_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<ForgetF
     });
     match result {
         Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => refused(StatusCode::NOT_FOUND, e),
+    }
+}
+
+/// A relay of this monitor, by name.
+fn relay_named(monitor: &Monitor, name: &str) -> Result<RelayServer, String> {
+    monitor
+        .book
+        .lock()
+        .expect("book")
+        .relays
+        .iter()
+        .find(|r| r.name == name)
+        .cloned()
+        .ok_or_else(|| format!("no relay named {name:?}"))
+}
+
+/// Approve a PC that joined from the public invitation: its password,
+/// taken from the relay, is kept as a value `INTERNET_<ID>`, and it is
+/// on this monitor's list like an invited one. The page never sees it.
+async fn approve_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<ForgetForm>) -> Response {
+    let relay = match relay_named(&monitor, &form.relay) {
+        Ok(relay) => relay,
+        Err(e) => return refused(StatusCode::NOT_FOUND, e),
+    };
+    if !crate::internet::valid_word(&form.id, 1..=64) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("PC {:?}: not a PC's id", form.id),
+        );
+    }
+    let answer = match ask_relay(
+        &relay,
+        reqwest::Method::GET,
+        &format!("/pcs/{}/secret", form.id),
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let Some(secret) = answer["secret"]
+        .as_str()
+        .filter(|s| crate::internet::valid_word(s, 16..=128))
+        .map(str::to_string)
+    else {
+        return refused(
+            StatusCode::BAD_GATEWAY,
+            "the relay gave no password".to_string(),
+        );
+    };
+    let value = group_value(&form.id);
+    let result = monitor.change(|book| {
+        if book.kv.get(&value).is_some_and(|v| v != &secret) {
+            return Err(format!(
+                "the value {value} holds another password: remove it in Values first, or forget the PC it belongs to"
+            ));
+        }
+        book.kv.insert(value.clone(), secret);
+        let relay = book
+            .relays
+            .iter_mut()
+            .find(|r| r.name == form.relay)
+            .ok_or_else(|| format!("no relay named {:?}", form.relay))?;
+        relay.pcs.insert(form.id.clone(), value.clone());
+        Ok(())
+    });
+    match result {
+        Ok(()) => Json(json!({"ok": true, "value": value})).into_response(),
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+/// Suspend a PC: the relay sends no stream through it until it is resumed
+/// here. Kept in monitor.json, and sent again after the relay restarts.
+async fn suspend_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<ForgetForm>) -> Response {
+    suspension(monitor, form, true).await
+}
+
+async fn resume_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<ForgetForm>) -> Response {
+    suspension(monitor, form, false).await
+}
+
+async fn suspension(monitor: Arc<Monitor>, form: ForgetForm, suspend: bool) -> Response {
+    if !crate::internet::valid_word(&form.id, 1..=64) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("PC {:?}: not a PC's id", form.id),
+        );
+    }
+    let kept = monitor.change(|book| {
+        let relay = book
+            .relays
+            .iter_mut()
+            .find(|r| r.name == form.relay)
+            .ok_or_else(|| format!("no relay named {:?}", form.relay))?;
+        if suspend {
+            relay.suspended.insert(form.id.clone());
+        } else {
+            relay.suspended.remove(&form.id);
+        }
+        Ok(relay.clone())
+    });
+    let relay = match kept {
+        Ok(relay) => relay,
+        Err(e) => return refused(StatusCode::NOT_FOUND, e),
+    };
+    let action = if suspend { "suspend" } else { "resume" };
+    match ask_relay(
+        &relay,
+        reqwest::Method::POST,
+        &format!("/pcs/{}/{action}", form.id),
+    )
+    .await
+    {
+        Ok(_) => {
+            monitor.wake.notify_one();
+            Json(json!({"ok": true, "applied": true})).into_response()
+        }
+        // Kept here: a suspension is sent again at the next read.
+        Err(e) => Json(json!({"ok": true, "applied": false, "error": e})).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicForm {
+    relay: String,
+}
+
+/// The public invitation of a relay: the install lines with its address
+/// only, no login and no token. A PC that runs one makes its own password
+/// and shows on the list as public, for Approve; a relay without
+/// `--public` refuses it.
+async fn public_invite(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<PublicForm>,
+) -> Response {
+    match relay_named(&monitor, &form.relay) {
+        Ok(relay) => {
+            let join = format!("sar://{}", relay.address);
+            Json(json!({"ok": true, "join": join, "lines": install_lines(&join)})).into_response()
+        }
         Err(e) => refused(StatusCode::NOT_FOUND, e),
     }
 }
@@ -3247,6 +3472,121 @@ mod tests {
         assert!(third.server("s9").is_some());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other_dir);
+    }
+
+    #[tokio::test]
+    async fn a_pc_of_the_public_invitation_is_approved_suspended_and_suspended_again_after_a_restart(
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let relay_token = "relay-token-for-a-test";
+        let secret = "a-public-pc-made-this-0123";
+        let agents = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = agents.local_addr().unwrap().to_string();
+        tokio::spawn(crate::relay::accept_agents(
+            crate::relay::Relay::serving(1, Some(relay_token.to_string()), Vec::new(), true),
+            agents,
+        ));
+        let dir = temp_dir("public");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "prod", "address": address, "token": relay_token});
+        assert_eq!(
+            answer(&app, local("POST", "/api/relays", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+
+        // The public line: the relay's address only, no token.
+        let (status, public) = answer(
+            &app,
+            local("POST", "/api/relays/public", Some(json!({"relay": "prod"}))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(public["join"], format!("sar://{address}"));
+        assert!(!public.to_string().contains(relay_token), "{public}");
+        let found = crate::internet::parse_join(public["join"].as_str().unwrap()).unwrap();
+        assert_eq!((found.login, found.token), (None, None));
+
+        // A PC joins with it: no token, its own password.
+        let mut pc = tokio::net::TcpStream::connect(&address).await.unwrap();
+        pc.write_all(format!("SAR2 pub-1 {secret} v=0.2.44\n").as_bytes())
+            .await
+            .unwrap();
+        let mut ok = String::new();
+        tokio::io::BufReader::new(&mut pc)
+            .read_line(&mut ok)
+            .await
+            .unwrap();
+        assert!(ok.starts_with("OK"), "{ok}");
+        monitor.poll_all().await;
+        let state = monitor.state(crate::hints::Lang::En);
+        assert_eq!(state["relays"][0]["pcs"][0]["public"], true, "{state}");
+
+        // Approve: its password goes to Values; the page never has it.
+        let form = json!({"relay": "prod", "id": "pub-1"});
+        let (status, approved) = answer(
+            &app,
+            local("POST", "/api/relays/approve", Some(form.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{approved}");
+        assert_eq!(approved["value"], "INTERNET_PUB_1");
+        assert!(!approved.to_string().contains(secret));
+        {
+            let book = monitor.book.lock().unwrap();
+            assert_eq!(
+                book.kv.get("INTERNET_PUB_1").map(String::as_str),
+                Some(secret)
+            );
+            assert_eq!(
+                book.relays[0].pcs.get("pub-1").map(String::as_str),
+                Some("INTERNET_PUB_1")
+            );
+        }
+        monitor.poll_all().await;
+        assert!(!monitor
+            .state(crate::hints::Lang::En)
+            .to_string()
+            .contains(secret));
+
+        // Suspend: kept here and on the relay.
+        let (status, done) = answer(
+            &app,
+            local("POST", "/api/relays/suspend", Some(form.clone())),
+        )
+        .await;
+        assert_eq!(
+            (status, done["applied"].clone()),
+            (StatusCode::OK, json!(true)),
+            "{done}"
+        );
+        monitor.poll_all().await;
+        assert_eq!(
+            monitor.state(crate::hints::Lang::En)["relays"][0]["pcs"][0]["suspended"],
+            true
+        );
+        // The relay forgets it (as after a restart): the next read sends it again.
+        let relay = monitor.book.lock().unwrap().relays[0].clone();
+        ask_relay(&relay, reqwest::Method::POST, "/pcs/pub-1/resume")
+            .await
+            .unwrap();
+        monitor.poll_all().await;
+        let pcs = ask_relay(&relay, reqwest::Method::GET, "/pcs")
+            .await
+            .unwrap();
+        assert_eq!(pcs["pcs"][0]["suspended"], true, "{pcs}");
+        // Released here: released there, and not sent again.
+        let (status, _) = answer(&app, local("POST", "/api/relays/resume", Some(form))).await;
+        assert_eq!(status, StatusCode::OK);
+        monitor.poll_all().await;
+        assert_eq!(
+            monitor.state(crate::hints::Lang::En)["relays"][0]["pcs"][0]["suspended"],
+            false
+        );
+        assert!(monitor.book.lock().unwrap().relays[0].suspended.is_empty());
+        drop(pc);
     }
 
     #[tokio::test]
