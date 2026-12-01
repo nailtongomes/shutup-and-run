@@ -48,7 +48,7 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
      --init --ulimit nofile=65536 \
      -p 7000:7000 -p 172.17.0.1:8080:8080 \
      -e SHUTUP_AND_RUN_RELAY_TOKEN="$TOKEN" \
-     ghcr.io/nailtongomes/shutup-and-run-relay:0.2.42
+     ghcr.io/nailtongomes/shutup-and-run-relay:0.2.43
    docker logs -f relay     # "relay ...: PCs on 0.0.0.0:7000 with a token"
    ```
 
@@ -56,7 +56,7 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
 
    ```yaml
      relay:
-       image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.42
+       image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.43
        environment:
          SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}
        ports:
@@ -87,7 +87,7 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
 
    Ela cria o token (`/etc/shutup-and-run/relay_token`), o serviço (volta sozinho depois de um reinício ou de uma queda) e imprime o que passar aos clientes. O token aparece só com `SHUTUP_AND_RUN_SHOW_TOKEN=1`; senão, `sudo cat /etc/shutup-and-run/relay_token`.
 
-   **Mais simples, com o monitor no seu PC** (`shutup-and-run monitor on`, 0.2.41): em **Relays de internet**, "+ Adicionar relay" com `IP_DO_SERVIDOR:7000` e o token. A página passa a listar os PCs (lidos na própria porta 7000, com o token): conectado há quanto tempo ou **fora há quanto tempo**, de qual endereço, quantas conexões e quantos contêineres usam cada um. Um PC que cai aparece em vermelho no título do cartão e na aba (`(1)`) em cerca de 30 s. Em **+ Novo PC**, o monitor gera a senha, guarda em Valores e mostra uma linha só para colar na máquina (Windows, VM Windows sem login, Android ou Linux). **Copiar mensagem para o cliente** leva a linha com o que ela faz, onde colar e como pausar, e o link para [INTERNET-CLIENTE.pt-BR.md](INTERNET-CLIENTE.pt-BR.md), escrito para o cliente ou para o assistente de IA dele. O id do PC é o apelido do cliente no relay (`ajus`): quantos contêineres quiser usam o mesmo login ao mesmo tempo, até 140 conexões juntas. **Env para contêineres** monta o `HTTPS_PROXY` com os PCs na ordem que você marcar, sem a senha à vista (`{{kv.INTERNET_GRUPO}}`). Os passos 4 e 5 abaixo são a forma manual.
+   **Mais simples, com o monitor no seu PC** (`shutup-and-run monitor on`, 0.2.41): em **Relays de internet**, "+ Adicionar relay" com `IP_DO_SERVIDOR:7000` e o token. A página passa a listar os PCs (lidos na própria porta 7000, com o token): conectado há quanto tempo ou **fora há quanto tempo**, de qual endereço, quantas conexões e quantos contêineres usam cada um. Um PC que cai aparece em vermelho no título do cartão e na aba (`(1)`) em cerca de 30 s. Em **+ Novo PC**, o monitor gera a senha, guarda em Valores e mostra uma linha só para colar na máquina (Windows, VM Windows sem login, Android ou Linux). **Copiar mensagem para o cliente** leva a linha com o que ela faz, onde colar e como pausar, e o link para [INTERNET-CLIENTE.pt-BR.md](INTERNET-CLIENTE.pt-BR.md), escrito para o cliente ou para o assistente de IA dele. O id do PC é o apelido do cliente no relay (`ajus`): quantos contêineres quiser usam o mesmo login ao mesmo tempo, até 140 conexões juntas. **Env para contêineres** monta o `HTTPS_PROXY` com os PCs na ordem que você marcar, sem a senha à vista (`{{kv.INTERNET_GRUPO}}`). Os passos 4 e 5 abaixo são a forma manual. Para atualizar o monitor no Windows, rode `shutup-and-run monitor on` de novo: desde a 0.2.43 ele encerra o monitor que está rodando, põe a versão nova no lugar e confirma `monitor 0.2.43 running`; a linha de instalação do Windows já faz isso quando o monitor está instalado.
 
 4. **O login de cada cliente.** O seu backend escolhe um id e uma senha por PC (a senha com 16 a 128 letras, números, `-`, `_` ou `.`), por exemplo:
 
@@ -136,7 +136,7 @@ O PC do cliente está atrás do roteador de casa e, muitas vezes, do CGNAT da op
    "env": {"HTTPS_PROXY": "http://vm-1+vm-2+celular:A_SENHA@172.17.0.1:8080"}
    ```
 
-   Cada conexão nova sai pelo primeiro da lista que está conectado e tem vaga; enquanto o vm-1 estiver de pé, o IP é sempre o dele. Uma conexão já aberta fica no PC dela e termina com ele: o site vê o IP mudar na troca. `/status` com esse login diz qual está em uso (`"using"`). Desde a 0.2.42, quando a internet de uma casa cai, a primeira conexão espera 3 s e passa para o próximo PC, e as seguintes já vão direto (antes eram uns 35 s de `502`). Numa rajada, as conexões esperam o primeiro PC repor as suas em vez de vazar para o celular enquanto ele ainda tem vaga.
+   Cada conexão nova sai pelo primeiro da lista que está conectado e tem vaga; enquanto o vm-1 estiver de pé, o IP é sempre o dele. Uma conexão já aberta fica no PC dela e termina com ele: o site vê o IP mudar na troca. `/status` com esse login diz qual está em uso (`"using"`). Desde a 0.2.42, quando a internet de uma casa cai, a primeira conexão espera 3 s e passa para o próximo PC, e as seguintes já vão direto (antes eram uns 35 s de `502`). Numa rajada, as conexões esperam o primeiro PC repor as suas em vez de vazar para o celular enquanto ele ainda tem vaga. Desde a 0.2.43, um PC pausado pelo cliente (ou na bateria, numa apresentação, numa rede limitada) aparece no monitor em amarelo, "em espera", com o motivo e a hora em que volta, e não como fora; a coluna de versão mostra quem precisa rodar a linha de novo; e um PC que estava desligado quando o relay reiniciou continua na lista como fora. Atualize o relay antes dos PCs.
 
 ## A URL de poll diz onde está o relay
 

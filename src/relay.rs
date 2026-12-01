@@ -95,6 +95,60 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 type Link = BufReader<TcpStream>;
 type Claim = oneshot::Sender<oneshot::Sender<Link>>;
 
+/// What a PC of 0.2.43 or later says of itself, in the last word of its
+/// greeting (`v=0.2.43`, `v=0.2.43,w=INTERNET_PAUSED,r=3600`): its version,
+/// and, on the one connection it keeps while it waits, the code of the wait
+/// and the seconds until it ends, when known. The word has an `=`, which
+/// no token has, so it is never read as one. A relay older than 0.2.43
+/// refuses a greeting of five words; the PC then greets it without the
+/// word (`internet::link`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Hello {
+    pub(crate) version: Option<String>,
+    pub(crate) wait: Option<(String, Option<u64>)>,
+}
+
+impl Hello {
+    pub(crate) fn word(&self) -> String {
+        let mut word = format!("v={}", self.version.as_deref().unwrap_or("0"));
+        if let Some((code, resumes)) = &self.wait {
+            word.push_str(&format!(",w={code}"));
+            if let Some(secs) = resumes {
+                word.push_str(&format!(",r={secs}"));
+            }
+        }
+        word
+    }
+
+    fn parse(word: &str) -> Option<Hello> {
+        let mut hello = Hello::default();
+        let mut code = None;
+        let mut resumes = None;
+        for part in word.split(',') {
+            match part.split_once('=')? {
+                ("v", v) if valid_word(v, 1..=32) => hello.version = Some(v.to_string()),
+                ("w", w) if valid_word(w, 1..=64) => code = Some(w.to_string()),
+                ("r", r) => resumes = Some(r.parse::<u64>().ok()?),
+                // A later release may say more: not a reason to refuse it.
+                _ => {}
+            }
+        }
+        hello.wait = code.map(|code| (code, resumes));
+        Some(hello)
+    }
+}
+
+/// The one connection a PC keeps while it waits (paused, on battery, ...):
+/// never claimed, it only says why, until the PC resumes or goes.
+struct Waiting {
+    code: String,
+    /// When the wait ends, in milliseconds since the relay started.
+    resumes_at: Option<u64>,
+    heard: Arc<AtomicU64>,
+    /// Never used: holds the connection's claim open, so it is not closed.
+    _claim: Claim,
+}
+
 /// An idle connection: the way to claim it, and when its PC last pinged.
 struct Idle {
     claim: Claim,
@@ -154,6 +208,10 @@ struct Pool {
     /// When one of its connections last failed to answer a claim. Until it
     /// is heard from again, it is not connected.
     failed: u64,
+    /// The version its newest connection said (0.2.43 and later).
+    version: Option<String>,
+    /// Why it waits, while its one waiting connection is heard from.
+    waiting: Option<Waiting>,
 }
 
 impl Pool {
@@ -172,6 +230,22 @@ impl Pool {
             .iter()
             .any(|idle| fresh(idle.heard.load(Ordering::Relaxed)))
             || (self.taken > 0 && fresh(seen) && now.saturating_sub(self.taken) <= REFILL_MS)
+    }
+
+    /// Not connected, and its waiting connection heard from lately: the
+    /// code of the wait and the seconds left, when known.
+    fn waits(&mut self, now: u64) -> Option<(String, Option<u64>)> {
+        if self.alive(now) {
+            return None;
+        }
+        let waiting = self.waiting.as_ref()?;
+        let heard = waiting.heard.load(Ordering::Relaxed);
+        (now.saturating_sub(heard) <= FRESH_MS).then(|| {
+            (
+                waiting.code.clone(),
+                waiting.resumes_at.map(|at| at.saturating_sub(now) / 1000),
+            )
+        })
     }
 }
 
@@ -258,12 +332,35 @@ impl Relay {
     /// Takes in an idle connection, or says why not. A new password for an
     /// id is taken only when none of its connections is alive and none was
     /// for `reserve`. The `bool` is whether the PC was not connected before.
+    #[cfg(test)]
     #[allow(clippy::type_complexity)]
     fn register(
         &self,
         id: &str,
         secret: &str,
         from: Option<IpAddr>,
+    ) -> Result<
+        (
+            oneshot::Receiver<oneshot::Sender<Link>>,
+            Arc<AtomicU64>,
+            Arc<Stats>,
+            bool,
+        ),
+        &'static str,
+    > {
+        self.register_as(id, secret, from, &Hello::default())
+    }
+
+    /// `register`, with what the PC said of itself. A connection of a PC
+    /// that waits is kept apart and never claimed; the PC's first idle
+    /// connection after it ends the wait.
+    #[allow(clippy::type_complexity)]
+    fn register_as(
+        &self,
+        id: &str,
+        secret: &str,
+        from: Option<IpAddr>,
+        hello: &Hello,
     ) -> Result<
         (
             oneshot::Receiver<oneshot::Sender<Link>>,
@@ -286,6 +383,8 @@ impl Relay {
             since: 0,
             taken: 0,
             failed: 0,
+            version: None,
+            waiting: None,
         });
         let first = !pool.alive(now);
         if !same(&pool.secret, secret) {
@@ -302,12 +401,25 @@ impl Relay {
         let (tx, rx) = oneshot::channel();
         let heard = Arc::new(AtomicU64::new(now));
         pool.stats.seen.store(now, Ordering::Relaxed);
+        if from.is_some() {
+            pool.from = from;
+        }
+        if hello.version.is_some() {
+            pool.version = hello.version.clone();
+        }
+        if let Some((code, resumes)) = &hello.wait {
+            pool.waiting = Some(Waiting {
+                code: code.clone(),
+                resumes_at: resumes.map(|secs| now.saturating_add(secs.saturating_mul(1000))),
+                heard: heard.clone(),
+                _claim: tx,
+            });
+            return Ok((rx, heard, pool.stats.clone(), false));
+        }
+        pool.waiting = None;
         pool.failed = 0;
         if first {
             pool.since = now;
-        }
-        if from.is_some() {
-            pool.from = from;
         }
         pool.idle.push(Idle {
             claim: tx,
@@ -515,6 +627,7 @@ impl Relay {
         let mut lines = Vec::new();
         for (id, pool) in pools.iter_mut() {
             let alive = pool.alive(ms);
+            let waits = pool.waits(ms).is_some();
             let stats = &pool.stats;
             let now = (
                 pool.idle.len(),
@@ -533,8 +646,9 @@ impl Relay {
                     now.0, now.1
                 ));
             }
-            // Every PC was connected when the relay first saw it.
-            if before.is_none_or(|b| b.3) && !alive {
+            // Every PC was connected when the relay first saw it. One that
+            // waits said so when it began to.
+            if before.is_none_or(|b| b.3) && !alive && !waits {
                 let quiet = ms.saturating_sub(stats.seen.load(Ordering::Relaxed)) / 1000;
                 lines.push(format!(
                     "relay: PC {id} disconnected, last heard {quiet}s ago"
@@ -549,10 +663,17 @@ impl Relay {
 
 fn pool_state(id: &str, pool: &mut Pool, now: u64) -> serde_json::Value {
     let alive = pool.alive(now);
+    let waits = pool.waits(now);
     let stats = &pool.stats;
     serde_json::json!({
         "id": id,
         "connected": alive,
+        // 0.2.43 and later: its version, and, while it is not connected
+        // because the person at it paused it, its battery is low, a
+        // presentation runs, the network is metered or its day's data is
+        // used, the code of that wait and the seconds until it ends.
+        "version": pool.version,
+        "waiting": waits.map(|(code, secs)| serde_json::json!({"code": code, "resumes_secs": secs})),
         // The address it dials from, and for how long it is connected.
         "from": pool.from.map(|ip| ip.to_string()),
         "connected_secs": alive.then(|| now.saturating_sub(pool.since) / 1000),
@@ -657,9 +778,18 @@ pub(crate) fn raise_open_files(wanted: u64) {
     let _ = wanted;
 }
 
-/// The PC's id and secret from its greeting, or why it is refused.
-fn greeting(hello: &str, token: Option<&str>) -> Result<(String, String), &'static str> {
-    let words: Vec<&str> = hello.split(' ').collect();
+/// The PC's id, secret and what it says of itself from its greeting, or
+/// why it is refused.
+fn greeting(hello: &str, token: Option<&str>) -> Result<(String, String, Hello), &'static str> {
+    let mut words: Vec<&str> = hello.split(' ').collect();
+    let about = match words.last() {
+        Some(word) if word.contains('=') && words.len() > 3 => {
+            let about = Hello::parse(word).ok_or("not a shutup-and-run PC")?;
+            words.pop();
+            about
+        }
+        _ => Hello::default(),
+    };
     let (id, secret, given) = match words.as_slice() {
         [word, ..] if *word == "SAR1" => {
             return Err("this PC runs shutup-and-run 0.2.26: update it");
@@ -676,7 +806,7 @@ fn greeting(hello: &str, token: Option<&str>) -> Result<(String, String), &'stat
             return Err("wrong or missing relay token");
         }
     }
-    Ok((id.to_string(), secret.to_string()))
+    Ok((id.to_string(), secret.to_string(), about))
 }
 
 async fn agent(relay: Arc<Relay>, stream: TcpStream, peer: SocketAddr) {
@@ -697,14 +827,16 @@ async fn agent(relay: Arc<Relay>, stream: TcpStream, peer: SocketAddr) {
             _ => answer(&mut link, "404 Not Found", "", "only GET /pcs on this port").await,
         };
     }
-    let registered = greeting(&hello, relay.token.as_deref()).and_then(|(id, secret)| {
+    let registered = greeting(&hello, relay.token.as_deref()).and_then(|(id, secret, about)| {
         relay
-            .register(&id, &secret, Some(peer.ip()))
-            .map(|registered| (id, registered))
+            .register_as(&id, &secret, Some(peer.ip()), &about)
+            .map(|registered| (id, about, registered))
     });
     let (claimed, heard, stats) = match registered {
-        Ok((id, (claimed, heard, stats, first))) => {
-            if first {
+        Ok((id, about, (claimed, heard, stats, first))) => {
+            if let Some((code, _)) = &about.wait {
+                println!("relay: PC {id} waits: {code}");
+            } else if first {
                 println!("relay: PC {id} connected from {}", peer.ip());
             }
             (claimed, heard, stats)
@@ -1513,30 +1645,121 @@ mod tests {
         assert!(out.contains("own network"), "{out}");
     }
 
+    /// A PC that waits closes its idle connections and keeps one that says
+    /// why: the operator's list shows it waiting, with its version, and no
+    /// container gets it. When the wait ends it is connected again.
     #[tokio::test]
-    async fn a_waiting_pc_closes_its_connections_and_comes_back() {
+    async fn a_waiting_pc_says_why_and_comes_back() {
         let agents = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let agents_addr = agents.local_addr().unwrap();
-        let _proxy = relay_on(agents).await;
+        let relay = Relay::new(1, None);
+        tokio::spawn(accept_agents(relay.clone(), agents));
         let (_s_tx, s_rx) = watch::channel(settings(agents_addr));
         let (h_tx, h_rx) = watch::channel(None);
         let shared = Arc::new(Shared::default());
         spawn_links(s_rx, h_rx, shared.clone(), test_opts());
         wait_idle(&shared).await;
+        let pc = |relay: &Relay| relay.pcs()["pcs"][0].clone();
+        assert_eq!(pc(&relay)["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(pc(&relay)["waiting"], serde_json::Value::Null);
         h_tx.send_replace(Some(crate::lending::Hold {
-            code: "METERED_NETWORK".to_string(),
-            detail: "metered".to_string(),
-            resumes_at: None,
+            code: crate::internet::PAUSED.to_string(),
+            detail: "paused".to_string(),
+            resumes_at: Some(crate::status::now_unix() + 3600),
         }));
-        for _ in 0..50 {
-            if shared.idle() == 0 {
+        let mut seen = serde_json::Value::Null;
+        for _ in 0..60 {
+            seen = pc(&relay);
+            if seen["waiting"]["code"] == crate::internet::PAUSED {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        assert_eq!(seen["waiting"]["code"], crate::internet::PAUSED, "{seen}");
+        assert_eq!(seen["connected"], false, "{seen}");
+        assert_eq!(seen["idle"], 0, "the waiting connection is never claimed");
+        let left = seen["waiting"]["resumes_secs"].as_u64().unwrap();
+        assert!((3590..=3600).contains(&left), "{seen}");
         assert_eq!(shared.idle(), 0);
+        // Still said after several pings.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(pc(&relay)["waiting"]["code"], crate::internet::PAUSED);
+        let mut last = HashMap::new();
+        let lines = relay.summary(&mut last);
+        assert!(
+            !lines.iter().any(|l| l.contains("disconnected")),
+            "{lines:?}"
+        );
+
         h_tx.send_replace(None);
         wait_idle(&shared).await;
+        for _ in 0..40 {
+            if pc(&relay)["connected"] == true {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(pc(&relay)["connected"], true);
+        assert_eq!(pc(&relay)["waiting"], serde_json::Value::Null);
+    }
+
+    /// A relay older than 0.2.43 refuses the word after the token: the PC
+    /// greets it without the word from then on, and connects.
+    #[tokio::test]
+    async fn a_relay_older_than_the_pc_still_takes_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let plain = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = plain.clone();
+        tokio::spawn(async move {
+            let mut kept = Vec::new();
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut link = BufReader::new(s);
+                let Ok(hello) = read_line(&mut link).await else {
+                    continue;
+                };
+                // 0.2.42's greeting: three or four words.
+                if hello.split(' ').count() > 4 {
+                    let _ = link.write_all(b"NO not a shutup-and-run PC\n").await;
+                    continue;
+                }
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = link.write_all(b"OK 8080\n").await;
+                kept.push(link);
+            }
+        });
+        let mut with_token = settings(addr);
+        with_token.relay_token = Some("relay-token-0123".to_string());
+        let (_s_tx, s_rx) = watch::channel(with_token);
+        let (_h_tx, h_rx) = watch::channel(None);
+        let shared = Arc::new(Shared::default());
+        spawn_links(s_rx, h_rx, shared.clone(), test_opts());
+        wait_idle(&shared).await;
+        assert!(plain.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn what_a_pc_says_of_itself_is_read_after_the_token() {
+        let about = Hello {
+            version: Some("0.2.43".into()),
+            wait: Some(("INTERNET_PAUSED".into(), Some(60))),
+        };
+        assert_eq!(about.word(), "v=0.2.43,w=INTERNET_PAUSED,r=60");
+        let hello = format!("{HELLO} pc-a {SECRET}");
+        let token = Some("tok-12345678");
+        let (id, _, got) =
+            greeting(&format!("{hello} tok-12345678 {}", about.word()), token).unwrap();
+        assert_eq!((id.as_str(), &got), ("pc-a", &about));
+        let (_, _, got) = greeting(&format!("{hello} v=0.2.43"), None).unwrap();
+        assert_eq!(got.version.as_deref(), Some("0.2.43"));
+        assert_eq!(got.wait, None);
+        // Never the token: a relay with one still asks for it.
+        assert!(greeting(&format!("{hello} v=0.2.43"), token).is_err());
+        // A later word is let pass; a broken one is not.
+        assert!(greeting(&format!("{hello} v=0.2.50,x=1"), None).is_ok());
+        assert!(greeting(&format!("{hello} v=0.2.43,r=soon"), None).is_err());
+        assert!(greeting(&format!("{hello} v=0 2"), None).is_err());
     }
 
     /// A relay that greets and then says nothing: what a PC sees after it
