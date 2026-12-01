@@ -12,9 +12,10 @@
 //! The line protocol, one connection per proxied stream, no multiplexing:
 //!
 //! ```text
-//! PC    -> relay  SAR2 <id> <secret> [<relay token>]
+//! PC    -> relay  SAR2 <id> <secret> [<relay token>] [v=<version>[,w=<wait code>[,r=<secs>]]]
 //! relay -> PC     OK <proxy port>      | NO <reason>
 //! PC    -> relay  P                    (every 10 s while idle; the relay echoes it)
+//!                                      (a connection whose greeting has `w=` only pings: it says the PC waits)
 //! relay -> PC     C <host>:<port>
 //! PC    -> relay  A                    (at once: the link is alive; else the relay tries another)
 //! PC    -> relay  OK                   | NO <reason>
@@ -287,6 +288,9 @@ pub(crate) struct Shared {
     /// one is dead, and a link waiting to dial again dials now.
     epoch: AtomicU64,
     kick: tokio::sync::Notify,
+    /// A relay older than 0.2.43, which refused the word after the token
+    /// (`relay::Hello`): greeted without it from then on.
+    plain: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -311,6 +315,35 @@ impl Shared {
 
     pub(crate) fn idle(&self) -> usize {
         self.idle.load(Ordering::Relaxed)
+    }
+
+    fn plain(&self, relay: &str) -> bool {
+        self.plain.lock().unwrap().as_deref() == Some(relay)
+    }
+}
+
+/// The greeting, with what this PC says of itself when the relay takes it.
+fn greeting(current: &Settings, about: Option<&crate::relay::Hello>) -> String {
+    let token = current
+        .relay_token
+        .as_deref()
+        .map_or(String::new(), |t| format!(" {t}"));
+    let about = about.map_or(String::new(), |about| format!(" {}", about.word()));
+    format!("{HELLO} {} {}{token}{about}\n", current.id, current.secret)
+}
+
+/// What an older relay answers a greeting with the word after the token.
+const OLD_RELAY: &str = "not a shutup-and-run PC";
+
+fn about(wait: Option<&Hold>) -> crate::relay::Hello {
+    crate::relay::Hello {
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        wait: wait.map(|hold| {
+            let left = hold
+                .resumes_at
+                .map(|at| (at - crate::status::now_unix()).max(0) as u64);
+            (hold.code.clone(), left)
+        }),
     }
 }
 
@@ -377,6 +410,86 @@ pub(crate) fn spawn_links(
 ) {
     for _ in 0..IDLE_CONNECTIONS {
         tokio::spawn(slot(settings.clone(), hold.clone(), shared.clone(), opts));
+    }
+    tokio::spawn(tell_waits(settings, hold, shared, opts));
+}
+
+/// While this PC waits (paused, on battery, presenting, a metered network,
+/// its day's data used), one connection tells the relay why, so that the
+/// operator sees it waiting and not down. It carries no stream: the relay
+/// never claims it. It ends when the wait ends or changes.
+async fn tell_waits(
+    settings: watch::Receiver<Settings>,
+    mut hold: watch::Receiver<Option<Hold>>,
+    shared: Arc<Shared>,
+    opts: Opts,
+) {
+    loop {
+        let waiting = hold.borrow().clone();
+        let current = settings.borrow().clone();
+        if let Some(waiting) = waiting.filter(|_| !shared.plain(&current.relay)) {
+            let pause = match tell_wait(&current, &waiting, &settings, &hold, &shared, opts).await {
+                Ok(()) => BACKOFF_MIN,
+                // The relay is away: the idle connections say so already.
+                Err(_) => BACKOFF_MAX,
+            };
+            tokio::select! {
+                () = tokio::time::sleep(pause) => {}
+                changed = hold.changed() => if changed.is_err() { return },
+            }
+        } else if hold.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// One connection that says this PC waits, until the wait ends or changes.
+async fn tell_wait(
+    current: &Settings,
+    waiting: &Hold,
+    settings: &watch::Receiver<Settings>,
+    hold: &watch::Receiver<Option<Hold>>,
+    shared: &Shared,
+    opts: Opts,
+) -> Result<(), String> {
+    let stream = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(&current.relay))
+        .await
+        .map_err(|_| "no answer".to_string())?
+        .map_err(|e| e.to_string())?;
+    let mut s = tokio::io::BufReader::new(stream);
+    s.write_all(greeting(current, Some(&about(Some(waiting)))).as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    let reply = tokio::time::timeout(REPLY_TIMEOUT, read_line(&mut s))
+        .await
+        .map_err(|_| "no greeting".to_string())??;
+    if reply
+        .strip_prefix("NO")
+        .is_some_and(|why| why.trim() == OLD_RELAY)
+    {
+        *shared.plain.lock().unwrap() = Some(current.relay.clone());
+    }
+    if !reply.starts_with("OK") {
+        return Err(reply);
+    }
+    let same = |now: &Option<Hold>| now.as_ref().is_some_and(|h| h.code == waiting.code);
+    let mut buf = Vec::new();
+    let mut heard = tokio::time::Instant::now();
+    loop {
+        match tokio::time::timeout(opts.ping, read_until_capped(&mut s, &mut buf)).await {
+            Err(_) => {
+                if !same(&hold.borrow()) || *settings.borrow() != *current {
+                    return Ok(());
+                }
+                if heard.elapsed() >= opts.silent {
+                    return Err("the relay stopped answering".to_string());
+                }
+                s.write_all(b"P\n").await.map_err(|e| e.to_string())?;
+            }
+            Ok(Ok(true)) if take_line(&mut buf) == "P" => heard = tokio::time::Instant::now(),
+            Ok(Ok(_)) => return Err("the relay closed the connection".to_string()),
+            Ok(Err(e)) => return Err(e),
+        }
     }
 }
 
@@ -452,16 +565,23 @@ async fn link(
         .map_err(|e| format!("the relay {}: {e}", current.relay))?;
     let _ = stream.set_nodelay(true);
     let mut s = tokio::io::BufReader::new(stream);
-    let token = current
-        .relay_token
-        .as_deref()
-        .map_or(String::new(), |t| format!(" {t}"));
-    s.write_all(format!("{HELLO} {} {}{token}\n", current.id, current.secret).as_bytes())
+    // The version, unless this relay is older than 0.2.43 and refused it.
+    let plain = shared.plain(&current.relay);
+    let about = about(None);
+    s.write_all(greeting(current, (!plain).then_some(&about)).as_bytes())
         .await
         .map_err(|e| format!("the relay {}: {e}", current.relay))?;
     let reply = tokio::time::timeout(REPLY_TIMEOUT, read_line(&mut s))
         .await
         .map_err(|_| format!("the relay {} did not greet back", current.relay))??;
+    if !plain
+        && reply
+            .strip_prefix("NO")
+            .is_some_and(|why| why.trim() == OLD_RELAY)
+    {
+        *shared.plain.lock().unwrap() = Some(current.relay.clone());
+        return Err(format!("the relay {} is older than 0.2.43", current.relay));
+    }
     if let Some(reason) = reply.strip_prefix("NO") {
         let reason = reason.trim().to_string();
         *shared.refused.lock().unwrap() = Some(reason.clone());

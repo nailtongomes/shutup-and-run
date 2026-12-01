@@ -2415,22 +2415,51 @@ pub(crate) fn wait_for_lock(
     Err(last)
 }
 
-/// `taskkill` for every `shutup-and-run.exe` except this one: a supervisor
-/// started by hand in a terminal, or one the ended task left behind.
-pub(crate) fn taskkill_args(own_pid: u32) -> Vec<String> {
-    vec![
-        "/F".to_string(),
-        "/FI".to_string(),
-        "IMAGENAME eq shutup-and-run.exe".to_string(),
-        "/FI".to_string(),
-        format!("PID ne {own_pid}"),
-    ]
+/// The command line of a worker's supervisor, `... wsl serve`, as a
+/// PowerShell `-match` pattern.
+pub(crate) const SUPERVISOR_PROCESS: &str = r"\swsl\s+serve";
+
+/// The PowerShell that ends every `shutup-and-run.exe` whose command line
+/// matches `pattern`, except `own_pid`, waits for each to go, and prints how
+/// many it ended. `schtasks /End` is not enough: under `conhost --headless`
+/// the process outlives its task, holding its .exe and its port. Another
+/// user's process has no command line to read; `unreadable` says whether
+/// those go too (a supervisor, as `taskkill` did) or stay (the monitor).
+/// No double quote: it travels as one command-line argument.
+pub(crate) fn end_processes_script(pattern: &str, unreadable: bool, own_pid: u32) -> String {
+    let unreadable = if unreadable { "$true" } else { "$false" };
+    let pattern = pattern.replace('\'', "''");
+    format!(
+        "$ErrorActionPreference = 'SilentlyContinue'; \
+         $p = @(Get-CimInstance Win32_Process -Filter 'Name=''shutup-and-run.exe''' | \
+         Where-Object {{ $_.ProcessId -ne {own_pid} -and \
+         (($_.CommandLine -and $_.CommandLine -match '{pattern}') -or ({unreadable} -and -not $_.CommandLine)) }}); \
+         foreach ($x in $p) {{ Stop-Process -Id $x.ProcessId -Force }}; \
+         foreach ($x in $p) {{ Wait-Process -Id $x.ProcessId -Timeout 15 }}; \
+         $p.Count"
+    )
 }
 
+/// `end_processes_script`, run. How many it ended (0 when PowerShell did
+/// not answer).
+pub(crate) fn end_processes(pattern: &str, unreadable: bool) -> usize {
+    let script = end_processes_script(pattern, unreadable, std::process::id());
+    run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+        None,
+        SHORT,
+    )
+    .ok()
+    .and_then(|out| out.text().trim().parse().ok())
+    .unwrap_or(0)
+}
+
+/// A supervisor started by hand in a terminal, or one the ended task left
+/// behind. Not the owner's monitor, nor internet sharing: they run the same
+/// .exe and are not the worker's to end.
 fn kill_other_supervisors() {
-    let args = taskkill_args(std::process::id());
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let _ = run("taskkill.exe", &args, None, SHORT);
+    end_processes(SUPERVISOR_PROCESS, true);
 }
 
 /// The poll token a previous install left in the distribution, so a
@@ -4755,17 +4784,18 @@ mod tests {
         drop(held);
         let _ = std::fs::remove_dir_all(&dir);
 
-        // Never this process, which is also named shutup-and-run.exe.
-        assert_eq!(
-            taskkill_args(4242),
-            [
-                "/F",
-                "/FI",
-                "IMAGENAME eq shutup-and-run.exe",
-                "/FI",
-                "PID ne 4242"
-            ]
+        // Never this process, which is also named shutup-and-run.exe, and
+        // only the supervisors: not the monitor or internet sharing.
+        let script = end_processes_script(SUPERVISOR_PROCESS, true, 4242);
+        assert!(script.contains("$_.ProcessId -ne 4242"), "{script}");
+        assert!(script.contains(r"-match '\swsl\s+serve'"), "{script}");
+        assert!(
+            script.contains("($true -and -not $_.CommandLine)"),
+            "{script}"
         );
+        assert!(!script.contains('"'), "one argument: {script}");
+        let mine = end_processes_script(crate::monitor::PROCESS, false, 1);
+        assert!(mine.contains("($false -and"), "{mine}");
 
         // The install insists on a service the doctor saw running.
         let up = check("service", true, "running (idle)");

@@ -110,6 +110,8 @@ const T = {
     relay_none: "No relay yet.", relay_new_pc: "+ New PC", relay_env: "Env for containers", relay_confirm_remove: "Remove relay {} from this monitor? Its token leaves this PC; the values of its PCs stay.",
     pc: "PC", pc_from: "From", pc_state: "State", pc_up: "connected {}", pc_down: "down for {}", pc_users: "containers", pc_streams: "streams", pc_busy: "refused at 140", pc_bytes: "received / sent", pc_value: "password in", pc_never: "not connected yet", pc_forget: "Forget",
     relay_sum: "{} of {} connected · {} streams · {} containers", relay_down: "Down: {}", relays_alert: "{} PC(s) down: {}",
+    relay_waiting: "Waiting: {}", pc_version: "version", pc_old: "before 0.2.43", pc_wait: "waiting: {}", pc_wait_until: "waiting until {}: {}",
+    waits: { INTERNET_PAUSED: "paused at the PC", WORKER_PAUSED: "its worker is paused", OUTSIDE_LEND_HOURS: "outside its hours", BATTERY_LOW: "battery low", ON_BATTERY: "on battery", USER_PRESENTING: "someone presents or plays full screen", METERED_NETWORK: "metered network", INTERNET_DAILY_LIMIT: "the day's data is used", INTERNET_NOT_ON_WIFI: "not on Wi-Fi" },
     pc_confirm_forget: "Forget {} in this relay's list? Its value stays in Values.", pick_note: "Tick PCs in the order to use them: the first connected one takes each new connection.",
     i_title: "New PC for {}", i_id: "PC id (vm-1, phone-home)", i_group: "Group (PCs of one group share a password, so one login names them all)", i_group_note: "Empty: a group of its own. The password is kept in Values as INTERNET_<GROUP>.",
     i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM, no one logs on (PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)",
@@ -228,6 +230,8 @@ const T = {
     relay_none: "Nenhum relay ainda.", relay_new_pc: "+ Novo PC", relay_env: "Env para contêineres", relay_confirm_remove: "Remover o relay {} deste monitor? O token sai deste PC; os valores dos PCs ficam.",
     pc: "PC", pc_from: "Origem", pc_state: "Situação", pc_up: "conectado há {}", pc_down: "fora há {}", pc_users: "contêineres", pc_streams: "conexões", pc_busy: "recusadas em 140", pc_bytes: "recebidos / enviados", pc_value: "senha em", pc_never: "ainda não conectou", pc_forget: "Esquecer",
     relay_sum: "{} de {} conectados · {} conexões · {} contêineres", relay_down: "Fora: {}", relays_alert: "{} PC(s) fora: {}",
+    relay_waiting: "Em espera: {}", pc_version: "versão", pc_old: "anterior à 0.2.43", pc_wait: "em espera: {}", pc_wait_until: "em espera até {}: {}",
+    waits: { INTERNET_PAUSED: "pausado no PC", WORKER_PAUSED: "o worker dele está pausado", OUTSIDE_LEND_HOURS: "fora do horário", BATTERY_LOW: "bateria baixa", ON_BATTERY: "na bateria", USER_PRESENTING: "alguém apresentando ou em tela cheia", METERED_NETWORK: "rede limitada", INTERNET_DAILY_LIMIT: "dados do dia usados", INTERNET_NOT_ON_WIFI: "fora do Wi-Fi" },
     pc_confirm_forget: "Esquecer {} na lista deste relay? O valor continua em Valores.", pick_note: "Marque os PCs na ordem de uso: o primeiro conectado leva cada conexão nova.",
     i_title: "Novo PC para {}", i_id: "Id do PC (vm-1, celular-casa)", i_group: "Grupo (PCs de um grupo têm a mesma senha, então um login nomeia todos)", i_group_note: "Vazio: um grupo só dele. A senha fica em Valores como INTERNET_<GRUPO>.",
     i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows, sem ninguém logado (PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)",
@@ -1374,12 +1378,24 @@ const pick = { relay: null, ids: [] };
 function pcRows(r) {
   const listed = Array.isArray(r.pcs) ? r.pcs : [];
   const rows = listed.map((p) => ({ ...p }));
+  // Seen connected here before and not on the relay's list now: the relay
+  // restarted while this PC was off. Down since this monitor last saw it.
+  const seen = r.seen || {};
+  for (const id of Object.keys(seen)) if (!rows.some((p) => p.id === id)) rows.push({ id, absent: true, connected: false, seen_secs_ago: Math.max(0, (state.now || 0) - seen[id]) });
   for (const id of Object.keys(r.invited || {})) if (!rows.some((p) => p.id === id)) rows.push({ id, never: true });
   return rows;
 }
 // A PC the relay knew that is not connected now: a client's machine off,
 // or its internet down. Shown on the card's title too, closed or not.
-const downPcs = (r) => r.code ? [] : pcRows(r).filter((p) => !p.never && !p.connected);
+const downPcs = (r) => r.code ? [] : pcRows(r).filter((p) => !p.never && !p.connected && !p.waiting);
+// Not connected because the PC waits (paused, battery, ...): said, not an alarm.
+const waitingPcs = (r) => r.code ? [] : pcRows(r).filter((p) => p.waiting);
+function waitText(w) {
+  const why = (T.waits || {})[w.code] || w.code;
+  if (w.resumes_secs == null) return fmt(T.pc_wait, why);
+  const at = new Date(Date.now() + w.resumes_secs * 1000);
+  return fmt(T.pc_wait_until, at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), why);
+}
 function renderRelays() {
   const relays = state.relays || [];
   if (pick.relay && !relays.some((r) => r.name === pick.relay)) { pick.relay = null; pick.ids = []; }
@@ -1391,25 +1407,28 @@ function renderRelays() {
     const on = rows.filter((p) => p.connected);
     const sum = (key) => on.reduce((n, p) => n + (p[key] || 0), 0);
     const off = downPcs(r).map((p) => p.id);
+    const waits = waitingPcs(r).map((p) => p.id);
     const head = r.code
       ? `<span class="bad">${esc(T.codes[r.code] || r.code)}</span> <span class="muted small">${esc(r.detail)}${r.hint ? " — " + esc(r.hint) : ""}</span>`
-      : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_sum, on.length, rows.length, sum("streams"), sum("users")))}</span>${off.length ? ` <span class="bad">${esc(fmt(T.relay_down, off.join(", ")))}</span>` : ""}` : `<span class="muted">${esc(T.first)}</span>`;
-    const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>${esc(T.pc)}</th><th>${esc(T.pc_state)}</th><th>${esc(T.pc_from)}</th><th>${esc(T.pc_streams)}</th><th>${esc(T.pc_users)}</th><th>${esc(T.pc_busy)}</th><th>${esc(T.pc_bytes)}</th><th>${esc(T.pc_value)}</th><th></th></tr></thead><tbody>${rows.map((p) => {
+      : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_sum, on.length, rows.length, sum("streams"), sum("users")))}</span>${off.length ? ` <span class="bad">${esc(fmt(T.relay_down, off.join(", ")))}</span>` : ""}${waits.length ? ` <span class="warn">${esc(fmt(T.relay_waiting, waits.join(", ")))}</span>` : ""}` : `<span class="muted">${esc(T.first)}</span>`;
+    const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>${esc(T.pc)}</th><th>${esc(T.pc_state)}</th><th>${esc(T.pc_from)}</th><th>${esc(T.pc_streams)}</th><th>${esc(T.pc_users)}</th><th>${esc(T.pc_busy)}</th><th>${esc(T.pc_bytes)}</th><th>${esc(T.pc_version)}</th><th>${esc(T.pc_value)}</th><th></th></tr></thead><tbody>${rows.map((p) => {
       const n = pick.relay === r.name ? pick.ids.indexOf(p.id) : -1;
       const value = (r.invited || {})[p.id];
       const stateText = p.never ? `<span class="muted">${esc(T.pc_never)}</span>`
         : p.connected ? `<span class="ok">${esc(fmt(T.pc_up, span(p.connected_secs ?? 0)))}</span>`
+        : p.waiting ? `<span class="warn">${esc(waitText(p.waiting))}</span>`
         : `<span class="bad">${esc(fmt(T.pc_down, span(p.seen_secs_ago ?? 0)))}</span>`;
       return `<tr><td class="pick"><button type="button" class="small" data-pick="${esc(p.id)}" data-relay="${esc(r.name)}">${n >= 0 ? `<span class="order">${n + 1}</span>` : "+"}</button></td>
-        <td class="mono"><span class="dot ${p.connected ? "ok" : p.never ? "" : "bad"}"></span> ${esc(p.id)}</td>
+        <td class="mono"><span class="dot ${p.connected ? "ok" : p.never ? "" : p.waiting ? "warn" : "bad"}"></span> ${esc(p.id)}</td>
         <td>${stateText}</td>
         <td class="mono">${esc(p.from || "")}</td>
-        <td>${p.never ? "" : esc(`${p.streams ?? p.open ?? 0}/140`)}</td>
-        <td>${p.never ? "" : esc(p.users ?? 0)}</td>
-        <td class="${p.busy ? "warn" : ""}">${p.never ? "" : esc(p.busy ?? 0)}${p.busy_secs_ago != null ? ` <span class="muted small">(${esc(span(p.busy_secs_ago))})</span>` : ""}</td>
-        <td>${p.never ? "" : esc(`${bytes(p.received_bytes || 0)} / ${bytes(p.sent_bytes || 0)}`)}</td>
+        <td>${p.never || p.absent ? "" : esc(`${p.streams ?? p.open ?? 0}/140`)}</td>
+        <td>${p.never || p.absent ? "" : esc(p.users ?? 0)}</td>
+        <td class="${p.busy ? "warn" : ""}">${p.never || p.absent ? "" : esc(p.busy ?? 0)}${p.busy_secs_ago != null ? ` <span class="muted small">(${esc(span(p.busy_secs_ago))})</span>` : ""}</td>
+        <td>${p.never || p.absent ? "" : esc(`${bytes(p.received_bytes || 0)} / ${bytes(p.sent_bytes || 0)}`)}</td>
+        <td class="mono ${p.version && p.version !== state.version ? "warn" : ""}">${p.never ? "" : p.version ? esc(p.version) : p.from ? `<span class="warn">${esc(T.pc_old)}</span>` : ""}</td>
         <td class="mono">${value ? esc(value) : ""}</td>
-        <td>${value ? `<button type="button" class="small" data-forget="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_forget)}</button>` : ""}</td></tr>`;
+        <td>${value || (r.seen || {})[p.id] != null ? `<button type="button" class="small" data-forget="${esc(p.id)}" data-relay="${esc(r.name)}">${esc(T.pc_forget)}</button>` : ""}</td></tr>`;
     }).join("")}</tbody></table></div><p class="muted small">${esc(T.pick_note)}</p>` : "";
     return `<div class="relay"><div class="row"><strong>${esc(r.name)}</strong> <span class="mono muted">${esc(r.address)}</span> ${head}
       <span class="grow"></span>

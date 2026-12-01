@@ -26,7 +26,7 @@
 services:
   relay:
     # This release. To update: change the version, `docker compose up -d`.
-    image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.42
+    image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.43
     environment:
       # Only PCs with this token connect.
       SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}

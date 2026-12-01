@@ -35,6 +35,9 @@
 # and says what the worker needs. An update over it starts the task
 # shutup-and-run-internet again.
 #
+# The owner's monitor (`shutup-and-run monitor on`) is updated too, when its
+# task is there: the same `monitor on`, with the new .exe.
+#
 # Or the one-line invitation the owner's monitor makes (Relays, New PC). It
 # means this machine only lends the internet: no worker, no `fit`:
 #   $env:SHUTUP_AND_RUN_JOIN = "sar://<id>:<password>@relay.example.com:7000?token=<token>"
@@ -219,6 +222,13 @@ try {
         Write-Host "  shutup-and-run wsl install"
     }
     Start-Internet
+    # The owner's monitor runs its own copy of the .exe: `monitor on` ends
+    # it, copies this version over it and starts it. A monitor that did not
+    # start again is said, and does not undo the install.
+    if (Test-Task "shutup-and-run-monitor") {
+        & $Exe monitor on
+        if ($LASTEXITCODE -ne 0) { Write-Host "the monitor was not updated: run shutup-and-run monitor on" }
+    }
     # The old file can stay locked for a moment after its process ended.
     for ($i = 0; ($i -lt 10) -and (Test-Path $Old); $i++) {
         Remove-Item -Force -ErrorAction SilentlyContinue $Old

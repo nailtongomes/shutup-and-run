@@ -70,6 +70,12 @@ pub const CERT_CHANGED: &str = "MONITOR_CERT_CHANGED";
 pub const SERVER_ERROR: &str = "MONITOR_SERVER_ERROR";
 /// `monitor.json` cannot be read; nothing overwrites it.
 pub const FILE_INVALID: &str = "MONITOR_FILE_INVALID";
+/// `monitor on` started this version and another one, or nothing, answers
+/// on its port.
+pub const NOT_STARTED: &str = "MONITOR_NOT_STARTED";
+/// The command line of a running monitor, as a PowerShell `-match` pattern:
+/// `monitor serve ...`, `monitor --port ...`, or `monitor` alone.
+pub const PROCESS: &str = r"\smonitor(\s+serve|\s+--|\s*$)";
 /// A relay's port for PCs does not answer `GET /pcs`.
 pub const RELAY_UNREACHABLE: &str = "MONITOR_RELAY_UNREACHABLE";
 /// A relay answers `GET /pcs` with no list: a wrong token, or none set.
@@ -199,6 +205,13 @@ pub struct RelayServer {
     /// (`{{kv.NAME}}`) that holds its password. PCs of one group share it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pcs: BTreeMap<String, String>,
+    /// Every PC this monitor saw connected on the relay, invited here or
+    /// not, with when it was last seen so (unix seconds; written when it
+    /// connects and when it drops, not at every read). The relay forgets its
+    /// PCs when it restarts; a PC that was off then would vanish from the
+    /// list instead of showing as down.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<String, i64>,
 }
 
 impl std::fmt::Debug for RelayServer {
@@ -209,6 +222,7 @@ impl std::fmt::Debug for RelayServer {
             .field("token", &"***")
             .field("proxy", &self.proxy)
             .field("pcs", &self.pcs)
+            .field("seen", &self.seen)
             .finish()
     }
 }
@@ -890,6 +904,18 @@ struct RelaySeen {
     code: Option<&'static str>,
     detail: String,
     pcs: Value,
+    /// The PCs connected at the last answer.
+    up: std::collections::BTreeSet<String>,
+}
+
+/// The PCs a relay's `GET /pcs` says are connected.
+fn connected_ids(pcs: &Value) -> std::collections::BTreeSet<String> {
+    pcs.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|pc| pc["connected"] == true)
+        .filter_map(|pc| pc["id"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// `GET /pcs` on the relay's port for PCs, with its token. Plain TCP, as the
@@ -981,6 +1007,8 @@ impl Monitor {
         )
         .await;
         let now = crate::status::now_unix();
+        // (relay, PC, when it was last seen connected) to keep in monitor.json.
+        let mut sightings: Vec<(String, String, i64)> = Vec::new();
         {
             let book = self.book.lock().expect("book");
             let mut seen = self.relays_seen.lock().expect("relays");
@@ -992,6 +1020,17 @@ impl Monitor {
                 s.checked_at = Some(now);
                 match result {
                     Ok(pcs) => {
+                        let up = connected_ids(&pcs);
+                        for id in up.difference(&s.up) {
+                            sightings.push((relay.name.clone(), id.clone(), now));
+                        }
+                        // Connected at the last answer and not now: that
+                        // answer is when it was last seen.
+                        let before = s.ok_at.unwrap_or(now);
+                        for id in s.up.difference(&up) {
+                            sightings.push((relay.name.clone(), id.clone(), before));
+                        }
+                        s.up = up;
                         s.ok_at = Some(now);
                         s.code = None;
                         s.detail.clear();
@@ -1007,6 +1046,19 @@ impl Monitor {
                         s.detail = detail;
                     }
                 }
+            }
+        }
+        if !sightings.is_empty() {
+            let kept = self.change(|book| {
+                for (name, id, at) in &sightings {
+                    if let Some(relay) = book.relays.iter_mut().find(|r| &r.name == name) {
+                        relay.seen.insert(id.clone(), *at);
+                    }
+                }
+                Ok(())
+            });
+            if let (Err(e), Some(log)) = (kept, &self.log) {
+                log.raw(&format!("monitor: keeping the PCs seen: {e}"));
             }
         }
         let book = self.book.lock().expect("book");
@@ -1074,6 +1126,7 @@ impl Monitor {
                     "address": relay.address,
                     "proxy": relay.proxy,
                     "invited": relay.pcs,
+                    "seen": relay.seen,
                     "code": s.code,
                     "hint": s.code.map(|code| crate::hints::hint_in(code, lang)),
                     "detail": s.detail,
@@ -2317,6 +2370,7 @@ async fn save_relay(State(monitor): State<Arc<Monitor>>, Json(form): Json<RelayF
             token,
             proxy: form.proxy,
             pcs: old.map(|i| book.relays[i].pcs.clone()).unwrap_or_default(),
+            seen: old.map(|i| book.relays[i].seen.clone()).unwrap_or_default(),
         }
         .checked()?;
         match old {
@@ -2482,11 +2536,13 @@ async fn forget_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<ForgetF
             .iter_mut()
             .find(|r| r.name == form.relay)
             .ok_or_else(|| format!("no relay named {:?}", form.relay))?;
-        relay
-            .pcs
-            .remove(&form.id)
-            .map(|_| ())
-            .ok_or_else(|| format!("PC {:?} was not invited here", form.id))
+        let invited = relay.pcs.remove(&form.id).is_some();
+        let seen = relay.seen.remove(&form.id).is_some();
+        if invited || seen {
+            Ok(())
+        } else {
+            Err(format!("PC {:?} is not on this monitor's list", form.id))
+        }
     });
     match result {
         Ok(()) => Json(json!({"ok": true})).into_response(),
@@ -2763,8 +2819,10 @@ pub async fn cli(args: &[String]) -> ExitCode {
         Ok(code) => code,
         Err(e) => {
             eprintln!("shutup-and-run monitor: {e}");
-            if e.starts_with(FILE_INVALID) {
-                eprintln!("hint: {}", crate::hints::hint(FILE_INVALID));
+            for code in [FILE_INVALID, NOT_STARTED] {
+                if e.starts_with(code) {
+                    eprintln!("hint: {}", crate::hints::hint(code));
+                }
             }
             ExitCode::from(1)
         }
@@ -2814,6 +2872,33 @@ pub async fn serve(dir: &Path, port: u16, background: bool) -> Result<ExitCode, 
     Ok(ExitCode::SUCCESS)
 }
 
+/// The version of the monitor that answers on `port` of this PC, if one
+/// does. HTTP/1.0, so the answer is the body as it is, never in chunks.
+fn running_version(port: u16) -> Option<String> {
+    use std::io::{Read, Write};
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    write!(
+        stream,
+        "GET /api/state HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    )
+    .ok()?;
+    let mut answer = Vec::new();
+    stream
+        .take(MAX_ANSWER as u64)
+        .read_to_end(&mut answer)
+        .ok()?;
+    let text = String::from_utf8_lossy(&answer);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    if !head.starts_with("HTTP/1.") || !head.contains(" 200 ") {
+        return None;
+    }
+    serde_json::from_str::<Value>(body).ok()?["version"]
+        .as_str()
+        .map(str::to_string)
+}
+
 fn on() -> Result<ExitCode, String> {
     if !cfg!(windows) {
         println!(
@@ -2823,12 +2908,41 @@ fn on() -> Result<ExitCode, String> {
     }
     let dir = dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    // A running copy holds its .exe: ended first, so an update replaces it.
+    // A running monitor holds its .exe and its port: ended first, so this
+    // version replaces it. `schtasks /End` leaves it running.
     let _ = crate::wsl::remove_named_task(TASK_NAME);
-    std::thread::sleep(Duration::from_secs(1));
+    let ended = crate::wsl::end_processes(PROCESS, false);
+    if ended > 0 {
+        println!("ended the monitor that was running");
+    }
     let exe = crate::wsl::install_exe_copy(&dir).map_err(|e| e.0)?;
     crate::wsl::register_named_task(&exe, TASK_NAME, "monitor serve --background")
         .map_err(|e| e.0)?;
+    let ours = env!("CARGO_PKG_VERSION");
+    let mut answered = None;
+    for _ in 0..30 {
+        answered = running_version(PORT);
+        if answered.as_deref() == Some(ours) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    match answered {
+        Some(version) if version == ours => {
+            println!("monitor {ours} running; task {TASK_NAME} starts it at every logon")
+        }
+        Some(version) => {
+            return Err(format!(
+                "{NOT_STARTED}: version {version} still answers on 127.0.0.1:{PORT}, not {ours}"
+            ))
+        }
+        None => {
+            return Err(format!(
+                "{NOT_STARTED}: nothing answers on 127.0.0.1:{PORT} 15 s after the start; its log is {}",
+                dir.join(LOG_FILE).display()
+            ))
+        }
+    }
     let shortcut = crate::wsl::desktop_dir().ok().and_then(|desktop| {
         let path = desktop.join(SHORTCUT_FILE);
         std::fs::write(
@@ -2838,7 +2952,6 @@ fn on() -> Result<ExitCode, String> {
         .ok()
         .map(|_| path)
     });
-    println!("started; task {TASK_NAME} starts it at every logon");
     println!("open http://127.0.0.1:{PORT}/");
     if let Some(path) = shortcut {
         println!("shortcut: {}", path.display());
@@ -2852,6 +2965,9 @@ fn off() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     println!("{}", crate::wsl::remove_named_task(TASK_NAME));
+    if crate::wsl::end_processes(PROCESS, false) > 0 {
+        println!("ended the monitor that was running");
+    }
     if let Ok(desktop) = crate::wsl::desktop_dir() {
         let _ = std::fs::remove_file(desktop.join(SHORTCUT_FILE));
     }
@@ -2963,6 +3079,37 @@ mod tests {
             .checked()
             .is_err());
         assert!(!format!("{:?}", server("a", "https://x:1", TOKEN)).contains(TOKEN));
+    }
+
+    /// What `monitor on` reads after the start, to say the new version runs.
+    #[tokio::test]
+    async fn monitor_on_reads_the_version_that_answers_on_its_port() {
+        let dir = temp_dir("version");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router(monitor).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+        });
+        let got = tokio::task::spawn_blocking(move || running_version(port))
+            .await
+            .unwrap();
+        assert_eq!(got.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let nobody = free.local_addr().unwrap().port();
+        drop(free);
+        let got = tokio::task::spawn_blocking(move || running_version(nobody))
+            .await
+            .unwrap();
+        assert_eq!(got, None);
+        // Only a monitor's command line, never the worker's or this command.
+        let pattern = PROCESS;
+        assert!(pattern.starts_with(r"\smonitor"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -3183,6 +3330,19 @@ mod tests {
         assert_eq!(relay["proxy"], RELAY_PROXY_DEFAULT);
         let text = state.to_string();
         assert!(!text.contains(relay_token) && !text.contains(&secret));
+        // Kept in monitor.json: after a restart of the relay, which forgets
+        // its PCs, vm-1 is still on the page, as down.
+        let first_seen = read_book(&dir).unwrap().relays[0].seen["vm-1"];
+        assert!(crate::status::now_unix() - first_seen <= 2);
+        assert_eq!(state["relays"][0]["seen"]["vm-1"], first_seen);
+
+        // It drops: when it was last seen connected is written once.
+        drop(pc);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        monitor.poll_all().await;
+        let state = monitor.state(crate::hints::Lang::En);
+        assert_eq!(state["relays"][0]["pcs"][0]["connected"], false);
+        assert_eq!(read_book(&dir).unwrap().relays[0].seen["vm-1"], first_seen);
 
         // A wrong token is said, by name.
         let (status, _) = answer(
@@ -3203,6 +3363,30 @@ mod tests {
             2,
             "edit keeps the PCs"
         );
+        assert!(monitor.book.lock().unwrap().relays[0]
+            .seen
+            .contains_key("vm-1"));
+
+        // A PC seen and never invited here can be forgotten too.
+        monitor
+            .change(|book| {
+                book.relays[0].seen.insert("by-hand".into(), first_seen);
+                Ok(())
+            })
+            .unwrap();
+        let (status, _) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/relays/forget",
+                Some(json!({"relay": "home", "id": "by-hand"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!read_book(&dir).unwrap().relays[0]
+            .seen
+            .contains_key("by-hand"));
 
         let (status, _) = answer(
             &app,
