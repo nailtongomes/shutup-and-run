@@ -244,21 +244,23 @@ jobs:
           Copy-Item target\release\shutup-and-run.exe $second
           [System.IO.File]::AppendAllText($second, "ci-second-copy")
           $copy = Join-Path $env:LOCALAPPDATA "shutup-and-run\shutup-and-run.exe"
+          # @(...) at each call: PowerShell 5.1 returns one process from a
+          # function as itself, whose .Count is empty, not 1.
           function Monitors { @(Get-CimInstance Win32_Process -Filter "Name = 'shutup-and-run.exe'" | Where-Object { $_.CommandLine -match "monitor serve" }) }
           try {
             & $first monitor on
             if ($LASTEXITCODE -ne 0) { throw "the first monitor on exited $LASTEXITCODE" }
-            $before = Monitors
+            $before = @(Monitors)
             if ($before.Count -ne 1) { throw "$($before.Count) monitors after the first monitor on" }
             & $second monitor on
             if ($LASTEXITCODE -ne 0) { throw "monitor on over a running monitor exited $LASTEXITCODE" }
-            $after = Monitors
+            $after = @(Monitors)
             if ($after.Count -ne 1) { throw "$($after.Count) monitors after the second monitor on" }
             if ($after[0].ProcessId -eq $before[0].ProcessId) { throw "the first monitor still runs" }
             if ((Get-FileHash $copy).Hash -ne (Get-FileHash $second).Hash) { throw "the monitor's copy is not the new .exe" }
             & $second monitor off
             Start-Sleep -Seconds 2
-            if ((Monitors).Count -ne 0) { throw "a monitor still runs after monitor off" }
+            if (@(Monitors).Count -ne 0) { throw "a monitor still runs after monitor off" }
           } finally {
             & $second monitor off | Out-Null
             Get-Content (Join-Path $env:LOCALAPPDATA "shutup-and-run\monitor.log") -ErrorAction SilentlyContinue | Select-Object -Last 20
