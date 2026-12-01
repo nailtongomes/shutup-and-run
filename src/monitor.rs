@@ -197,10 +197,23 @@ pub struct RelayServer {
     pub name: String,
     /// `host:7000`: the PCs' port, which also answers `GET /pcs`.
     pub address: String,
-    /// What every PC sends, and the bearer of `GET /pcs`.
+    /// The bearer of `GET /pcs` and below: the operator's token. On a
+    /// relay with one token (before TLS), also what every PC sends.
     pub token: String,
     /// `172.17.0.1:8080`: the proxy as the containers reach it.
     pub proxy: String,
+    /// The relay speaks TLS (0.2.46): read over https, invitations are
+    /// sars://, the proxy is https://.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tls: bool,
+    /// The SHA-256 of its certificate, or of its private authority, for
+    /// one the authorities Mozilla trusts did not sign. Only with `tls`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    /// What every PC sends, when the relay has two tokens (always with
+    /// TLS): the private invitations carry it, never `token`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub join_token: String,
     /// The PCs this monitor invited, each with the name of the value
     /// (`{{kv.NAME}}`) that holds its password. PCs of one group share it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -225,7 +238,10 @@ impl std::fmt::Debug for RelayServer {
             .field("name", &self.name)
             .field("address", &self.address)
             .field("token", &"***")
+            .field("join_token", &"***")
             .field("proxy", &self.proxy)
+            .field("tls", &self.tls)
+            .field("fingerprint", &self.fingerprint)
             .field("pcs", &self.pcs)
             .field("seen", &self.seen)
             .field("suspended", &self.suspended)
@@ -267,7 +283,36 @@ impl RelayServer {
                     .to_string(),
             );
         }
+        self.join_token = self.join_token.trim().to_string();
+        if !self.join_token.is_empty() && !valid_word(&self.join_token, 8..=256) {
+            return Err(
+                "the PCs' token is 8 to 256 letters, digits, '-', '_' or '.', as in /etc/shutup-and-run/relay_token"
+                    .to_string(),
+            );
+        }
+        if self.join_token == self.token {
+            return Err(
+                "the PCs' token and the operator's must differ: give the operator's (RELAY_ADMIN_TOKEN) as the relay token"
+                    .to_string(),
+            );
+        }
+        if self.tls && self.join_token.is_empty() {
+            return Err(
+                "a relay of TLS has two tokens: give the PCs' one (RELAY_TOKEN) too".to_string(),
+            );
+        }
+        self.fingerprint = match self.fingerprint.trim() {
+            "" => String::new(),
+            _ if !self.tls => {
+                return Err("a certificate's fingerprint is for a relay of TLS".to_string())
+            }
+            raw => normalize_fingerprint(raw).ok_or(
+                "the certificate's fingerprint is 64 hex digits (openssl x509 -fingerprint -sha256)",
+            )?,
+        };
+        // With TLS the proxy is reached by the certificate's name.
         self.proxy = match self.proxy.trim() {
+            "" if self.tls => format!("{}:8080", crate::tls::host_of(&self.address)),
             "" => RELAY_PROXY_DEFAULT.to_string(),
             proxy => proxy.to_string(),
         };
@@ -283,6 +328,67 @@ impl RelayServer {
             }
         }
         Ok(self)
+    }
+
+    /// `https://HOST:7000` or `http://HOST:7000`, where it answers `/pcs`.
+    fn base(&self) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        format!("{scheme}://{}", self.address)
+    }
+
+    /// The scheme of the proxy for containers.
+    pub(crate) fn proxy_scheme(&self) -> &'static str {
+        if self.tls {
+            "https"
+        } else {
+            "http"
+        }
+    }
+
+    /// The one-line invitation: `sars://` with TLS (and the pin when there
+    /// is one), `sar://` without; with a login, the PCs' token too.
+    pub(crate) fn invitation(&self, login: Option<(&str, &str)>) -> String {
+        let scheme = if self.tls { "sars" } else { "sar" };
+        let mut query = Vec::new();
+        let at = match login {
+            Some((id, secret)) => {
+                let token = if self.join_token.is_empty() {
+                    &self.token
+                } else {
+                    &self.join_token
+                };
+                query.push(format!("token={token}"));
+                format!("{id}:{secret}@")
+            }
+            None => String::new(),
+        };
+        if !self.fingerprint.is_empty() {
+            query.push(format!("pin={}", self.fingerprint.replace(':', "")));
+        }
+        let query = match query.is_empty() {
+            true => String::new(),
+            false => format!("?{}", query.join("&")),
+        };
+        format!("{scheme}://{at}{}{query}", self.address)
+    }
+
+    /// Straight to the relay, with its certificate checked when it has TLS.
+    fn client(&self) -> Result<reqwest::Client, String> {
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .user_agent(concat!(
+                "shutup-and-run-monitor/",
+                env!("CARGO_PKG_VERSION")
+            ));
+        if self.tls {
+            let pin = (!self.fingerprint.is_empty()).then_some(self.fingerprint.as_str());
+            let config = crate::tls::client_config(pin)?;
+            builder = builder.use_preconfigured_tls((*config).clone());
+        }
+        builder.build().map_err(|e| e.to_string())
     }
 }
 
@@ -842,6 +948,8 @@ struct RelaySeen {
     pcs: Value,
     /// Addresses with many wrong proxy logins in the last hour.
     suspects: Value,
+    /// The relay's certificate, with TLS: `expires`, `days_left`, `sha256`.
+    certificate: Value,
     /// The PCs connected at the last answer.
     up: std::collections::BTreeSet<String>,
 }
@@ -856,23 +964,12 @@ fn connected_ids(pcs: &Value) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// `GET /pcs` on the relay's port for PCs, with its token: the PCs and the
-/// suspects. Plain TCP, as the PCs' own link, until the relay has TLS
-/// (docs/INTERNET.md, "Next").
-async fn read_relay(relay: &RelayServer) -> Result<(Value, Value), (&'static str, String)> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(REQUEST_TIMEOUT)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(concat!(
-            "shutup-and-run-monitor/",
-            env!("CARGO_PKG_VERSION")
-        ))
-        .build()
-        .map_err(|e| (RELAY_UNREACHABLE, e.to_string()))?;
+/// `GET /pcs` on the relay's port for PCs, with its operator token: the
+/// PCs, the suspects and, with TLS, the certificate.
+async fn read_relay(relay: &RelayServer) -> Result<(Value, Value, Value), (&'static str, String)> {
+    let client = relay.client().map_err(|e| (RELAY_UNREACHABLE, e))?;
     let response = client
-        .get(format!("http://{}/pcs", relay.address))
+        .get(format!("{}/pcs", relay.base()))
         .bearer_auth(&relay.token)
         .send()
         .await
@@ -904,7 +1001,11 @@ async fn read_relay(relay: &RelayServer) -> Result<(Value, Value), (&'static str
             .ok()
             .and_then(|v| {
                 let pcs = v.get("pcs").filter(|p| p.is_array()).cloned()?;
-                Some((pcs, v.get("suspects").cloned().unwrap_or(json!([]))))
+                Some((
+                    pcs,
+                    v.get("suspects").cloned().unwrap_or(json!([])),
+                    v.get("certificate").cloned().unwrap_or(Value::Null),
+                ))
             })
             .ok_or((RELAY_REFUSED, "the answer is not a list of PCs".to_string())),
         401 => Err((RELAY_REFUSED, "the relay refused this token".to_string())),
@@ -924,15 +1025,9 @@ async fn ask_relay(
     method: reqwest::Method,
     path: &str,
 ) -> Result<Value, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(REQUEST_TIMEOUT)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = relay.client()?;
     let response = client
-        .request(method, format!("http://{}{path}", relay.address))
+        .request(method, format!("{}{path}", relay.base()))
         .bearer_auth(&relay.token)
         .header("content-length", "0")
         .send()
@@ -1002,7 +1097,7 @@ impl Monitor {
                 let s = seen.entry(relay.name.clone()).or_default();
                 s.checked_at = Some(now);
                 match result {
-                    Ok((pcs, suspects)) => {
+                    Ok((pcs, suspects, certificate)) => {
                         // Suspended here and not on the relay: it restarted.
                         for pc in pcs.as_array().into_iter().flatten() {
                             if let Some(id) = pc["id"].as_str() {
@@ -1012,6 +1107,7 @@ impl Monitor {
                             }
                         }
                         s.suspects = suspects;
+                        s.certificate = certificate;
                         let up = connected_ids(&pcs);
                         for id in up.difference(&s.up) {
                             sightings.push((relay.name.clone(), id.clone(), now));
@@ -1128,6 +1224,10 @@ impl Monitor {
                     "name": relay.name,
                     "address": relay.address,
                     "proxy": relay.proxy,
+                    "tls": relay.tls,
+                    "fingerprint": relay.fingerprint,
+                    "has_join_token": !relay.join_token.is_empty(),
+                    "certificate": s.certificate,
                     "invited": relay.pcs,
                     "seen": relay.seen,
                     "suspended": relay.suspended,
@@ -2362,6 +2462,13 @@ struct RelayForm {
     token: String,
     #[serde(default)]
     proxy: String,
+    #[serde(default)]
+    tls: bool,
+    #[serde(default)]
+    fingerprint: String,
+    /// Empty when an existing relay keeps its PCs' token.
+    #[serde(default)]
+    join_token: String,
 }
 
 async fn save_relay(State(monitor): State<Arc<Monitor>>, Json(form): Json<RelayForm>) -> Response {
@@ -2373,11 +2480,18 @@ async fn save_relay(State(monitor): State<Arc<Monitor>>, Json(form): Json<RelayF
             ("", None) => return Err("the relay's token is missing".to_string()),
             (token, _) => token.to_string(),
         };
+        let join_token = match (form.join_token.trim(), old) {
+            ("", Some(i)) => book.relays[i].join_token.clone(),
+            (join, _) => join.to_string(),
+        };
         let relay = RelayServer {
             name: name.clone(),
             address: form.address,
             token,
             proxy: form.proxy,
+            tls: form.tls,
+            fingerprint: form.fingerprint,
+            join_token,
             pcs: old.map(|i| book.relays[i].pcs.clone()).unwrap_or_default(),
             seen: old.map(|i| book.relays[i].seen.clone()).unwrap_or_default(),
             suspended: old
@@ -2513,9 +2627,13 @@ async fn invite_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<InviteF
         let relay = &mut book.relays[index];
         relay.pcs.insert(id.clone(), value.clone());
         Ok((
-            format!("sar://{id}:{secret}@{}?token={}", relay.address, relay.token),
+            relay.invitation(Some((&id, &secret))),
             reused.is_some(),
-            format!("EGRESS_PROXY_URL=http://{id}:{secret}@{}", relay.proxy),
+            format!(
+                "EGRESS_PROXY_URL={}://{id}:{secret}@{}",
+                relay.proxy_scheme(),
+                relay.proxy
+            ),
         ))
     });
     match result {
@@ -2706,7 +2824,7 @@ async fn public_invite(
 ) -> Response {
     match relay_named(&monitor, &form.relay) {
         Ok(relay) => {
-            let join = format!("sar://{}", relay.address);
+            let join = relay.invitation(None);
             Json(json!({"ok": true, "join": join, "lines": install_lines(&join)})).into_response()
         }
         Err(e) => refused(StatusCode::NOT_FOUND, e),
@@ -3517,6 +3635,127 @@ mod tests {
         );
         assert!(monitor.book.lock().unwrap().relays[0].suspended.is_empty());
         drop(pc);
+    }
+
+    #[tokio::test]
+    async fn a_relay_of_tls_is_read_over_https_and_invites_with_sars_and_the_pcs_token() {
+        let dir = temp_dir("relay-tls");
+        let Some((cert, key)) = crate::tls::tests::make_cert(&dir, "relay", "relay.test", 30)
+        else {
+            return;
+        };
+        let server = crate::tls::Server::open(&cert, &key).unwrap();
+        let pin = server.fingerprint();
+        let (join, admin) = ("pcs-token-for-a-test", "operator-token-for-a-test");
+        let agents = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = agents.local_addr().unwrap().to_string();
+        tokio::spawn(crate::relay::accept_agents(
+            crate::relay::Relay::secured(
+                crate::relay::Relay::serving(1, Some(join.to_string()), Vec::new(), true),
+                Some(admin.to_string()),
+                Some(server),
+            ),
+            agents,
+        ));
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let add = |form: Value| local("POST", "/api/relays", Some(form));
+        for (form, why) in [
+            (
+                json!({"name": "tls", "address": address, "token": admin, "tls": true}),
+                "two tokens",
+            ),
+            (
+                json!({"name": "tls", "address": address, "token": admin, "tls": true, "join_token": admin}),
+                "must differ",
+            ),
+            (
+                json!({"name": "tls", "address": address, "token": admin, "fingerprint": pin}),
+                "relay of TLS",
+            ),
+        ] {
+            let (status, body) = answer(&app, add(form)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.to_string().contains(why), "{body}");
+            assert!(!body.to_string().contains(admin), "{body}");
+        }
+        let (status, body) = answer(
+            &app,
+            add(
+                json!({"name": "tls", "address": address, "token": admin, "tls": true,
+                       "join_token": join, "fingerprint": pin.replace(':', "")}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The private invitation: sars://, the PCs' token, the pin.
+        let (status, invited) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/relays/invite",
+                Some(json!({"relay": "tls", "id": "vm-1"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{invited}");
+        let line = invited["join"].as_str().unwrap();
+        assert!(line.starts_with("sars://vm-1:"), "{line}");
+        assert!(!line.contains(admin), "{line}");
+        let found = crate::internet::parse_join(line).unwrap();
+        assert!(found.tls);
+        assert_eq!(found.pin.as_deref(), Some(pin.as_str()));
+        assert_eq!(found.token.as_deref(), Some(join));
+        let secret = found.login.unwrap().1;
+        assert_eq!(
+            invited["lines"]["container"],
+            format!("EGRESS_PROXY_URL=https://vm-1:{secret}@127.0.0.1:8080")
+        );
+        let (_, public) = answer(
+            &app,
+            local("POST", "/api/relays/public", Some(json!({"relay": "tls"}))),
+        )
+        .await;
+        let public = public["join"].as_str().unwrap();
+        assert_eq!(
+            public,
+            format!("sars://{address}?pin={}", pin.replace(':', ""))
+        );
+
+        // Read over https with the operator's token: the list and the
+        // certificate; the page never carries either token.
+        let relay = monitor.book.lock().unwrap().relays[0].clone();
+        let (pcs, _, certificate) = read_relay(&relay).await.unwrap();
+        assert!(pcs.as_array().unwrap().is_empty());
+        assert!(
+            certificate["days_left"].as_i64().unwrap() >= 28,
+            "{certificate}"
+        );
+        let mut wrong = relay.clone();
+        wrong.fingerprint = format!("{}CD", "AB:".repeat(31));
+        let (code, detail) = read_relay(&wrong).await.unwrap_err();
+        assert_eq!(code, RELAY_UNREACHABLE, "{detail}");
+        let mut no_pin = relay.clone();
+        no_pin.fingerprint.clear();
+        assert!(
+            read_relay(&no_pin).await.is_err(),
+            "a self-signed one is not trusted"
+        );
+        let mut plain = relay.clone();
+        plain.tls = false;
+        plain.fingerprint.clear();
+        assert!(read_relay(&plain).await.is_err(), "no answer in the clear");
+        monitor.poll_all().await;
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        let text = state.to_string();
+        assert!(!text.contains(admin) && !text.contains(join), "{text}");
+        assert_eq!(state["relays"][0]["tls"], true);
+        assert!(
+            state["relays"][0]["certificate"]["days_left"].is_number(),
+            "{state}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

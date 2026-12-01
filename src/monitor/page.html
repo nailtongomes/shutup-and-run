@@ -133,9 +133,13 @@
   <form id="relay-form" method="dialog">
     <h2 id="relay-title"></h2>
     <label><span data-t="r_name"></span><input name="name" required maxlength="40" autocomplete="off"></label>
-    <label><span data-t="r_address"></span><input name="address" required placeholder="203.0.113.10:7000" autocomplete="off" spellcheck="false"></label>
+    <label><span data-t="r_address"></span><input name="address" required placeholder="relay.example.com:7000" autocomplete="off" spellcheck="false"></label>
+    <label class="small"><input name="tls" type="checkbox"> <span data-t="r_tls"></span></label>
     <label><span data-t="r_token"></span><input name="token" type="password" autocomplete="off"></label>
     <p class="muted small" id="relay-token-note"></p>
+    <label><span data-t="r_join"></span><input name="join_token" type="password" autocomplete="off"></label>
+    <p class="muted small" id="relay-join-note"></p>
+    <label><span data-t="r_fp"></span><input name="fingerprint" autocomplete="off" spellcheck="false" placeholder="AB:CD:..."></label>
     <label><span data-t="r_proxy"></span><input name="proxy" placeholder="172.17.0.1:8080" autocomplete="off" spellcheck="false"></label>
     <p class="muted small" data-t="r_proxy_note"></p>
     <p id="relay-error" class="bad" hidden></p>
