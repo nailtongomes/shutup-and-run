@@ -114,11 +114,11 @@ const T = {
     waits: { INTERNET_PAUSED: "paused at the PC", WORKER_PAUSED: "its worker is paused", OUTSIDE_LEND_HOURS: "outside its hours", BATTERY_LOW: "battery low", ON_BATTERY: "on battery", USER_PRESENTING: "someone presents or plays full screen", METERED_NETWORK: "metered network", INTERNET_DAILY_LIMIT: "the day's data is used", INTERNET_NOT_ON_WIFI: "not on Wi-Fi" },
     pc_confirm_forget: "Forget {} in this relay's list? Its value stays in Values.", pick_note: "Tick PCs in the order to use them: the first connected one takes each new connection.",
     i_title: "New PC for {}", i_id: "PC id (vm-1, phone-home)", i_group: "Group (PCs of one group share a password, so one login names them all)", i_group_note: "Empty: a group of its own. The password is kept in Values as INTERNET_<GROUP>.",
-    i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM, no one logs on (PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)",
+    i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM, no one logs on (PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)", k_container: "A container elsewhere (AWS): proxy URL",
     i_make: "Make the line", i_copy: "Copy", i_message: "Copy a message for the client", i_once: "Shown only now: it carries the PC's password and the relay's token. Paste it on that machine (or send the message to its owner) and close this.",
     i_where: { windows: "in PowerShell, as the person who uses this PC", windows_boot: "in PowerShell as administrator", android: "in Termux (install Termux from F-Droid first)", linux: "in a terminal (it asks for sudo)" },
     i_msg: "Hello! To lend this machine's internet connection, run the line below {}. It installs shutup-and-run for internet sharing only: no task or container runs on your machine, it never reaches your own network (printers, router, other PCs), and it starts again after a restart. To see it or pause it for an hour: http://127.0.0.1:8788 on that machine; `shutup-and-run internet status` says whether it is connected. Step by step, for you or your AI assistant: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENT.md\n\n{}\n\nThis line carries a password: do not share it.", i_reused: "Same password as the other PCs of {}, kept in {}.", i_new: "New password, kept in {}.",
-    env_title: "Env for containers", env_note: "Through {} in this order. {{kv.{}}} is the password's name: the monitor puts it in when it pushes; an outside orchestrator puts its own secret there.",
+    env_title: "Env for containers", env_note: "Through {} in this order. {{kv.{}}} is the password's name: the monitor puts it in when it pushes; an outside orchestrator puts its own secret there. EGRESS_PROXY_URL is read by images with a forwarder of their own, such as rpa-worker-selenium, which sends Chrome, Firefox and Java through it too.",
     env_mixed: "These PCs have different passwords ({}): a login of several needs one. Invite them in the same group.", env_unknown: "{} was not invited here: add its password to Values as {}.",
     env_copy: "Copy as JSON", env_use: "Put in the push", env_copied: "Copied.", env_used: "Put in the push's env.", env_pick: "Tick at least one PC.",
     restore_relays: "Relays",
@@ -234,11 +234,11 @@ const T = {
     waits: { INTERNET_PAUSED: "pausado no PC", WORKER_PAUSED: "o worker dele está pausado", OUTSIDE_LEND_HOURS: "fora do horário", BATTERY_LOW: "bateria baixa", ON_BATTERY: "na bateria", USER_PRESENTING: "alguém apresentando ou em tela cheia", METERED_NETWORK: "rede limitada", INTERNET_DAILY_LIMIT: "dados do dia usados", INTERNET_NOT_ON_WIFI: "fora do Wi-Fi" },
     pc_confirm_forget: "Esquecer {} na lista deste relay? O valor continua em Valores.", pick_note: "Marque os PCs na ordem de uso: o primeiro conectado leva cada conexão nova.",
     i_title: "Novo PC para {}", i_id: "Id do PC (vm-1, celular-casa)", i_group: "Grupo (PCs de um grupo têm a mesma senha, então um login nomeia todos)", i_group_note: "Vazio: um grupo só dele. A senha fica em Valores como INTERNET_<GRUPO>.",
-    i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows, sem ninguém logado (PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)",
+    i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows, sem ninguém logado (PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)", k_container: "Um contêiner em outro lugar (AWS): URL do proxy",
     i_make: "Gerar a linha", i_copy: "Copiar", i_message: "Copiar mensagem para o cliente", i_once: "Mostrada só agora: leva a senha do PC e o token do relay. Cole nessa máquina (ou mande a mensagem ao dono dela) e feche isto.",
     i_where: { windows: "no PowerShell, com o usuário que usa este PC", windows_boot: "no PowerShell como administrador", android: "no Termux (instale o Termux pelo F-Droid antes)", linux: "num terminal (ele pede sudo)" },
     i_msg: "Olá! Para emprestar a internet desta máquina, rode a linha abaixo {}. Ela instala o shutup-and-run só para compartilhar a internet: nenhuma tarefa ou contêiner roda na sua máquina, ele nunca acessa a sua rede (impressoras, roteador, outros PCs) e volta sozinho depois de reiniciar. Para ver ou pausar por 1 hora: http://127.0.0.1:8788 nessa máquina; `shutup-and-run internet status` diz se está conectado. Passo a passo, para você ou o seu assistente de IA: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENTE.pt-BR.md\n\n{}\n\nEssa linha leva uma senha: não a compartilhe.", i_reused: "Mesma senha dos outros PCs de {}, guardada em {}.", i_new: "Senha nova, guardada em {}.",
-    env_title: "Env para contêineres", env_note: "Por {} nesta ordem. {{kv.{}}} é o nome da senha: o monitor põe o valor ao empurrar; um orquestrador de fora põe o próprio segredo ali.",
+    env_title: "Env para contêineres", env_note: "Por {} nesta ordem. {{kv.{}}} é o nome da senha: o monitor põe o valor ao empurrar; um orquestrador de fora põe o próprio segredo ali. EGRESS_PROXY_URL é lida por imagens com um repassador próprio, como a rpa-worker-selenium, que faz o Chrome, o Firefox e o Java saírem por ela também.",
     env_mixed: "Estes PCs têm senhas diferentes ({}): um login de vários precisa de uma só. Convide-os no mesmo grupo.", env_unknown: "{} não foi convidado aqui: adicione a senha dele em Valores como {}.",
     env_copy: "Copiar como JSON", env_use: "Pôr no envio", env_copied: "Copiado.", env_used: "Posto no env do envio.", env_pick: "Marque pelo menos um PC.",
     restore_relays: "Relays",
@@ -1453,7 +1453,7 @@ function showEnv(name) {
   if (named.length > 1) { envNow = null; $("env-out").value = ""; $("env-note").className = "small bad"; $("env-note").textContent = fmt(T.env_mixed, named.join(", ")); return; }
   const value = named[0] || "INTERNET_" + unknown.toUpperCase().replace(/[-.]/g, "_");
   const login = `${ids.join("+")}:{{kv.${value}}}@${r.proxy}`;
-  envNow = { HTTPS_PROXY: `http://${login}`, HTTP_PROXY: `http://${login}`, PROXY_STATUS_URL: `http://${login}/status` };
+  envNow = { HTTPS_PROXY: `http://${login}`, HTTP_PROXY: `http://${login}`, PROXY_STATUS_URL: `http://${login}/status`, EGRESS_PROXY_URL: `http://${login}` };
   $("env-out").value = Object.entries(envNow).map(([k, v]) => `${k}=${v}`).join("\n");
   $("env-note").className = "small " + (unknown ? "warn" : "muted");
   $("env-note").textContent = fmt(T.env_note, ids.join(" → "), value) + (unknown ? " " + fmt(T.env_unknown, unknown, value) : "");
@@ -1549,7 +1549,11 @@ function openInvite(relay) {
   $("invite-line").value = "";
   $("invite-dialog").showModal();
 }
-function paintInvite() { if (invited) $("invite-line").value = invited.lines[inviteField("kind").value] || ""; }
+function paintInvite() {
+  if (!invited) return;
+  $("invite-line").value = invited.lines[inviteField("kind").value] || "";
+  $("invite-message").hidden = inviteField("kind").value === "container";
+}
 $("invite-form").addEventListener("change", (e) => { if (e.target.name === "kind") paintInvite(); });
 $("invite-form").addEventListener("submit", async (event) => {
   event.preventDefault();

@@ -16,9 +16,16 @@
 #   network): http://ID:SECRET@172.17.0.1:8080, published on Docker's bridge
 #   address only, which the internet does not reach.
 # ID and SECRET are the PC's login (`internet credentials` on the PC, or the
-# `--login` you gave it); ID may name several PCs, vm-1+vm-2+phone. From
-# another datacenter, publish 8080 on a VPN address only, never on the
-# internet: it goes out through someone's home.
+# `--login` you gave it); ID may name several PCs, vm-1+vm-2+phone.
+#
+# Tasks in another datacenter (AWS Fargate behind a NAT gateway), from
+# 0.2.44: put its fixed public address(es) in .env, RELAY_PROXY_FROM=IP,IP
+# or a network IP/28, publish "8080:8080" instead of the bridge line, and
+# open 8080 in the provider's firewall to those addresses only. The relay
+# answers 403 to every other public address; private ones (this server's
+# containers, Docker's networks, a VPN) are always taken. Or a VPN:
+# publish 8080 on its address. docs/SERVIDOR.pt-BR.md, "Tarefas em outro
+# servidor".
 #
 # Sized in docs/SIZING.md ("The relay"): 2000 streams at once took 43 MiB
 # and under a second of CPU; the limits below leave room for the kernel's
@@ -30,12 +37,16 @@ services:
     environment:
       # Only PCs with this token connect.
       SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}
+      # Public addresses that may use the proxy, besides private ones.
+      SHUTUP_AND_RUN_RELAY_PROXY_FROM: ${RELAY_PROXY_FROM:-}
     # Chrome takes no proxy login. A port with none, through one PC:
     # command: [--agents=0.0.0.0:7000, --proxy=0.0.0.0:8080, "--open=8101=${PC_ID}:${PC_SECRET}"]
     # and, under ports: - "172.17.0.1:8101:8101"
     ports:
       - "7000:7000"
       - "172.17.0.1:8080:8080"
+      # For RELAY_PROXY_FROM (0.2.44), instead of the line above:
+      # - "8080:8080"
     restart: unless-stopped
     read_only: true
     # Docker's tiny init as PID 1: a stop or an update ends the relay at

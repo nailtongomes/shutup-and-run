@@ -74,6 +74,64 @@ pub(crate) const GROUP_MAX: usize = 16;
 /// How often a login of several PCs looks again for one that is free.
 const GROUP_RETRY: Duration = Duration::from_millis(200);
 
+/// Who may use the proxy, besides private networks (loopback, 10/8,
+/// 172.16/12, 192.168/16, 100.64/10, fc00::/7 and the like: the operator's
+/// containers, Docker's bridges, a VPN): one address or one network of
+/// `--proxy-from`, `203.0.113.7` or `203.0.113.0/28`. Every other address
+/// is answered `403`, so a proxy published on the internet by mistake, or
+/// on purpose for a datacenter of the operator's, is not open to anyone
+/// who finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Net {
+    addr: IpAddr,
+    bits: u8,
+}
+
+impl Net {
+    fn parse(text: &str) -> Result<Net, String> {
+        let (addr, bits) = match text.split_once('/') {
+            Some((addr, bits)) => (addr, Some(bits)),
+            None => (text, None),
+        };
+        let addr: IpAddr = addr
+            .parse()
+            .map_err(|_| format!("{text}: not an address or a network"))?;
+        let addr = addr.to_canonical();
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let bits = match bits {
+            None => max,
+            Some(bits) => bits
+                .parse::<u8>()
+                .ok()
+                .filter(|b| *b <= max)
+                .ok_or_else(|| format!("{text}: the network's size is 0 to {max}"))?,
+        };
+        Ok(Net { addr, bits })
+    }
+
+    fn contains(&self, ip: IpAddr) -> bool {
+        let wide = |ip: IpAddr| match ip {
+            IpAddr::V4(v4) => u128::from(u32::from(v4)),
+            IpAddr::V6(v6) => u128::from(v6),
+        };
+        let ip = ip.to_canonical();
+        if ip.is_ipv4() != self.addr.is_ipv4() {
+            return false;
+        }
+        let width = if ip.is_ipv4() { 32 } else { 128 };
+        let shift = width - u32::from(self.bits);
+        shift >= 128 || (wide(ip) >> shift) == (wide(self.addr) >> shift)
+    }
+}
+
+/// `--proxy-from`: addresses and networks separated by commas or spaces.
+pub(crate) fn parse_proxy_from(text: &str) -> Result<Vec<Net>, String> {
+    text.split([',', ' '])
+        .filter(|s| !s.is_empty())
+        .map(Net::parse)
+        .collect()
+}
+
 /// The PCs a login names, in order: `vm1+vm2+phone`, or one id. `None`
 /// for a name no PC could have, or the same PC twice.
 pub(crate) fn members(login: &str) -> Option<Vec<&str>> {
@@ -258,6 +316,11 @@ pub(crate) struct Relay {
     /// How long a stream over `PC_STREAMS` waits for one to end.
     stream_wait: Duration,
     started: tokio::time::Instant,
+    /// Public addresses that may use the proxy (`Net`).
+    proxy_from: Vec<Net>,
+    /// Connections to the proxy refused for their address since the last
+    /// summary, and the last such address.
+    refused_from: Mutex<(u64, Option<IpAddr>)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -285,7 +348,45 @@ impl Relay {
             reserve,
             stream_wait: CLAIM_WAIT,
             started: tokio::time::Instant::now(),
+            proxy_from: Vec::new(),
+            refused_from: Mutex::new((0, None)),
         })
+    }
+
+    /// The relay of `run`: `new`, and the public addresses that may use
+    /// the proxy.
+    pub(crate) fn serving(
+        proxy_port: u16,
+        token: Option<String>,
+        proxy_from: Vec<Net>,
+    ) -> Arc<Self> {
+        let mut relay = Self::new(proxy_port, token);
+        Arc::get_mut(&mut relay)
+            .expect("a relay nobody holds yet")
+            .proxy_from = proxy_from;
+        relay
+    }
+
+    /// Whether a connection from `ip` may use the proxy: a private address,
+    /// or one of `--proxy-from`. A refusal is counted for the summary.
+    fn admits(&self, ip: IpAddr) -> bool {
+        if !crate::internet::is_public(ip) || self.proxy_from.iter().any(|net| net.contains(ip)) {
+            return true;
+        }
+        let mut refused = self.refused_from.lock().unwrap();
+        refused.0 += 1;
+        refused.1 = Some(ip);
+        false
+    }
+
+    /// The summary's line for the refused addresses, once a minute when
+    /// there were any.
+    fn refused_line(&self) -> Option<String> {
+        let (count, last) = std::mem::take(&mut *self.refused_from.lock().unwrap());
+        let last = last?;
+        Some(format!(
+            "relay: proxy refused {count} connection(s) from public addresses not in --proxy-from, the last from {last}"
+        ))
     }
 
     /// A place among the PC's `PC_STREAMS`, held until the stream ends.
@@ -315,14 +416,9 @@ impl Relay {
 
     #[cfg(test)]
     fn with_stream_wait(proxy_port: u16, stream_wait: Duration) -> Arc<Self> {
-        Arc::new(Relay {
-            pools: Mutex::new(HashMap::new()),
-            proxy_port,
-            token: None,
-            reserve: RESERVE,
-            stream_wait,
-            started: tokio::time::Instant::now(),
-        })
+        let mut relay = Self::new(proxy_port, None);
+        Arc::get_mut(&mut relay).unwrap().stream_wait = stream_wait;
+        relay
     }
 
     fn now_ms(&self) -> u64 {
@@ -704,6 +800,9 @@ async fn summaries(relay: Arc<Relay>) {
     loop {
         tokio::time::sleep(SUMMARY_EVERY).await;
         for line in relay.summary(&mut last) {
+            println!("{line}");
+        }
+        if let Some(line) = relay.refused_line() {
             println!("{line}");
         }
     }
@@ -1248,6 +1347,15 @@ async fn proxy(
         Ok(request) => request,
         Err(why) => return answer(&mut client, "400 Bad Request", "", why).await,
     };
+    if !relay.admits(peer) {
+        return answer(
+            &mut client,
+            "403 Forbidden",
+            "",
+            "this address may not use the relay's proxy: the operator adds it with --proxy-from (SHUTUP_AND_RUN_RELAY_PROXY_FROM)",
+        )
+        .await;
+    }
     if request.pcs {
         return answer_pcs(&relay, &mut client, request.bearer).await;
     }
@@ -1357,18 +1465,23 @@ async fn next_line(link: &mut Link) -> Result<String, String> {
 /// The relay's token from the environment, when there is no --token-file:
 /// the one line of a `docker run` or a compose file.
 pub const TOKEN_ENV: &str = "SHUTUP_AND_RUN_RELAY_TOKEN";
+/// `--proxy-from` from the environment, for a compose file.
+pub const PROXY_FROM_ENV: &str = "SHUTUP_AND_RUN_RELAY_PROXY_FROM";
 
 pub fn usage() -> &'static str {
     "\
 shutup-and-run relay [--agents 0.0.0.0:7000] [--proxy 127.0.0.1:8080] [--open PORT=ID:SECRET,...]
-        [--token-file PATH]
+        [--token-file PATH] [--proxy-from ADDRESS[/BITS],...]
     the operator's side of `internet on`: PCs dial in on --agents; containers
     use --proxy as an HTTP proxy with user = the PC's id, password = its
     secret; user = vm1+vm2+phone (PCs that share one password) takes, for
     each new stream, the first of them that is connected. --open adds a port with no login that always goes out through
     one PC (for Chrome, which takes no proxy login), on the address of
     --proxy. The proxy listens on loopback unless told otherwise: put it on
-    a network only your containers reach. --token-file: a PC connects only
+    a network only your containers reach. It answers only private addresses
+    (your containers, Docker's bridges, a VPN) and those of --proxy-from (or
+    SHUTUP_AND_RUN_RELAY_PROXY_FROM): the public addresses of your own
+    servers elsewhere, such as a cloud's NAT gateway. --token-file: a PC connects only
     with the token in that file (`internet on --token`); without it, the
     same from the environment variable SHUTUP_AND_RUN_RELAY_TOKEN. `GET /status` on
     the proxy port, with a PC's login, says whether it is connected; `GET /pcs`
@@ -1407,7 +1520,13 @@ pub async fn cli(args: &[String]) -> ExitCode {
 async fn run(args: &[String]) -> Result<(), String> {
     let flags = crate::wsl::parse_flags(
         args,
-        &["--agents", "--proxy", "--open", "--token-file"],
+        &[
+            "--agents",
+            "--proxy",
+            "--open",
+            "--token-file",
+            "--proxy-from",
+        ],
         &[],
     )
     .map_err(|e| e.0)?;
@@ -1448,6 +1567,11 @@ async fn run(args: &[String]) -> Result<(), String> {
     {
         open.push(parse_open(item).map_err(|e| format!("--open: {e}"))?);
     }
+    let proxy_from = match flags.get("--proxy-from") {
+        Some(text) => parse_proxy_from(text).map_err(|e| format!("--proxy-from {e}"))?,
+        None => parse_proxy_from(&std::env::var(PROXY_FROM_ENV).unwrap_or_default())
+            .map_err(|e| format!("{PROXY_FROM_ENV}: {e}"))?,
+    };
     let agents = TcpListener::bind(agents_addr)
         .await
         .map_err(|e| format!("{agents_addr}: {e}"))?;
@@ -1455,9 +1579,13 @@ async fn run(args: &[String]) -> Result<(), String> {
         .await
         .map_err(|e| format!("{proxy_addr}: {e}"))?;
     raise_open_files(16_384);
-    let relay = Relay::new(proxy_addr.port(), token.clone());
+    let from_text = match proxy_from.len() {
+        0 => "private addresses only".to_string(),
+        n => format!("private addresses and {n} of --proxy-from"),
+    };
+    let relay = Relay::serving(proxy_addr.port(), token.clone(), proxy_from);
     println!(
-        "relay {}: PCs on {agents_addr}{}, proxy on {proxy_addr}",
+        "relay {}: PCs on {agents_addr}{}, proxy on {proxy_addr} ({from_text})",
         env!("CARGO_PKG_VERSION"),
         if token.is_some() {
             " with a token"
@@ -1737,6 +1865,53 @@ mod tests {
         spawn_links(s_rx, h_rx, shared.clone(), test_opts());
         wait_idle(&shared).await;
         assert!(plain.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    }
+
+    #[tokio::test]
+    async fn the_proxy_answers_private_addresses_and_those_it_was_given() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let from = parse_proxy_from("8.8.8.8, 1.1.1.0/28,2606:4700::/32").unwrap();
+        assert_eq!(from.len(), 3);
+        let relay = Relay::serving(8080, None, from);
+        // Containers, Docker's bridges, a VPN: always.
+        for private in [
+            "127.0.0.1",
+            "172.17.0.5",
+            "10.8.0.2",
+            "192.168.1.9",
+            "100.101.102.103",
+            "fd7a:115c::1",
+            "::ffff:172.18.0.3",
+        ] {
+            assert!(relay.admits(ip(private)), "{private}");
+        }
+        assert_eq!(relay.refused_line(), None);
+        // The public addresses of --proxy-from, and only those.
+        for public in [
+            "8.8.8.8",
+            "::ffff:8.8.8.8",
+            "1.1.1.0",
+            "1.1.1.15",
+            "2606:4700:1::5",
+        ] {
+            assert!(relay.admits(ip(public)), "{public}");
+        }
+        assert!(!relay.admits(ip("8.8.4.4")));
+        assert!(!relay.admits(ip("1.1.1.16")));
+        assert!(!relay.admits(ip("2a00:1450::1")));
+        let line = relay.refused_line().unwrap();
+        assert!(
+            line.contains("refused 3 connection(s)") && line.contains("2a00:1450::1"),
+            "{line}"
+        );
+        assert_eq!(relay.refused_line(), None);
+        // Nothing given: private addresses only.
+        assert!(!Relay::new(8080, None).admits(ip("8.8.8.8")));
+        assert!(parse_proxy_from("").unwrap().is_empty());
+        assert!(parse_proxy_from("0.0.0.0/0").unwrap()[0].contains(ip("1.1.1.1")));
+        for bad in ["relay.example.com", "1.2.3.4/33", "1.2.3.4/x", "::1/129"] {
+            assert!(parse_proxy_from(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

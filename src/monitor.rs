@@ -2503,19 +2503,27 @@ async fn invite_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<InviteF
         Ok((
             format!("sar://{id}:{secret}@{}?token={}", relay.address, relay.token),
             reused.is_some(),
+            format!("EGRESS_PROXY_URL=http://{id}:{secret}@{}", relay.proxy),
         ))
     });
     match result {
-        Ok((join, reused)) => Json(json!({
-            "ok": true,
-            "id": id,
-            "group": group,
-            "value": value,
-            "reused": reused,
-            "join": join,
-            "lines": install_lines(&join),
-        }))
-        .into_response(),
+        Ok((join, reused, container)) => {
+            let mut lines = install_lines(&join);
+            // A container this monitor does not push (another cloud's
+            // orchestrator): the proxy's address with this PC's password,
+            // shown with the install line, once.
+            lines["container"] = json!(container);
+            Json(json!({
+                "ok": true,
+                "id": id,
+                "group": group,
+                "value": value,
+                "reused": reused,
+                "join": join,
+                "lines": lines,
+            }))
+            .into_response()
+        }
         Err(e) => refused(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -3298,6 +3306,12 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("SHUTUP_AND_RUN_AT_BOOT"));
+        // And, for a container this monitor does not push, the proxy's
+        // address with that password.
+        assert_eq!(
+            first["lines"]["container"],
+            format!("EGRESS_PROXY_URL=http://vm-1:{secret}@{RELAY_PROXY_DEFAULT}")
+        );
         let (_, second) = answer(&app, invite("vm-2")).await;
         assert_eq!(second["reused"], true);
         assert!(second["join"].as_str().unwrap().contains(&secret));
