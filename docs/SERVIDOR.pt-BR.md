@@ -77,7 +77,7 @@ O roteiro curto para uma VPS com IP público onde os outros serviços já saem p
      --init --ulimit nofile=65536 \
      -p 7000:7000 -p 172.17.0.1:8080:8080 \
      -e SHUTUP_AND_RUN_RELAY_TOKEN="$TOKEN" \
-     ghcr.io/nailtongomes/shutup-and-run-relay:0.2.43
+     ghcr.io/nailtongomes/shutup-and-run-relay:0.2.44
    docker logs -f relay     # "relay ...: PCs on 0.0.0.0:7000 with a token"
    ```
 
@@ -85,7 +85,7 @@ O roteiro curto para uma VPS com IP público onde os outros serviços já saem p
 
    ```yaml
      relay:
-       image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.43
+       image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.44
        environment:
          SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}
        ports:
