@@ -476,30 +476,51 @@ jobs:
         timeout-minutes: 15
         run: bash tests/internet/termux.sh target/x86_64-linux-android/release/shutup-and-run
 
+  # The Linux release binaries, each built on its own kind of machine:
+  # x86_64, and aarch64 on GitHub's ARM runner (an ARM server: Oracle's
+  # Ampere, AWS Graviton; 0.2.45). Each is installed by install.sh from a
+  # local release and smoked, pushed and polled tasks included.
   musl:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.arch == 'x86_64' && 'musl' || format('musl-{0}', matrix.arch) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      ASSET: shutup-and-run-${{ matrix.arch }}-unknown-linux-musl
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ env.TARGET }}
       - name: musl packages
         timeout-minutes: 10
         run: bash scripts/ci-apt.sh musl-tools build-essential
       - name: static musl binary
         env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+          TARGET_CC: musl-gcc
+        run: cargo build --release --locked --target "$TARGET"
+      # The tests on ARM too; the check job runs them on x86_64.
+      - name: tests on ARM
+        if: matrix.arch == 'aarch64'
+        run: cargo test --locked
       # For the Windows update job: the Linux binary of this build's version,
       # which no release has yet.
       - uses: actions/upload-artifact@v7
+        if: matrix.arch == 'x86_64'
         with:
           name: shutup-and-run-musl
-          path: target/x86_64-unknown-linux-musl/release/shutup-and-run
+          path: target/${{ env.TARGET }}/release/shutup-and-run
           retention-days: 7
       - name: binary is static
         run: |
-          bin=target/x86_64-unknown-linux-musl/release/shutup-and-run
+          bin="target/${TARGET}/release/shutup-and-run"
           file "$bin" | grep -E 'statically linked|static-pie linked'
           ldd "$bin" >/tmp/ldd.txt 2>&1 || true
           cat /tmp/ldd.txt
@@ -510,7 +531,7 @@ jobs:
           grep -E 'statically linked|not a dynamic executable' /tmp/ldd.txt
       - name: the scratch image starts
         run: |
-          cp target/x86_64-unknown-linux-musl/release/shutup-and-run ./shutup-and-run
+          cp "target/${TARGET}/release/shutup-and-run" ./shutup-and-run
           docker build -t shutup-and-run:ci .
           docker run --rm shutup-and-run:ci --help
           rm ./shutup-and-run
@@ -520,23 +541,23 @@ jobs:
       - name: serve a local release
         run: |
           mkdir -p dist
-          cp target/x86_64-unknown-linux-musl/release/shutup-and-run dist/shutup-and-run-x86_64-unknown-linux-musl
+          cp "target/${TARGET}/release/shutup-and-run" dist/${ASSET}
           # Same shape as the published v0.1.0 file: "hash  dist/<asset>".
           # A basename-only line still matches. A wrong hash is the next step.
-          sha256sum dist/shutup-and-run-x86_64-unknown-linux-musl > dist/SHA256SUMS
-          grep -q ' dist/shutup-and-run-x86_64-unknown-linux-musl$' dist/SHA256SUMS
+          sha256sum dist/${ASSET} > dist/SHA256SUMS
+          grep -q " dist/${ASSET}\$" dist/SHA256SUMS
           (cd dist && nohup python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1 &)
           for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8099/SHA256SUMS 2>/dev/null && break; sleep 0.5; done
           curl -fsS -o /dev/null http://127.0.0.1:8099/SHA256SUMS || { echo "the release server on 8099 did not answer"; exit 1; }
       - name: install.sh refuses a wrong checksum
         run: |
           mkdir -p bad
-          cp dist/shutup-and-run-x86_64-unknown-linux-musl bad/
-          echo "$(printf '0%.0s' {1..64})  shutup-and-run-x86_64-unknown-linux-musl" > bad/SHA256SUMS
+          cp dist/${ASSET} bad/
+          echo "$(printf '0%.0s' {1..64})  ${ASSET}" > bad/SHA256SUMS
           (cd bad && nohup python3 -m http.server 8098 --bind 127.0.0.1 >/dev/null 2>&1 &)
           for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8098/SHA256SUMS 2>/dev/null && break; sleep 0.5; done
           curl -fsS -o /dev/null http://127.0.0.1:8098/SHA256SUMS || { echo "the bad release server on 8098 did not answer"; exit 1; }
-          if sudo SHUTUP_AND_RUN_URL=http://127.0.0.1:8098/shutup-and-run-x86_64-unknown-linux-musl bash scripts/install.sh; then
+          if sudo SHUTUP_AND_RUN_URL=http://127.0.0.1:8098/${ASSET} bash scripts/install.sh; then
             echo "install.sh accepted a binary that does not match SHA256SUMS"
             exit 1
           fi
@@ -548,7 +569,7 @@ jobs:
           # access behaves.
           docker build -t ghcr.io/nailtongomes/shutup-and-run-smoke examples/smoke-image
           docker pull hello-world
-          sudo SHUTUP_AND_RUN_URL=http://127.0.0.1:8099/shutup-and-run-x86_64-unknown-linux-musl \
+          sudo SHUTUP_AND_RUN_URL=http://127.0.0.1:8099/${ASSET} \
             SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/nailtongomes/shutup-and-run-smoke,hello-world bash scripts/install.sh
       - name: smoke the installed service
         timeout-minutes: 15

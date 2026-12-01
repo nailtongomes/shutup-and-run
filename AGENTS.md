@@ -42,6 +42,8 @@ sudo apt-get install -y musl-tools build-essential
 CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --locked --target x86_64-unknown-linux-musl
 ```
 
+The release also has `aarch64-unknown-linux-musl`, for an ARM server, built natively on GitHub's ARM runner (`ubuntu-24.04-arm`): the `musl` job of CI is a matrix of the two, each installed by `install.sh` and smoked, and the aarch64 one also runs `cargo test`. `install.sh` picks the asset by `uname -m`; the images are amd64 and arm64, one tag per architecture and the plain tag listing both. Windows stays x86_64. The aarch64 binary is built on ARM, not cross-compiled, and the images only copy a release binary into scratch, so no emulator is needed: keep a `RUN` out of those Dockerfiles.
+
 The GitHub-hosted image already has shellcheck. CI installs `musl-tools` with `scripts/ci-apt.sh`. Each `apt-get` is capped. If it fails, the script leaves `azure.archive.ubuntu.com` and retries against `archive.ubuntu.com`, then `mirrors.kernel.org`.
 
 ## Accept and smoke

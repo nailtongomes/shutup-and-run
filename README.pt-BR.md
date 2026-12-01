@@ -111,7 +111,7 @@ O worker passa a consultar a sua URL com um token próprio. O seu orquestrador v
 
 ### Servidor Linux, modo push
 
-Ubuntu com endereço público:
+Ubuntu com endereço público, x86_64 ou ARM (aarch64: Ampere da Oracle, AWS Graviton; a partir da 0.2.45):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/you/worker bash
@@ -573,9 +573,11 @@ O binário estático que as releases publicam:
 rustup target add x86_64-unknown-linux-musl && sudo apt-get install -y musl-tools build-essential && CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --locked --target x86_64-unknown-linux-musl
 ```
 
+Numa máquina ARM, `aarch64-unknown-linux-musl` nos dois lugares, com `CC_aarch64_unknown_linux_musl=musl-gcc`.
+
 As imagens da página local neste README saem de `bash scripts/screenshots.sh`: um worker de demonstração com histórico próprio, três tarefas no Docker e o Playwright nos dois idiomas, claro, escuro e no celular. Rode de novo depois de mudar a página.
 
-Uma release é uma tag `v*` enviada a partir do `main`. Ela anexa o binário Linux, o `.exe` do Windows e o `SHA256SUMS`, publica a imagem, e depois roda a instalação de uma linha e o smoke test num runner limpo.
+Uma release é uma tag `v*` enviada a partir do `main`. Ela anexa os binários Linux (x86_64 e aarch64), o `.exe` do Windows, o do Android e o `SHA256SUMS`, publica as imagens para amd64 e arm64, e depois roda a instalação de uma linha e o smoke test num runner limpo.
 
 Licença MIT. Mais leitura:
 

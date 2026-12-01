@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install shutup-and-run on Ubuntu.
+# Install shutup-and-run on Ubuntu, x86_64 or ARM (aarch64: Oracle's Ampere,
+# AWS Graviton; 0.2.45). The release's binary for `uname -m`.
 #
 # Online:
 #   curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo bash
@@ -121,8 +122,17 @@ install_bin() {
     install -m 0755 "$SHUTUP_AND_RUN_BIN" "$PREFIX/$NAME"
     return
   fi
-  local url asset dir tmp expected actual
-  url="${SHUTUP_AND_RUN_URL:-https://github.com/nailtongomes/shutup-and-run/releases/latest/download/shutup-and-run-x86_64-unknown-linux-musl}"
+  local url asset dir tmp expected actual arch
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64 | amd64) arch=x86_64 ;;
+    aarch64 | arm64) arch=aarch64 ;;
+    *)
+      echo "no release binary for ${arch}: x86_64 and aarch64 only; build one and pass SHUTUP_AND_RUN_BIN" >&2
+      exit 1
+      ;;
+  esac
+  url="${SHUTUP_AND_RUN_URL:-https://github.com/nailtongomes/shutup-and-run/releases/latest/download/shutup-and-run-${arch}-unknown-linux-musl}"
   asset=$(basename "$url")
   dir=$(mktemp -d)
   tmp="$dir/$asset"

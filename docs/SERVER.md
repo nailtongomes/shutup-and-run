@@ -50,7 +50,7 @@ How the numbers work on 128 GiB:
 
 ## Install over SSH
 
-Ubuntu 22.04 or 24.04 (cgroup v2), root over SSH. Nothing asks a question. Every step has a command whose output says whether it worked.
+Ubuntu 22.04 or 24.04 (cgroup v2), x86_64 or ARM (aarch64, from 0.2.45: install.sh takes the release's binary for `uname -m`), root over SSH. Nothing asks a question. Every step has a command whose output says whether it worked.
 
 1. **Install.** One line. Put your image in the allowlist and your orchestrator's address in `ALLOW_FROM` (the addresses here are made up):
 

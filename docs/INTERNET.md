@@ -38,7 +38,7 @@ Or with Docker, the release's image (about 20 MB, `ghcr.io/nailtongomes/shutup-a
 ```bash
 docker run -d --name relay --restart unless-stopped --init --ulimit nofile=65536 \
   -p 7000:7000 -p 172.17.0.1:8080:8080 \
-  -e SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN ghcr.io/nailtongomes/shutup-and-run-relay:0.2.44
+  -e SHUTUP_AND_RUN_RELAY_TOKEN=TOKEN ghcr.io/nailtongomes/shutup-and-run-relay:0.2.45
 ```
 
 The token comes from `SHUTUP_AND_RUN_RELAY_TOKEN` (or `--token-file`); without one the relay accepts any PC. To add it to a compose file you already run, paste the `relay` service of `examples/relay/compose.yml` and put `RELAY_TOKEN` in its `.env`; on its own:
