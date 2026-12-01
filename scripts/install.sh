@@ -22,12 +22,16 @@
 # Only the internet connection, no Docker and no worker: add SHUTUP_AND_RUN_INTERNET_ONLY=1.
 # Or the one-line invitation the monitor makes (Relays, New PC), which means
 # only the internet connection:
-#   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_JOIN='sar://<id>:<password>@relay.example.com:7000?token=<token>' bash
+#   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_JOIN='sars://<id>:<password>@relay.example.com:7000?token=<token>' bash
 # or a relay's public invitation, 'sar://relay.example.com:7000' (0.2.44).
 # The operator's relay for internet sharing, as the systemd unit shutup-and-run-relay
 # (no Docker needed; PCs dial in on 7000, containers use the proxy on Docker's
-# bridge address, 172.17.0.1:8080; docs/SERVIDOR.pt-BR.md):
-#   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_RELAY_SERVER=1 bash
+# bridge address, 172.17.0.1:8080; docs/SERVIDOR.pt-BR.md). With TLS (0.2.46),
+# the certificate's two PEM files; without them it runs --plain, said so:
+#   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_RELAY_SERVER=1 \
+#     SHUTUP_AND_RUN_RELAY_TLS_CERT=/etc/letsencrypt/live/relay.example.com/fullchain.pem \
+#     SHUTUP_AND_RUN_RELAY_TLS_KEY=/etc/letsencrypt/live/relay.example.com/privkey.pem bash
+# (examples/relay/compose.yml issues and renews that certificate with Docker.)
 # Run the plain line too, before or after, for a worker on the same server.
 # A server that only runs jobs, many at once (docs/SERVER.md: config.json,
 # resource_profile "server", Restart=always, journald capped at 1 GiB):
@@ -167,11 +171,14 @@ fi
 if [[ -n "$relay_server" ]]; then
   mkdir -p "$ETC"
   chmod 700 "$ETC"
-  if [[ ! -s "$ETC/relay_token" ]]; then
-    umask 077
-    head -c 24 /dev/urandom | base64 | tr -d '/+=\n' >"$ETC/relay_token"
-    chmod 600 "$ETC/relay_token"
-  fi
+  # The PCs' token, and the operator's (the monitor's), which differ.
+  for file in relay_token relay_admin_token; do
+    if [[ ! -s "$ETC/$file" ]]; then
+      umask 077
+      head -c 24 /dev/urandom | base64 | tr -d '/+=\n' >"$ETC/$file"
+      chmod 600 "$ETC/$file"
+    fi
+  done
   # The proxy on Docker's bridge: the worker's containers reach it, the
   # internet does not. Without Docker yet, on loopback: run this again
   # after installing the worker.
@@ -181,7 +188,17 @@ if [[ -n "$relay_server" ]]; then
   fi
   proxy="${SHUTUP_AND_RUN_RELAY_PROXY:-${bridge:-127.0.0.1}:8080}"
   agents="${SHUTUP_AND_RUN_RELAY_AGENTS:-0.0.0.0:7000}"
-  run=("$PREFIX/$NAME" relay --agents "$agents" --proxy "$proxy" --token-file "$ETC/relay_token")
+  run=("$PREFIX/$NAME" relay --agents "$agents" --proxy "$proxy" --token-file "$ETC/relay_token"
+    --admin-token-file "$ETC/relay_admin_token")
+  cert="${SHUTUP_AND_RUN_RELAY_TLS_CERT:-}"
+  key="${SHUTUP_AND_RUN_RELAY_TLS_KEY:-}"
+  if [[ -n "$cert" && -n "$key" ]]; then
+    run+=(--tls-cert "$cert" --tls-key "$key")
+    scheme=sars
+  else
+    run+=(--plain)
+    scheme=sar
+  fi
   if [[ -d /run/systemd/system ]]; then
     cat >"$RELAY_UNIT" <<UNIT_END
 [Unit]
@@ -224,14 +241,24 @@ UNIT_END
   echo "shutup-and-run relay"
   echo "  PCs dial in:   ${public}:${agents##*:}   (open this port in the provider's firewall too)"
   echo "  proxy:         ${proxy}   (for the worker's containers; never publish it)"
-  echo "  token file:    $ETC/relay_token"
+  echo "  token files:   $ETC/relay_token (PCs), $ETC/relay_admin_token (your monitor)"
+  if [[ "$scheme" == sar ]]; then
+    echo "  PLAIN, no TLS: passwords cross in the clear. For TLS run this again with"
+    echo "  SHUTUP_AND_RUN_RELAY_TLS_CERT and SHUTUP_AND_RUN_RELAY_TLS_KEY (docs/INTERNET.md, TLS)."
+  fi
   echo "  logs:          journalctl -u $NAME-relay -f"
   echo
+  # With TLS the invitation names the certificate's host, not the address.
+  host="$public"
+  if [[ "$scheme" == sars ]]; then
+    host="RELAY_NAME"
+  fi
   echo "On a client's Windows PC (PowerShell, no administrator; made-up login):"
-  echo "  \$env:SHUTUP_AND_RUN_RELAY = \"${public}:${agents##*:}\""
-  echo "  \$env:SHUTUP_AND_RUN_RELAY_TOKEN = \"${token_text}\""
-  echo "  \$env:SHUTUP_AND_RUN_INTERNET_LOGIN = \"pc-client-01:a-password-of-16-or-more\""
+  echo "  \$env:SHUTUP_AND_RUN_JOIN = \"${scheme}://pc-client-01:a-password-of-16-or-more@${host}:${agents##*:}?token=${token_text}\""
   echo "  irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex"
+  if [[ "$scheme" == sars ]]; then
+    echo "RELAY_NAME is the name on the certificate (relay.example.com)."
+  fi
   if [[ "$token_text" == TOKEN ]]; then
     echo "TOKEN is in $ETC/relay_token (sudo cat it, or run this again with SHUTUP_AND_RUN_SHOW_TOKEN=1)."
   fi

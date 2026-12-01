@@ -329,10 +329,10 @@ A PC that lends its internet connection (docs/INTERNET.md) asks a URL of yours o
 `os` is `windows`, `linux`, or `android` for a phone in Termux (0.2.30; its `worker` is `phone` unless `HOSTNAME` is set there). It comes with `Authorization: Bearer <SHUTUP_AND_RUN_POLL_TOKEN>` when that is set at the PC, and none otherwise. Answer `200` with where the PC dials in, and best the login you chose for it, so its tasks can use it without anything coming back from the PC:
 
 ```json
-{"relay": "relay.example.com:7000", "token": "example-relay-token-123", "login": "pc-desk-07:example-password-0123"}
+{"relay": "relay.example.com:7000", "tls": true, "token": "example-relay-token-123", "login": "pc-desk-07:example-password-0123"}
 ```
 
-`relay` is required; `token` when your relay asks for one; `login` is `ID:PASSWORD` (the password 16 to 128 letters, digits, `-`, `_` or `.`), and without it the PC makes its own. Any other status, or an empty body, and `internet on` fails with nothing changed. A flag the person gave (`--token`, `--login`) wins over the answer. It is asked once per `internet on`, never on a schedule, and the answer never turns sharing on by itself: the person's command did. Schemas: `internet-discovery-request.schema.json`, `internet-discovery-response.schema.json`.
+`relay` is required; `tls` is `true` when your relay has a certificate (0.2.46: the PC then checks it, against the authorities Mozilla trusts, or `pin`, the SHA-256 of a self-signed one, and never dials the relay in the clear), and left out for a relay run with `--plain`; `token` when your relay asks for one (the PCs' token, never the operator's); `login` is `ID:PASSWORD` (the password 16 to 128 letters, digits, `-`, `_` or `.`), and without it the PC makes its own. Any other status, or an empty body, and `internet on` fails with nothing changed. A flag the person gave (`--token`, `--login`) wins over the answer. It is asked once per `internet on`, never on a schedule, and the answer never turns sharing on by itself: the person's command did. Schemas: `internet-discovery-request.schema.json`, `internet-discovery-response.schema.json`.
 
 ### The answers
 

@@ -168,7 +168,7 @@ jobs:
           $tokenFile = Join-Path $env:RUNNER_TEMP "relay_token"
           Set-Content -Encoding ascii -Path $tokenFile -Value $token
           $relayLog = Join-Path $env:RUNNER_TEMP "relay.log"
-          $relay = Start-Process target\release\shutup-and-run.exe -ArgumentList "relay", "--agents", "127.0.0.1:17000", "--proxy", "127.0.0.1:18080", "--token-file", $tokenFile -PassThru -WindowStyle Hidden -RedirectStandardOutput $relayLog
+          $relay = Start-Process target\release\shutup-and-run.exe -ArgumentList "relay", "--plain", "--agents", "127.0.0.1:17000", "--proxy", "127.0.0.1:18080", "--token-file", $tokenFile -PassThru -WindowStyle Hidden -RedirectStandardOutput $relayLog
           Start-Sleep -Seconds 3
           $installed = Join-Path $env:ProgramData "shutup-and-run\shutup-and-run.exe"
           $proxy = "http://ci-pc:ci-pc-password-0123456@127.0.0.1:18080"

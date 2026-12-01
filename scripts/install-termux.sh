@@ -2,7 +2,7 @@
 # Internet sharing on an Android phone, in one line, in Termux (no root):
 #
 #   curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install-termux.sh \
-#     | SHUTUP_AND_RUN_JOIN='sar://ID:PASSWORD@relay.example.com:7000?token=TOKEN' bash
+#     | SHUTUP_AND_RUN_JOIN='sars://ID:PASSWORD@relay.example.com:7000?token=TOKEN' bash
 #
 # Downloads the release's Android binary and SHA256SUMS, checks one against
 # the other, installs it as $PREFIX/bin/shutup-and-run and, with
@@ -55,7 +55,7 @@ elif [[ -n "${SHUTUP_AND_RUN_RELAY:-}" ]]; then
   [[ -n "${SHUTUP_AND_RUN_RELAY_TOKEN:-}" ]] && args+=(--token "$SHUTUP_AND_RUN_RELAY_TOKEN")
   [[ -n "${SHUTUP_AND_RUN_INTERNET_LOGIN:-}" ]] && args+=(--login "$SHUTUP_AND_RUN_INTERNET_LOGIN")
 else
-  echo "next: shutup-and-run internet on --join sar://... --wait 60 (or --relay HOST:PORT)"
+  echo "next: shutup-and-run internet on --join sars://... --wait 60 (or --relay HOST:PORT)"
   exit 0
 fi
 [[ "${SHUTUP_AND_RUN_MOBILE_DATA:-}" == 1 ]] && args+=(--mobile-data)

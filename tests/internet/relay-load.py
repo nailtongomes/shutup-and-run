@@ -251,7 +251,7 @@ async def main():
         args.proxy = f"127.0.0.1:{free_port()}"
         args.token = args.token or secrets.token_hex(12)
         env = dict(os.environ, SHUTUP_AND_RUN_RELAY_TOKEN=args.token)
-        relay = subprocess.Popen([args.binary, "relay", "--agents", args.agents, "--proxy", args.proxy],
+        relay = subprocess.Popen([args.binary, "relay", "--plain", "--agents", args.agents, "--proxy", args.proxy],
                                  env=env, stdout=subprocess.DEVNULL)
         pid = relay.pid
         await asyncio.sleep(0.5)

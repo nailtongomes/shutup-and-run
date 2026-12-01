@@ -110,7 +110,7 @@ on)
   "$sar" status | grep -q "worker: not installed" || fail "status before on"
   pass "serve, wsl: refused with a reason; status: no worker"
 
-  "$sar" relay --agents 127.0.0.1:7000 --proxy 127.0.0.1:8080 >"$HOME/relay.log" 2>&1 &
+  "$sar" relay --plain --agents 127.0.0.1:7000 --proxy 127.0.0.1:8080 >"$HOME/relay.log" 2>&1 &
   sleep 1
   # The monitor's invitation: the relay and a login in one line (made up).
   out=$(SHUTUP_AND_RUN_URL=file:///dist/good/$asset \

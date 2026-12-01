@@ -40,7 +40,7 @@
 #
 # Or the one-line invitation the owner's monitor makes (Relays, New PC). It
 # means this machine only lends the internet: no worker, no `fit`:
-#   $env:SHUTUP_AND_RUN_JOIN = "sar://<id>:<password>@relay.example.com:7000?token=<token>"
+#   $env:SHUTUP_AND_RUN_JOIN = "sars://<id>:<password>@relay.example.com:7000?token=<token>"
 #   irm .../install.ps1 | iex
 # A relay's public invitation is "sar://relay.example.com:7000" alone: the
 # PC makes its own password and waits for the owner's approval (0.2.44).

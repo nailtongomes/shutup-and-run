@@ -96,6 +96,8 @@ pub const WAITING: &str = "INTERNET_WAITING";
 pub const DAILY_LIMIT: &str = "INTERNET_DAILY_LIMIT";
 /// The hold code of `internet pause` and the page's button.
 pub const PAUSED: &str = "INTERNET_PAUSED";
+/// The relay's certificate was refused (`relay_tls`): no fallback to plain.
+pub const CERTIFICATE: &str = "INTERNET_RELAY_CERTIFICATE";
 
 /// Where this mode keeps its files: beside the supervisor's on Windows,
 /// beside the job history on Linux, in Termux's home on a phone.
@@ -140,6 +142,13 @@ pub struct Settings {
     /// What the operator's relay asks of every PC, when it asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_token: Option<String>,
+    /// The relay speaks TLS (`sars://`, `--tls`): never plain TCP then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relay_tls: bool,
+    /// The SHA-256 of the relay's certificate (`AB:CD:...`), for a
+    /// self-signed one; without it, the authorities Mozilla trusts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_pin: Option<String>,
     /// When it was turned on at this PC: the person's consent.
     pub consent_at: String,
     /// New streams wait until then (unix seconds): `internet pause`, or the
@@ -161,6 +170,8 @@ impl Settings {
             && self.id == other.id
             && self.secret == other.secret
             && self.relay_token == other.relay_token
+            && self.relay_tls == other.relay_tls
+            && self.relay_pin == other.relay_pin
     }
 }
 
@@ -282,7 +293,7 @@ pub(crate) struct Shared {
     sent: AtomicU64,
     connected_since: Mutex<Option<i64>>,
     proxy_port: Mutex<Option<u16>>,
-    last_error: Mutex<Option<String>>,
+    pub(crate) last_error: Mutex<Option<String>>,
     refused: Mutex<Option<String>>,
     /// Counts the phone's changes of network: a link made before the last
     /// one is dead, and a link waiting to dial again dials now.
@@ -320,6 +331,22 @@ impl Shared {
     fn plain(&self, relay: &str) -> bool {
         self.plain.lock().unwrap().as_deref() == Some(relay)
     }
+}
+
+/// A connection to the relay: TCP and, when the settings say so, TLS with
+/// the relay's certificate checked. Never plain instead.
+async fn connect_relay(current: &Settings) -> Result<crate::tls::Stream, String> {
+    let tcp = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(&current.relay))
+        .await
+        .map_err(|_| format!("the relay {} did not answer in 10s", current.relay))?
+        .map_err(|e| format!("the relay {}: {e}", current.relay))?;
+    let _ = tcp.set_nodelay(true);
+    if !current.relay_tls {
+        return Ok(Box::new(tcp));
+    }
+    crate::tls::connect(tcp, &current.relay, current.relay_pin.as_deref())
+        .await
+        .map_err(|e| format!("the relay {}: {e}", current.relay))
 }
 
 /// The greeting, with what this PC says of itself when the relay takes it.
@@ -452,10 +479,7 @@ async fn tell_wait(
     shared: &Shared,
     opts: Opts,
 ) -> Result<(), String> {
-    let stream = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(&current.relay))
-        .await
-        .map_err(|_| "no answer".to_string())?
-        .map_err(|e| e.to_string())?;
+    let stream = connect_relay(current).await?;
     let mut s = tokio::io::BufReader::new(stream);
     s.write_all(greeting(current, Some(&about(Some(waiting)))).as_bytes())
         .await
@@ -559,11 +583,7 @@ async fn link(
     opts: Opts,
 ) -> Result<Ended, String> {
     let epoch = shared.epoch.load(Ordering::Relaxed);
-    let stream = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(&current.relay))
-        .await
-        .map_err(|_| format!("the relay {} did not answer in 10s", current.relay))?
-        .map_err(|e| format!("the relay {}: {e}", current.relay))?;
-    let _ = stream.set_nodelay(true);
+    let stream = connect_relay(current).await?;
     let mut s = tokio::io::BufReader::new(stream);
     // The version, unless this relay is older than 0.2.43 and refused it.
     let plain = shared.plain(&current.relay);
@@ -655,7 +675,7 @@ async fn link(
 
 /// One stream: dial the site, say so, copy both ways.
 async fn carry(
-    mut relay: tokio::io::BufReader<TcpStream>,
+    mut relay: tokio::io::BufReader<crate::tls::Stream>,
     target: String,
     waiting: Option<Hold>,
     shared: Arc<Shared>,
@@ -1253,6 +1273,15 @@ pub fn checks(settings: &Settings, status: Option<&Status>, now: i64) -> Vec<Che
                 .unwrap_or_else(|| "the relay refused this PC".to_string()),
         )
         .coded(REFUSED),
+        _ if status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains(crate::tls::CERTIFICATE_REFUSED)) =>
+        {
+            check(NAME, false, status.last_error.clone().unwrap_or_default())
+                .coded(CERTIFICATE)
+                .with(settings.relay.clone())
+        }
         _ => check(
             NAME,
             false,
@@ -1285,8 +1314,9 @@ pub fn checks(settings: &Settings, status: Option<&Status>, now: i64) -> Vec<Che
     checks
 }
 
-/// `http://ID:SECRET@HOST:PORT`, with the relay's host and the proxy port
-/// it gave. `***` for the secret unless `reveal`.
+/// `http://ID:SECRET@HOST:PORT` (`https://` with a relay of TLS), with the
+/// relay's host and the proxy port it gave. `***` for the secret unless
+/// `reveal`.
 pub fn proxy_url(settings: &Settings, proxy_port: Option<u16>, reveal: bool) -> String {
     let host = settings
         .relay
@@ -1298,7 +1328,8 @@ pub fn proxy_url(settings: &Settings, proxy_port: Option<u16>, reveal: bool) -> 
     } else {
         crate::config::MASK
     };
-    format!("http://{}:{secret}@{host}:{port}", settings.id)
+    let scheme = if settings.relay_tls { "https" } else { "http" };
+    format!("{scheme}://{}:{secret}@{host}:{port}", settings.id)
 }
 
 // ---------------------------------------------------------------------------
@@ -1306,7 +1337,7 @@ pub fn proxy_url(settings: &Settings, proxy_port: Option<u16>, reveal: bool) -> 
 
 pub fn usage() -> &'static str {
     "\
-shutup-and-run internet on (--relay HOST:PORT | --discover URL | --join sar://...)
+shutup-and-run internet on (--relay HOST:PORT [--tls [--pin SHA256]] | --discover URL | --join sars://...)
         [--login ID:PASSWORD | --id NAME] [--token TOKEN] [--hours \"mon-fri 19-07\"]
         [--max-day 5g] [--metered] [--mobile-data] [--at-boot] [--wait SECONDS] [--json]
     lend this PC's internet connection to the operator's containers, through
@@ -1324,8 +1355,11 @@ shutup-and-run internet on (--relay HOST:PORT | --discover URL | --join sar://..
     asks the operator's URL (the poll URL serves) for the relay, the token
     and the login, once, with SHUTUP_AND_RUN_POLL_TOKEN as its bearer when
     set; a flag given wins. --join takes the relay, the login and the token
-    in one line, sar://ID:PASSWORD@HOST:PORT?token=TOKEN, as the owner's
-    monitor writes it. --at-boot (Windows, as an administrator): start at
+    in one line, sars://ID:PASSWORD@HOST:PORT?token=TOKEN, as the owner's
+    monitor writes it (sars:// is TLS, sar:// plain TCP). --tls: the relay
+    speaks TLS, its certificate checked against the authorities Mozilla
+    trusts, or, with --pin, its SHA-256 (a self-signed one); never plain
+    TCP instead. --at-boot (Windows, as an administrator): start at
     boot as SYSTEM, with no one logged on, for a machine that only lends
     (a virtual machine). --wait returns once connected, or exits 1 with
     the reason.
@@ -1401,6 +1435,20 @@ pub(crate) struct Discovered {
     pub relay: String,
     pub token: Option<String>,
     pub login: Option<(String, String)>,
+    /// The relay speaks TLS.
+    pub tls: bool,
+    /// The SHA-256 of its certificate, for a self-signed one.
+    pub pin: Option<String>,
+}
+
+/// A pin as `--pin`, a discovery answer or an invitation gives it: 64 hex
+/// digits, with or without colons. Only with TLS.
+fn parse_pin(text: &str, tls: bool) -> Result<String, String> {
+    if !tls {
+        return Err("a pin is for a relay of TLS (sars://, --tls)".to_string());
+    }
+    crate::monitor::normalize_fingerprint(text)
+        .ok_or_else(|| "a pin is the SHA-256 of the relay's certificate, 64 hex digits".to_string())
 }
 
 /// The body of `internet on --discover`: who asks and that it lends its
@@ -1442,10 +1490,20 @@ pub(crate) fn parse_discovery(bytes: &[u8]) -> Result<Discovered, String> {
         })?),
         None => None,
     };
+    let tls = match value.get("tls") {
+        None => false,
+        Some(tls) => tls.as_bool().ok_or("\"tls\": true or false")?,
+    };
+    let pin = match field("pin") {
+        Some(pin) => Some(parse_pin(pin, tls).map_err(|e| format!("\"pin\": {e}"))?),
+        None => None,
+    };
     Ok(Discovered {
         relay: relay.to_string(),
         token,
         login,
+        tls,
+        pin,
     })
 }
 
@@ -1515,22 +1573,33 @@ fn parse_login(text: &str) -> Result<(String, String), String> {
     }
 }
 
-/// `--join sar://ID:PASSWORD@HOST:PORT?token=TOKEN`: the relay, the login
+/// `--join sars://ID:PASSWORD@HOST:PORT?token=TOKEN`: the relay, the login
 /// and the token in one line, as the owner's monitor writes it for a new
-/// PC. The message never repeats the value: it carries the password.
+/// PC. `sars://` is TLS (with `&pin=SHA256` for a self-signed certificate),
+/// `sar://` plain TCP. The message never repeats the value: it carries the
+/// password.
 pub(crate) fn parse_join(text: &str) -> Result<Discovered, String> {
     let bad = || {
-        "--join: not an invitation; it looks like sar://ID:PASSWORD@HOST:PORT?token=TOKEN, as the monitor gave it"
+        "--join: not an invitation; it looks like sars://ID:PASSWORD@HOST:PORT?token=TOKEN, as the monitor gave it"
             .to_string()
     };
-    let rest = text.trim().strip_prefix("sar://").ok_or_else(bad)?;
-    let (rest, token) = match rest.split_once('?') {
-        Some((rest, query)) => (
-            rest,
-            Some(query.strip_prefix("token=").ok_or_else(bad)?.to_string()),
-        ),
-        None => (rest, None),
+    let text = text.trim();
+    let (tls, rest) = match (text.strip_prefix("sars://"), text.strip_prefix("sar://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        _ => return Err(bad()),
     };
+    let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (mut token, mut pin) = (None, None);
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        match pair.split_once('=') {
+            Some(("token", value)) if token.is_none() => token = Some(value.to_string()),
+            Some(("pin", value)) if pin.is_none() => {
+                pin = Some(parse_pin(value, tls).map_err(|e| format!("--join: {e}"))?)
+            }
+            _ => return Err(bad()),
+        }
+    }
     // `sar://HOST:PORT` alone is a relay's public invitation (0.2.44): the
     // PC makes its own login, and the operator approves it in the monitor.
     let (login, relay) = match rest.rsplit_once('@') {
@@ -1549,6 +1618,8 @@ pub(crate) fn parse_join(text: &str) -> Result<Discovered, String> {
         relay: relay.to_string(),
         token,
         login,
+        tls,
+        pin,
     })
 }
 
@@ -1565,8 +1636,9 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
             "--max-day",
             "--token",
             "--wait",
+            "--pin",
         ],
-        &["--metered", "--mobile-data", "--at-boot", "--json"],
+        &["--metered", "--mobile-data", "--at-boot", "--json", "--tls"],
     )
     .map_err(|e| e.0)?;
     if flags.has("--mobile-data") && !crate::android::PHONE {
@@ -1579,9 +1651,17 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
         );
     }
     if flags.get("--join").is_some()
-        && ["--relay", "--discover", "--login", "--id", "--token"]
-            .iter()
-            .any(|flag| flags.get(flag).is_some())
+        && ([
+            "--relay",
+            "--discover",
+            "--login",
+            "--id",
+            "--token",
+            "--pin",
+        ]
+        .iter()
+        .any(|flag| flags.get(flag).is_some())
+            || flags.has("--tls"))
     {
         return Err(
             "--join already has the relay, the login and the token: give it alone".to_string(),
@@ -1657,6 +1737,20 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
             .and_then(|d| d.token.clone())
             .or_else(|| old.as_ref().and_then(|o| o.relay_token.clone())),
     };
+    // TLS from the invitation, the answer or --tls; and kept for the same
+    // relay, so that `on --hours` never dials it in the clear again.
+    let kept = old
+        .as_ref()
+        .filter(|o| o.relay == relay && o.relay_tls && discovered.is_none());
+    let relay_tls =
+        flags.has("--tls") || discovered.as_ref().is_some_and(|d| d.tls) || kept.is_some();
+    let relay_pin = match flags.get("--pin") {
+        Some(pin) => Some(parse_pin(pin, relay_tls).map_err(|e| format!("--pin: {e}"))?),
+        None => discovered
+            .as_ref()
+            .and_then(|d| d.pin.clone())
+            .or_else(|| kept.and_then(|o| o.relay_pin.clone())),
+    };
     let since = crate::status::now_unix();
     let settings = Settings {
         enabled: true,
@@ -1673,6 +1767,8 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
         mobile_data: flags.has("--mobile-data"),
         max_day_bytes,
         relay_token,
+        relay_tls,
+        relay_pin,
         consent_at: crate::status::unix_to_iso(since),
         paused_until: None,
         // Kept while it stays on: `on --hours` must not move it to a logon.
@@ -2377,6 +2473,8 @@ mod tests {
             mobile_data: false,
             max_day_bytes: None,
             relay_token: None,
+            relay_tls: false,
+            relay_pin: None,
             consent_at: "2026-01-01T00:00:00Z".to_string(),
             paused_until: None,
             at_boot: false,
@@ -2559,6 +2657,10 @@ mod tests {
             "sar://vm-1:abcdefghijklmnop0123@relay.example.com:7000?tok=relay-token-0123",
             "sar://vm-1:abcdefghijklmnop0123@relay.example.com:7000?token=x y",
             "sar://vm1+vm2:abcdefghijklmnop0123@relay.example.com:7000",
+            // A pin is for TLS, and is 64 hex digits.
+            "sar://vm-1:abcdefghijklmnop0123@relay.example.com:7000?pin=AB",
+            "sars://vm-1:abcdefghijklmnop0123@relay.example.com:7000?pin=AB",
+            "https://vm-1:abcdefghijklmnop0123@relay.example.com:7000",
         ] {
             let e = parse_join(bad).unwrap_err();
             assert!(
@@ -2566,6 +2668,43 @@ mod tests {
                 "{e}"
             );
         }
+    }
+
+    #[test]
+    fn sars_is_tls_and_carries_a_pin_only_with_it() {
+        let found = parse_join(
+            "sars://vm-1:abcdefghijklmnop0123@relay.example.com:7000?token=relay-token-0123",
+        )
+        .unwrap();
+        assert!(found.tls);
+        assert_eq!(found.pin, None);
+        assert_eq!(found.token.as_deref(), Some("relay-token-0123"));
+        let pin = "ab".repeat(32);
+        let pinned = parse_join(&format!(
+            "sars://relay.example.com:7000?pin={pin}&token=relay-token-0123"
+        ))
+        .unwrap();
+        assert_eq!(
+            pinned.pin.as_deref(),
+            Some(format!("{}AB", "AB:".repeat(31)).as_str())
+        );
+        assert_eq!(pinned.token.as_deref(), Some("relay-token-0123"));
+        assert!(!parse_join("sar://relay.example.com:7000").unwrap().tls);
+        // The discovery answer says the same with two fields.
+        let found = parse_discovery(
+            format!(r#"{{"relay":"relay.example.com:7000","tls":true,"pin":"{pin}"}}"#).as_bytes(),
+        )
+        .unwrap();
+        assert!(found.tls && found.pin.is_some());
+        let e = parse_discovery(
+            format!(r#"{{"relay":"r.example.com:7000","pin":"{pin}"}}"#).as_bytes(),
+        )
+        .unwrap_err();
+        assert!(e.contains("TLS"), "{e}");
+        // The proxy a TLS relay gives is https.
+        let mut s = settings("relay.example.com:7000");
+        s.relay_tls = true;
+        assert!(proxy_url(&s, Some(8080), false).starts_with("https://pc-test:"));
     }
 
     #[test]

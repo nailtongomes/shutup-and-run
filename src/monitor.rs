@@ -496,72 +496,6 @@ pub fn normalize_fingerprint(raw: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 // Talking to a server
 
-/// The certificate is accepted when its SHA-256 is the pinned one, whatever
-/// it names: a self-signed certificate has no authority to check. What it
-/// presented is kept, for the page to say what changed or to read it once.
-#[derive(Debug)]
-struct Pinned {
-    want: String,
-    seen: Arc<Mutex<Option<String>>>,
-    provider: Arc<rustls::crypto::CryptoProvider>,
-}
-
-impl rustls::client::danger::ServerCertVerifier for Pinned {
-    fn verify_server_cert(
-        &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        _server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        let got = crate::cert::fingerprint_der(end_entity.as_ref());
-        let matches = !self.want.is_empty() && got == self.want;
-        *self.seen.lock().expect("seen") = Some(got);
-        if matches {
-            Ok(rustls::client::danger::ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::ApplicationVerificationFailure,
-            ))
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
-}
-
 /// Straight to the server: no proxy from the environment, no redirect.
 fn client(
     url: &str,
@@ -579,15 +513,11 @@ fn client(
         ));
     if url.starts_with("https://") {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+        let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(Pinned {
-                want: fingerprint.to_string(),
-                seen,
-                provider,
-            }))
+            .with_custom_certificate_verifier(Arc::new(crate::tls::Pinned::new(fingerprint, seen)))
             .with_no_client_auth();
         builder = builder.use_preconfigured_tls(config);
     }
