@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""A made-up scene for the monitor's pictures (scripts/monitor-screenshots.sh).
+
+Two servers and one relay that answer what the monitor reads, on 127.0.0.1
+only: /health, /v1/jobs?state=running and ended, /metrics, and the relay's
+GET /pcs. Every name, address and token here is invented: the addresses are
+the documentation ranges (203.0.113.0/24, 198.51.100.0/24).
+
+    python3 -I scripts/monitor-scene.py BASE_PORT TOKEN
+        BASE_PORT     server one; BASE_PORT+1 server two; BASE_PORT+2 relay
+"""
+import http.server
+import json
+import math
+import sys
+import threading
+import time
+
+BASE = int(sys.argv[1])
+TOKEN = sys.argv[2]
+START = int(time.time())
+GIB = 1024**3
+MIB = 1024**2
+
+IMAGE = "ghcr.io/example/rpa-worker:2.4"
+
+
+def running(server):
+    now = int(time.time())
+    if server == 0:
+        # One more job every other minute or so: the slots' chart moves.
+        busy = (now // 70) % 3
+        rows = [
+            ("7f3a9c21d0e4", "invoice-1042", "client-acme", IMAGE, 312, 41_800, 610 * MIB),
+            ("2b81e0aa93c7", "invoice-1043", "client-acme", IMAGE, 95, 12_300, 540 * MIB),
+            ("c4d29f7710b8", "report-weekly", "reports", "ghcr.io/example/reports:1.8", 48, 5_100, 220 * MIB),
+            ("0a6be2c95f13", "invoice-1044", "client-acme", IMAGE, 20, 2_400, 310 * MIB),
+        ][: 2 + min(busy, 2)]
+    else:
+        rows = [("e91c03f6a5d2", "scrape-prices-77", "shop-sync", "ghcr.io/example/scraper:3.1", 140, 22_000, 380 * MIB)]
+    return [
+        {
+            "id": f"{job_id}5e6f7a8b9c0d1e2f",
+            "job_key": key,
+            "concurrency_key": ckey,
+            "image": image,
+            "phase": "running",
+            "started_at": now - age,
+            "cpu_ms": cpu,
+            "memory_peak_bytes": mem,
+        }
+        for job_id, key, ckey, image, age, cpu, mem in rows
+    ]
+
+
+def ended(limit):
+    now = int(time.time())
+    out = []
+    for i in range(min(limit, 20)):
+        bad = i in (2, 9)
+        took = 180 + (i * 37) % 300
+        out.append(
+            {
+                "id": f"{(0x5a17 + i * 7919):012x}a1b2c3d4e5f6a7b8",
+                "job_key": f"invoice-{1041 - i}",
+                "concurrency_key": "client-acme" if i % 3 else "reports",
+                "image": IMAGE,
+                "started_at": now - 600 - i * 420 - took,
+                "ended_at": now - 600 - i * 420,
+                "duration_secs": took,
+                "exit_code": 1 if bad else 0,
+                "reason": "exited",
+                "oom_killed": False,
+                "cpu_ms": took * 300,
+                "memory_peak_bytes": (480 + i * 11) * MIB,
+            }
+        )
+    return out
+
+
+def health(server):
+    t = int(time.time()) - START
+    wave = math.sin(t / 40)
+    jobs = len(running(server))
+    total = 4 if server == 0 else 2
+    return {
+        "status": "ok",
+        "draining": False,
+        "slots_total": total,
+        "slots_used": jobs,
+        "slots_free": total - jobs,
+        "mode": "jobs",
+        "version": "0.2.47",
+        "machine": {
+            "profile": "server",
+            "cpus": 8 if server == 0 else 4,
+            "load1": round(2.4 + wave, 2) if server == 0 else 0.9,
+            "memory_total_bytes": (32 if server == 0 else 16) * GIB,
+            "memory_available_bytes": int(((17 if server == 0 else 11) + 2 * wave) * GIB),
+            "min_free_memory_bytes": 4 * GIB,
+            "disk_free_bytes": (182 if server == 0 else 64) * GIB,
+            "min_free_disk_bytes": 20 * GIB,
+            "last_cleanup": {"at": int(time.time()) - 5400, "images": 3, "freed_bytes": 2 * GIB},
+        },
+    }
+
+
+METRICS = """# made up
+shutup_and_run_jobs_ended{reason="exited"} 1284
+shutup_and_run_jobs_ended{reason="timeout"} 6
+shutup_and_run_refusals_total{reason="concurrency_key_busy"} 11
+shutup_and_run_image_prepared_timestamp_seconds{image="ghcr.io/example/rpa-worker:2.4"} %d
+shutup_and_run_image_prepared_timestamp_seconds{image="ghcr.io/example/reports:1.8"} %d
+shutup_and_run_pull_seconds_count 4
+shutup_and_run_pull_seconds_sum 38.2
+shutup_and_run_start_seconds_count 1290
+shutup_and_run_start_seconds_sum 2193
+"""
+
+
+def pcs():
+    now = int(time.time())
+    up = lambda pc_id, frm, since, users, sent, version="0.2.47": {  # noqa: E731
+        "id": pc_id, "connected": True, "version": version, "waiting": None, "from": frm,
+        "connected_secs": since, "users": users, "idle": 4, "open": users * 3,
+        "streams": users * 2, "busy": 0, "busy_secs_ago": None, "seen_secs_ago": 2,
+        "sent_bytes": sent, "received_bytes": sent // 9, "public": False,
+        "suspended": False, "flags": [], "ports": {}, "users_hour": users,
+    }
+    waiting = up("reception-pc", "198.51.100.23", 7200, 0, 40 * MIB)
+    waiting["waiting"] = {"code": "BATTERY_LOW", "resumes_secs": None}
+    return {
+        "pcs": [
+            up("office-pc-01", "203.0.113.41", 3 * 86400 + 4000, 3, 2 * GIB + 300 * MIB),
+            up("shop-laptop", "203.0.113.77", 5 * 3600, 1, 410 * MIB),
+            waiting,
+        ],
+        "suspects": [],
+    }, now
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_index = 0
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+            self.send_response(401)
+            self.end_headers()
+            return
+        n = self.server_index
+        path = self.path
+        if n == 2 and path == "/pcs":
+            return self.send(pcs()[0])
+        if path == "/health":
+            return self.send(health(n))
+        if path.startswith("/v1/jobs?state=running"):
+            jobs = running(n)
+            h = health(n)
+            return self.send({"state": "running", "slots_total": h["slots_total"],
+                              "slots_used": len(jobs), "slots_free": h["slots_free"], "jobs": jobs})
+        if path.startswith("/v1/jobs?state=ended"):
+            limit = int(path.rsplit("limit=", 1)[-1]) if "limit=" in path else 50
+            return self.send({"state": "ended", "jobs": ended(limit) if n == 0 else ended(limit)[:6]})
+        if path == "/metrics":
+            now = int(time.time())
+            return self.send((METRICS % (now - 86400, now - 3 * 86400)).encode(), "text/plain")
+        self.send_response(404)
+        self.end_headers()
+
+
+def serve(index):
+    handler = type(f"H{index}", (Handler,), {"server_index": index})
+    http.server.ThreadingHTTPServer(("127.0.0.1", BASE + index), handler).serve_forever()
+
+
+for i in (0, 1, 2):
+    threading.Thread(target=serve, args=(i,), daemon=True).start()
+print(f"scene: servers on {BASE} and {BASE + 1}, relay on {BASE + 2}", flush=True)
+threading.Event().wait()

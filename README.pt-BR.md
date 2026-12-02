@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-[![CI](https://github.com/nailtongomes/shutup-and-run/actions/workflows/ci.yml/badge.svg)](https://github.com/nailtongomes/shutup-and-run/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/nailtongomes/shutup-and-run/ci.yml?branch=main&label=CI)](https://github.com/nailtongomes/shutup-and-run/actions/workflows/ci.yml)
 [![Última release](https://img.shields.io/github/v/release/nailtongomes/shutup-and-run)](https://github.com/nailtongomes/shutup-and-run/releases/latest)
 
 **Rode os containers das suas automações nos PCs ociosos que seus clientes já têm, sem atrapalhar quem está usando.**
@@ -17,9 +17,9 @@ Um runner de jobs Docker pequeno e auto-hospedado, em Rust. Um orquestrador que 
 - **Ou só a internet.** Um PC fraco demais para containers empresta a conexão de casa: seus containers, em qualquer lugar, acessam os sites com o IP do cliente, por um relay no seu servidor (um `docker run`). Os dois podem rodar no mesmo PC.
 - **Pequeno.** Um binário estático, um histórico em SQLite, uma página local em `127.0.0.1` para a pessoa no PC, e o que cada job imprimiu guardado na máquina por 7 dias.
 
-**Dúvidas?** O [FAQ](docs/FAQ.pt-BR.md) responde o que esperar: PC lento, bateria, desligamento, uma tarefa que não começou.
+**Em uma página, com imagens:** [https://nailtongomes.github.io/shutup-and-run/pt/](https://nailtongomes.github.io/shutup-and-run/pt/) · **Dúvidas?** O [FAQ](docs/FAQ.pt-BR.md) responde o que esperar: PC lento, bateria, desligamento, uma tarefa que não começou.
 
-**Conteúdo:** [Formas de emprestar um PC](#formas-de-emprestar-um-pc) · [Como funciona](#como-funciona) · [Início rápido](#início-rápido) · [A página local](#a-página-local) · [Protegendo o PC](#protegendo-o-pc) · [Containers gerenciados](#containers-gerenciados) · [Para um agente de IA](#para-um-agente-de-ia) · [A API](#push-pull-e-a-api) · [Segurança](#segurança) · [Limites](#limites)
+**Conteúdo:** [Formas de emprestar um PC](#formas-de-emprestar-um-pc) · [Como funciona](#como-funciona) · [Início rápido](#início-rápido) · [A página local](#a-página-local) · [O monitor](#o-monitor-seus-servidores-e-relays-no-seu-pc) · [Protegendo o PC](#protegendo-o-pc) · [Containers gerenciados](#containers-gerenciados) · [Para um agente de IA](#para-um-agente-de-ia) · [A API](#push-pull-e-a-api) · [Segurança](#segurança) · [Limites](#limites)
 
 ## Formas de emprestar um PC
 
@@ -232,6 +232,18 @@ Cada job que rodou um container deixa na máquina o que imprimiu: os últimos 25
 Cada job também registra o que usou: o tempo de CPU, o máximo de memória que ocupou, os bytes que recebeu e enviou pela rede e o que gravou dentro do container (`cpu_ms`, `memory_peak_bytes`, `network_bytes` e `disk_bytes` no `jobs --json`, uma linha `used:` no `jobs`, uma coluna na página). O pull da imagem não entra em `network_bytes`. Enquanto a imagem baixa, o `jobs` diz `downloading the image: 120 MiB of 450 MiB` no lugar de `used:` (`pull` no `jobs --json`, a mesma coluna na página, `pulling` no `status.json`); o segundo número é o que o Docker já nomeou das camadas, então pode crescer. Os números vêm da leitura feita a cada 30 segundos enquanto ele roda, e já aparecem durante a execução (`so far`), então um job mais curto que isso pode não ter nenhum, e um pico curto pode escapar. O disco é lido uma vez, quando o container é removido. `shutup-and-run jobs --summary` resume os últimos 20: o maior pico de memória e a média, e quantos processadores ocuparam, e depois o mesmo por imagem, com a rede e o disco por job e o `memory` que uma requisição dessa imagem pode pedir (o dobro do maior pico, a partir de três tarefas medidas). Com cinco jobs medidos ou mais e espaço na máquina, ele sugere um `max_job_memory` (o dobro do maior pico, arredondado para cima em 256 MiB) e o `max_slots` que caberia nesse tamanho, e o `doctor` diz o mesmo como `ROOM_FOR_MORE_SLOTS`. Nenhum dos dois muda um limite.
 
 **Quando falta memória.** A página e o `doctor` (`MEMORY_TO_FREE`) dizem quanto liberar, mais ou menos, antes de a próxima tarefa começar, e onde: no PC ou na VM do WSL2 onde as tarefas rodam. No Windows eles também mostram os programas que mais ocupam a memória do PC, somados por programa; processos do próprio Windows, o antivírus, o WSL e o worker ficam de fora, e nada é fechado pela pessoa. Essa lista só é lida enquanto a memória do PC está apertada e fica no PC: não vai para o `status.json`, um log, o `doctor --report`, um callback nem o corpo do poll. O worker também conta quanto tempo as tarefas novas esperaram por memória, hoje e em 7 dias, e guarda a menor memória livre de cada hora da semana; quando ela ficou curta dentro do horário em que ele é emprestado, o `doctor` sugere um `lend_hours` que evita essas horas (`MEMORY_SHORT_HOURS`), depois de três dias de horas com leitura. Quando a última tarefa num PC Windows termina, a VM do WSL2 descarta o cache que ela encheu, e o Windows recebe essa memória de volta na hora; `wsl limits --apply` também põe `autoMemoryReclaim=dropcache` no `.wslconfig` (`WSL_MEMORY_NOT_RECLAIMED` enquanto falta). Veja [docs/FAQ.pt-BR.md](docs/FAQ.pt-BR.md#o-que-fecho-quando-falta-memória).
+
+## O monitor: seus servidores e relays no seu PC
+
+`shutup-and-run monitor` é uma página no seu próprio PC (`127.0.0.1:8789`, nada a abrir num servidor) que lê seus servidores com os tokens deles e seus relays com o do operador: vagas, memória e disco, o que roda agora com o log e um botão de cancelar, e um lote de tarefas a partir de um modelo. As tarefas encerradas ficam recolhidas numa linha, quantas e quantas falharam, até você abrir. Mais: [docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor).
+
+![O monitor: dois servidores, o selecionado com vagas, memória, disco, gráficos dos últimos 30 minutos e as tarefas rodando agora; as encerradas recolhidas numa linha](docs/screenshots/pt-monitor.png)
+
+Os **Relays de internet** listam os PCs que emprestam a conexão: de onde cada um conecta, quantos contêineres o usam, qual está em espera e qual está fora, com a instalação de um PC novo em uma linha.
+
+![Relays de internet no monitor: quatro PCs, três conectados com endereço, conexões, contêineres e bytes, um fora há 26 horas](docs/screenshots/pt-monitor-relays.png)
+
+As imagens vêm de uma cena inventada, `scripts/monitor-screenshots.sh`.
 
 ## Containers gerenciados
 

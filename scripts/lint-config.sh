@@ -4,7 +4,8 @@
 # - the compose files resolve (`docker compose config`, no daemon needed),
 #   the relay's with its .env.example, so a variable it requires and the
 #   example does not give is found here, not on the operator's server;
-# - every variable compose.yml names is in .env.example, set or commented.
+# - every variable compose.yml names is in .env.example, set or commented;
+# - every picture a Markdown or HTML file names by a relative path is there.
 # The workflows are read by actionlint, in the same CI job.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -34,7 +35,25 @@ while IFS= read -r name; do
     || fail "$relay/compose.yml reads ${name}, which $relay/.env.example does not name"
 done < <(grep -oE '[$][{][A-Z_]+' "$relay/compose.yml" | cut -c3- | sort -u)
 
+# Every picture a Markdown or HTML file of the repository names by a
+# relative path is there (the README's, the docs', the project's page).
+python3 -I - <<'PY' || fail "a picture is missing"
+import pathlib, re, sys
+bad = 0
+pattern = re.compile(r'(?:\]\(|src=")([^)"\s]+\.(?:png|jpe?g|gif|svg|webp))', re.I)
+for doc in pathlib.Path(".").rglob("*"):
+    if doc.suffix not in (".md", ".html") or any(p in doc.parts for p in ("target", ".git", "node_modules")):
+        continue
+    for ref in pattern.findall(doc.read_text(encoding="utf-8", errors="replace")):
+        if "://" in ref or ref.startswith(("data:", "/", "${")):
+            continue
+        if not (doc.parent / ref.split("#")[0]).is_file():
+            print(f"lint-config: {doc} shows {ref}, which is not there", file=sys.stderr)
+            bad = 1
+sys.exit(bad)
+PY
+
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi
-echo "lint-config: JSON, compose files and .env.example agree"
+echo "lint-config: JSON, compose files, .env.example and pictures agree"

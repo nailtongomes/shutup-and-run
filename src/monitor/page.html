@@ -25,9 +25,9 @@
 <section id="servers" class="servers"></section>
 <section id="overview" class="card" hidden></section>
 <main id="detail"></main>
-<section id="ended-card" class="card" hidden>
+<details id="ended-card" class="card" hidden>
+  <summary><h2 class="inline" data-t="ended_title"></h2> <span id="ended-summary" class="small"></span></summary>
   <div class="row">
-    <h2 class="inline grow" data-t="ended_title"></h2>
     <label class="small"><input id="ended-failed" type="checkbox"> <span data-t="f_failed"></span></label>
     <input id="ended-search" class="mono" type="search" autocomplete="off" spellcheck="false">
     <label class="small"><span data-t="f_limit"></span> <select id="ended-limit"><option>20</option><option>100</option><option>500</option></select></label>
@@ -35,7 +35,7 @@
     <button type="button" id="ended-csv" class="small" data-csv="ended"></button>
   </div>
   <div id="ended-table"></div>
-</section>
+</details>
 <div id="detail-more"></div>
 <details id="push-card" class="card" hidden>
   <summary><h2 class="inline"><span data-t="push_title"></span> <span id="push-target" class="mono"></span></h2></summary>
