@@ -206,7 +206,7 @@ Linux (root): `shutup-and-run internet on --relay relay.example.com:7000` writes
 
 `doctor` and `status` show the same `internet` line on a machine where it was turned on; `status --json` has it as `internet`, and on a PC with no worker says `"worker": "not installed"`. Codes: `INTERNET_NOT_RUNNING`, `INTERNET_RELAY_UNREACHABLE`, `INTERNET_REFUSED`, `INTERNET_WAITING` (hints in [FOR-AGENTS.md](FOR-AGENTS.md#codes-and-hints)).
 
-The files are in `C:\ProgramData\shutup-and-run\` on Windows and `/var/lib/shutup-and-run/` on Linux: `internet.json` (the relay, the id, the password, the hours; mode 600 on Linux), `internet-status.json` (written every 5 to 30 seconds), `internet.log` (rotated at 10 MB, two files). `internet off --forget` deletes them.
+The files are in `C:\ProgramData\shutup-and-run\` on Windows and `/var/lib/shutup-and-run/` on Linux: `internet.json` (the relay, the id, the password, the hours; mode 600 on Linux), `internet-status.json` (written every 5 to 30 seconds), `internet.log` (rotated at 10 MB, two files). `internet off --forget` deletes them. An `internet.json` that does not read (a write cut by a power loss, a hand edit) is `INTERNET_SETTINGS_UNREADABLE` (0.2.47): `status` and the doctor say so, `internet on` refuses to make a new id and password over it, and a running `serve` keeps the settings it has; fix the file, or `internet off --forget` and join again as a new PC.
 
 ## Android: a phone in Termux
 

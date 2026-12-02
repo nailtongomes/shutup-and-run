@@ -68,7 +68,7 @@ const T = {
     already_ran: "already ran: {}", new_run: "Push as a new run", new_run_note: "job_key is now {}: every push is a new run.",
     track_title: "This burst, as it goes", track_summary: "{} running · {} ok · {} failed · {} not seen yet",
     track_running: "running", track_ok: "ok", track_failed: "failed", track_waiting: "not seen yet",
-    f_failed: "only failures", f_limit: "show", f_search: "search job_key, concurrency_key, image, id", ended_shown: "{} of {}",
+    f_failed: "only failures", f_limit: "show", f_search: "search job_key, concurrency_key, image, id", ended_shown: "{} of {}", ended_sum: "{} lately · {} failed", ended_sum_ok: "{} lately, none failed",
     alert_failed: "job {} failed: {}", alert_more: "and {} more",
     log_live: "Live (5 s)", log_copy: "Copy", log_copied: "Copied.", log_ended_now: "The job ended: live view off.",
     fix_image: "Prepare {} on this server", fix_resume: "Resume this server",
@@ -196,7 +196,7 @@ const T = {
     already_ran: "já rodou: {}", new_run: "Enviar como nova rodada", new_run_note: "A job_key agora é {}: cada envio é uma rodada nova.",
     track_title: "Esta rajada, acompanhando", track_summary: "{} rodando · {} ok · {} falharam · {} ainda não vistas",
     track_running: "rodando", track_ok: "ok", track_failed: "falhou", track_waiting: "ainda não vista",
-    f_failed: "só falhas", f_limit: "mostrar", f_search: "buscar job_key, concurrency_key, imagem, id", ended_shown: "{} de {}",
+    f_failed: "só falhas", f_limit: "mostrar", f_search: "buscar job_key, concurrency_key, imagem, id", ended_shown: "{} de {}", ended_sum: "{} recentes · {} com falha", ended_sum_ok: "{} recentes, nenhuma falhou",
     alert_failed: "tarefa {} falhou: {}", alert_more: "e mais {}",
     log_live: "Ao vivo (5 s)", log_copy: "Copiar", log_copied: "Copiado.", log_ended_now: "A tarefa terminou: ao vivo desligado.",
     fix_image: "Preparar {} neste servidor", fix_resume: "Retomar este servidor",
@@ -569,6 +569,10 @@ function endedRows(s) {
 
 function renderEnded(s) {
   const all = endedRows(s);
+  // Closed, the card is one line: how many ended and how many failed.
+  const failed = (all || []).filter(isBad).length;
+  $("ended-summary").textContent = all === null ? "" : fmt(failed ? T.ended_sum : T.ended_sum_ok, all.length, failed);
+  $("ended-summary").className = `small ${failed ? "bad" : "muted"}`;
   if (all === null) { $("ended-count").textContent = ""; $("ended-table").innerHTML = `<p class="muted small">${esc(T.old_server)}</p>`; return; }
   const q = endedPrefs.search.trim().toLowerCase();
   const jobs = all.filter((j) => (!endedPrefs.failed || isBad(j))
@@ -598,6 +602,9 @@ function endedChanged() {
   if (s && s.health) renderEnded(s);
   if (state) fetchExtra();
 }
+// Closed by default: the home page is the servers and what runs now.
+$("ended-card").open = store.get("monitor.ended.open") === "1";
+$("ended-card").addEventListener("toggle", (e) => store.set("monitor.ended.open", e.target.open ? "1" : "0"));
 $("ended-failed").addEventListener("change", (e) => { endedPrefs.failed = e.target.checked; endedChanged(); });
 $("ended-search").addEventListener("input", (e) => { endedPrefs.search = e.target.value; endedChanged(); });
 $("ended-limit").addEventListener("change", (e) => { endedPrefs.limit = Number(e.target.value) || 20; endedChanged(); });

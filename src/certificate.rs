@@ -65,26 +65,38 @@ pub fn import(dir: &Path, pfx: &[u8], password: &str) -> Result<(), String> {
     };
     write(pfx_path(dir), pfx)?;
     write(password_path(dir), password.as_bytes())?;
-    restrict(dir, 0o700);
-    Ok(())
+    restrict(dir, 0o700).map_err(|err| format!("could not close {}: {err}", dir.display()))
 }
 
 /// Delete the imported certificate and password. Not a secure erase: the
-/// blocks stay on the disk until something else is written over them.
-pub fn forget(dir: &Path) {
-    let _ = std::fs::remove_file(pfx_path(dir));
-    let _ = std::fs::remove_file(password_path(dir));
+/// blocks stay on the disk until something else is written over them. A
+/// file that was already gone is fine; one that stays is an error, so
+/// nobody is told it was forgotten when it was not.
+pub fn forget(dir: &Path) -> Result<(), String> {
+    for path in [pfx_path(dir), password_path(dir)] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("could not delete {}: {e}", path.display())),
+        }
+    }
+    // Empty now, or holding something that is not ours: either way it stays.
     let _ = std::fs::remove_dir(dir);
+    Ok(())
 }
 
+/// The mode of a file or folder of the certificate's. A failure is an error:
+/// the copies are world-readable inside a folder that only root may enter.
 #[cfg(unix)]
-fn restrict(path: &Path, mode: u32) {
+fn restrict(path: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 #[cfg(not(unix))]
-fn restrict(_path: &Path, _mode: u32) {}
+fn restrict(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
 
 fn job_dir(settings: &Settings, id: &str) -> PathBuf {
     settings.secrets_dir.join(id)
@@ -101,8 +113,12 @@ pub fn stage(settings: &Settings, id: &str, spec: &mut StartSpec) -> Result<(), 
     let dir = job_dir(settings, id);
     let fail = |what: &str, err: std::io::Error| format!("certificate passthrough: {what}: {err}");
     std::fs::create_dir_all(&dir).map_err(|e| fail("could not make the job's folder", e))?;
-    restrict(&settings.secrets_dir, 0o700);
-    restrict(&dir, 0o700);
+    restrict(&settings.secrets_dir, 0o700)
+        .and_then(|()| restrict(&dir, 0o700))
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&dir);
+            fail("could not close the job's folder", e)
+        })?;
     for (from, name, inside) in [
         (
             pfx_path(&settings.certificate_dir),
@@ -120,7 +136,10 @@ pub fn stage(settings: &Settings, id: &str, spec: &mut StartSpec) -> Result<(), 
             let _ = std::fs::remove_dir_all(&dir);
             fail("the imported certificate is missing or unreadable", e)
         })?;
-        restrict(&to, 0o444);
+        restrict(&to, 0o444).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&dir);
+            fail("could not set the copy's mode", e)
+        })?;
         spec.binds.push(format!("{}:{inside}:ro", to.display()));
     }
     // A job cannot point its own code somewhere else by naming these two.

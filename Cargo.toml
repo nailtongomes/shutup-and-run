@@ -1,6 +1,6 @@
 [package]
 name = "shutup-and-run"
-version = "0.2.46"
+version = "0.2.47"
 edition = "2021"
 description = "Start allowlisted containers on one machine, up to a fixed number of slots."
 license = "MIT"
@@ -20,7 +20,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

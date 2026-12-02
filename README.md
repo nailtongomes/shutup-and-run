@@ -2,7 +2,7 @@
 
 [Português](README.pt-BR.md)
 
-[![CI](https://github.com/nailtongomes/shutup-and-run/actions/workflows/ci.yml/badge.svg)](https://github.com/nailtongomes/shutup-and-run/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/nailtongomes/shutup-and-run/ci.yml?branch=main&label=CI)](https://github.com/nailtongomes/shutup-and-run/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/nailtongomes/shutup-and-run)](https://github.com/nailtongomes/shutup-and-run/releases/latest)
 
 **Run your automations' containers on the idle PCs your customers already own, without getting in the way of the person using them.**
@@ -17,9 +17,9 @@ A small, self-hosted Docker job runner, in Rust. An orchestrator you already use
 - **Or only its internet.** A PC too weak for containers lends its home connection instead: your containers anywhere reach sites from the client's IP, through a relay on your server (one `docker run`). Both can run on one PC.
 - **Small.** One static binary, a SQLite history, a local page on `127.0.0.1` for the person at the PC, and what each job printed kept on the machine for 7 days.
 
-**Questions?** The [FAQ](docs/FAQ.md) answers what to expect: a slow PC, a battery, a shutdown, a job that did not start.
+**In one page, with pictures:** [https://nailtongomes.github.io/shutup-and-run/](https://nailtongomes.github.io/shutup-and-run/) · **Questions?** The [FAQ](docs/FAQ.md) answers what to expect: a slow PC, a battery, a shutdown, a job that did not start.
 
-**Contents:** [Ways to lend a PC](#ways-to-lend-a-pc) · [How it works](#how-it-works) · [Quick start](#quick-start) · [The local page](#the-local-page) · [Protecting the PC](#protecting-the-pc) · [Managed containers](#managed-containers) · [For an AI agent](#for-an-ai-agent) · [The API](#push-pull-and-the-api) · [Security](#security) · [Limits](#limits)
+**Contents:** [Ways to lend a PC](#ways-to-lend-a-pc) · [How it works](#how-it-works) · [Quick start](#quick-start) · [The local page](#the-local-page) · [The monitor](#the-monitor-your-servers-and-relays-from-your-pc) · [Protecting the PC](#protecting-the-pc) · [Managed containers](#managed-containers) · [For an AI agent](#for-an-ai-agent) · [The API](#push-pull-and-the-api) · [Security](#security) · [Limits](#limits)
 
 ## Ways to lend a PC
 
@@ -232,6 +232,18 @@ Each job that ran a container leaves what it printed on the machine: the last 25
 Each job also records what it used: its CPU time, the most memory it held, the bytes it received and sent on the network, and what it wrote inside its container (`cpu_ms`, `memory_peak_bytes`, `network_bytes` and `disk_bytes` in `jobs --json`, a `used:` line in `jobs`, a column on the page). The pull of its image is not in `network_bytes`. While the image downloads, `jobs` says `downloading the image: 120 MiB of 450 MiB` instead of `used:` (`pull` in `jobs --json`, the same column on the page, `pulling` in `status.json`); the second number is what Docker has named of the layers so far, so it can grow. They come from the reading taken every 30 seconds while it runs, and show while it runs too (`so far`), so a job shorter than that may have none, and a short peak can be missed. The disk is read once, as the container is removed. `shutup-and-run jobs --summary` sums up the last 20: the highest and the average memory peak, and how many processors they kept busy, then the same per image, with its network and disk per job and the `memory` a request for that image could ask for (twice its highest peak, from three jobs measured). With five jobs measured or more and room on the machine, it names a `max_job_memory` (twice the highest peak, rounded up to 256 MiB) and the `max_slots` that would fit at that size, and `doctor` says the same as `ROOM_FOR_MORE_SLOTS`. Neither changes a limit.
 
 **When memory is short.** The page and `doctor` (`MEMORY_TO_FREE`) say about how much memory to free before the next job can start, and where: the PC, or the WSL2 VM the jobs run in. On Windows they also name the programs holding the most of the PC's memory, added up per program; Windows' own processes, the antivirus, WSL and the worker are left out, and nothing is ever closed for the person. That list is read only while the PC's memory is tight and stays on the PC: not in `status.json`, a log, `doctor --report`, a callback or the poll body. The worker also counts how long new jobs waited for memory, today and over 7 days, and keeps the lowest memory of each hour of the week; when memory ran short inside the hours it lends itself, `doctor` suggests a `lend_hours` that keeps out of them (`MEMORY_SHORT_HOURS`), once three days of hours have a reading. After the last job on a Windows PC ends, the WSL2 VM drops the cache it filled, so Windows gets that memory back at once; `wsl limits --apply` also sets `autoMemoryReclaim=dropcache` in `.wslconfig` (`WSL_MEMORY_NOT_RECLAIMED` while it is missing). See [docs/FAQ.md](docs/FAQ.md#what-should-i-close-when-memory-is-short).
+
+## The monitor: your servers and relays from your PC
+
+`shutup-and-run monitor` is a page on your own PC (`127.0.0.1:8789`, nothing to open on a server) that reads your servers with their tokens and your relays with the operator's: slots, memory and disk, what runs now with its log and a cancel button, and a burst of jobs from a template. The jobs that ended stay folded in one line, how many and how many failed, until you open them. More: [docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor).
+
+![The monitor: two servers, the selected one with its slots, memory, disk, charts of the last 30 minutes and the jobs running now; the ended jobs folded in one line](docs/screenshots/en-monitor.png)
+
+Its **Internet relays** list the PCs that lend their connection: where each connects from, how many containers use it, which waits and which is down, with a one-line install for a new PC.
+
+![Internet relays in the monitor: four PCs, three connected with their address, connections, containers and bytes, one down for 26 hours](docs/screenshots/en-monitor-relays.png)
+
+The pictures come from a made-up scene, `scripts/monitor-screenshots.sh`.
 
 ## Managed containers
 

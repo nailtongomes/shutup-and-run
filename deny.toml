@@ -1,0 +1,44 @@
+# cargo-deny: what CI checks of the dependencies (`check` job of ci.yml, and
+# audit.yml every week, so a new advisory is heard of without a push).
+# An advisory that does not apply here goes in `ignore`, with its id and why.
+
+[graph]
+# The release targets: Linux musl, Windows and Android.
+targets = [
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
+  "aarch64-linux-android",
+]
+
+[advisories]
+# RustSec: a vulnerability, a yanked crate or an unsound one fails; an
+# unmaintained crate fails only when this project depends on it directly.
+yanked = "deny"
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+# Permissive licenses only, as the project's own (MIT).
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+# crates.io only: no git dependency, no other registry.
+unknown-registry = "deny"
+unknown-git = "deny"

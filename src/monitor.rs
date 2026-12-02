@@ -2095,11 +2095,12 @@ const SNAPSHOT_MIN_PASSWORD: usize = 8;
 /// A snapshot is the list plus a little: 200 values of 64 KiB is 13 MiB.
 const SNAPSHOT_MAX_BYTES: usize = 24 * 1024 * 1024;
 /// The page's own preferences, kept in the browser, that a snapshot carries.
-const PAGE_KEYS: [&str; 5] = [
+const PAGE_KEYS: [&str; 6] = [
     "monitor.lang",
     "monitor.selected",
     "monitor.ended.failed",
     "monitor.ended.limit",
+    "monitor.ended.open",
     "monitor.notify",
 ];
 

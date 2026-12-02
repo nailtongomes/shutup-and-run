@@ -98,6 +98,9 @@ pub const DAILY_LIMIT: &str = "INTERNET_DAILY_LIMIT";
 pub const PAUSED: &str = "INTERNET_PAUSED";
 /// The relay's certificate was refused (`relay_tls`): no fallback to plain.
 pub const CERTIFICATE: &str = "INTERNET_RELAY_CERTIFICATE";
+/// `internet.json` is there but does not read: never taken as "off" or as a
+/// new PC, which would make a new id and password without a word.
+pub const SETTINGS_UNREADABLE: &str = "INTERNET_SETTINGS_UNREADABLE";
 
 /// Where this mode keeps its files: beside the supervisor's on Windows,
 /// beside the job history on Linux, in Termux's home on a phone.
@@ -175,21 +178,56 @@ impl Settings {
     }
 }
 
+/// None when this mode was never turned on here; an error when the file is
+/// there but does not read (a cut write, a hand edit). The error names the
+/// file and what is wrong, never a value of it.
+pub fn load_settings(dir: &Path) -> Result<Option<Settings>, String> {
+    let path = dir.join(FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    serde_json::from_str(&text).map(Some).map_err(|e| {
+        format!(
+            "{}: not valid ({}, line {} column {})",
+            path.display(),
+            match e.classify() {
+                serde_json::error::Category::Io => "unreadable",
+                serde_json::error::Category::Syntax => "broken JSON",
+                serde_json::error::Category::Data => "a field is wrong",
+                serde_json::error::Category::Eof => "cut short",
+            },
+            e.line(),
+            e.column()
+        )
+    })
+}
+
+/// For what only shows: an unreadable file reads as none here, and
+/// `checks_if_configured`, `summary` and `status` say it is unreadable.
 pub fn read_settings(dir: &Path) -> Option<Settings> {
-    let text = std::fs::read_to_string(dir.join(FILE)).ok()?;
-    serde_json::from_str(&text).ok()
+    load_settings(dir).ok().flatten()
+}
+
+/// The doctor's and `status`'s line for an unreadable `internet.json`.
+fn unreadable_check(detail: &str) -> Check {
+    check("internet", false, detail.to_string()).coded(SETTINGS_UNREADABLE)
+}
+
+/// The error of an unreadable `internet.json`, with its next step.
+fn unreadable(detail: &str) -> String {
+    format!(
+        "{SETTINGS_UNREADABLE}: {detail}. {}",
+        crate::hints::hint(SETTINGS_UNREADABLE)
+    )
 }
 
 fn write_settings(dir: &Path, settings: &Settings) -> std::io::Result<()> {
     let path = dir.join(FILE);
     let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
-    crate::status::write_atomic(&path, text.as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    // Mode 600 from its first byte: it holds the password.
+    crate::config::write_private(&path, text.as_bytes())
 }
 
 /// A name or a secret on a protocol line: no space, nothing to escape.
@@ -1023,7 +1061,14 @@ pub async fn serve(dir: &Path, background: bool) -> Result<ExitCode, String> {
     // 512 streams of two files each, and the idle connections.
     crate::relay::raise_open_files(2 * MAX_STREAMS as u64 + 2 * IDLE_CONNECTIONS as u64);
     let log = crate::wsl::Logger::open(&dir.join(LOG_FILE), !background).map_err(|e| e.0)?;
-    let Some(first) = read_settings(dir).filter(|s| s.enabled) else {
+    // An unreadable file stops here, said, rather than reading as "off".
+    let Some(first) = load_settings(dir)
+        .map_err(|e| {
+            log.raw(&format!("internet: {e}"));
+            unreadable(&e)
+        })?
+        .filter(|s| s.enabled)
+    else {
         log.raw("internet: off; nothing to do");
         return Ok(ExitCode::SUCCESS);
     };
@@ -1086,10 +1131,26 @@ pub async fn serve(dir: &Path, background: bool) -> Result<ExitCode, String> {
 
     let mut written: Option<(Status, std::time::Instant)> = None;
     let mut last_state = String::new();
+    let mut unreadable_said = false;
     loop {
         tokio::time::sleep(TICK).await;
         let now = crate::status::now_unix();
-        let Some(current) = read_settings(dir).filter(|s| s.enabled) else {
+        // A file that stops reading keeps the settings in use, said once:
+        // it is not "off" (only `off` writes that), nor a new PC.
+        let current = match load_settings(dir) {
+            Ok(current) => {
+                unreadable_said = false;
+                current
+            }
+            Err(e) => {
+                if !unreadable_said {
+                    log.raw(&format!("internet: {e}; going on with the settings in use"));
+                    unreadable_said = true;
+                }
+                Some(settings_tx.borrow().clone())
+            }
+        };
+        let Some(current) = current.filter(|s| s.enabled) else {
             log.raw("internet: turned off; exiting");
             let _ = std::fs::remove_file(dir.join(STATUS_FILE));
             return Ok(ExitCode::SUCCESS);
@@ -1206,13 +1267,14 @@ pub async fn serve(dir: &Path, background: bool) -> Result<ExitCode, String> {
 /// The lines of this mode, or none when it was never turned on here.
 pub fn checks_if_configured() -> Vec<Check> {
     let dir = dir();
-    match read_settings(&dir) {
-        Some(settings) => checks(
+    match load_settings(&dir) {
+        Ok(Some(settings)) => checks(
             &settings,
             read_status(&dir).as_ref(),
             crate::status::now_unix(),
         ),
-        None => Vec::new(),
+        Ok(None) => Vec::new(),
+        Err(e) => vec![unreadable_check(&e)],
     }
 }
 
@@ -1687,7 +1749,9 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
         (None, relay) => return Err(format!("--relay {}: give HOST:PORT", relay.unwrap_or(""))),
     };
     let relay = relay.as_str();
-    let old = read_settings(dir);
+    // An unreadable file holds this PC's id and password: never made again
+    // over it, which would turn the PC into a new one without a word.
+    let old = load_settings(dir).map_err(|e| unreadable(&e))?;
     // A flag wins over what the URL said.
     let login = match flags.get("--login") {
         Some(text) => Some(parse_login(text)?),
@@ -1899,7 +1963,10 @@ fn pause_cli(dir: &Path, pause: bool, args: &[String]) -> Result<ExitCode, Strin
 
 /// Writes the pause (None ends it) and says what happens, in one line.
 fn set_pause(dir: &Path, until: Option<i64>) -> Result<String, String> {
-    let Some(mut settings) = read_settings(dir).filter(|s| s.enabled) else {
+    let Some(mut settings) = load_settings(dir)
+        .map_err(|e| unreadable(&e))?
+        .filter(|s| s.enabled)
+    else {
         return Err("internet sharing is off here: nothing to pause".to_string());
     };
     settings.paused_until = until;
@@ -1917,7 +1984,14 @@ fn set_pause(dir: &Path, until: Option<i64>) -> Result<String, String> {
 /// works. None when it was never turned on here.
 pub fn summary() -> Option<(Value, String, bool)> {
     let dir = dir();
-    let settings = read_settings(&dir)?;
+    let settings = match load_settings(&dir) {
+        Ok(settings) => settings?,
+        Err(e) => {
+            let line = unreadable_check(&e);
+            let value = json!({"enabled": null, "code": SETTINGS_UNREADABLE, "detail": e});
+            return Some((value, format!("internet: {}", line.detail), false));
+        }
+    };
     let (value, _, code) = status_out(
         Some(&settings),
         read_status(&dir).as_ref(),
@@ -1943,9 +2017,16 @@ pub fn summary() -> Option<(Value, String, bool)> {
 /// file of this mode. What it did, a line each.
 pub fn off(dir: &Path, forget: bool) -> Result<Vec<String>, String> {
     let mut text = vec!["internet sharing is off".to_string()];
-    if let Some(mut settings) = read_settings(dir) {
-        settings.enabled = false;
-        write_settings(dir, &settings).map_err(|e| e.to_string())?;
+    match load_settings(dir) {
+        Ok(Some(mut settings)) => {
+            settings.enabled = false;
+            write_settings(dir, &settings).map_err(|e| e.to_string())?;
+        }
+        Ok(None) => {}
+        // Stopping needs nothing of it; the file stays for the person to
+        // look at, unless `--forget` removes it below.
+        Err(e) if !forget => text.push(format!("{e}: left as it is")),
+        Err(_) => {}
     }
     text.push(stop_process());
     if forget {
@@ -1980,8 +2061,26 @@ fn off_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
 
 fn status_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     let flags = crate::wsl::parse_flags(args, &[], &["--json"]).map_err(|e| e.0)?;
+    let settings = match load_settings(dir) {
+        Ok(settings) => settings,
+        Err(e) => {
+            let line = unreadable_check(&e);
+            let value = json!({
+                "enabled": null,
+                "code": SETTINGS_UNREADABLE,
+                "detail": e,
+                "hint": crate::hints::hint(SETTINGS_UNREADABLE),
+            });
+            print(
+                flags.has("--json"),
+                value,
+                format!("internet: {}", line.detail),
+            );
+            return Ok(ExitCode::from(1));
+        }
+    };
     let (value, text, code) = status_out(
-        read_settings(dir).as_ref(),
+        settings.as_ref(),
         read_status(dir).as_ref(),
         crate::status::now_unix(),
     );
@@ -2062,7 +2161,7 @@ pub fn status_out(
 
 fn credentials_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     let flags = crate::wsl::parse_flags(args, &[], &["--json", "--env"]).map_err(|e| e.0)?;
-    let Some(settings) = read_settings(dir) else {
+    let Some(settings) = load_settings(dir).map_err(|e| unreadable(&e))? else {
         return Err("internet sharing was never turned on here: `shutup-and-run internet on --relay HOST:PORT`".to_string());
     };
     let port = read_status(dir).and_then(|s| s.proxy_port);
@@ -2272,7 +2371,10 @@ async fn page_off(
 /// goes without ending this process, which sees the file and exits at its
 /// next tick, with nothing to restart it.
 fn off_from_inside(dir: &Path) -> Result<(), String> {
-    let Some(mut settings) = read_settings(dir).filter(|s| s.enabled) else {
+    let Some(mut settings) = load_settings(dir)
+        .map_err(|e| unreadable(&e))?
+        .filter(|s| s.enabled)
+    else {
         return Err("internet sharing is already off".to_string());
     };
     settings.enabled = false;
@@ -2601,6 +2703,52 @@ mod tests {
         assert_eq!(read_settings(&dir), Some(s));
         std::fs::write(dir.join(FILE), r#"{"enabled":true,"extra":1}"#).unwrap();
         assert_eq!(read_settings(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_file_is_said_and_never_made_again_over() {
+        let dir = std::env::temp_dir().join(format!("sar-internet-u-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = settings("relay.example.com:7000");
+        write_settings(&dir, &s).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "the password's file is the user's only"
+            );
+        }
+        assert_eq!(load_settings(&dir), Ok(Some(s.clone())));
+        // A value in the wrong place: serde would quote it; the error never does.
+        let broken = format!(r#"{{"enabled":"{}"}}"#, s.secret);
+        std::fs::write(dir.join(FILE), &broken).unwrap();
+        let error = load_settings(&dir).unwrap_err();
+        assert!(
+            error.contains("internet.json") && !error.contains(&s.secret),
+            "{error}"
+        );
+        let args = ["--relay", "relay.example.com:7000"].map(String::from);
+        let refused = on_cli(&dir, &args).await.unwrap_err();
+        assert!(refused.starts_with(SETTINGS_UNREADABLE), "{refused}");
+        assert!(!refused.contains(&s.secret));
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), broken);
+        assert!(set_pause(&dir, None)
+            .unwrap_err()
+            .starts_with(SETTINGS_UNREADABLE));
+        assert_eq!(status_cli(&dir, &[]).unwrap(), ExitCode::from(1));
+        assert_eq!(unreadable_check(&error).code(), SETTINGS_UNREADABLE);
+        // Cut short, as a write a power cut stopped.
+        std::fs::write(dir.join(FILE), r#"{"enabled":tr"#).unwrap();
+        assert!(load_settings(&dir).unwrap_err().contains("cut short"));
+        std::fs::remove_file(dir.join(FILE)).unwrap();
+        assert_eq!(load_settings(&dir), Ok(None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

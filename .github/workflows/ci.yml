@@ -18,6 +18,20 @@ jobs:
       - run: shellcheck scripts/*.sh tests/poll-mock/*.sh tests/internet/*.sh tests/screen/*.sh tests/server/*.sh
       - name: windows fallback launcher shape
         run: python3 scripts/windows/check-sar-launcher.py
+      # Seconds, before the long jobs: the JSON files, the compose files with
+      # .env.example, and the workflows themselves (release.yml and image.yml
+      # run only on main, so their mistakes would show on release day).
+      - name: JSON, compose files and .env.example
+        run: bash scripts/lint-config.sh
+      - name: the workflows (actionlint)
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
+      # The dependencies: RustSec advisories, licenses, crates.io only
+      # (deny.toml; audit.yml runs the advisories weekly too).
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources
 
   # The Windows .exe is the WSL supervisor. Before anything is installed the
   # runner has no shutup-and-run distribution, so the doctor must stop early
@@ -541,10 +555,10 @@ jobs:
       - name: serve a local release
         run: |
           mkdir -p dist
-          cp "target/${TARGET}/release/shutup-and-run" dist/${ASSET}
+          cp "target/${TARGET}/release/shutup-and-run" "dist/${ASSET}"
           # Same shape as the published v0.1.0 file: "hash  dist/<asset>".
           # A basename-only line still matches. A wrong hash is the next step.
-          sha256sum dist/${ASSET} > dist/SHA256SUMS
+          sha256sum "dist/${ASSET}" > dist/SHA256SUMS
           grep -q " dist/${ASSET}\$" dist/SHA256SUMS
           (cd dist && nohup python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1 &)
           for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8099/SHA256SUMS 2>/dev/null && break; sleep 0.5; done
@@ -552,12 +566,12 @@ jobs:
       - name: install.sh refuses a wrong checksum
         run: |
           mkdir -p bad
-          cp dist/${ASSET} bad/
+          cp "dist/${ASSET}" bad/
           echo "$(printf '0%.0s' {1..64})  ${ASSET}" > bad/SHA256SUMS
           (cd bad && nohup python3 -m http.server 8098 --bind 127.0.0.1 >/dev/null 2>&1 &)
           for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8098/SHA256SUMS 2>/dev/null && break; sleep 0.5; done
           curl -fsS -o /dev/null http://127.0.0.1:8098/SHA256SUMS || { echo "the bad release server on 8098 did not answer"; exit 1; }
-          if sudo SHUTUP_AND_RUN_URL=http://127.0.0.1:8098/${ASSET} bash scripts/install.sh; then
+          if sudo SHUTUP_AND_RUN_URL="http://127.0.0.1:8098/${ASSET}" bash scripts/install.sh; then
             echo "install.sh accepted a binary that does not match SHA256SUMS"
             exit 1
           fi
@@ -569,7 +583,7 @@ jobs:
           # access behaves.
           docker build -t ghcr.io/nailtongomes/shutup-and-run-smoke examples/smoke-image
           docker pull hello-world
-          sudo SHUTUP_AND_RUN_URL=http://127.0.0.1:8099/${ASSET} \
+          sudo SHUTUP_AND_RUN_URL="http://127.0.0.1:8099/${ASSET}" \
             SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/nailtongomes/shutup-and-run-smoke,hello-world bash scripts/install.sh
       - name: smoke the installed service
         timeout-minutes: 15

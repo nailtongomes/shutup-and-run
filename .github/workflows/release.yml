@@ -8,6 +8,10 @@
 # works, and "Run workflow" on main retries a release that failed. The
 # three newest releases are kept; older ones are deleted with their tags.
 #
+# Nothing is built before the `ci` workflow passed on this same commit
+# (scripts/wait-ci.sh, since 0.2.47): the merge commit is not the one the
+# pull request's CI saw. CI red: fix or re-run it, then "Run workflow".
+#
 # install.sh downloads the musl asset of `uname -m` from releases/latest and checks
 # SHA256SUMS. install.ps1 does the same for the .exe, and the .exe then
 # fetches the musl asset of its own version for the WSL distribution. A later
@@ -40,8 +44,11 @@ jobs:
   # Which version this commit is, and whether it still has to be released.
   version:
     runs-on: ubuntu-latest
+    # CI's own run takes about 40 minutes; the wait gives up at 110.
+    timeout-minutes: 120
     permissions:
       contents: read
+      actions: read
     outputs:
       tag: ${{ steps.read.outputs.tag }}
       release: ${{ steps.read.outputs.release }}
@@ -67,6 +74,11 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
             echo "releasing ${tag}"
           fi
+      - name: this commit's CI passed
+        if: steps.read.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/wait-ci.sh "${GITHUB_SHA}"
 
   musl:
     needs: version
