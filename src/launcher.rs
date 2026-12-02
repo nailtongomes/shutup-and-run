@@ -3191,7 +3191,7 @@ mod tests {
         // On, but the certificate is gone: the job fails rather than run without it.
         let (launcher, mock) = harness_with(1, |s| {
             with_certificate(s);
-            crate::certificate::forget(&s.certificate_dir);
+            crate::certificate::forget(&s.certificate_dir).unwrap();
         });
         launcher.launch(job("alpine", None)).await.unwrap();
         launcher.settled().await;

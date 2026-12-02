@@ -1248,12 +1248,14 @@ pub fn certificate_set(
     let trial = dir.with_file_name(format!("certificate-{}", crate::launcher::random_id()));
     let found =
         certificate::import(&trial, pfx, password).map(|_| certificate::validate_imported(&trial));
-    certificate::forget(&trial);
+    // The trial holds the password: a copy that stays is an error.
+    let forgotten = certificate::forget(&trial);
     let found = found.map_err(|msg| Out {
         code: EXIT_INVALID,
         json: json!({"ok": false, "code": "CERTIFICATE_INVALID", "error": msg}),
         text: msg,
     })?;
+    forgotten.map_err(failed)?;
     if !found.ok {
         return Err(invalid(&found));
     }
@@ -1287,7 +1289,7 @@ pub fn certificate_disable(config_path: &Path, forget: bool) -> Result<(), Strin
     map.remove("certificate_consent");
     if forget {
         map.remove("certificate_name");
-        certificate::forget(&config::certificate_dir_for(config_path));
+        certificate::forget(&config::certificate_dir_for(config_path))?;
     }
     config::save_json(config_path, &map).map_err(|e| e.0)
 }
