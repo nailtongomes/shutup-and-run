@@ -44,6 +44,18 @@ compose=(docker compose -p "$project" --env-file "$work/.env"
   -f "$repo/examples/relay/compose.yml" -f "$here/compose.tls-test.yml")
 serve_pid=
 
+# A registry that drops a download midway (ghcr.io answers EOF at times) is
+# not what this test is about: each image is pulled up to four times.
+pull() {
+  local n
+  for n in 1 2 3 4; do
+    docker pull -q "$1" >/dev/null && return 0
+    echo "pull of $1 failed (try $n of 4)" >&2
+    sleep $((n * 5))
+  done
+  return 1
+}
+
 fail() {
   echo "FAIL: $*" >&2
   "${compose[@]}" logs --no-color --tail 60 relay certbot >&2 || true
@@ -87,6 +99,10 @@ if [ "$hard" != unlimited ] && [ "$hard" -lt 65536 ]; then
   printf 'services:\n  relay:\n    ulimits:\n      nofile: %s\n' "$hard" >"$work/nofile.yml"
   compose+=(-f "$work/nofile.yml")
 fi
+for image in $("${compose[@]}" config --images); do
+  [ "$image" = shutup-and-run-relay:tls-test ] && continue
+  pull "$image" || fail "docker pull $image"
+done
 "${compose[@]}" up -d --quiet-pull || fail "docker compose up"
 echo "127.0.0.1 $domain # tls.sh" >>/etc/hosts
 for _ in $(seq 1 60); do
@@ -155,7 +171,7 @@ if [ "${TLS_TEST_RPA:-1}" = 1 ]; then
   # TLS_TEST_EXTRA_CA: an authority that intercepts this machine's HTTPS (a sandbox's).
   cat /etc/ssl/certs/ca-certificates.crt "$work/root.pem" ${TLS_TEST_EXTRA_CA:+"$TLS_TEST_EXTRA_CA"} >"$work/ca/bundle.pem"
   chmod -R a+rX "$work/ca"
-  docker pull -q "$rpa_image" >/dev/null
+  pull "$rpa_image" || fail "docker pull $rpa_image"
   rpa=(docker run --rm --network host --add-host "$domain:127.0.0.1" --shm-size 2g
     -v "$work/ca:/ca:ro" -e SSL_CERT_FILE=/ca/bundle.pem -e REQUESTS_CA_BUNDLE=/ca/bundle.pem -e USE_XVFB=1)
   "${rpa[@]}" -i -e PROXY="$proxy" -e DIRECT="$direct" -e SAME_IP="${TLS_TEST_SAME_IP:-1}" "$rpa_image" python - <<'PY' || fail "requests or httpx"
