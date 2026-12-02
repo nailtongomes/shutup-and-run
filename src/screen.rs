@@ -148,22 +148,26 @@ fn refusal(code: &'static str, error: &str) -> Response {
         .into_response()
 }
 
-/// Where the API reaches a job's screen, or its refusal.
-async fn api_address(launcher: &Launcher, id: &str) -> Result<SocketAddr, Response> {
+/// Where the API reaches a job's screen, or the code and words of its
+/// refusal.
+async fn api_address(
+    launcher: &Launcher,
+    id: &str,
+) -> Result<SocketAddr, (&'static str, &'static str)> {
     if !launcher.settings().screen_view {
-        return Err(refusal(VIEW_OFF, "screen view is off on this machine"));
+        return Err((VIEW_OFF, "screen view is off on this machine"));
     }
     launcher
         .screen_address(id)
         .await
-        .ok_or_else(|| refusal(NOT_AVAILABLE, "no screen: the job is not running here"))
+        .ok_or((NOT_AVAILABLE, "no screen: the job is not running here"))
 }
 
 /// `GET /v1/jobs/{id}/screen`: whether its noVNC answers now.
 async fn api_probe(State(launcher): State<Arc<Launcher>>, Path(id): Path<String>) -> Response {
     let address = match api_address(&launcher, &id).await {
         Ok(address) => address,
-        Err(refused) => return refused,
+        Err((code, error)) => return refusal(code, error),
     };
     match tokio::time::timeout(CONNECT, TcpStream::connect(address)).await {
         Ok(Ok(_)) => Json(json!({"id": id, "screen": "ready"})).into_response(),
@@ -190,7 +194,7 @@ async fn api_proxy(
             )
             .await
         }
-        Err(refused) => refused,
+        Err((code, error)) => refusal(code, error),
     }
 }
 
