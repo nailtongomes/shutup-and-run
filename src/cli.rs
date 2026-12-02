@@ -1881,7 +1881,7 @@ async fn service_checks(found: &mut Found, settings: &Settings) {
     if let Some(warning) = &settings.config_warning {
         checks.push(soft("config-in-use", false, warning.clone()).coded("CONFIG_FALLBACK_IN_USE"));
     }
-    if settings.screen_view && !settings.status_page {
+    if settings.screen_view && !settings.status_page && !settings.server {
         checks.push(
             soft(
                 "screen-view",

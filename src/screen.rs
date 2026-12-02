@@ -1,26 +1,36 @@
-//! The screen of a running job, on the local page, view only: a reverse
-//! proxy from `/local/screen/JOB_ID/...` to noVNC on port 6080 of that job's
-//! container, HTTP and its WebSocket. Off unless `screen_view` is on.
+//! The screen of a running job: a reverse proxy, HTTP and its WebSocket, to
+//! noVNC on port 6080 of that job's container. Off unless `screen_view` is
+//! on (a server's default, 0.2.49).
 //!
 //! The destination is never chosen by whoever calls: the job id picks a job
 //! of this machine's history that is running, and Docker says where its
-//! container is (`Runtime::screen_address`). One port, one container, while
-//! it runs. The routes sit behind the page's own gate (`status::local_only`):
-//! a loopback peer naming a loopback host. A WebSocket also needs the page's
-//! own `Origin`, since a browser lets any site open one to 127.0.0.1.
+//! container is (`Launcher::screen_address`). One port, one container,
+//! while it runs. Two doors reach it:
+//!
+//! - The local page's links, on a listener of its own on 127.0.0.1
+//!   (`serve_local`), never the page's port: noVNC's page comes from the
+//!   container, and on the page's origin its script could post to the page
+//!   (an authorization, a pause). Behind the page's gate (a loopback peer
+//!   naming a loopback host); a WebSocket also needs that listener's own
+//!   `Origin`. `View screen` opens it view only, `Control` with the mouse
+//!   and the keyboard: the person at the machine runs it.
+//! - `GET /v1/jobs/{id}/screen/...` with the bearer token (0.2.49), for the
+//!   owner's monitor, which takes control of one job at a time from the
+//!   owner's PC.
 
 use crate::launcher::Launcher;
 use axum::body::Body;
-use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, Request, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::response::{IntoResponse, Json, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
-use std::collections::HashSet;
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// How long a connection to the container may take.
@@ -28,34 +38,88 @@ const CONNECT: Duration = Duration::from_secs(3);
 /// The page's link is shown when the container answers within this.
 const PROBE: Duration = Duration::from_millis(300);
 /// noVNC's files are a few hundred KiB; nothing bigger is passed on.
-const MAX_FILE: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_FILE: usize = 8 * 1024 * 1024;
 /// The upstream's answer to a WebSocket upgrade, headers only.
 const MAX_HEAD: usize = 16 * 1024;
 
-pub(crate) fn routes() -> Router<Arc<Launcher>> {
-    Router::new()
-        .route("/local/screen/{id}", get(open))
-        .route("/local/screen/{id}/{*rest}", get(proxy))
+/// `GET /v1/jobs/{id}/screen` with `screen_view` off.
+pub const VIEW_OFF: &str = "SCREEN_VIEW_OFF";
+/// The job is not running, or nothing answers on its port 6080.
+pub const NOT_AVAILABLE: &str = "SCREEN_NOT_AVAILABLE";
+
+/// The port of the screen's own listener on 127.0.0.1, once it listens.
+static LOCAL_PORT: OnceLock<u16> = OnceLock::new();
+
+pub fn local_port() -> Option<u16> {
+    LOCAL_PORT.get().copied()
 }
 
-/// Where the page's link goes: noVNC's own page, connected, view only,
-/// scaled to the window. The WebSocket path is this proxy's. noVNC 1.5 and
-/// later resolve `path` against the page (`/local/screen/ID/`), older ones
-/// against the root; the dot segments land on the same place in both.
-pub(crate) fn viewer(id: &str) -> String {
+/// The screen's own listener, on 127.0.0.1 and a port the system gives:
+/// an origin apart from the page's. Its port is in the page's links.
+pub async fn serve_local(launcher: Arc<Launcher>) -> std::io::Result<u16> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
+    let _ = LOCAL_PORT.set(port);
+    let app = local_router(launcher).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, app).await {
+            tracing::warn!(error = %err, "the screen's listener stopped");
+        }
+    });
+    Ok(port)
+}
+
+/// What the screen's listener answers: the screens, nothing else.
+pub fn local_router(launcher: Arc<Launcher>) -> Router {
+    Router::new()
+        .route("/local/screen/{id}", get(open))
+        .route("/local/screen/{id}/{*rest}", get(local_proxy))
+        .layer(axum::middleware::from_fn(crate::status::local_only))
+        .with_state(launcher)
+}
+
+/// The API's two routes, behind the token like the rest of it.
+pub(crate) fn api_routes() -> Router<Arc<Launcher>> {
+    Router::new()
+        .route("/v1/jobs/{id}/screen", get(api_probe))
+        .route("/v1/jobs/{id}/screen/{*rest}", get(api_proxy))
+}
+
+/// The page's link to a job's screen: on the screen's listener, view only
+/// or with control. None while that listener is not up.
+pub(crate) fn link(id: &str, control: bool) -> Option<String> {
+    let port = local_port()?;
+    let control = if control { "?control=1" } else { "" };
+    Some(format!(
+        "http://127.0.0.1:{port}/local/screen/{id}{control}"
+    ))
+}
+
+/// Where a link goes: noVNC's own page, connected, scaled to the window,
+/// view only unless asked for control. The WebSocket path is this proxy's.
+/// noVNC 1.5 and later resolve `path` against the page
+/// (`/local/screen/ID/`), older ones against the root; the dot segments
+/// land on the same place in both.
+pub(crate) fn viewer(id: &str, control: bool) -> String {
+    let view_only = if control { "" } else { "&view_only=1" };
     format!(
-        "/local/screen/{id}/vnc.html?path=../../../local/screen/{id}/websockify&autoconnect=1&view_only=1&resize=scale"
+        "/local/screen/{id}/vnc.html?path=../../../local/screen/{id}/websockify&autoconnect=1{view_only}&resize=scale"
     )
 }
 
-async fn open(State(launcher): State<Arc<Launcher>>, Path(id): Path<String>) -> Response {
+async fn open(
+    State(launcher): State<Arc<Launcher>>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     match launcher.screen_address(&id).await {
-        Some(_) => Redirect::to(&viewer(&id)).into_response(),
+        Some(_) => Redirect::to(&viewer(&id, query.get("control").is_some_and(|v| v == "1")))
+            .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-async fn proxy(
+async fn local_proxy(
     State(launcher): State<Arc<Launcher>>,
     Path((id, _rest)): Path<(String, String)>,
     request: Request<Body>,
@@ -63,27 +127,110 @@ async fn proxy(
     let Some(address) = launcher.screen_address(&id).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if is_websocket(request.headers()) && !crate::status::same_origin(request.headers()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    forward(
+        address,
+        &format!("/local/screen/{id}"),
+        request,
+        &id,
+        "the local page",
+    )
+    .await
+}
+
+fn refusal(code: &'static str, error: &str) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error": error, "code": code})),
+    )
+        .into_response()
+}
+
+/// Where the API reaches a job's screen, or the code and words of its
+/// refusal.
+async fn api_address(
+    launcher: &Launcher,
+    id: &str,
+) -> Result<SocketAddr, (&'static str, &'static str)> {
+    if !launcher.settings().screen_view {
+        return Err((VIEW_OFF, "screen view is off on this machine"));
+    }
+    launcher
+        .screen_address(id)
+        .await
+        .ok_or((NOT_AVAILABLE, "no screen: the job is not running here"))
+}
+
+/// `GET /v1/jobs/{id}/screen`: whether its noVNC answers now.
+async fn api_probe(State(launcher): State<Arc<Launcher>>, Path(id): Path<String>) -> Response {
+    let address = match api_address(&launcher, &id).await {
+        Ok(address) => address,
+        Err((code, error)) => return refusal(code, error),
+    };
+    match tokio::time::timeout(CONNECT, TcpStream::connect(address)).await {
+        Ok(Ok(_)) => Json(json!({"id": id, "screen": "ready"})).into_response(),
+        _ => refusal(
+            NOT_AVAILABLE,
+            "no screen: nothing answers on port 6080 of the job's container",
+        ),
+    }
+}
+
+async fn api_proxy(
+    State(launcher): State<Arc<Launcher>>,
+    Path((id, _rest)): Path<(String, String)>,
+    request: Request<Body>,
+) -> Response {
+    match api_address(&launcher, &id).await {
+        Ok(address) => {
+            forward(
+                address,
+                &format!("/v1/jobs/{id}/screen"),
+                request,
+                &id,
+                "the API",
+            )
+            .await
+        }
+        Err((code, error)) => refusal(code, error),
+    }
+}
+
+/// The request as it came, less `prefix`, to the container: a file, or the
+/// WebSocket joined.
+async fn forward(
+    address: SocketAddr,
+    prefix: &str,
+    request: Request<Body>,
+    id: &str,
+    via: &str,
+) -> Response {
     // The raw path, still percent-encoded: what follows the job's prefix
     // goes to the container as it came, and cannot hold a line break.
     let uri = request.uri();
-    let path = uri
-        .path()
-        .strip_prefix(&format!("/local/screen/{id}"))
-        .unwrap_or("/");
+    let path = uri.path().strip_prefix(prefix).unwrap_or("/");
+    let path = if path.is_empty() { "/" } else { path };
     let target = match uri.query() {
         Some(query) => format!("{path}?{query}"),
         None => path.to_string(),
     };
     if is_websocket(request.headers()) {
-        if !crate::status::same_origin(request.headers()) {
-            return StatusCode::FORBIDDEN.into_response();
+        let Ok(Ok(upstream)) = tokio::time::timeout(CONNECT, TcpStream::connect(address)).await
+        else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+        let response = join(upstream, &address.to_string(), &target, "", request, None).await;
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            tracing::info!(job = %id, via, "a job's screen was opened");
         }
-        return websocket(address, &target, request).await;
+        return response;
     }
     file(address, &target).await
 }
 
-fn is_websocket(headers: &HeaderMap) -> bool {
+pub(crate) fn is_websocket(headers: &HeaderMap) -> bool {
     headers
         .get(header::UPGRADE)
         .and_then(|value| value.to_str().ok())
@@ -101,9 +248,15 @@ async fn file(address: SocketAddr, target: &str) -> Response {
     else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    let Ok(mut answer) = client.get(format!("http://{address}{target}")).send().await else {
-        return StatusCode::BAD_GATEWAY.into_response();
-    };
+    match client.get(format!("http://{address}{target}")).send().await {
+        Ok(answer) => passed_on(answer).await,
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+/// An answer of the upstream as the browser gets it: its status, its type
+/// and at most `MAX_FILE` of its body, never cached.
+pub(crate) async fn passed_on(mut answer: reqwest::Response) -> Response {
     let mut body = Vec::new();
     loop {
         match answer.chunk().await {
@@ -117,27 +270,34 @@ async fn file(address: SocketAddr, target: &str) -> Response {
     let status = StatusCode::from_u16(answer.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut response = (status, body).into_response();
     if let Some(kind) = answer.headers().get(reqwest::header::CONTENT_TYPE) {
-        if let Ok(kind) = header::HeaderValue::from_bytes(kind.as_bytes()) {
+        if let Ok(kind) = HeaderValue::from_bytes(kind.as_bytes()) {
             response.headers_mut().insert(header::CONTENT_TYPE, kind);
         }
     }
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
-/// The upgrade is asked of the container first. When it agrees, the
-/// browser gets the same 101 and the two streams are joined, byte for byte,
-/// until either side closes: the container stopping closes it.
-async fn websocket(address: SocketAddr, target: &str, request: Request<Body>) -> Response {
-    let Ok(Ok(mut upstream)) = tokio::time::timeout(CONNECT, TcpStream::connect(address)).await
-    else {
-        return StatusCode::BAD_GATEWAY.into_response();
-    };
+/// The upgrade is asked of `upstream` first, as `GET target` to `host`
+/// with `extra` header lines (the monitor's token). When it agrees, the
+/// browser gets the same 101 and the two streams are joined, byte for
+/// byte, until either side closes, or `until` changes (the monitor took
+/// another job's screen).
+pub(crate) async fn join<S>(
+    mut upstream: S,
+    host: &str,
+    target: &str,
+    extra: &str,
+    request: Request<Body>,
+    until: Option<tokio::sync::watch::Receiver<u64>>,
+) -> Response
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let mut head = format!(
-        "GET {target} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "GET {target} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n{extra}"
     );
     for name in [
         "sec-websocket-key",
@@ -185,18 +345,29 @@ async fn websocket(address: SocketAddr, target: &str, request: Request<Body>) ->
             return;
         };
         let mut browser = hyper_util::rt::TokioIo::new(upgraded);
-        // What the container sent right after its 101 (a VNC server speaks
+        // What the upstream sent right after its 101 (a VNC server speaks
         // first) belongs to the browser.
         if !early.is_empty() && browser.write_all(&early).await.is_err() {
             return;
         }
-        let _ = tokio::io::copy_bidirectional(&mut browser, &mut upstream).await;
+        let joined = tokio::io::copy_bidirectional(&mut browser, &mut upstream);
+        match until {
+            Some(mut until) => {
+                tokio::select! {
+                    _ = joined => {}
+                    _ = until.changed() => {}
+                }
+            }
+            None => {
+                let _ = joined.await;
+            }
+        }
     });
     response
 }
 
 /// The answer's head, and the bytes read past it.
-async fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> Option<(String, Vec<u8>)> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -218,7 +389,7 @@ async fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 /// The jobs among `ids` whose screen the page can show now: `screen_view`
 /// is on, the job runs, and its container answers on the port.
 pub(crate) async fn available(launcher: &Launcher, ids: Vec<String>) -> HashSet<String> {
-    if !launcher.settings().screen_view {
+    if !launcher.settings().screen_view || local_port().is_none() {
         return HashSet::new();
     }
     let probes = ids.into_iter().map(|id| async move {

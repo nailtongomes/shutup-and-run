@@ -40,6 +40,7 @@ fn api_router(launcher: Arc<Launcher>) -> Router {
         .route("/v1/jobs", post(create_job).get(list_jobs))
         .route("/v1/jobs/{id}", get(job_status).delete(cancel_job))
         .route("/v1/drain", post(set_drain))
+        .merge(crate::screen::api_routes())
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(launcher.clone(), require_auth))
         .with_state(launcher)
@@ -654,7 +655,7 @@ struct LogsQuery {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::clock::FakeClock;
     use crate::config::Settings;
@@ -1233,7 +1234,7 @@ mod tests {
     /// A stand-in for noVNC: any GET answers with its own path, and an
     /// upgrade on /websockify answers 101, speaks first like a VNC server,
     /// then echoes.
-    async fn fake_novnc() -> std::net::SocketAddr {
+    pub(crate) async fn fake_novnc() -> std::net::SocketAddr {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -1289,28 +1290,7 @@ mod tests {
         address
     }
 
-    #[tokio::test]
-    async fn the_page_shows_a_running_jobs_screen_only_to_this_machine() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        const LO: [u8; 4] = [127, 0, 0, 1];
-        let novnc = fake_novnc().await;
-        let mock = Arc::new(MockRuntime::new());
-        let runtime: Arc<dyn Runtime> = mock.clone();
-        let clock = Arc::new(FakeClock::new(1_700_000_000));
-        let cfg = settings_extra(1, "status_page = true\nscreen_view = true");
-        let launcher = Launcher::with_clock(cfg, runtime, clock).unwrap();
-        let app = router(launcher.clone());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let host = listener.local_addr().unwrap().to_string();
-        let served = app.clone();
-        tokio::spawn(async move {
-            axum::serve(
-                listener,
-                served.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-            .unwrap();
-        });
+    async fn launched(launcher: &Arc<Launcher>) -> String {
         let id = match launcher
             .launch(crate::launcher::LaunchRequest {
                 image: "alpine".into(),
@@ -1331,51 +1311,145 @@ mod tests {
             | crate::launcher::LaunchOutcome::Existing(job) => job.id,
         };
         launcher.settled().await;
-        let get = |uri: String, ip: [u8; 4], origin: Option<&'static str>, upgrade: bool| {
-            let app = app.clone();
-            let host = host.clone();
-            async move {
-                let mut request = local("GET", &uri, ip, &host, origin);
-                if upgrade {
-                    let headers = request.headers_mut();
-                    headers.insert("upgrade", "websocket".parse().unwrap());
-                    headers.insert("connection", "Upgrade".parse().unwrap());
-                }
-                let response = app.oneshot(request).await.unwrap();
-                let status = response.status();
-                let location = response
-                    .headers()
-                    .get("location")
-                    .map(|v| v.to_str().unwrap().to_string());
-                let bytes = response.into_body().collect().await.unwrap().to_bytes();
-                (
-                    status,
-                    location,
-                    String::from_utf8_lossy(&bytes).to_string(),
+        id
+    }
+
+    async fn served(app: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        host
+    }
+
+    /// An upgrade over a real socket, `extra` header lines added: the
+    /// answer up to the VNC server's first words, then one echo.
+    async fn upgraded(host: &str, path: &str, extra: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(host).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}\
+                     Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: a2V5\r\n\
+                     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n"
                 )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+        let mut buffer = [0u8; 256];
+        while !String::from_utf8_lossy(&seen).contains("RFB 003.008\n") {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "{}", String::from_utf8_lossy(&seen));
+            seen.extend_from_slice(&buffer[..read]);
+        }
+        let answer = String::from_utf8_lossy(&seen).to_lowercase();
+        socket.write_all(b"ping").await.unwrap();
+        let read = socket.read(&mut buffer).await.unwrap();
+        assert_eq!(&buffer[..read], b"ping");
+        answer
+    }
+
+    #[tokio::test]
+    async fn the_page_shows_a_running_jobs_screen_only_to_this_machine() {
+        const LO: [u8; 4] = [127, 0, 0, 1];
+        let novnc = fake_novnc().await;
+        let mock = Arc::new(MockRuntime::new());
+        let runtime: Arc<dyn Runtime> = mock.clone();
+        let clock = Arc::new(FakeClock::new(1_700_000_000));
+        let cfg = settings_extra(1, "status_page = true\nscreen_view = true");
+        let launcher = Launcher::with_clock(cfg, runtime, clock).unwrap();
+        // The page's links name the screen's listener of this process.
+        crate::screen::serve_local(launcher.clone()).await.unwrap();
+        let page_app = router(launcher.clone());
+        let screen_app = crate::screen::local_router(launcher.clone());
+        let host = served(page_app.clone()).await;
+        let shost = served(screen_app.clone()).await;
+        let id = launched(&launcher).await;
+        let call = |app: Router,
+                    host: String,
+                    uri: String,
+                    ip: [u8; 4],
+                    origin: Option<String>,
+                    upgrade: bool| async move {
+            let mut request = local("GET", &uri, ip, &host, origin.as_deref());
+            if upgrade {
+                let headers = request.headers_mut();
+                headers.insert("upgrade", "websocket".parse().unwrap());
+                headers.insert("connection", "Upgrade".parse().unwrap());
             }
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let location = response
+                .headers()
+                .get("location")
+                .map(|v| v.to_str().unwrap().to_string());
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                location,
+                String::from_utf8_lossy(&bytes).to_string(),
+            )
+        };
+        let page = |uri: &str| {
+            call(
+                page_app.clone(),
+                host.clone(),
+                uri.to_string(),
+                LO,
+                None,
+                false,
+            )
+        };
+        let get = |uri: String, ip: [u8; 4], origin: Option<String>, upgrade: bool| {
+            call(screen_app.clone(), shost.clone(), uri, ip, origin, upgrade)
         };
 
         // No screen yet: no link, nothing behind the route.
-        let (_, _, home) = get("/".into(), LO, None, false).await;
+        let (_, _, home) = page("/").await;
         assert!(!home.contains("/local/screen/"), "{home}");
         let (status, _, _) = get(format!("/local/screen/{id}"), LO, None, false).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
         mock.set_screen(&id, novnc).await;
-        let (_, _, home) = get("/".into(), LO, None, false).await;
+        let port = crate::screen::local_port().unwrap();
+        let (_, _, home) = page("/").await;
         assert!(
-            home.contains(&format!("<a href=\"/local/screen/{id}\""))
-                && home.contains("View screen"),
+            home.contains(&format!("\"http://127.0.0.1:{port}/local/screen/{id}\""))
+                && home.contains(&format!(
+                    "\"http://127.0.0.1:{port}/local/screen/{id}?control=1\""
+                ))
+                && home.contains("View screen")
+                && home.contains("Control"),
             "{home}"
         );
-        let (_, _, logs) = get("/local/logs".into(), LO, None, false).await;
-        assert!(logs.contains(&format!("/local/screen/{id}")), "{logs}");
+        let (_, _, logs) = page("/local/logs").await;
+        assert!(
+            logs.contains(&format!("/local/screen/{id}?control=1")),
+            "{logs}"
+        );
+        // The page's own port no longer has the screen: its origin is the
+        // page's, where noVNC's script could post to the page.
+        let (status, _, _) = page(&format!("/local/screen/{id}/vnc.html")).await;
+        assert_ne!(status, StatusCode::OK);
         let (status, location, _) = get(format!("/local/screen/{id}"), LO, None, false).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(
             location.unwrap(),
             format!("/local/screen/{id}/vnc.html?path=../../../local/screen/{id}/websockify&autoconnect=1&view_only=1&resize=scale")
+        );
+        let (_, location, _) = get(format!("/local/screen/{id}?control=1"), LO, None, false).await;
+        assert_eq!(
+            location.unwrap(),
+            format!("/local/screen/{id}/vnc.html?path=../../../local/screen/{id}/websockify&autoconnect=1&resize=scale")
         );
         let (status, _, body) =
             get(format!("/local/screen/{id}/app/ui.js?v=1"), LO, None, false).await;
@@ -1403,36 +1477,21 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        // A WebSocket only from the page's own origin: any site may open one
-        // to 127.0.0.1.
+        // A WebSocket only from the screen's own origin: any site may open
+        // one to 127.0.0.1, and the page's origin is another.
         let ws = format!("/local/screen/{id}/websockify");
-        let (status, _, _) = get(ws.clone(), LO, Some("http://evil.example"), true).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        let (status, _, _) = get(ws.clone(), LO, None, true).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
+        for origin in [
+            Some("http://evil.example".to_string()),
+            Some(format!("http://{host}")),
+            None,
+        ] {
+            let (status, _, _) = get(ws.clone(), LO, origin.clone(), true).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{origin:?}");
+        }
 
         // The real thing, over a socket: the 101, what the server says first,
         // then both ways.
-        let mut socket = tokio::net::TcpStream::connect(&host).await.unwrap();
-        socket
-            .write_all(
-                format!(
-                    "GET {ws} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n\
-                     Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: a2V5\r\n\
-                     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n"
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-        let mut seen = Vec::new();
-        let mut buffer = [0u8; 256];
-        while !String::from_utf8_lossy(&seen).contains("RFB 003.008\n") {
-            let read = socket.read(&mut buffer).await.unwrap();
-            assert!(read > 0, "{}", String::from_utf8_lossy(&seen));
-            seen.extend_from_slice(&buffer[..read]);
-        }
-        let answer = String::from_utf8_lossy(&seen).to_lowercase();
+        let answer = upgraded(&shost, &ws, &format!("Origin: http://{shost}\r\n")).await;
         assert!(answer.starts_with("http/1.1 101"), "{answer}");
         assert!(
             answer.contains("sec-websocket-accept: fake-accept"),
@@ -1442,17 +1501,95 @@ mod tests {
             answer.contains("sec-websocket-protocol: binary"),
             "{answer}"
         );
-        socket.write_all(b"ping").await.unwrap();
-        let read = socket.read(&mut buffer).await.unwrap();
-        assert_eq!(&buffer[..read], b"ping");
 
         // The job ends: the route and the link go with it.
         mock.stop(&id, 0).await;
         launcher.on_exit(&id, 0).await;
         let (status, _, _) = get(format!("/local/screen/{id}/vnc.html"), LO, None, false).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (_, _, home) = get("/".into(), LO, None, false).await;
+        let (_, _, home) = page("/").await;
         assert!(!home.contains("/local/screen/"), "{home}");
+    }
+
+    #[tokio::test]
+    async fn the_api_reaches_a_running_jobs_screen_with_the_token() {
+        let novnc = fake_novnc().await;
+        let mock = Arc::new(MockRuntime::new());
+        let runtime: Arc<dyn Runtime> = mock.clone();
+        let clock = Arc::new(FakeClock::new(1_700_000_000));
+        let cfg = settings_extra(1, "screen_view = true");
+        let launcher = Launcher::with_clock(cfg, runtime, clock).unwrap();
+        let app = router(launcher.clone());
+        let host = served(app.clone()).await;
+        let id = launched(&launcher).await;
+        let get = |uri: String, token: Option<&'static str>| {
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(get_from(&uri, token, [203, 0, 113, 10]))
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                (status, String::from_utf8_lossy(&bytes).to_string())
+            }
+        };
+        const TOKEN: &str = "test-token-value-ok";
+
+        // The token first, as every route.
+        let (status, _) = get(format!("/v1/jobs/{id}/screen"), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Running, but nothing answers on its port 6080 yet.
+        let (status, body) = get(format!("/v1/jobs/{id}/screen"), Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains(crate::screen::NOT_AVAILABLE), "{body}");
+
+        mock.set_screen(&id, novnc).await;
+        let (status, body) = get(format!("/v1/jobs/{id}/screen"), Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"ready\""), "{body}");
+        let (status, body) = get(format!("/v1/jobs/{id}/screen/app/ui.js?v=1"), Some(TOKEN)).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, "novnc /app/ui.js?v=1")
+        );
+        let (status, body) = get("/v1/jobs/abcdef0123/screen/vnc.html".into(), Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        // The WebSocket with the token and no Origin: the monitor's.
+        let answer = upgraded(
+            &host,
+            &format!("/v1/jobs/{id}/screen/websockify"),
+            &format!("Authorization: Bearer {TOKEN}\r\n"),
+        )
+        .await;
+        assert!(answer.starts_with("http/1.1 101"), "{answer}");
+
+        // The job ends: nothing behind the route.
+        mock.stop(&id, 0).await;
+        launcher.on_exit(&id, 0).await;
+        let (status, body) = get(format!("/v1/jobs/{id}/screen/vnc.html"), Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains(crate::screen::NOT_AVAILABLE), "{body}");
+
+        // Off on this machine: said so, by its code.
+        let off = Launcher::with_clock(
+            settings_extra(1, ""),
+            Arc::new(MockRuntime::new()),
+            Arc::new(FakeClock::new(1_700_000_000)),
+        )
+        .unwrap();
+        let response = router(off)
+            .oneshot(get_from(
+                &format!("/v1/jobs/{id}/screen"),
+                Some(TOKEN),
+                [203, 0, 113, 10],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&bytes).contains(crate::screen::VIEW_OFF));
     }
 
     #[tokio::test]
@@ -1466,32 +1603,14 @@ mod tests {
         let cfg = settings_extra(1, "status_page = true");
         let launcher = Launcher::with_clock(cfg, runtime, clock).unwrap();
         let app = router(launcher.clone());
-        let id = match launcher
-            .launch(crate::launcher::LaunchRequest {
-                image: "alpine".into(),
-                env: HashMap::new(),
-                timeout_secs: None,
-                cpu: None,
-                memory_bytes: None,
-                shm_bytes: None,
-                command: None,
-                job_key: None,
-                callback_url: None,
-                concurrency_key: None,
-            })
-            .await
-            .unwrap()
-        {
-            crate::launcher::LaunchOutcome::Created(job)
-            | crate::launcher::LaunchOutcome::Existing(job) => job.id,
-        };
-        launcher.settled().await;
+        let screen_app = crate::screen::local_router(launcher.clone());
+        let id = launched(&launcher).await;
         mock.set_screen(&id, novnc).await;
         for uri in [
             format!("/local/screen/{id}"),
             format!("/local/screen/{id}/vnc.html"),
         ] {
-            let response = app
+            let response = screen_app
                 .clone()
                 .oneshot(local("GET", &uri, LO, HOST, None))
                 .await

@@ -936,6 +936,14 @@ pub struct Monitor {
     relays_seen: Mutex<HashMap<String, RelaySeen>>,
     wake: tokio::sync::Notify,
     log: Option<crate::wsl::Logger>,
+    /// The one job whose screen this PC has taken: its server's name and
+    /// its id. Memory only.
+    screen: Mutex<Option<(String, String)>>,
+    /// Moved on each take and each close: the WebSocket joined for the job
+    /// before ends.
+    screen_turn: tokio::sync::watch::Sender<u64>,
+    /// The port of the screen's own listener on 127.0.0.1 (`serve_screen`).
+    screen_port: std::sync::OnceLock<u16>,
 }
 
 /// What a relay last said: its PCs, or why not.
@@ -1063,6 +1071,9 @@ impl Monitor {
             relays_seen: Mutex::new(HashMap::new()),
             wake: tokio::sync::Notify::new(),
             log,
+            screen: Mutex::new(None),
+            screen_turn: tokio::sync::watch::channel(0).0,
+            screen_port: std::sync::OnceLock::new(),
         }))
     }
 
@@ -1252,6 +1263,7 @@ impl Monitor {
             "kv": book.kv.keys().collect::<Vec<_>>(),
             "templates": book.templates,
             "relays": relays,
+            "screen": self.screen.lock().expect("screen").as_ref().map(|(name, id)| json!({"name": name, "id": id})),
         })
     }
 
@@ -1362,6 +1374,8 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/relays/suspend", post(suspend_pc))
         .route("/api/relays/resume", post(resume_pc))
         .route("/api/relays/public", post(public_invite))
+        .route("/api/screen", post(take_screen))
+        .route("/api/screen/close", post(close_screen))
         .route("/api/export", post(export))
         .route(
             "/api/import",
@@ -1594,12 +1608,7 @@ struct CancelForm {
 
 /// The one change the monitor asks of a server: `DELETE /v1/jobs/{id}`.
 async fn cancel(State(monitor): State<Arc<Monitor>>, Json(form): Json<CancelForm>) -> Response {
-    let id_ok = (1..=80).contains(&form.id.len())
-        && form
-            .id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if !id_ok {
+    if !job_id_ok(&form.id) {
         return refused(StatusCode::BAD_REQUEST, "not a job id");
     }
     let Some(server) = monitor.server(&form.name) else {
@@ -1640,6 +1649,228 @@ async fn cancel(State(monitor): State<Arc<Monitor>>, Json(form): Json<CancelForm
             )
                 .into_response()
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A job's screen, one at a time, with the mouse and the keyboard
+
+/// `POST /api/screen`: asks the server whether the job's screen answers
+/// (`GET /v1/jobs/{id}/screen`, 0.2.49) and, when it does, makes it the
+/// one the screen's listener shows. The page opens the address it answers.
+async fn take_screen(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<CancelForm>,
+) -> Response {
+    if !job_id_ok(&form.id) {
+        return refused(StatusCode::BAD_REQUEST, "not a job id");
+    }
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no server named {:?}", form.name),
+        );
+    };
+    if let Some(answer) = monitor.stopped(&server.name) {
+        return answer;
+    }
+    let Some(port) = monitor.screen_port.get().copied() else {
+        return refused(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the screen's listener of this monitor is not up",
+        );
+    };
+    let seen = Arc::new(Mutex::new(None));
+    let client = match client(&server.url, &server.fingerprint, seen.clone()) {
+        Ok(client) => client,
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let path = format!("/v1/jobs/{}/screen", form.id);
+    let failed = |code: &'static str, detail: String| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "code": code,
+                "hint": crate::hints::hint(code),
+                "error": detail,
+            })),
+        )
+            .into_response()
+    };
+    let (status, _, body) =
+        match send(&client, &server, reqwest::Method::GET, &path, None, &seen).await {
+            Ok(answer) => answer,
+            Err(Fail::Stop(code, detail)) | Err(Fail::Keep(code, detail)) => {
+                return failed(code, detail)
+            }
+        };
+    match status {
+        200 => {}
+        401 | 403 => {
+            let code = if status == 401 {
+                TOKEN_REJECTED
+            } else {
+                BANNED
+            };
+            monitor.mark(&server.name, code, format!("{path}: {status}"));
+            return failed(code, format!("{path}: {status}"));
+        }
+        _ => {
+            let answer = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+            let code = match answer["code"].as_str() {
+                Some(c) if c == crate::screen::VIEW_OFF => crate::screen::VIEW_OFF,
+                _ => crate::screen::NOT_AVAILABLE,
+            };
+            let detail = match answer["error"].as_str() {
+                Some(error) => error.to_string(),
+                // No code: a server before 0.2.49, without the route.
+                None => format!("{path}: {status}"),
+            };
+            return failed(code, detail);
+        }
+    }
+    *monitor.screen.lock().expect("screen") = Some((server.name.clone(), form.id.clone()));
+    monitor.screen_turn.send_modify(|turn| *turn += 1);
+    if let Some(log) = &monitor.log {
+        log.raw(&format!(
+            "monitor: took the screen of job {} on {}",
+            form.id, server.name
+        ));
+    }
+    Json(json!({
+        "ok": true,
+        "url": format!("http://127.0.0.1:{port}/vnc.html?autoconnect=1&resize=scale&path=websockify"),
+    }))
+    .into_response()
+}
+
+/// `POST /api/screen/close`: nothing is shown any more, and the joined
+/// WebSocket ends.
+async fn close_screen(State(monitor): State<Arc<Monitor>>) -> Response {
+    let had = monitor.screen.lock().expect("screen").take();
+    monitor.screen_turn.send_modify(|turn| *turn += 1);
+    if let (Some((name, id)), Some(log)) = (had, &monitor.log) {
+        log.raw(&format!("monitor: closed the screen of job {id} on {name}"));
+    }
+    Json(json!({"ok": true})).into_response()
+}
+
+fn job_id_ok(id: &str) -> bool {
+    (1..=80).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The screen's own listener, on 127.0.0.1 and a port the system gives: an
+/// origin apart from the page's, since noVNC's page comes from the job's
+/// container and, on the page's origin, its script could call `/api/*`.
+pub async fn serve_screen(monitor: Arc<Monitor>) -> std::io::Result<u16> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
+    let _ = monitor.screen_port.set(port);
+    let app = screen_router(monitor).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(port)
+}
+
+fn screen_router(monitor: Arc<Monitor>) -> Router {
+    Router::new()
+        .fallback(screen_proxy)
+        .layer(axum::middleware::from_fn(crate::status::local_only))
+        .with_state(monitor)
+}
+
+/// Every path of the screen's listener is that path of the job's screen on
+/// its server, `GET /v1/jobs/{id}/screen/...`, with the token, over the
+/// pinned certificate. Nothing but the job taken last.
+async fn screen_proxy(State(monitor): State<Arc<Monitor>>, request: Request) -> Response {
+    let nothing = || {
+        let text = if pt() {
+            "Nenhuma tela aberta: escolha Assumir controle numa tarefa na página do monitor."
+        } else {
+            "No screen is open: choose Take control on a job on the monitor's page."
+        };
+        (StatusCode::NOT_FOUND, text).into_response()
+    };
+    if request.method() != axum::http::Method::GET {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let Some((name, id)) = monitor.screen.lock().expect("screen").clone() else {
+        return nothing();
+    };
+    let Some(server) = monitor.server(&name) else {
+        return nothing();
+    };
+    if monitor.stopped(&server.name).is_some() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let uri = request.uri();
+    // The URL library resolves `..` and `%2e%2e`: a script of the job's own
+    // page could climb out of `/v1/jobs/{id}/screen` to the server's other
+    // routes, with this monitor's token.
+    let lower = uri.path().to_ascii_lowercase();
+    if ["..", "%2e", "\\", "%5c"]
+        .iter()
+        .any(|bad| lower.contains(bad))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let target = match uri.query() {
+        Some(query) => format!("/v1/jobs/{id}/screen{}?{query}", uri.path()),
+        None => format!("/v1/jobs/{id}/screen{}", uri.path()),
+    };
+    if crate::screen::is_websocket(request.headers()) {
+        if !crate::status::same_origin(request.headers()) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let address = server
+            .url
+            .split_once("://")
+            .map_or(server.url.as_str(), |(_, rest)| rest)
+            .to_string();
+        let Ok(Ok(tcp)) =
+            tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&address)).await
+        else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+        let stream: crate::tls::Stream = if server.url.starts_with("https://") {
+            match crate::tls::connect(tcp, &address, Some(&server.fingerprint)).await {
+                Ok(stream) => stream,
+                Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+            }
+        } else {
+            Box::new(tcp)
+        };
+        let token = format!("Authorization: Bearer {}\r\n", server.token);
+        let until = monitor.screen_turn.subscribe();
+        return crate::screen::join(stream, &address, &target, &token, request, Some(until)).await;
+    }
+    let seen = Arc::new(Mutex::new(None));
+    let Ok(client) = client(&server.url, &server.fingerprint, seen) else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let answer = client
+        .get(format!("{}{target}", server.url))
+        .bearer_auth(&server.token)
+        .send()
+        .await;
+    match answer {
+        Ok(answer) if matches!(answer.status().as_u16(), 401 | 403) => {
+            let status = answer.status().as_u16();
+            let code = if status == 401 {
+                TOKEN_REJECTED
+            } else {
+                BANNED
+            };
+            monitor.mark(&server.name, code, format!("{target}: {status}"));
+            StatusCode::FORBIDDEN.into_response()
+        }
+        Ok(answer) => crate::screen::passed_on(answer).await,
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
     }
 }
 
@@ -3144,6 +3375,14 @@ pub async fn serve(dir: &Path, port: u16, background: bool) -> Result<ExitCode, 
         monitor.book.lock().expect("book").servers.len(),
         dir.join(FILE).display()
     ));
+    match serve_screen(monitor.clone()).await {
+        Ok(port) => log.raw(&format!(
+            "monitor: a job's screen on http://127.0.0.1:{port}/"
+        )),
+        Err(e) => log.raw(&format!(
+            "monitor: the screen's listener did not start: {e}"
+        )),
+    }
     tokio::spawn(monitor.clone().run());
     axum::serve(
         listener,
@@ -3985,6 +4224,13 @@ mod tests {
     /// A worker's real router on a loopback port, over plain http: the one
     /// way the monitor speaks http, and enough to test what it reads.
     async fn worker(auth_failures: u32) -> (String, Arc<Launcher>, Arc<MockRuntime>) {
+        worker_with(auth_failures, "").await
+    }
+
+    async fn worker_with(
+        auth_failures: u32,
+        extra: &str,
+    ) -> (String, Arc<Launcher>, Arc<MockRuntime>) {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = temp_dir(&format!("worker-{n}"));
@@ -3998,6 +4244,7 @@ mod tests {
                 history_path = '{}'
                 resource_profile = "none"
                 auth_failures = {auth_failures}
+                {extra}
                 "#,
                 dir.join("jobs.sqlite").display()
             ),
@@ -4049,6 +4296,165 @@ mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    /// What a raw request to `host` gets back: the head, and the VNC
+    /// server's first words when it upgrades.
+    async fn raw(host: &str, text: &str) -> (String, Option<tokio::net::TcpStream>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(host).await.unwrap();
+        socket.write_all(text.as_bytes()).await.unwrap();
+        let mut seen = Vec::new();
+        let mut buffer = [0u8; 512];
+        loop {
+            let read = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            seen.extend_from_slice(&buffer[..read]);
+            let text = String::from_utf8_lossy(&seen).to_string();
+            if read == 0
+                || text.contains("RFB 003.008\n")
+                || (!text.contains(" 101 ") && text.contains("\r\n\r\n"))
+            {
+                return (text, Some(socket));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn it_takes_one_jobs_screen_at_a_time_through_the_server() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (url, launcher, mock) = worker_with(30, "screen_view = true").await;
+        let novnc = crate::api::tests::fake_novnc().await;
+        let dir = temp_dir("screen");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": TOKEN});
+        assert_eq!(
+            answer(&app, local("POST", "/api/servers", Some(add)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let job: Value = http
+                .post(format!("{url}/v1/jobs"))
+                .bearer_auth(TOKEN)
+                .json(&json!({"image": "alpine", "command": ["sleep", "30"]}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            ids.push(job["id"].as_str().unwrap().to_string());
+        }
+        launcher.settled().await;
+        let (with, without) = (ids[0].clone(), ids[1].clone());
+        mock.set_screen(&with, novnc).await;
+
+        // Before its listener is up, nothing to open.
+        let take = |id: &str| local("POST", "/api/screen", Some(json!({"name": "s1", "id": id})));
+        assert_eq!(
+            answer(&app, take(&with)).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let port = serve_screen(monitor.clone()).await.unwrap();
+        let shost = format!("127.0.0.1:{port}");
+
+        // A job without noVNC: the server's code and its hint.
+        let (status, body) = answer(&app, take(&without)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body["code"], crate::screen::NOT_AVAILABLE, "{body}");
+        assert!(
+            body["hint"].as_str().unwrap().contains("USE_NOVNC"),
+            "{body}"
+        );
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        assert_eq!(state["screen"], Value::Null);
+        let (status, _) = answer(&app, take("../drain")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, body) = answer(&app, take(&with)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["url"],
+            format!("http://{shost}/vnc.html?autoconnect=1&resize=scale&path=websockify")
+        );
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        assert_eq!(state["screen"], json!({"name": "s1", "id": with}));
+        assert!(!state.to_string().contains(TOKEN));
+
+        // noVNC's files come from the job, through the server, with the token.
+        let (head, _) = raw(
+            &shost,
+            &format!("GET /app/ui.js?v=1 HTTP/1.1\r\nHost: {shost}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            head.starts_with("HTTP/1.1 200") && head.ends_with("novnc /app/ui.js?v=1"),
+            "{head}"
+        );
+        // Never out of the job's screen, spelled any way.
+        for path in [
+            "/%2e%2e/%2e%2e/%2e%2e/v1/jobs",
+            "/..%2F..%2Fv1/jobs",
+            "/%2E%2E/health",
+        ] {
+            let (head, _) = raw(
+                &shost,
+                &format!("GET {path} HTTP/1.1\r\nHost: {shost}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(head.starts_with("HTTP/1.1 400"), "{path}: {head}");
+        }
+        // Not from the network's name, and a WebSocket only from its own
+        // origin: the monitor's page is another.
+        let (head, _) = raw(
+            &shost,
+            "GET /vnc.html HTTP/1.1\r\nHost: 203.0.113.9\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        let upgrade = |origin: &str| {
+            format!(
+                "GET /websockify HTTP/1.1\r\nHost: {shost}\r\nOrigin: {origin}\r\n\
+                 Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: a2V5\r\n\
+                 Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n"
+            )
+        };
+        let (head, _) = raw(&shost, &upgrade("http://127.0.0.1:8789")).await;
+        assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+        let (head, socket) = raw(&shost, &upgrade(&format!("http://{shost}"))).await;
+        assert!(
+            head.starts_with("HTTP/1.1 101") && head.ends_with("RFB 003.008\n"),
+            "{head}"
+        );
+        let mut socket = socket.unwrap();
+        socket.write_all(b"ping").await.unwrap();
+        let mut buffer = [0u8; 16];
+        let read = socket.read(&mut buffer).await.unwrap();
+        assert_eq!(&buffer[..read], b"ping");
+
+        // Closed on the page: the connection ends, and nothing is shown.
+        let (status, _) = answer(&app, local("POST", "/api/screen/close", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let read = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap_or(0);
+        assert_eq!(read, 0, "the joined connection ends");
+        let (head, _) = raw(
+            &shost,
+            &format!("GET /vnc.html HTTP/1.1\r\nHost: {shost}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        assert_eq!(state["screen"], Value::Null);
     }
 
     #[tokio::test]

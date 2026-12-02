@@ -347,6 +347,13 @@ async fn serve() -> ExitCode {
     spawn_poller(launcher.clone());
     shutup_and_run::managed::spawn(launcher.clone());
 
+    // A job's screen on the page's links: its own listener, its own origin.
+    if launcher.settings().status_page {
+        match shutup_and_run::screen::serve_local(launcher.clone()).await {
+            Ok(port) => tracing::info!(port, "the screen's listener is up on 127.0.0.1"),
+            Err(err) => tracing::warn!(error = %err, "the screen's listener did not start"),
+        }
+    }
     let app =
         shutup_and_run::api::router(launcher).into_make_service_with_connect_info::<SocketAddr>();
     if http_plain {
@@ -410,22 +417,27 @@ async fn serve() -> ExitCode {
         shutdown.graceful_shutdown(None);
     });
     tracing::info!(%listen, max_slots = slots, "shutup-and-run is up (https)");
-    // HTTP/1.1 only, with a deadline for the first request and for the headers
+    // HTTP/1.1, with a deadline for the first request and for the headers
     // of every later one. axum-server leaves both off. A client that finished
     // the TLS handshake and then said nothing kept its descriptor for as long
     // as it liked, and about a thousand of those stopped the process from
-    // reaching Docker. HTTP/2 is off because an idle HTTP/2 connection has no
-    // such deadline. The handshake itself already times out after 10 seconds.
+    // reaching Docker. HTTP/2 is out because an idle HTTP/2 connection has no
+    // such deadline: ALPN offers only http/1.1, and a client that speaks it
+    // anyway, by prior knowledge, may open no stream, so no request is ever
+    // dispatched and the first request's deadline closes it. Not
+    // `http1_only()`: with it axum-server serves without upgrades, and a
+    // job's screen is a WebSocket (0.2.49). The handshake itself already
+    // times out after 10 seconds.
     let mut tls = (*config.get_inner()).clone();
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     let config = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls));
-    let mut server = axum_server::bind_rustls(listen, config)
-        .http1_only()
-        .first_request_timeout(HEADER_READ_TIMEOUT);
+    let mut server =
+        axum_server::bind_rustls(listen, config).first_request_timeout(HEADER_READ_TIMEOUT);
     server
         .http_builder()
         .http1()
         .header_read_timeout(HEADER_READ_TIMEOUT);
+    server.http_builder().http2().max_concurrent_streams(0);
     if let Err(err) = server.handle(handle).serve(app).await {
         status_file
             .finish(

@@ -48,7 +48,6 @@ pub fn router(launcher: Arc<Launcher>) -> Router {
         .route("/local/managed/edit", get(managed_edit))
         .route("/local/logs", get(logs_page))
         .route("/local/logs/{id}", get(log_file))
-        .merge(crate::screen::routes())
         .layer(from_fn(local_only))
         .with_state(launcher)
 }
@@ -858,14 +857,9 @@ fn jobs_table(rows: &[JobRow], lang: Lang) -> String {
                 ),
                 None => "<span class=\"muted\">&ndash;</span>".to_string(),
             };
-            let links = if row.screen {
-                format!(
-                    "<a href=\"/local/screen/{id}\" target=\"_blank\" rel=\"noopener\"><b>{see}</b></a> &middot; {links}",
-                    id = escape(id),
-                    see = lang.t("View screen", "Ver tela"),
-                )
-            } else {
-                links
+            let links = match row.screen.then(|| screen_links(id, lang)).flatten() {
+                Some(screen) => format!("{screen} &middot; {links}"),
+                None => links,
             };
             match job {
                 Some(job) => format!(
@@ -1775,8 +1769,8 @@ fn field_text(name: &str, lang: Lang) -> (&'static str, &'static str) {
         "screen_view" => (
             lang.t("Show a running job's screen", "Mostrar a tela de uma tarefa rodando"),
             lang.t(
-                "When a job's image serves noVNC on port 6080, the job lists link to its screen, view only, on this computer. You see what the job shows. noVNC has no password: another container on this computer reaches it too.",
-                "Quando a imagem da tarefa serve noVNC na porta 6080, as listas de tarefas têm um link para a tela dela, só para ver, neste computador. Você vê o que a tarefa mostra. O noVNC não tem senha: outro container neste computador também chega nela.",
+                "When a job's image serves noVNC on port 6080, the job lists link to its screen on this computer: to watch it, or to control it with the mouse and the keyboard. Whoever holds this machine's token reaches it too, through the API (the owner's monitor). You see what the job shows. noVNC has no password: another container on this computer reaches it too.",
+                "Quando a imagem da tarefa serve noVNC na porta 6080, as listas de tarefas têm um link para a tela dela neste computador: para assistir, ou para controlar com mouse e teclado. Quem tem o token desta máquina também chega nela, pela API (o monitor do dono). Você vê o que a tarefa mostra. O noVNC não tem senha: outro container neste computador também chega nela.",
             ),
         ),
         "poll_any_image" => (
@@ -2642,6 +2636,21 @@ fn managed_state(view: &crate::managed::View, now: i64, lang: Lang) -> String {
     }
 }
 
+/// A running job's two links to its screen, on the screen's own listener:
+/// to watch it, and to use its mouse and keyboard.
+fn screen_links(id: &str, lang: Lang) -> Option<String> {
+    let view = crate::screen::link(id, false)?;
+    let control = crate::screen::link(id, true)?;
+    Some(format!(
+        "<a href=\"{view}\" target=\"_blank\" rel=\"noopener\"><b>{see}</b></a> &middot; \
+         <a href=\"{control}\" target=\"_blank\" rel=\"noopener\">{take}</a>",
+        view = escape(&view),
+        control = escape(&control),
+        see = lang.t("View screen", "Ver tela"),
+        take = lang.t("Control", "Controlar"),
+    ))
+}
+
 /// The list. `note` is the answer to the last button.
 pub(crate) fn managed_view(
     mode: bool,
@@ -2682,12 +2691,14 @@ pub(crate) fn managed_view(
             None => lang.t("never ran", "nunca rodou").to_string(),
         };
         let mut controls = String::new();
-        if let Some(id) = view.running_job.as_ref().filter(|id| screens.contains(*id)) {
-            controls += &format!(
-                "<a href=\"/local/screen/{id}\" target=\"_blank\" rel=\"noopener\"><b>{}</b></a> ",
-                lang.t("View screen", "Ver tela"),
-                id = escape(id),
-            );
+        if let Some(screen) = view
+            .running_job
+            .as_ref()
+            .filter(|id| screens.contains(*id))
+            .and_then(|id| screen_links(id, lang))
+        {
+            controls += &screen;
+            controls += " ";
         }
         if view.running_job.is_some() {
             controls += &button(&d.name, "stop", lang.t("Stop", "Parar"));
