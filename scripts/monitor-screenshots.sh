@@ -89,8 +89,8 @@ const { chromium } = require("playwright");
     await page.waitForSelector(".tiles");
     await page.waitForTimeout(1500);
     // The home page: the servers, what runs, and the ended jobs closed.
-    const box = await page.locator("#detail").boundingBox();
-    await page.screenshot({ path: `${process.env.OUT}/${lang}-monitor.png`, clip: { x: 0, y: 0, width: 1280, height: Math.min(box.y + box.height + 120, 1400) }, fullPage: true });
+    const box = await page.locator("#ended-card").boundingBox();
+    await page.screenshot({ path: `${process.env.OUT}/${lang}-monitor.png`, clip: { x: 0, y: 0, width: 1280, height: Math.ceil(box.y + box.height + 16) }, fullPage: true });
     // The relay and the PCs that lend their internet.
     await page.evaluate(() => { document.getElementById("relays-card").open = true; });
     await page.waitForTimeout(500);

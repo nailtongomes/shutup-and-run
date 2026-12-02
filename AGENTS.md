@@ -9,7 +9,10 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 shellcheck scripts/*.sh
+bash scripts/lint-config.sh
 ```
+
+`scripts/lint-config.sh` (seconds, in CI's first job) reads every JSON file, resolves the compose files with `examples/relay/.env.example`, checks that every variable `compose.yml` reads is named there, that every picture a Markdown or HTML file names is there, and builds the project's page (`site/`, `scripts/build-site.sh`). CI also runs `actionlint` on the workflows and `cargo-deny` (`deny.toml`: RustSec advisories, permissive licenses, crates.io only); `audit.yml` runs the advisories weekly, and Dependabot proposes updates monthly. A new advisory that does not apply goes in `deny.toml`'s `ignore`, with its id and why. `release.yml` builds nothing before `ci.yml` passed on the same commit (`scripts/wait-ci.sh`). The project's page is `site/` (English at `/`, Portuguese at `/pt/`), with the README's pictures, published by `pages.yml` from `main`; it is for people who will never read the README: no claim there that the README does not back.
 
 `scripts/install.ps1` and `scripts/shutup-and-run.bat` have no linter in CI. The `.bat` is ASCII with CRLF line ends (`.gitattributes`). Keep it short and keep its checksum logic the same shape as `install.sh`.
 
@@ -66,7 +69,7 @@ sudo SMOKE_LOCAL=1 bash scripts/smoke.sh
 
 `tests/internet/relay-load.py` (Python 3, a hand test, not CI) sends a burst of streams through a real relay from simulated PCs, or freezes one PC of a login of several (`--scenario fall`), and prints what opened, how fast, and the relay's memory, files and CPU; its numbers are in docs/INTERNET.md, "How many at once".
 
-The scratch image is the Dockerfile with the musl binary copied to `./shutup-and-run` first. `scripts/size.sh` measures the launcher's RAM and CPU. It is not part of CI. Neither is `scripts/screenshots.sh`, which makes the README's pictures of the local page again (Docker, and node with Playwright); a change to the page runs it. The numbers and the reservation to make for the process are in [docs/SIZING.md](docs/SIZING.md).
+The scratch image is the Dockerfile with the musl binary copied to `./shutup-and-run` first. `scripts/size.sh` measures the launcher's RAM and CPU. It is not part of CI. Neither is `scripts/screenshots.sh`, which makes the README's pictures of the local page again (Docker, and node with Playwright); a change to the page runs it. `scripts/monitor-screenshots.sh` does the same for the monitor's, against a made-up scene (`scripts/monitor-scene.py`: documentation addresses, a demo token, no Docker); a change to the monitor's page runs it. The numbers and the reservation to make for the process are in [docs/SIZING.md](docs/SIZING.md).
 
 ## Keep it this shape
 

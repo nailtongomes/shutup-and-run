@@ -5,7 +5,8 @@
 #   the relay's with its .env.example, so a variable it requires and the
 #   example does not give is found here, not on the operator's server;
 # - every variable compose.yml names is in .env.example, set or commented;
-# - every picture a Markdown or HTML file names by a relative path is there.
+# - every picture a Markdown or HTML file names by a relative path is there,
+#   and the project's page (site/, scripts/build-site.sh) builds whole.
 # The workflows are read by actionlint, in the same CI job.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -42,7 +43,8 @@ import pathlib, re, sys
 bad = 0
 pattern = re.compile(r'(?:\]\(|src=")([^)"\s]+\.(?:png|jpe?g|gif|svg|webp))', re.I)
 for doc in pathlib.Path(".").rglob("*"):
-    if doc.suffix not in (".md", ".html") or any(p in doc.parts for p in ("target", ".git", "node_modules")):
+    # site/ takes its pictures at build time: build-site.sh checks it below.
+    if doc.suffix not in (".md", ".html") or any(p in doc.parts for p in ("target", ".git", "node_modules", "site")):
         continue
     for ref in pattern.findall(doc.read_text(encoding="utf-8", errors="replace")):
         if "://" in ref or ref.startswith(("data:", "/", "${")):
@@ -52,6 +54,10 @@ for doc in pathlib.Path(".").rglob("*"):
             bad = 1
 sys.exit(bad)
 PY
+
+site=$(mktemp -d)
+bash scripts/build-site.sh "$site/out" >/dev/null || fail "the project's page names a file it lacks"
+rm -rf "$site"
 
 if [ "$failed" -ne 0 ]; then
   exit 1

@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shutup-and-run: rode suas automações na infraestrutura que você já tem</title>
+<meta name="description" content="Auto-hospedado e open source: rode os contêineres do seu orquestrador nos seus servidores e nos PCs ociosos dos seus clientes, e saia pela internet deles. Sem conta de serverless.">
+<meta property="og:title" content="shutup-and-run">
+<meta property="og:description" content="Rode os contêineres das suas automações na infraestrutura que você já tem: seus servidores, os PCs ociosos dos clientes e a internet deles.">
+<meta property="og:image" content="https://nailtongomes.github.io/shutup-and-run/img/pt-monitor.png">
+<meta name="theme-color" content="#1f7a4d">
+<link rel="alternate" hreflang="en" href="../">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f7a4d'/%3E%3Cpath d='M9 11l6 5-6 5M17 22h7' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./">shutup-and-run <span>open source</span></a>
+    <nav>
+      <a href="#por-que">Por quê</a>
+      <a href="#como">Como funciona</a>
+      <a href="#telas">Telas</a>
+      <a href="#comecar">Começar</a>
+      <a href="https://github.com/nailtongomes/shutup-and-run/blob/main/README.pt-BR.md">GitHub</a>
+      <a href="../" lang="en">English</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap">
+    <p class="kicker">Auto-hospedado · MIT · um binário pequeno</p>
+    <h1>Rode suas automações na infraestrutura que você já tem.</h1>
+    <p class="lead">Seu orquestrador (n8n, Kestra ou a sua própria API) entrega uma tarefa. O shutup-and-run sobe esse contêiner nos seus servidores ou no PC ocioso de um cliente, mantém tudo dentro de limites e avisa como terminou. Um PC fraco demais para contêineres pode emprestar a internet. Sem conta de serverless.</p>
+    <div class="cta">
+      <a class="button primary" href="#comecar">Começar</a>
+      <a class="button" href="https://github.com/nailtongomes/shutup-and-run/blob/main/README.pt-BR.md">Ver no GitHub</a>
+    </div>
+    <figure class="shot">
+      <img src="../img/pt-monitor.png" width="1280" height="1000" alt="O monitor no PC do dono: dois servidores, vagas, memória, disco, gráficos dos últimos 30 minutos e as tarefas rodando agora">
+    </figure>
+  </div>
+</section>
+
+<section id="por-que">
+  <div class="wrap story">
+    <div>
+      <p class="kicker">Por que existe</p>
+      <h2>Pagar serverless com as próprias máquinas paradas não fazia sentido.</h2>
+      <p class="intro">O shutup-and-run nasceu de um problema de solo founder. As automações precisavam rodar em algum lugar. O serverless cobrava por minuto, e manter Kestra, n8n e outros serviços lado a lado obrigava a deixar todos sincronizados. Enquanto isso, havia servidores com sobra e clientes cujos PCs e conexões ficavam sem uso a maior parte do dia.</p>
+      <blockquote>
+        <p>Fique com o orquestrador que você já usa. Instale um programa pequeno onde houver espaço e deixe ele rodar os contêineres.</p>
+        <p>Sem fila para manter, sem segundo banco de dados, sem cluster.</p>
+      </blockquote>
+    </div>
+    <div class="compare">
+      <div class="before"><b>Antes</b><span>Uma conta de serverless a cada execução, e vários orquestradores para manter em sincronia.</span></div>
+      <div class="after"><b>Com o shutup-and-run</b><span>O orquestrador envia uma tarefa. Um servidor ou um PC ocioso roda num contêiner e devolve o resultado.</span></div>
+      <div class="before"><b>Antes</b><span>Sites bloqueiam IP de datacenter, e você aluga proxies.</span></div>
+      <div class="after"><b>Com o shutup-and-run</b><span>Os contêineres saem pela conexão de casa de um cliente, com o consentimento dele, por um relay que você controla.</span></div>
+      <div class="after"><b>Um lugar para acompanhar</b><span>Uma página no seu próprio PC mostra servidores, tarefas, falhas e os PCs que emprestam internet. Nada a abrir num servidor.</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="como">
+  <div class="wrap">
+    <p class="kicker">Três formas de usar o que você tem</p>
+    <h2>Servidores, PCs ociosos e internet sobrando, numa ferramenta só.</h2>
+    <p class="intro">Use uma, duas ou as três. É o mesmo binário, instalado com uma linha.</p>
+    <div class="cards">
+      <div class="card">
+        <div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div>
+        <h3>Seus servidores</h3>
+        <p>Envie tarefas por HTTPS para uma máquina Linux sua, x86 ou ARM.</p>
+        <ul>
+          <li>Vagas, memória e disco conferidos antes de cada tarefa começar</li>
+          <li>Imagens preparadas antes, limpeza quando está ocioso</li>
+          <li>Cancele, liste e leia logs pela API ou pelo monitor</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+        <h3>O PC ocioso de um cliente</h3>
+        <p>Um PC com Windows 11 ou Linux pede trabalho à sua URL. Nada precisa ser aberto no PC.</p>
+        <ul>
+          <li>A pessoa no PC vem primeiro: limites de CPU e memória</li>
+          <li>Tarefas novas esperam com bateria baixa, numa apresentação ou fora do horário combinado</li>
+          <li>Botões de pausar e parar numa página local</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><path d="M12 19.5h.01"/></svg></div>
+        <h3>A internet de um cliente</h3>
+        <p>Um PC fraco, ou um celular no Wi-Fi, empresta a conexão de casa aos seus contêineres.</p>
+        <ul>
+          <li>Seus contêineres acessam sites com o IP do cliente</li>
+          <li>Pelo seu próprio relay, criptografado com TLS</li>
+          <li>Limite diário de dados, pausa e suspensão quando quiser</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <p class="kicker">Como uma tarefa roda</p>
+    <h2>Seu orquestrador decide. O shutup-and-run executa.</h2>
+    <div class="flow" role="img" aria-label="O orquestrador envia uma tarefa ao shutup-and-run, que roda um contêiner e devolve o resultado">
+      <div class="node"><b>n8n · Kestra · sua API</b><small>decide o que roda</small></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="node"><b>shutup-and-run</b><small>num servidor ou num PC</small></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="node"><b>seu contêiner</b><small>com limites e tempo máximo</small></div>
+    </div>
+    <p class="flow-note">Um servidor recebe as tarefas enviadas a ele. O PC de um cliente atrás de um roteador pede trabalho a cada 30 segundos. Nos dois casos, o resultado volta à sua URL de callback, uma vez, dizendo como a tarefa terminou. Um contêiner que precisa da internet de um cliente só recebe um endereço de proxy no ambiente.</p>
+  </div>
+</section>
+
+<section id="telas">
+  <div class="wrap">
+    <p class="kicker">O que você vê</p>
+    <h2>Uma página para você, e uma para a pessoa no PC.</h2>
+    <p class="intro">O monitor roda no seu próprio PC e lê seus servidores e relays com os tokens deles. A página local roda no PC do cliente, só para quem está sentado nele.</p>
+    <div class="screens">
+      <figure class="wide">
+        <div class="shot"><img src="../img/pt-monitor-relays.png" width="1248" height="428" alt="Relays de internet no monitor: PCs emprestando a conexão, de onde cada um conecta, conexões, contêineres e dados usados" loading="lazy"></div>
+        <figcaption>Os PCs que emprestam internet: quem está conectado, quem está em espera, quem está fora, e a instalação de um novo em uma linha.</figcaption>
+      </figure>
+      <div class="pair wide">
+        <figure>
+          <div class="shot"><img src="../img/pt-status.png" width="1100" height="870" alt="A página local no PC de um cliente: o estado, a tarefa rodando agora e as últimas tarefas com os logs" loading="lazy"></div>
+          <figcaption>No PC do cliente: o que está rodando, um botão de pausa e o log de cada tarefa, tudo na própria máquina.</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="../img/pt-phone.png" width="390" height="844" alt="A página local num celular" loading="lazy"></div>
+          <figcaption>Funciona no celular, no modo claro ou escuro.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <p class="kicker">Confiança</p>
+    <h2>Emprestar o PC não pode parecer perder o PC.</h2>
+    <p class="intro">Clientes emprestam as máquinas porque nada disso atrapalha o dia deles. Essas regras são fixas no programa, e nada as desliga de longe.</p>
+    <ul class="trust">
+      <li>Todo contêiner tem limite de CPU e de memória. Uma tarefa que pede mais do que o PC pode dar é recusada, nunca espremida.</li>
+      <li>Nenhuma tarefa nova começa com pouca memória ou pouco disco. Num PC pequeno, nada começa até o dono autorizar.</li>
+      <li>Uma tarefa em andamento nunca é derrubada porque a pessoa voltou. O trabalho novo apenas espera.</li>
+      <li>Só rodam as imagens que você permite. Ninguém pede portas, montagens ou contêineres privilegiados.</li>
+      <li>O PC nunca abre uma porta para a internet, e a página local só responde à própria máquina.</li>
+      <li>O empréstimo de internet nunca alcança a rede interna do cliente e só é ligado no próprio PC.</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <p class="kicker">Custo baixo para manter</p>
+    <h2>Pequeno a ponto de você esquecer que está lá.</h2>
+    <div class="facts">
+      <div class="fact"><b>1 binário</b><span>estático, cerca de 15 MB, com o SQLite dentro</span></div>
+      <div class="fact"><b>&lt; 10 MiB</b><span>de RAM para o programa enquanto as tarefas rodam</span></div>
+      <div class="fact"><b>0 portas</b><span>para abrir no PC de um cliente</span></div>
+      <div class="fact"><b>33 MiB</b><span>para um relay com 500 conexões sobre TLS</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="comecar">
+  <div class="wrap">
+    <p class="kicker">Começar</p>
+    <h2>Do zero à primeira tarefa em poucos minutos.</h2>
+    <div class="steps">
+      <div class="step">
+        <h3>Um servidor Linux que recebe tarefas</h3>
+        <p>Instala o Docker se precisar e mostra o endereço e o token. Use o nome da sua imagem.</p>
+        <pre><code>curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/voce/worker bash</code></pre>
+      </div>
+      <div class="step">
+        <h3>Um PC com Windows 11 que pede trabalho</h3>
+        <p>Com o WSL2 habilitado uma vez, no PowerShell, como o usuário que fica conectado:</p>
+        <pre><code>irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
+shutup-and-run wsl install --poll-url "https://orquestrador.example/poll"</code></pre>
+      </div>
+      <div class="step">
+        <h3>Acompanhe tudo do seu PC</h3>
+        <p>Adicione seus servidores e relays na página que abre em <code>http://127.0.0.1:8789/</code>.</p>
+        <pre><code>shutup-and-run monitor</code></pre>
+      </div>
+    </div>
+    <p class="intro" style="margin-top:28px">Emprestar internet, o relay com TLS, push e pull e o contrato da API estão no <a href="https://github.com/nailtongomes/shutup-and-run/blob/main/README.pt-BR.md">README</a> e no <a href="https://github.com/nailtongomes/shutup-and-run/blob/main/docs/FAQ.pt-BR.md">FAQ</a>. Um agente de IA também pode rodar cada comando: nenhum faz perguntas, e todos imprimem JSON.</p>
+    <div class="cta">
+      <a class="button primary" href="https://github.com/nailtongomes/shutup-and-run/blob/main/README.pt-BR.md#início-rápido">Ler o início rápido</a>
+      <a class="button" href="https://github.com/nailtongomes/shutup-and-run/releases/latest">Última versão</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>O shutup-and-run é open source, com licença MIT.</span>
+    <span><a href="https://github.com/nailtongomes/shutup-and-run">GitHub</a> · <a href="../" lang="en">English</a></span>
+  </div>
+</footer>
+</body>
+</html>
