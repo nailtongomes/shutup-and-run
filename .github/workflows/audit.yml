@@ -1,0 +1,21 @@
+# Once a week, the RustSec advisories against Cargo.lock (deny.toml): a
+# vulnerability published after the last push fails this run, and GitHub
+# tells the owner. CI checks the same on every push.
+name: audit
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories

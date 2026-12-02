@@ -1,0 +1,29 @@
+# Updates proposed once a month, one pull request per kind, so each goes
+# through CI like any other change. The relay's own image in the compose
+# files is bumped by the release, not here (a test holds it to Cargo.toml).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+  # certbot in the relay's compose file, Pebble and certbot in the TLS test.
+  - package-ecosystem: docker-compose
+    directories: ["/examples/relay", "/tests/internet"]
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: ghcr.io/nailtongomes/shutup-and-run-relay
+    groups:
+      images:
+        patterns: ["*"]

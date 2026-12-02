@@ -18,6 +18,20 @@ jobs:
       - run: shellcheck scripts/*.sh tests/poll-mock/*.sh tests/internet/*.sh tests/screen/*.sh tests/server/*.sh
       - name: windows fallback launcher shape
         run: python3 scripts/windows/check-sar-launcher.py
+      # Seconds, before the long jobs: the JSON files, the compose files with
+      # .env.example, and the workflows themselves (release.yml and image.yml
+      # run only on main, so their mistakes would show on release day).
+      - name: JSON, compose files and .env.example
+        run: bash scripts/lint-config.sh
+      - name: the workflows (actionlint)
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
+      # The dependencies: RustSec advisories, licenses, crates.io only
+      # (deny.toml; audit.yml runs the advisories weekly too).
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources
 
   # The Windows .exe is the WSL supervisor. Before anything is installed the
   # runner has no shutup-and-run distribution, so the doctor must stop early
