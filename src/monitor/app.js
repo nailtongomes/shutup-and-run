@@ -27,6 +27,9 @@ const T = {
     jobs: "Running jobs", no_jobs: "No job running.", id: "id", job_key: "job_key", ckey: "concurrency_key",
     image: "image", phase: "phase", running_for: "running for", cpu: "CPU", mem_peak: "memory peak",
     cancel_job: "Cancel", confirm_cancel: "Cancel job {} ({}) on {}?\n\nIts container is stopped now; its callback says launcher_kill.",
+    take_control: "Take control", confirm_screen: "Take control of job {} on {}?\n\nIts screen opens in a tab of its own, with your mouse and keyboard. One job at a time: another job's screen closes this one.",
+    screen_taken: "The screen of job {} is open in its tab.", screen_bar: "Controlling the screen of job {} on {}.", screen_open: "Open again", screen_close: "Close",
+    screen_closed: "Screen closed.", screen_popup: "The browser blocked the tab: open {}",
     cancelled: "Job {} cancelled.", images: "Images prepared", no_images: "None since the service started. Prepare one with POST /v1/images/pull (see Docs).",
     prepare_failures: "Preparations that failed: {}", refusals: "Refused since the service started", no_refusals: "None.",
     ended: "Ended jobs in the history", averages: "Pulls: {} (average {} s) · starts: {} (average {} s)",
@@ -155,6 +158,9 @@ const T = {
     jobs: "Tarefas rodando", no_jobs: "Nenhuma tarefa rodando.", id: "id", job_key: "job_key", ckey: "concurrency_key",
     image: "imagem", phase: "fase", running_for: "rodando há", cpu: "CPU", mem_peak: "pico de memória",
     cancel_job: "Cancelar", confirm_cancel: "Cancelar a tarefa {} ({}) em {}?\n\nO contêiner é parado agora; o callback diz launcher_kill.",
+    take_control: "Assumir controle", confirm_screen: "Assumir o controle da tarefa {} em {}?\n\nA tela dela abre numa aba própria, com o seu mouse e teclado. Uma tarefa por vez: a tela de outra tarefa fecha esta.",
+    screen_taken: "A tela da tarefa {} está aberta na aba dela.", screen_bar: "Controlando a tela da tarefa {} em {}.", screen_open: "Abrir de novo", screen_close: "Fechar",
+    screen_closed: "Tela fechada.", screen_popup: "O navegador bloqueou a aba: abra {}",
     cancelled: "Tarefa {} cancelada.", images: "Imagens preparadas", no_images: "Nenhuma desde que o serviço iniciou. Prepare com POST /v1/images/pull (veja Docs).",
     prepare_failures: "Preparos que falharam: {}", refusals: "Recusas desde que o serviço iniciou", no_refusals: "Nenhuma.",
     ended: "Tarefas encerradas no histórico", averages: "Pulls: {} (média {} s) · inícios: {} (média {} s)",
@@ -321,6 +327,24 @@ async function call(path, body) {
   return { ok: response.ok && data.ok !== false, data, response, text };
 }
 
+// One job's screen at a time, in one tab of its own: taking another job's
+// screen reuses that tab, and the monitor ends the connection before.
+async function takeScreen(server, id, el) {
+  const tab = window.open("about:blank", "shutup-and-run-screen");
+  if (tab) tab.opener = null;
+  el.disabled = true;
+  const r = await call("/api/screen", { name: server, id });
+  el.disabled = false;
+  if (r.ok) {
+    if (tab) tab.location.href = r.data.url;
+    flash(tab ? fmt(T.screen_taken, String(id).slice(0, 12)) : fmt(T.screen_popup, r.data.url), tab ? "ok" : "warn");
+  } else {
+    if (tab) tab.close();
+    flash([r.data.error, r.data.hint].filter(Boolean).join(" — "), "bad");
+  }
+  refresh();
+}
+
 function flash(text, cls) {
   const el = $("flash");
   el.textContent = text;
@@ -349,6 +373,11 @@ function level(s) {
 
 function render() {
   if (!state) return;
+  const sc = state.screen;
+  $("screen-bar").hidden = !sc;
+  $("screen-bar").innerHTML = sc ? `${esc(fmt(T.screen_bar, String(sc.id).slice(0, 12), sc.name))}
+    <button type="button" class="small" data-screen-open="1">${esc(T.screen_open)}</button>
+    <button type="button" class="small danger" data-screen-close="1">${esc(T.screen_close)}</button>` : "";
   const servers = state.servers || [];
   if (!servers.some((s) => s.name === selected)) selected = servers.length ? servers[0].name : null;
   $("servers").innerHTML = servers.map((s) => {
@@ -521,6 +550,7 @@ function jobsCard(s) {
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td>
       <td>${esc(bytes(j.memory_peak_bytes))}</td>
       <td><button type="button" class="small" data-log="${esc(j.id)}">${esc(T.log)}</button>
+        <button type="button" class="small" data-screen="${esc(j.id)}">${esc(T.take_control)}</button>
         <button type="button" class="small danger" data-cancel="${esc(j.id)}" data-key="${esc(j.job_key ?? "")}">${esc(T.cancel_job)}</button></td></tr>`;
   }
   return out + `</tbody></table></div></div>`;
@@ -656,6 +686,15 @@ document.addEventListener("click", async (event) => {
     const r = await call("/api/cancel", { name: selected, id: d.cancel });
     flash(r.ok ? fmt(T.cancelled, d.cancel) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 1500);
+  } else if (d.screen) {
+    if (!confirm(fmt(T.confirm_screen, String(d.screen).slice(0, 12), selected))) return;
+    takeScreen(selected, d.screen, el);
+  } else if (d.screenOpen && state && state.screen) {
+    takeScreen(state.screen.name, state.screen.id, el);
+  } else if (d.screenClose) {
+    await call("/api/screen/close", {});
+    flash(T.screen_closed, "ok");
+    refresh();
   } else if (d.retry) {
     const r = await call("/api/servers/retry", { name: d.retry });
     if (!r.ok) flash(r.data.error, "bad");

@@ -151,9 +151,11 @@ pub struct Settings {
     pub certificate_enabled: bool,
     /// The file name the certificate was imported from. For display only.
     pub certificate_name: Option<String>,
-    /// The local page shows, view only, the screen of a running job whose
-    /// image serves noVNC on port 6080 (`src/screen.rs`). Off unless set on
-    /// this machine: no request, poll answer or API call turns it on.
+    /// A running job's screen, when its image serves noVNC on port 6080
+    /// (`src/screen.rs`): on the local page's links, to watch or control,
+    /// and through the API with the token (0.2.49). Off unless set on this
+    /// machine, except on a server, where it is on unless set off: no
+    /// request, poll answer or API call turns it on.
     pub screen_view: bool,
     /// Where the imported certificate and its password are kept, mode 600.
     pub certificate_dir: PathBuf,
@@ -786,7 +788,8 @@ impl Settings {
             lend_on_metered,
             certificate_enabled,
             certificate_name,
-            screen_view: file.screen_view.unwrap_or(false),
+            // A server is the owner's: its jobs' screens are his to take.
+            screen_view: file.screen_view.unwrap_or(server),
             certificate_dir: PathBuf::from(CERTIFICATE_DIR),
             secrets_dir: default_secrets_dir(&history_dir),
             config_json: None,
@@ -1629,6 +1632,7 @@ mod tests {
             assert!(plain.cleanup_hours.is_none());
             assert_eq!(plain.max_jobs_per_key, 2);
             assert_eq!(plain.history_rows(), crate::launcher::MAX_HISTORY_ROWS);
+            assert!(!plain.screen_view, "{extra}");
         }
         let server = load("resource_profile = \"server\"").unwrap();
         assert!(server.server && !server.shared_pc && server.commits_memory());
@@ -1649,6 +1653,13 @@ mod tests {
         assert_eq!(server.pull_policy, PullPolicy::Never);
         assert_eq!(server.cleanup_hours.as_ref().unwrap().text, "sun 01-03");
         assert!(server.poll_url.is_none());
+        // The owner's machine: its jobs' screens are on unless set off.
+        assert!(server.screen_view);
+        assert!(
+            !load("resource_profile = \"server\"\nscreen_view = false")
+                .unwrap()
+                .screen_view
+        );
 
         // Each figure can be set; 0 turns the start limit and the shm off.
         let set = load(

@@ -1943,7 +1943,7 @@ impl Launcher {
             .ok()
     }
 
-    /// Where the local page reaches the screen of job `id`: only with
+    /// Where the local page and the API reach the screen of job `id`: only with
     /// `screen_view` on, only while the job runs, and only the address the
     /// daemon gives for its container.
     pub async fn screen_address(&self, id: &str) -> Option<std::net::SocketAddr> {

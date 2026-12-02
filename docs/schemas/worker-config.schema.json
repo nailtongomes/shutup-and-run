@@ -209,7 +209,7 @@
     "screen_view": {
       "type": "boolean",
       "default": false,
-      "description": "The local page shows, view only, the screen of a running job whose image serves noVNC on port 6080 of its container (/local/screen/JOB_ID). Needs status_page. Set on this machine only (the page's admin login, or `shutup-and-run config set screen_view true`); no job, poll answer or API call can set it. The person at the PC sees what the job shows on its screen. noVNC usually has no password, and another container on the same Docker bridge reaches that port too."
+      "description": "A running job's screen, when its image serves noVNC on port 6080 of its container: the local page links to it on a listener of its own on 127.0.0.1, to watch or to control, and the API serves it with the token (GET /v1/jobs/{id}/screen/..., 0.2.49) for the owner's monitor. Off by default, on by default with resource_profile server. Set on this machine only (the page's admin login, or `shutup-and-run config set screen_view true`); no job, poll answer or API call can set it. Whoever sees it sees what the job shows. noVNC usually has no password, and another container on the same Docker bridge reaches that port too."
     },
     "history_path": {
       "type": "string",
