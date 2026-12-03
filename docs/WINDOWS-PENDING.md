@@ -173,3 +173,12 @@ O CI roda `tests/windows-server/serve.ps1` no runner do Windows (um script `.py`
 - [ ] `memory` de `1g` num script que cresce além disso: a tarefa termina com erro de memória do próprio script, e `jobs` mostra `oom`.
 - [ ] Pelo relay (`reach` na config), o monitor de outro PC vê a VM, empurra um lote e cancela uma tarefa.
 - [ ] Reiniciar o `serve` com uma tarefa rodando: o script some, e a tarefa aparece uma vez como `interrupted`.
+
+## 0.2.51: VM por Área de Trabalho Remota, sem "em espera: apresentando"
+
+Na sessão 0 (a tarefa no boot, como SYSTEM) e numa sessão de Área de Trabalho Remota desconectada, o Windows não é mais perguntado sobre apresentação; e `--lend-on-presenting` / `lend_on_presenting` aceitam a tela cheia numa máquina sem ninguém à frente. Só uma VM de verdade mostra:
+
+- [ ] **VM com a linha do monitor.** A linha de **+ Novo PC** para VM Windows (PowerShell como administrador): o PC fica conectado no monitor, sem "em espera", conectado por RDP, com a janela do RDP fechada e depois do reboot sem ninguém logado.
+- [ ] **VM já instalada.** Como administrador, `shutup-and-run internet on --lend-on-presenting --wait 60`: conecta com o mesmo id e a mesma senha (o monitor não pede nova aprovação) e a espera some; `shutup-and-run internet on --wait 60` sozinho volta a esperar numa tela cheia.
+- [ ] **PC de pessoa.** Num PC com a linha comum, uma apresentação do PowerPoint (F5) ainda põe o PC em espera com `USER_PRESENTING`.
+- [ ] **Worker.** `shutup-and-run config set lend_on_presenting true --apply` (ou a caixa **Emprestar também em apresentação ou tela cheia** na página): com um vídeo em tela cheia, os polls continuam.

@@ -166,6 +166,7 @@ O trabalho interativo do cliente tem prioridade sobre a vazão de jobs. Num PC c
 | Iniciar um job, quando (opcional) | só dentro do horário em que a máquina é emprestada, como `mon-fri 19-07; sat,sun`; a qualquer hora por padrão | `lend_hours` |
 | Iniciar um job (Windows) | não na bateria abaixo de 60%, não enquanto a pessoa apresenta ou tem um programa em tela cheia; na bateria acima de 60% os jobs começam e a página avisa | não é configurável |
 | Iniciar um job (Windows) | não numa rede limitada (o roteador do celular, um plano móvel), a menos que quem usa o PC aceite gastar esses dados | `lend_on_metered` |
+| Iniciar um job (Windows) | não durante uma apresentação ou tela cheia, a menos que seja uma máquina sem ninguém à frente (uma máquina virtual) | `lend_on_presenting` |
 | Iniciar um job, a segurança do computador | nunca com memória, disco ou processador em nível crítico; num computador pequeno ou ocupado, só depois que o dono autorizar | não é configurável; o dono decide na página local |
 
 - Quem aplica os limites é o Docker (`NanoCpus`, `Memory`, `MemorySwap`), num job de push e num de pull. Tarefa que não informa `cpu` ou `memory` recebe o limite da máquina; a que informa menos recebe o que pediu; a que informa mais é recusada, com o limite na resposta.
@@ -361,6 +362,7 @@ As chaves são as mesmas nos dois. Chave desconhecida é recusada.
 | `min_idle_secs` | `SHUTUP_AND_RUN_MIN_IDLE_SECS` | Só Windows: um job novo espera até o PC ficar estes segundos sem uso. `0` (o padrão): desligado. |
 | `lend_hours` | `SHUTUP_AND_RUN_LEND_HOURS` | Quando a máquina é emprestada, no relógio dela (no Windows, o relógio do Windows que a pessoa vê): `"19-07"`, `"mon-fri 19-07; sat,sun"`, `"mon-fri 12:00-13:30"`. Uma janela noturna pertence ao dia em que começa. Fora dela nenhum job novo começa e o worker não faz poll; a página, o `status` e o `status.json` (`lending.resumes_at`) dizem quando abre a próxima janela. Sem a chave: a qualquer hora. |
 | `lend_on_metered` | `SHUTUP_AND_RUN_LEND_ON_METERED` | Só Windows. `false` (o padrão): numa rede limitada (o roteador do celular, um plano móvel, uma conexão marcada como limitada) nenhum job novo começa e o worker não faz poll. `true`: quem usa o PC aceita que os jobs gastem esses dados. |
+| `lend_on_presenting` | `SHUTUP_AND_RUN_LEND_ON_PRESENTING` | Só Windows. `false` (o padrão): enquanto a pessoa apresenta ou um programa está em tela cheia, nenhum job novo começa e o worker não faz poll. `true`: para uma máquina sem ninguém à frente, como uma máquina virtual acessada por Área de Trabalho Remota. |
 | `default_timeout_secs` | `SHUTUP_AND_RUN_DEFAULT_TIMEOUT_SECS` | Padrão 3600. |
 | `max_timeout_secs` | `SHUTUP_AND_RUN_MAX_TIMEOUT_SECS` | Padrão 21600. No máximo 7 dias. |
 | `poll_url` | `SHUTUP_AND_RUN_POLL_URL` | Opcional. Liga o modo pull. |

@@ -2345,6 +2345,7 @@ mod tests {
             secret: SECRET.to_string(),
             lend_hours: None,
             metered: false,
+            lend_on_presenting: false,
             mobile_data: false,
             max_day_bytes: None,
             relay_token: None,

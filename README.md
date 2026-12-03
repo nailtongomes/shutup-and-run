@@ -166,6 +166,7 @@ The customer's interactive work has priority over job throughput. On a shared PC
 | Starting a job, when (optional) | only inside the hours the machine lends itself, like `mon-fri 19-07; sat,sun`; any time by default | `lend_hours` |
 | Starting a job (Windows) | not on the battery below 60%, not while the person presents or has a program in full screen; on the battery above 60% jobs start and the page says so | not configurable |
 | Starting a job (Windows) | not on a metered network (a phone's hotspot, a mobile plan), unless the person at the PC accepts spending its data | `lend_on_metered` |
+| Starting a job (Windows) | not during a presentation or full screen, unless the machine is one no one sits at (a virtual machine) | `lend_on_presenting` |
 | Starting a job, the computer's safety | never while memory, disk or processor are critical; on a small or busy computer, only after its owner authorized it | not configurable; the owner decides on the local page |
 
 - The limits are enforced by Docker (`NanoCpus`, `Memory`, `MemorySwap`), on a pushed job and on a pulled one. A task that names no `cpu` or `memory` gets the machine's limit; one that names less gets what it asked; one that names more is refused with the limit in the answer.
@@ -361,6 +362,7 @@ The keys are the same in both. An unknown key is refused.
 | `min_idle_secs` | `SHUTUP_AND_RUN_MIN_IDLE_SECS` | Windows only: a new job waits until the PC was not used for this many seconds. `0` (the default): off. |
 | `lend_hours` | `SHUTUP_AND_RUN_LEND_HOURS` | When the machine lends itself, on its clock (on Windows, the Windows clock the person sees): `"19-07"`, `"mon-fri 19-07; sat,sun"`, `"mon-fri 12:00-13:30"`. A night window belongs to the day it starts. Outside it no new job starts and the worker does not poll; the page, `status` and `status.json` (`lending.resumes_at`) say when the next window opens. Unset: any time. |
 | `lend_on_metered` | `SHUTUP_AND_RUN_LEND_ON_METERED` | Windows only. `false` (the default): on a metered network (a phone's hotspot, a mobile plan, a connection set as metered) no new job starts and the worker does not poll. `true`: the person at the PC accepts that jobs spend that data. |
+| `lend_on_presenting` | `SHUTUP_AND_RUN_LEND_ON_PRESENTING` | Windows only. `false` (the default): while the person presents or a program is in full screen, no new job starts and the worker does not poll. `true`: for a machine no one sits at, such as a virtual machine reached by Remote Desktop. |
 | `default_timeout_secs` | `SHUTUP_AND_RUN_DEFAULT_TIMEOUT_SECS` | Default 3600. |
 | `max_timeout_secs` | `SHUTUP_AND_RUN_MAX_TIMEOUT_SECS` | Default 21600. At most 7 days. |
 | `poll_url` | `SHUTUP_AND_RUN_POLL_URL` | Optional. Turns pull mode on. |

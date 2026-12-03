@@ -184,6 +184,10 @@ pub struct Settings {
     /// Windows: jobs start on a metered network too. Off: they wait for
     /// another network, so a job does not spend the person's mobile data.
     pub lend_on_metered: bool,
+    /// Windows: jobs start while a program is in full screen or the person
+    /// presents too. Off: they wait. On for a machine no one sits at, such
+    /// as a virtual machine reached by Remote Desktop.
+    pub lend_on_presenting: bool,
     /// Certificate passthrough: every container of this machine gets the
     /// owner's PKCS#12 file and its password. Off unless the owner turned it
     /// on and accepted that in the config.
@@ -276,6 +280,7 @@ struct FileConfig {
     min_idle_secs: Option<u64>,
     lend_hours: Option<String>,
     lend_on_metered: Option<bool>,
+    lend_on_presenting: Option<bool>,
     certificate_enabled: Option<bool>,
     certificate_consent: Option<bool>,
     certificate_name: Option<String>,
@@ -744,6 +749,12 @@ impl Settings {
         let lend_on_metered =
             take_bool(env, "SHUTUP_AND_RUN_LEND_ON_METERED", file.lend_on_metered)?
                 .unwrap_or(false);
+        let lend_on_presenting = take_bool(
+            env,
+            "SHUTUP_AND_RUN_LEND_ON_PRESENTING",
+            file.lend_on_presenting,
+        )?
+        .unwrap_or(false);
         let certificate_enabled = file.certificate_enabled.unwrap_or(false);
         if certificate_enabled && !file.certificate_consent.unwrap_or(false) {
             return Err(ConfigError(
@@ -884,6 +895,7 @@ impl Settings {
             min_idle_secs,
             lend_hours,
             lend_on_metered,
+            lend_on_presenting,
             certificate_enabled,
             certificate_name,
             // A server is the owner's: its jobs' screens are his to take.
@@ -1037,6 +1049,7 @@ pub const KEYS: &[Key] = &[
     key("min_idle_secs", Kind::Int, OnPage::Open),
     key("lend_hours", Kind::Text, OnPage::Open),
     key("lend_on_metered", Kind::Bool, OnPage::Open),
+    key("lend_on_presenting", Kind::Bool, OnPage::Open),
     key("certificate_enabled", Kind::Bool, OnPage::No),
     key("certificate_consent", Kind::Bool, OnPage::No),
     key("certificate_name", Kind::Text, OnPage::No),

@@ -49,6 +49,10 @@
 # On a machine no one logs on to (a virtual machine), in PowerShell as an
 # administrator, add $env:SHUTUP_AND_RUN_AT_BOOT = "1": it starts at boot as
 # SYSTEM (`internet on --at-boot`). Update it the same way, as an administrator.
+# A machine no one sits at should not wait for a "presentation" (a full-screen
+# window, or Windows' answer for a Remote Desktop): add
+# $env:SHUTUP_AND_RUN_LEND_ON_PRESENTING = "1" (`internet on --lend-on-presenting`;
+# the monitor's line for a Windows VM has it).
 #
 # Or let the poll URL say where the relay is (docs/INTEGRATION-CONTRACT.md,
 # "Internet discovery"): the person's yes, and the URL, nothing else:
@@ -190,6 +194,7 @@ try {
         if ($Relay -and $env:SHUTUP_AND_RUN_RELAY_PIN) { $On += @("--pin", $env:SHUTUP_AND_RUN_RELAY_PIN) }
         if (-not $Join -and $env:SHUTUP_AND_RUN_INTERNET_LOGIN) { $On += @("--login", $env:SHUTUP_AND_RUN_INTERNET_LOGIN) }
         if ($env:SHUTUP_AND_RUN_AT_BOOT -eq "1") { $On += @("--at-boot") }
+        if ($env:SHUTUP_AND_RUN_LEND_ON_PRESENTING -eq "1") { $On += @("--lend-on-presenting") }
         & $Exe @On
         # Exit 1 is on but not connected yet: the line above says why, and it
         # keeps trying by itself. Not a reason to undo the install.

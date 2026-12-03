@@ -35,7 +35,7 @@ Uma tarefa que já está rodando nunca é interrompida pela bateria. Os 60% são
 
 ### E durante uma reunião ou apresentação?
 
-Enquanto o Windows disser que a pessoa está apresentando, ou com um programa em tela cheia (apresentação de slides, vídeo ou jogo em tela cheia, chamada em tela cheia), nenhuma tarefa nova começa. Quando isso acaba, as tarefas voltam sozinhas. Uma chamada em janela, fora da tela cheia, não é percebida. O código é `USER_PRESENTING`.
+Enquanto o Windows disser que a pessoa está apresentando, ou com um programa em tela cheia (apresentação de slides, vídeo ou jogo em tela cheia, chamada em tela cheia), nenhuma tarefa nova começa. Quando isso acaba, as tarefas voltam sozinhas. Uma chamada em janela, fora da tela cheia, não é percebida. O código é `USER_PRESENTING`. Uma máquina sem ninguém à frente, como uma máquina virtual acessada por Área de Trabalho Remota, pode pular essa espera: `lend_on_presenting` (tarefas) ou `internet on --lend-on-presenting` (internet).
 
 Para esperar também enquanto a pessoa digita ou usa o mouse: `shutup-and-run config set min_idle_secs 300 --apply` (cinco minutos sem uso).
 

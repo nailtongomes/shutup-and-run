@@ -207,6 +207,11 @@
       "default": false,
       "description": "Windows only. False: while the PC is on a metered network (a phone's hotspot, a mobile plan, a connection set as metered, roaming or over its data limit, as Windows says), no new job starts and the worker does not poll; a running job is never stopped. True: the person at the PC accepted that jobs spend that data. Does nothing on Linux, or where Windows does not know the network's cost."
     },
+    "lend_on_presenting": {
+      "type": "boolean",
+      "default": false,
+      "description": "Windows only. False: while the person presents or a program is in full screen (SHQueryUserNotificationState, asked only in a session someone is at: never in session 0 or a disconnected Remote Desktop), no new job starts and the worker does not poll; a running job is never stopped. True: for a machine no one sits at, such as a virtual machine reached by Remote Desktop. Does nothing on Linux."
+    },
     "certificate_enabled": {
       "type": "boolean",
       "default": false,

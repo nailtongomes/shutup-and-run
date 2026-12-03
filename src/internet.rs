@@ -135,6 +135,10 @@ pub struct Settings {
     /// The person accepted that streams spend a metered network's data.
     #[serde(default)]
     pub metered: bool,
+    /// The owner accepted that streams start while a program is in full
+    /// screen: a machine no one sits at, such as a virtual machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lend_on_presenting: bool,
     /// A phone also shares on mobile data (and on a network it cannot
     /// name); without it, only on Wi-Fi. Only on Android.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1022,7 +1026,15 @@ fn hold_now(
         .lend_hours
         .as_deref()
         .and_then(|text| crate::lending::LendHours::parse(text).ok());
-    if let Some(hold) = crate::lending::hold(hours.as_ref(), feed, now, settings.metered) {
+    if let Some(hold) = crate::lending::hold(
+        hours.as_ref(),
+        feed,
+        now,
+        crate::lending::Accepts {
+            metered: settings.metered,
+            presenting: settings.lend_on_presenting,
+        },
+    ) {
         return Some(hold);
     }
     match settings.max_day_bytes {
@@ -1415,9 +1427,10 @@ pub fn proxy_url(settings: &Settings, proxy_port: Option<u16>, reveal: bool) -> 
 
 pub fn usage() -> &'static str {
     "\
-shutup-and-run internet on (--relay HOST:PORT [--tls [--pin SHA256]] | --discover URL | --join sars://...)
+shutup-and-run internet on [--relay HOST:PORT [--tls [--pin SHA256]] | --discover URL | --join sars://...]
         [--login ID:PASSWORD | --id NAME] [--token TOKEN] [--hours \"mon-fri 19-07\"]
-        [--max-day 5g] [--metered] [--mobile-data] [--at-boot] [--wait SECONDS] [--json]
+        [--max-day 5g] [--metered] [--lend-on-presenting] [--mobile-data] [--at-boot]
+        [--wait SECONDS] [--json]
     lend this PC's internet connection to the operator's containers, through
     the relay the operator runs. No WSL, no Docker; a worker on this PC may
     run beside it. It starts now and at every logon (Windows: task
@@ -1425,7 +1438,8 @@ shutup-and-run internet on (--relay HOST:PORT [--tls [--pin SHA256]] | --discove
     Termux:Boot script and termux-wake-lock). Turning it on here is
     the PC owner's consent. New connections wait while the worker or this
     mode is paused, outside --hours, on a battery under 60%, while the person
-    presents, on a metered network unless --metered, and once the day's bytes
+    presents (unless --lend-on-presenting, for a machine no one sits at),
+    on a metered network unless --metered, and once the day's bytes
     reach --max-day, and on a phone while it is off Wi-Fi unless
     --mobile-data. One already open is never cut. --login takes the id and
     the password the operator chose (else they are made here). --token is
@@ -1439,8 +1453,10 @@ shutup-and-run internet on (--relay HOST:PORT [--tls [--pin SHA256]] | --discove
     trusts, or, with --pin, its SHA-256 (a self-signed one); never plain
     TCP instead. --at-boot (Windows, as an administrator): start at
     boot as SYSTEM, with no one logged on, for a machine that only lends
-    (a virtual machine). --wait returns once connected, or exits 1 with
-    the reason.
+    (a virtual machine). With no relay given, the one already set: the
+    id, the password, the token and TLS are kept, and the conditions are
+    the ones given now (`internet on --lend-on-presenting`). --wait returns
+    once connected, or exits 1 with the reason.
 shutup-and-run internet pause [--for 1h] | resume
     new connections wait (30m, 2h, 1d, day; 1h when not given), or stop
     waiting. The page has the same buttons.
@@ -1716,7 +1732,14 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
             "--wait",
             "--pin",
         ],
-        &["--metered", "--mobile-data", "--at-boot", "--json", "--tls"],
+        &[
+            "--metered",
+            "--lend-on-presenting",
+            "--mobile-data",
+            "--at-boot",
+            "--json",
+            "--tls",
+        ],
     )
     .map_err(|e| e.0)?;
     if flags.has("--mobile-data") && !crate::android::PHONE {
@@ -1745,29 +1768,35 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
             "--join already has the relay, the login and the token: give it alone".to_string(),
         );
     }
+    // An unreadable file holds this PC's id and password: never made again
+    // over it, which would turn the PC into a new one without a word.
+    let old = load_settings(dir).map_err(|e| unreadable(&e))?;
     let discovered = match (
         flags.get("--relay"),
         flags.get("--discover"),
         flags.get("--join"),
     ) {
         (Some(_), Some(_), _) => return Err("--relay or --discover, not both".to_string()),
-        (None, None, None) => {
+        // Again on the relay already set, to change a condition: the
+        // same PC, with the same password.
+        (None, None, None)
+            if old.is_none() || flags.has("--tls") || flags.get("--pin").is_some() =>
+        {
             eprintln!("{}", usage());
             return Ok(ExitCode::from(2));
         }
+        (None, None, None) => None,
         (_, _, Some(code)) => Some(parse_join(code)?),
         (_, Some(url), None) => Some(discover(url).await?),
         (Some(_), None, None) => None,
     };
-    let relay = match (&discovered, flags.get("--relay")) {
-        (Some(found), _) => found.relay.clone(),
-        (None, Some(relay)) if valid_target(relay) => relay.to_string(),
-        (None, relay) => return Err(format!("--relay {}: give HOST:PORT", relay.unwrap_or(""))),
+    let relay = match (&discovered, flags.get("--relay"), &old) {
+        (Some(found), _, _) => found.relay.clone(),
+        (None, Some(relay), _) if valid_target(relay) => relay.to_string(),
+        (None, None, Some(old)) => old.relay.clone(),
+        (None, relay, _) => return Err(format!("--relay {}: give HOST:PORT", relay.unwrap_or(""))),
     };
     let relay = relay.as_str();
-    // An unreadable file holds this PC's id and password: never made again
-    // over it, which would turn the PC into a new one without a word.
-    let old = load_settings(dir).map_err(|e| unreadable(&e))?;
     // A flag wins over what the URL said.
     let login = match flags.get("--login") {
         Some(text) => Some(parse_login(text)?),
@@ -1844,6 +1873,7 @@ async fn on_cli(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
         },
         lend_hours: hours,
         metered: flags.has("--metered"),
+        lend_on_presenting: flags.has("--lend-on-presenting"),
         mobile_data: flags.has("--mobile-data"),
         max_day_bytes,
         relay_token,
@@ -2163,6 +2193,7 @@ pub fn status_out(
         "proxy": proxy_url(settings, port, false),
         "lend_hours": settings.lend_hours,
         "metered": settings.metered,
+        "lend_on_presenting": settings.lend_on_presenting,
         "max_day_bytes": settings.max_day_bytes,
         "relay_token": settings.relay_token.is_some(),
         "consent_at": settings.consent_at,
@@ -2588,6 +2619,7 @@ mod tests {
             secret: "0123456789abcdef0123456789abcdef".to_string(),
             lend_hours: None,
             metered: false,
+            lend_on_presenting: false,
             mobile_data: false,
             max_day_bytes: None,
             relay_token: None,
@@ -2719,6 +2751,28 @@ mod tests {
         assert_eq!(read_settings(&dir), Some(s));
         std::fs::write(dir.join(FILE), r#"{"enabled":true,"extra":1}"#).unwrap();
         assert_eq!(read_settings(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn on_without_a_relay_needs_one_already_set() {
+        let dir = std::env::temp_dir().join(format!("sar-internet-n-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Nothing set yet: the usage, and nothing written.
+        let args = ["--lend-on-presenting"].map(String::from);
+        assert_eq!(on_cli(&dir, &args).await.unwrap(), ExitCode::from(2));
+        assert!(!dir.join(FILE).exists());
+        // Set, but --tls without a relay names no relay to check.
+        std::fs::create_dir_all(&dir).unwrap();
+        write_settings(&dir, &settings("relay.example.com:7000")).unwrap();
+        let args = ["--tls"].map(String::from);
+        assert_eq!(on_cli(&dir, &args).await.unwrap(), ExitCode::from(2));
+        // The field is left out of a file that does not need it, and read.
+        let mut s = settings("relay.example.com:7000");
+        assert!(!serde_json::to_string(&s).unwrap().contains("presenting"));
+        s.lend_on_presenting = true;
+        write_settings(&dir, &s).unwrap();
+        assert_eq!(load_settings(&dir), Ok(Some(s)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
