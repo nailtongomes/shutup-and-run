@@ -1029,3 +1029,11 @@ Context: a Windows server (0.2.51) was set up by hand: a config.json in the user
 Decision: `install.ps1` with `SHUTUP_AND_RUN_PROFILE=server`, the same variable as `install.sh`, and the same ones for the monitor's line (`SHUTUP_AND_RUN_REACH`, `SHUTUP_AND_RUN_API_TOKEN`). It writes config.json once, as `install.sh` does (the `.exe` then validates it, and an invalid one is removed), with `listen` on loopback in plain HTTP; `reach` is the way in from elsewhere. It registers `shutup-and-run-server` as the WSL worker's task is registered (`Register-ScheduledTask`, a logon trigger for this user, no elevation, restarted on failure), and checks `/health`. A config already there makes the plain line the server's update. It refuses a PC with the WSL worker's task, and a poll URL.
 
 Cost: no certificate is made: PowerShell 5.1 cannot write a PEM key without a library, and a server on the network in plain HTTP would carry its token in the clear. A server reached directly, not through the relay, gets its certificate and `listen` by hand. `config set ... --apply` does not restart a Windows server (it signals a Linux process); the install line does. Memory for Windows itself is 4 to 8 GiB, where Linux keeps 2 to 8.
+
+## A server shared with its client's monitor (0.2.52)
+
+Context: the owner watches every server from one monitor. A client whose bots run on a server of the owner's wants to watch and drive them too, from their own PC, while the owner keeps supervising.
+
+Decision: **Share with its client** on a server's card exports a snapshot narrowed to that server, its token and the templates bound to it (`POST /api/export` with `server`), always sealed with a password, marked `share` in the clear so the client's **Restore snapshot** merges it by default. The same file format and import as a whole snapshot: no new route, no new file kind, nothing on the server.
+
+Cost: the client holds the server's one token, so they can do on it all the owner can through the API (one machine, one bearer token: no read-only or per-person token). Taking it back is changing the token on the server and in the owner's monitor. Two monitors poll the same server, each every few seconds; a server's bans count both. Templates may name Values the client does not have; they fill them in on their side.
