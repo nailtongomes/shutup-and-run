@@ -1,0 +1,11 @@
+{
+  "image": "https://scripts.example.com/rpa/import-invoices.py",
+  "command": ["--day", "2026-01-31"],
+  "env": {
+    "CUSTOMER": "example-customer"
+  },
+  "timeout_secs": 1800,
+  "memory": "1g",
+  "job_key": "import-invoices-2026-01-31",
+  "concurrency_key": "import-invoices"
+}

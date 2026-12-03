@@ -537,6 +537,15 @@ On a Windows worker these exist only on `127.0.0.1` inside the WSL2 distribution
 
 A server with `reach` in its config answers every route above, with the same token and the same answers, at `https://RELAY:PORT/s/ID` + the route: `POST https://relay.example.com:7000/s/vm-3/v1/jobs`. The relay strips `/s/ID`, replaces `X-Forwarded-For` with the caller's address (which the server's bans use), and closes the connection after each answer (an `Upgrade`, the screen's WebSocket, stays open). What the relay itself answers on that path, before the server: `503` `server ID is not connected to this relay now` and `502` when its connections did not answer, both with `Retry-After: 10`; `403` while the operator suspended it; `400` for a request that is not HTTP/1.x. All plain text. Verify the relay's certificate, not the server's. [SERVER.md](SERVER.md#through-your-relay-no-domain-no-port-no-reverse-proxy-0250).
 
+### A Windows server: the image is a script's address (0.2.51)
+
+On a Windows server (`resource_profile = "server"` on the Windows `.exe`, [SERVER.md](SERVER.md#a-windows-server-scripts-no-wsl-0251)) every route and answer above is the same, but `image` is the address of a script on its allowlist, and `command` is the script's arguments ([examples/job-request.script.json](schemas/examples/job-request.script.json)):
+
+- `https://HOST[:PORT]/PATH/NAME.EXT`, or `http://` to the machine itself; `EXT` is `py`, `ps1`, `cmd`, `bat` or `exe`; each part of the path is letters, digits, `.`, `_`, `-` or `~`; no query, no login, no `..`, no `%`; written as it is fetched (a lowercase host, no default port). Anything else is `400` `bad_request`; a container image is `400` there too, and an address is `400` on any other machine.
+- `#sha256=` and 64 lowercase hex characters at the end pin the script's content. The pin is part of what the job ran (`image` in its answers and callback), not of what the allowlist matches.
+- `POST /v1/images/pull` with an address fetches the script, and `GET /v1/images/pull?image=` says whether it is here. `shm` is accepted and has no effect. A job's `memory` and `cpu` are its Job Object's: everything the script starts counts against them, and ends with it.
+- A failure to fetch is `reason` `start_failed`, as a pull that failed; an `exit_code` is the script's own, and `137` the server ended it (a timeout, a cancel).
+
 ## 8. Validating against the schemas
 
 The schemas reference each other by relative `$ref`, so load them all and register them by `$id`:
@@ -598,6 +607,7 @@ What an orchestrator may rely on, and what `src/contract.rs` fails on if it chan
 - `reason` on every refusal of a push, `409` `image not present`, `machine` in `/health`, `POST`/`GET /v1/images/pull` and `POST /v1/maintenance/cleanup` were added in 0.2.35. A key more in a body a reader already parses; the `409` only on a machine with `pull_policy` `never`, which is the `server` profile's default and nobody else's.
 - `GET /v1/jobs?state=ended` was added in 0.2.38. Before it, that `state` was `400`; nothing else changed.
 - `GET /v1/jobs/{id}/screen` and `GET /v1/jobs/{id}/screen/{path}` were added in 0.2.49. A caller that does not call them sees nothing new.
+- From 0.2.51 a Windows server takes a script's address as `image` ([A Windows server](#a-windows-server-the-image-is-a-scripts-address-0251)); the request's shape is unchanged, and so is every other machine.
 - From 0.2.50 a server with `reach` also answers every route at `https://RELAY:PORT/s/ID` + the route, through the operator's relay ([Through the operator's relay](#through-the-operators-relay-0250)). Its own port answers as before.
 - `concurrency_key`, `429` `concurrency key busy`, the `reason` `launcher_kill`, `GET /v1/jobs?state=running`, `DELETE /v1/jobs/{id}` and the `server` profile were added in 0.2.34. A caller that sends no `concurrency_key` and calls neither route sees nothing new; a reader that treats a `reason` it does not know as "not succeeded" needs no change, and one that validates against the schema needs the new one.
 - Every poll answer form in [section 3](#3-poll), the bare task and the empty forms included.

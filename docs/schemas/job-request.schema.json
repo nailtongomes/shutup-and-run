@@ -10,11 +10,18 @@
   "additionalProperties": false,
   "properties": {
     "image": {
-      "description": "The image to pull and run. Lowercase, no whitespace or control characters, no '..' or '//', does not start with '-' or end with ':'. On a push it must match the machine's allowlist (403 otherwise). A polled task skips the allowlist only when the machine sets poll_any_image.",
+      "description": "The image to pull and run. Lowercase, no whitespace or control characters, no '..' or '//', does not start with '-' or end with ':'. On a push it must match the machine's allowlist (403 otherwise). A polled task skips the allowlist only when the machine sets poll_any_image. On a Windows server (0.2.51, docs/SERVER.md) it is the address of a script instead: https://HOST/PATH/NAME.EXT (or http:// to the machine itself), EXT one of py, ps1, cmd, bat, exe, each part of the path letters, digits, '.', '_', '-' or '~', no query and no login; '#sha256=' and 64 lowercase hex characters at the end pin its content. It must be on that server's allowlist of addresses and folders, and command is then the script's arguments.",
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "pattern": "^(?!-)(?!.*\\.\\.)(?!.*//)(?!.*:$)[^\\sA-Z]+$"
+      "anyOf": [
+        {
+          "pattern": "^(?!-)(?!.*\\.\\.)(?!.*//)(?!.*:$)[^\\sA-Z]+$"
+        },
+        {
+          "pattern": "^https?://[a-z0-9.\\-\\[\\]:]+(/[A-Za-z0-9._~\\-]+)+\\.[A-Za-z]{2,3}(#sha256=[0-9a-f]{64})?$"
+        }
+      ]
     },
     "job_key": {
       "description": "Idempotency key on this one machine. While a job with this key is in the machine's history, the same key returns that job and starts nothing, whatever the rest of the request says.",

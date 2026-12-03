@@ -1588,17 +1588,22 @@ pub async fn base_checks() -> (Found, Option<Settings>) {
         },
     };
 
-    let docker = match crate::bollard_rt::connect_docker() {
-        Ok(docker) => tokio::time::timeout(Duration::from_secs(10), docker.ping())
-            .await
-            .map_err(|_| "no answer in 10 s".to_string())
-            .and_then(|r| r.map(|_| ()).map_err(|e| e.to_string())),
-        Err(err) => Err(err),
-    };
-    checks.push(match docker {
-        Ok(()) => check("docker", true, "answers"),
-        Err(err) => check("docker", false, err).coded("DOCKER_UNAVAILABLE"),
-    });
+    // A Windows server has no Docker: its jobs are scripts (0.2.51).
+    if let Some(settings) = settings.as_ref().filter(|s| s.scripts) {
+        checks.push(python_check(settings));
+    } else {
+        let docker = match crate::bollard_rt::connect_docker() {
+            Ok(docker) => tokio::time::timeout(Duration::from_secs(10), docker.ping())
+                .await
+                .map_err(|_| "no answer in 10 s".to_string())
+                .and_then(|r| r.map(|_| ()).map_err(|e| e.to_string())),
+            Err(err) => Err(err),
+        };
+        checks.push(match docker {
+            Ok(()) => check("docker", true, "answers"),
+            Err(err) => check("docker", false, err).coded("DOCKER_UNAVAILABLE"),
+        });
+    }
 
     checks.extend(settings.as_ref().and_then(poll_interval_check));
     (
@@ -1610,6 +1615,42 @@ pub async fn base_checks() -> (Found, Option<Settings>) {
         },
         settings,
     )
+}
+
+/// The program that runs a `.py` script on a Windows server answers. Soft:
+/// a server of `.ps1`, `.cmd` or `.exe` scripts needs no Python.
+fn python_check(settings: &Settings) -> Check {
+    let answered = std::process::Command::new(&settings.python)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| {
+            let text = if out.stdout.is_empty() {
+                out.stderr
+            } else {
+                out.stdout
+            };
+            String::from_utf8_lossy(&text).trim().to_string()
+        });
+    match answered {
+        Some(version) => check(
+            "python",
+            true,
+            format!(
+                "{version}; scripts kept in {}",
+                settings.scripts_dir.display()
+            ),
+        ),
+        None => soft(
+            "python",
+            false,
+            format!("{} did not answer to --version", settings.python),
+        )
+        .coded("PYTHON_NOT_FOUND")
+        .with(settings.python.clone()),
+    }
 }
 
 /// The settings as the service would load them, for a command that only
@@ -1857,7 +1898,7 @@ async fn service_checks(found: &mut Found, settings: &Settings) {
         crate::resources::read(&crate::resources::disk_path(&settings.history_path)),
     ));
     checks.extend(certificate_check(settings));
-    if settings.server {
+    if settings.server && !settings.scripts {
         checks.push(cgroup_check(std::path::Path::new(
             "/sys/fs/cgroup/cgroup.controllers",
         )));

@@ -60,6 +60,13 @@ jobs:
           # The commands above are meant to exit 1 and 3, and the step would end
           # with the last exit code.
           exit 0
+      # A Windows server without WSL (0.2.51): the .exe serves the API with
+      # resource_profile = "server", and its jobs are Python scripts fetched
+      # from a local web server, each in a Job Object.
+      - name: a Windows server runs scripts in Job Objects
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./tests/windows-server/serve.ps1 -Exe target\release\shutup-and-run.exe
       # The hand-test scripts have no linter; at least they parse in Windows
       # PowerShell 5.1, the one every PC has.
       - name: the PowerShell test scripts parse

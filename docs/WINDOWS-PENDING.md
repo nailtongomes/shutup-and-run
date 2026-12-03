@@ -163,3 +163,13 @@ O CI agora roda no runner Windows a linha de instalação com o relay, um `curl.
 Confirmado à mão no Linux com Docker (`tests/screen/linux.sh`): o link **Ver tela** nas listas, o noVNC pela página, o WebSocket e o fim da rota quando o container termina. No Windows falta ver o mesmo pelo encaminhamento do WSL2.
 
 - [ ] **Tela.** Com `shutup-and-run config set screen_view true --apply`, uma tarefa (ou gerenciado) de `ghcr.io/nailtongomes/rpa-worker-selenium` com `USE_XVFB=1`, `USE_OPENBOX=1`, `USE_VNC=1`, `USE_NOVNC=1`: em `http://127.0.0.1:8787/` aparecem **Ver tela** e **Controlar** enquanto ela roda, para `http://127.0.0.1:PORTA/` (uma porta própria, encaminhada pelo WSL2 como a 8787); o link abre o noVNC conectado e mostra os navegadores abrindo, e **Controlar** aceita mouse e teclado; quando a tarefa termina, o link some e a rota responde 404.
+
+## 0.2.51: servidor Windows sem WSL, scripts em Job Objects
+
+O CI roda `tests/windows-server/serve.ps1` no runner do Windows (um script `.py` servido localmente, saída e código de saída de volta, cancelamento que encerra o processo filho, `doctor` local). O que só uma VM de verdade mostra, com `%LOCALAPPDATA%\shutup-and-run\server\config.json` e a tarefa no logon de [SERVER.md](SERVER.md#a-windows-server-scripts-no-wsl-0251):
+
+- [ ] Com a tela bloqueada, um script que abre o Chrome visível (Selenium) termina normalmente, e o `chrome.exe` e o `chromedriver.exe` somem do Gerenciador de Tarefas quando a tarefa acaba, também num cancelamento pelo monitor.
+- [ ] Um `.ps1` e um `.bat` rodam com os argumentos de `command`; um `.exe` em uso não é trocado enquanto roda (a tarefa que pediu a versão nova falha com a mensagem `could not replace`).
+- [ ] `memory` de `1g` num script que cresce além disso: a tarefa termina com erro de memória do próprio script, e `jobs` mostra `oom`.
+- [ ] Pelo relay (`reach` na config), o monitor de outro PC vê a VM, empurra um lote e cancela uma tarefa.
+- [ ] Reiniciar o `serve` com uma tarefa rodando: o script some, e a tarefa aparece uma vez como `interrupted`.

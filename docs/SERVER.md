@@ -2,7 +2,7 @@
 
 One Linux machine that does nothing but run jobs, many at once, for one orchestrator that pushes them. For example: a Flask API with a queue for about 200 people, about 1000 jobs a day, one Selenium container per job (1 CPU, 1.5 GiB, about 5 minutes), on a 48-core, 128 GiB server with an NVMe disk and native Docker.
 
-This is the `server` resource profile (0.2.34; push only, prepared images and the cleanup since 0.2.35). A client's PC (Windows, WSL2, `shared-pc`) is unchanged by it, and so is a Linux machine that does not ask for it.
+This is the `server` resource profile (0.2.34; push only, prepared images and the cleanup since 0.2.35). A client's PC (Windows, WSL2, `shared-pc`) is unchanged by it, and so is a Linux machine that does not ask for it. A Windows VM of your own can be one too, running scripts instead of containers ([below](#a-windows-server-scripts-no-wsl-0251)).
 
 The orchestrator decides what runs and when, keeps the queue, the state and the retries. The server starts a container, says no at once when it cannot, and reports how each job ended. Everything below follows from that split. The containers are workers that know nothing of each other: one per request, it starts, runs and is removed. When the server is full, the orchestrator sends the rest elsewhere (a serverless overflow, outside this repository).
 
@@ -496,10 +496,54 @@ Add a server on the page with its address (`https://IP:8787`), its token and its
 - Before a push it checks what it knows (Values missing, paused, free slots, the same `concurrency_key`, the image ready) and, at the end of a burst, sums it up (ok, failed, median and longest duration, reasons) with a CSV. It cancels a burst or a `concurrency_key` after one confirmation, one `DELETE` per job. A log marks the lines that look like errors and filters lines. With two servers or more, one table shows them all.
 - The list is `monitor.json` in your user folder (`%LOCALAPPDATA%\shutup-and-run`, `~/.config/shutup-and-run`), mode 600. "Save snapshot" downloads it whole (servers, tokens, Values, templates, the page's preferences), sealed with a password if you give one (AES-256-GCM, PBKDF2); "Restore snapshot" on another PC shows what changes and then mirrors or merges it.
 
+## A Windows server: scripts, no WSL (0.2.51)
+
+Some work needs Windows itself: a desktop program, Office, a certificate in a token, a DLL. For that a Windows VM that you own and keep logged on can be a server too: the Windows `.exe` itself, with `resource_profile = "server"`, with no WSL and no Docker. Everything above the job is the Linux server's: the API and its token, the bans, admission and slots, `concurrency_key`, the history, the logs, callbacks, `/metrics`, the relay (`reach`) and the monitor. What changes is what a job is.
+
+**A job is a script.** Its `image` is the script's address, and `command` is the script's arguments:
+
+```json
+{"image": "https://scripts.example.com/rpa/import-invoices.py",
+ "command": ["--day", "2026-01-31"], "env": {"CUSTOMER": "example-customer"},
+ "timeout_secs": 1800, "memory": "1g", "concurrency_key": "import-invoices"}
+```
+
+- **The allowlist lists addresses.** An entry is one script (`https://scripts.example.com/rpa/import-invoices.py`) or a folder ending in `/` (`https://scripts.example.com/rpa/`), whose scripts are all allowed. An address is written in its plain form only: `https://`, or `http://` to the machine itself; each part of its path is letters, digits, `.`, `_`, `-` or `~`; no query, no login, no `..`, no percent sign. Anything else is `400`; an address off the list, `403`. A container image is `400` there.
+- **The extension picks the program:** `.py` runs with `python` (a setting: a name on the `PATH` or a virtual environment's `python.exe`), `.ps1` with Windows PowerShell (`-NoProfile -ExecutionPolicy Bypass -File`), `.cmd` and `.bat` with `cmd.exe /d /c`, `.exe` by itself.
+- **The script is kept** in `scripts_dir`, in a folder named after its address (`scripts\scripts.example.com\rpa\import-invoices.py`), and runs from that folder: what it downloads or writes next to itself stays there for the next run. Each job asks the address whether it changed (`If-None-Match`, `If-Modified-Since`, the server's default `pull_policy` `always`) and fetches it only if so. If the address does not answer, or answers `5xx`, the copy kept here runs (a warning in the log); a `404` or `403` is an answer, and the job fails. `#sha256=` and 64 hex characters at the end of the address pin the content: a copy that matches runs without asking anyone, and a fetch that does not match is refused and never kept. `missing` runs the copy here without asking; `never` runs only what `POST /v1/images/pull` with the address prepared. Up to 64 MiB a script.
+- **A Job Object per job.** The script runs as the logged-on user, with that user's environment (its `PATH`, profile and `TEMP`) less every `SHUTUP_AND_RUN_*` variable (the token among them), plus the job's `env`. Its `memory` limit is the Job Object's, for everything it starts together: an allocation past it is refused (the script sees an out-of-memory error; `oom_killed` when the peak came within 32 MiB of the limit). `cpu` is a hard cap on the share of the machine. **When the script ends, times out or is cancelled (`DELETE /v1/jobs/{id}`), every process it started ends with it**: the browser, its driver, Excel. No orphan is left to hold a file or a port for the next run.
+- **What it printed** is kept as on Linux (`jobs logs`, `?logs=true`, the monitor's dialog), from a file the script writes while it runs.
+- **Not here:** `shm` (no `/dev/shm`), a job's screen (`screen_view` is off: RDP or the hypervisor's console show the session), mounts. A restart of the server, or its update, ends the scripts running then, and each is reported once as `interrupted`: a Job Object ends with the process that holds it, so no script ever runs without a server watching it.
+
+**The session.** The server runs in the session of the logged-on user, so a script that opens windows (a visible browser, Excel, a program driven by its interface) has the desktop. A locked screen keeps it running; what clicks on the screen by coordinates (pyautogui) needs it unlocked. Keep the VM logged on (automatic logon), and start the server at logon.
+
+**Setting it up by hand** (the installer for it is the next step): the config is `%LOCALAPPDATA%\shutup-and-run\server\config.json`, and its presence makes the `.exe`'s `config`, `jobs`, `doctor`, `pause` and `bans` this server's, not WSL's.
+
+```json
+{
+  "resource_profile": "server",
+  "listen": "127.0.0.1:8787",
+  "http": true,
+  "token": "REPLACE_WITH_A_LONG_RANDOM_TOKEN",
+  "max_slots": 2,
+  "allowlist": ["https://scripts.example.com/rpa/"],
+  "python": "C:\\rpa\\venv\\Scripts\\python.exe",
+  "reach": "sars://vm-client-3:SECRET@relay.example.com:7000?token=TOKEN"
+}
+```
+
+```powershell
+schtasks /Create /TN shutup-and-run-server /SC ONLOGON /RL LIMITED `
+  /TR "conhost.exe --headless C:\ProgramData\shutup-and-run\shutup-and-run.exe serve"
+shutup-and-run doctor
+```
+
+`reach` (the line of the monitor's **+ New server**) makes it reachable through your relay with nothing open on the VM, as above; then `listen` stays on loopback. `shutup-and-run doctor` checks the config and that `python` answers (`PYTHON_NOT_FOUND` otherwise; scripts of `.ps1`, `.cmd` and `.exe` need none). In the monitor it is a server like the others: its URL, its token, the relay's pin.
+
 ## What is not in the binary, and why
 
 - **A poll, faster or not.** Polling is for a machine the orchestrator cannot reach. This one it reaches, and a push is answered in milliseconds. A server refuses `poll_url`; the 30-second minimum stays for the machines that do poll.
-- **An allowlist by prefix.** An entry is one repository and already allows all its tags and digests (`ghcr.io/nailtongomes/rpa-worker-selenium` allows `:latest`, `:2026-11-27` and `@sha256:...`). A prefix would also allow `ghcr.io/nailtongomes/rpa-worker-selenium-evil`; list each repository instead.
+- **An allowlist by prefix.** An entry is one repository and already allows all its tags and digests (`ghcr.io/nailtongomes/rpa-worker-selenium` allows `:latest`, `:2026-11-27` and `@sha256:...`). A prefix would also allow `ghcr.io/nailtongomes/rpa-worker-selenium-evil`; list each repository instead. (A Windows server's folder entry is a folder: it ends in `/`, so `.../rpa/` never allows `.../rpa-evil/x.py`.)
 - **A guaranteed callback, reconciliation, leases.** The callback is best effort (above). The orchestrator's database is the record of what it sent; the server's history is a help for a person, not a second source of truth.
 - **A queue, retries, a later start of a refused job.** The orchestrator's queue already exists. A second one on the server would disagree with it after the first crash.
 - **Several servers, autoscaling, billing.** Out of scope. Each server is its own `job_key` namespace; which server got which task is the orchestrator's record.
