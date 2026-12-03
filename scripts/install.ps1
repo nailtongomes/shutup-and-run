@@ -54,6 +54,23 @@
 # $env:SHUTUP_AND_RUN_LEND_ON_PRESENTING = "1" (`internet on --lend-on-presenting`;
 # the monitor's line for a Windows VM has it).
 #
+# A Windows server (0.2.51, docs/SERVER.md): the .exe itself takes jobs that
+# are scripts, with no WSL and no Docker, on a VM of yours that stays logged
+# on. In PowerShell, as that user (no administrator):
+#   $env:SHUTUP_AND_RUN_PROFILE = "server"
+#   $env:SHUTUP_AND_RUN_ALLOWLIST = "https://scripts.example.com/rpa/"   # addresses, comma-separated
+#   $env:SHUTUP_AND_RUN_REACH = "sars://<id>:<password>@relay.example.com:7000?token=<servers token>"
+#   $env:SHUTUP_AND_RUN_API_TOKEN = "<the token the monitor keeps>"
+#   irm .../install.ps1 | iex
+# REACH and API_TOKEN are the monitor's "+ New server" line; without REACH
+# the API answers on this machine only (127.0.0.1:8787, plain HTTP). Also:
+# SHUTUP_AND_RUN_PYTHON (a venv's python.exe), SHUTUP_AND_RUN_MAX_SLOTS,
+# SHUTUP_AND_RUN_PORT. It writes %LOCALAPPDATA%\shutup-and-run\server\config.json
+# once (an existing one is kept; API_TOKEN and REACH are set in it), and the
+# logon task shutup-and-run-server, and checks /health. Run it again to
+# update or to restart on a changed config: it ends the server, and the
+# scripts running then are reported `interrupted`.
+#
 # Or let the poll URL say where the relay is (docs/INTEGRATION-CONTRACT.md,
 # "Internet discovery"): the person's yes, and the URL, nothing else:
 #   $env:SHUTUP_AND_RUN_POLL_URL = "https://orchestrator.example/poll"
@@ -76,6 +93,9 @@ $Failed = "$Exe.failed"
 $Tmp = Join-Path $Dir "$Asset.tmp"
 $Sums = Join-Path $Dir "SHA256SUMS"
 $Help = "https://github.com/$Repo/blob/main/docs/WINDOWS.md#update-and-repair"
+$ServerTask = "shutup-and-run-server"
+$ServerConfig = Join-Path $env:LOCALAPPDATA "shutup-and-run\server\config.json"
+$Port = if ($env:SHUTUP_AND_RUN_PORT) { $env:SHUTUP_AND_RUN_PORT } else { "8787" }
 
 # An exit code as Windows writes it, with what the common ones mean. A program
 # that cannot start prints nothing, so the code is all there is to go on.
@@ -109,9 +129,11 @@ function Start-Internet {
 # job gets SIGTERM and 10 seconds, the distribution stops), then whatever is
 # still running from this very .exe. `schtasks /End` alone leaves the
 # supervisor alive under its console host, holding the file. No other
-# process is touched.
+# process is touched. A Windows server has no distribution: its task ends,
+# then its process, and with it the Job Object of every script it ran.
 function Stop-Worker {
-    if (Test-Path $Exe) { cmd.exe /c "`"$Exe`" wsl stop >nul 2>&1" }
+    if ($Server) { cmd.exe /c "schtasks.exe /End /TN $ServerTask >nul 2>&1" }
+    elseif (Test-Path $Exe) { cmd.exe /c "`"$Exe`" wsl stop >nul 2>&1" }
     $Left = @(Get-Process -Name shutup-and-run -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe })
     if ($Left.Count -gt 0) {
         Write-Host "ending $($Left.Count) process(es) still running $Exe"
@@ -120,10 +142,138 @@ function Stop-Worker {
     }
 }
 
+# Hex of a few random bytes: a token, a password.
+function New-Secret([int]$Bytes) {
+    $B = New-Object byte[] $Bytes
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($B)
+    return -join ($B | ForEach-Object { $_.ToString("x2") })
+}
+
+# A Windows server: its config.json once, its logon task, /health. The .exe
+# checks every value (`config validate`, `config set`) and prints no secret.
+function Install-Server {
+    $Placeholder = $false
+    if (-not (Test-Path $ServerConfig)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $ServerConfig) | Out-Null
+        # As install.sh's server: 1 CPU and 1.5 GiB per job, the memory less
+        # what Windows keeps (a sixteenth, 4 to 8 GiB), the CPUs half again.
+        $Cpus = [Environment]::ProcessorCount
+        $MemGb = [int][math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+        $Reserve = [math]::Min(8, [math]::Max(4, [int][math]::Floor($MemGb / 16)))
+        $Slots = [math]::Min([int][math]::Floor(($MemGb - $Reserve) * 2 / 3), [int][math]::Floor($Cpus * 3 / 2))
+        $Slots = [math]::Max(1, [math]::Min(256, $Slots))
+        if ($env:SHUTUP_AND_RUN_MAX_SLOTS) { $Slots = [int]$env:SHUTUP_AND_RUN_MAX_SLOTS }
+        Write-Host "server profile: max_slots=$Slots ($Cpus CPUs, $MemGb GiB RAM; 1 CPU and 1.5 GiB per job)"
+        $Allow = @(("$env:SHUTUP_AND_RUN_ALLOWLIST" -split ",") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $Placeholder = $Allow.Count -eq 0
+        if ($Placeholder) { $Allow = @("https://scripts.example.com/rpa/") }
+        $Config = [ordered]@{
+            listen           = "127.0.0.1:$Port"
+            http             = $true
+            token            = if ($env:SHUTUP_AND_RUN_API_TOKEN) { $env:SHUTUP_AND_RUN_API_TOKEN } else { New-Secret 32 }
+            max_slots        = [int]$Slots
+            allowlist        = [string[]]$Allow
+            resource_profile = "server"
+            status_page      = $true
+            admin_password   = New-Secret 16
+        }
+        if ($env:SHUTUP_AND_RUN_PYTHON) { $Config.python = $env:SHUTUP_AND_RUN_PYTHON }
+        # UTF-8 without a byte-order mark, which Windows PowerShell's
+        # Set-Content would write. The user's profile is the user's alone.
+        [IO.File]::WriteAllText($ServerConfig, ($Config | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+        & $Exe config validate
+        if ($LASTEXITCODE -ne 0) {
+            Remove-Item -Force $ServerConfig
+            throw "the server's config was refused (the line above says why), and not kept"
+        }
+    } else {
+        Write-Host "kept existing $ServerConfig"
+        if ($env:SHUTUP_AND_RUN_API_TOKEN) {
+            & $Exe config set token $env:SHUTUP_AND_RUN_API_TOKEN | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SHUTUP_AND_RUN_API_TOKEN was refused: shutup-and-run config set token exited $LASTEXITCODE" }
+        }
+    }
+    # The monitor's line, read by the .exe: it refuses one it cannot read.
+    if ($env:SHUTUP_AND_RUN_REACH) {
+        & $Exe config set reach $env:SHUTUP_AND_RUN_REACH | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "SHUTUP_AND_RUN_REACH was refused: shutup-and-run config set reach exited $LASTEXITCODE" }
+    }
+
+    # At the logon of this user, under a console host with no window, as the
+    # WSL worker's task: `schtasks /SC ONLOGON` would need an administrator.
+    $User = $env:USERDOMAIN + "\" + $env:USERNAME
+    $Action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR "System32\conhost.exe") -Argument "--headless `"$Exe`" serve"
+    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
+    $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+        -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName $ServerTask -Action $Action -Trigger $Trigger -Settings $Settings -RunLevel Limited -Force | Out-Null
+    cmd.exe /c "schtasks.exe /Run /TN $ServerTask >nul 2>&1"
+    if ($LASTEXITCODE -ne 0) { throw "schtasks /Run /TN $ServerTask exited $LASTEXITCODE" }
+
+    $Cfg = Get-Content -Raw $ServerConfig | ConvertFrom-Json
+    $Local = "http://127.0.0.1:" + ($Cfg.listen -split ":")[-1]
+    $Health = "not checked (not plain HTTP): shutup-and-run doctor"
+    if ($Cfg.http) {
+        $Health = $null
+        for ($i = 0; ($i -lt 60) -and -not $Health; $i++) {
+            try {
+                Invoke-WebRequest -Uri "$Local/health" -Headers @{ Authorization = "Bearer $($Cfg.token)" } -UseBasicParsing -TimeoutSec 2 | Out-Null
+                $Health = "ok"
+            } catch { Start-Sleep -Milliseconds 500 }
+        }
+        if (-not $Health) { throw "the server does not answer on $Local/health; run ``shutup-and-run serve`` in a terminal to see why" }
+    }
+
+    Write-Host ""
+    Write-Host "shutup-and-run server"
+    if ($Cfg.reach) {
+        # sars://ID:PASSWORD@HOST:PORT?... -> https://HOST:PORT/s/ID
+        $Id = ($Cfg.reach -replace "^[a-z]+://", "") -replace ":.*$", ""
+        $Host_ = ($Cfg.reach -replace "^[^@]*@", "") -replace "\?.*$", ""
+        $Scheme = if ($Cfg.reach -like "sar://*") { "http" } else { "https" }
+        Write-Host "  url:           ${Scheme}://$Host_/s/$Id  (through the relay)"
+    }
+    Write-Host "  local:         $Local"
+    Write-Host "  token:         shutup-and-run config get token --reveal"
+    Write-Host "  config:        $ServerConfig"
+    Write-Host "  allowlist:     $($Cfg.allowlist -join ' ')"
+    Write-Host "  health:        $Health"
+    Write-Host "  status page:   $Local/  (admin / shutup-and-run config get admin_password --reveal)"
+    Write-Host "  check it:      shutup-and-run doctor"
+    Write-Host "It runs while $User is logged on (task $ServerTask): keep the VM logged on."
+    if (-not $Cfg.reach) {
+        Write-Host "To reach it from elsewhere, run this again with the line of your monitor's + New server."
+    }
+    if ($Placeholder) {
+        Write-Host ""
+        Write-Host "WARNING: SHUTUP_AND_RUN_ALLOWLIST was not set. The allowlist is the placeholder"
+        Write-Host "  https://scripts.example.com/rpa/, which is not yours. No job of yours will start."
+        Write-Host "  shutup-and-run config set allowlist https://your-scripts.example/rpa/, then run this install line again."
+    }
+}
+
+$Profile_ = "$env:SHUTUP_AND_RUN_PROFILE"
+if ($Profile_ -and $Profile_ -ne "server") { throw "SHUTUP_AND_RUN_PROFILE must be server, or unset" }
+# A server's config already here makes this run its update.
+$Server = ($Profile_ -eq "server") -or (Test-Path $ServerConfig)
+if (($env:SHUTUP_AND_RUN_REACH -or $env:SHUTUP_AND_RUN_API_TOKEN) -and -not $Server) {
+    throw "SHUTUP_AND_RUN_REACH and SHUTUP_AND_RUN_API_TOKEN go with SHUTUP_AND_RUN_PROFILE=server"
+}
+if ($Server -and $env:SHUTUP_AND_RUN_POLL_URL) {
+    throw "SHUTUP_AND_RUN_POLL_URL is not for a server: it takes pushes only (POST /v1/jobs)"
+}
+# The .exe's commands are the server's once its config is here: the WSL
+# worker's config, jobs and doctor would be out of reach.
+if ($Server -and (Test-Task)) {
+    throw "this PC runs the WSL worker (task shutup-and-run); a Windows server is a machine of its own. Nothing was installed."
+}
+
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 $Had = Test-Path $Exe
 $Task = $Had -and (Test-Task)
 $Internet = $Had -and (Test-Task "shutup-and-run-internet")
+$ServerHad = $Had -and $Server -and (Test-Task $ServerTask)
 $Stopped = $false
 $Swapped = $false
 try {
@@ -216,7 +366,9 @@ try {
             Write-Host "hint: $($Fit.checks[0].hint) Then run this install again."
         }
     }
-    if ($Worker) {
+    if ($Server) {
+        Install-Server
+    } elseif ($Worker) {
         & $Exe wsl install --poll-url $Worker
         if ($LASTEXITCODE -ne 0) { throw "shutup-and-run wsl install failed: exit code $(Describe-Exit $LASTEXITCODE)" }
     } elseif ($Had -and ($Task -or (-not $Internet -and -not $Lend))) {
@@ -261,6 +413,10 @@ try {
         if ($Task) {
             cmd.exe /c "schtasks.exe /Run /TN shutup-and-run >nul 2>&1"
             Write-Host "started the previous version again"
+        }
+        if ($ServerHad) {
+            cmd.exe /c "schtasks.exe /Run /TN $ServerTask >nul 2>&1"
+            Write-Host "started the previous version of the server again"
         }
         Start-Internet
     }

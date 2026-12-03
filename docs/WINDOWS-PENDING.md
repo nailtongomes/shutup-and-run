@@ -174,6 +174,14 @@ O CI roda `tests/windows-server/serve.ps1` no runner do Windows (um script `.py`
 - [ ] Pelo relay (`reach` na config), o monitor de outro PC vê a VM, empurra um lote e cancela uma tarefa.
 - [ ] Reiniciar o `serve` com uma tarefa rodando: o script some, e a tarefa aparece uma vez como `interrupted`.
 
+## 0.2.52: instalar o servidor Windows pela linha
+
+O CI roda `install.ps1` com `SHUTUP_AND_RUN_PROFILE=server` no runner do Windows (a tarefa no logon, `/health` com o token dado, a allowlist, e a atualização que mantém o token e reinicia o processo). Numa VM de verdade:
+
+- [ ] **Instalação.** Com a linha de **+ Novo servidor** do monitor (`SHUTUP_AND_RUN_REACH`, `SHUTUP_AND_RUN_API_TOKEN`) e `SHUTUP_AND_RUN_PROFILE=server`, num PowerShell sem administrador: termina com `health: ok`, e o monitor vê o servidor pelo relay.
+- [ ] **Logon.** Depois de reiniciar a VM com logon automático, o servidor responde sem ninguém rodar nada.
+- [ ] **Atualização.** A mesma linha sem variáveis, com uma tarefa rodando: a tarefa aparece uma vez como `interrupted`, o token é o mesmo e o monitor continua vendo o servidor.
+
 ## 0.2.51: VM por Área de Trabalho Remota, sem "em espera: apresentando"
 
 Na sessão 0 (a tarefa no boot, como SYSTEM) e numa sessão de Área de Trabalho Remota desconectada, o Windows não é mais perguntado sobre apresentação; e `--lend-on-presenting` / `lend_on_presenting` aceitam a tela cheia numa máquina sem ninguém à frente. Só uma VM de verdade mostra:

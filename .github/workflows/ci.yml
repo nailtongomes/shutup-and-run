@@ -287,6 +287,74 @@ jobs:
             Get-Content (Join-Path $env:LOCALAPPDATA "shutup-and-run\monitor.log") -ErrorAction SilentlyContinue | Select-Object -Last 20
           }
           exit 0
+      # A Windows server set up by the install line (0.2.52): config.json in
+      # the user's profile, the logon task shutup-and-run-server, /health
+      # with the token it was given, its allowlist; then the same line with
+      # no variables is its update: the token kept, a new process. The token
+      # is made up for this run. Last in this job: once the server's config
+      # is there the .exe's commands are the server's.
+      - name: install.ps1 as a Windows server, then its update
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Stop"
+          $asset = "shutup-and-run-x86_64-pc-windows-msvc.exe"
+          $rel = Join-Path $env:RUNNER_TEMP "release-server"
+          New-Item -ItemType Directory -Force -Path $rel | Out-Null
+          Copy-Item target\release\shutup-and-run.exe (Join-Path $rel $asset)
+          $want = (Get-FileHash -Algorithm SHA256 (Join-Path $rel $asset)).Hash.ToLower()
+          Set-Content -Encoding ascii -Path (Join-Path $rel "SHA256SUMS") -Value "$want  $asset"
+          $files = Start-Process python -ArgumentList "-m", "http.server", "8096", "--bind", "127.0.0.1", "--directory", $rel -PassThru -WindowStyle Hidden
+          for ($i = 0; ; $i++) {
+            try { Invoke-WebRequest -Uri "http://127.0.0.1:8096/SHA256SUMS" -UseBasicParsing -TimeoutSec 2 | Out-Null; break }
+            catch { if ($i -ge 60 -or $files.HasExited) { throw "the local release server on 8096 did not answer" }; Start-Sleep -Milliseconds 500 }
+          }
+          $installed = Join-Path $env:ProgramData "shutup-and-run\shutup-and-run.exe"
+          $config = Join-Path $env:LOCALAPPDATA "shutup-and-run\server\config.json"
+          $token = "ci-server-token-0123456789abcdef"
+          $auth = @{ Authorization = "Bearer $token" }
+          function Health { & curl.exe -s -o NUL -w "%{http_code}" -H "Authorization: Bearer $token" http://127.0.0.1:18787/health }
+          function Servers { @(Get-CimInstance Win32_Process -Filter "Name = 'shutup-and-run.exe'" | Where-Object { $_.CommandLine -match '\.exe"?\s+serve\s*$' }) }
+          try {
+            $env:SHUTUP_AND_RUN_EXE_URL = "http://127.0.0.1:8096/$asset"
+            $env:SHUTUP_AND_RUN_PROFILE = "server"
+            $env:SHUTUP_AND_RUN_PORT = "18787"
+            $env:SHUTUP_AND_RUN_API_TOKEN = $token
+            $env:SHUTUP_AND_RUN_ALLOWLIST = "http://127.0.0.1:8096/rpa/"
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 as a server exited $LASTEXITCODE" }
+            $task = Get-ScheduledTask -TaskName shutup-and-run-server
+            $trigger = $task.Triggers[0]
+            if ($trigger.CimClass.CimClassName -ne "MSFT_TaskLogonTrigger" -or -not $trigger.UserId) { throw "the server's task does not start at this user's logon" }
+            if ("$($task.Principal.RunLevel)" -ne "Limited") { throw "the server's task runs $($task.Principal.RunLevel)" }
+            if ((Health) -ne "200") { throw "/health with the token given did not answer 200" }
+            try {
+              Invoke-WebRequest -Uri http://127.0.0.1:18787/v1/jobs -Method POST -Headers $auth -ContentType "application/json" -Body '{"image":"https://elsewhere.example/rpa/x.py"}' -UseBasicParsing | Out-Null
+              $code = 202
+            } catch { $code = [int]$_.Exception.Response.StatusCode }
+            if ($code -ne 403) { throw "a script off the allowlist answered $code" }
+            $first = @(Servers)
+            if ($first.Count -ne 1) { throw "$($first.Count) servers running after the install" }
+            $doctor = (& $installed doctor --json) -join "`n"
+            if ($doctor -notmatch '"python"') { throw "the doctor is not the server's: $doctor" }
+
+            # The update: the line with no variables but the release's.
+            Remove-Item Env:SHUTUP_AND_RUN_PROFILE, Env:SHUTUP_AND_RUN_API_TOKEN, Env:SHUTUP_AND_RUN_ALLOWLIST, Env:SHUTUP_AND_RUN_PORT
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 over the server exited $LASTEXITCODE" }
+            if ((Health) -ne "200") { throw "the update did not keep the token" }
+            $second = @(Servers)
+            if ($second.Count -ne 1) { throw "$($second.Count) servers running after the update" }
+            if ($second[0].ProcessId -eq $first[0].ProcessId) { throw "the update did not restart the server" }
+          } finally {
+            Stop-Process -Id $files.Id -Force -ErrorAction SilentlyContinue
+            cmd.exe /c "schtasks.exe /End /TN shutup-and-run-server >nul 2>&1"
+            Servers | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Unregister-ScheduledTask -TaskName shutup-and-run-server -Confirm:$false -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 1
+            Remove-Item -Recurse -Force (Split-Path $config) -ErrorAction SilentlyContinue
+          }
+          exit 0
       # For tests/windows-sandbox/run.ps1 -Exe, before a release has this build.
       - uses: actions/upload-artifact@v7
         with:
