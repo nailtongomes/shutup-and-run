@@ -517,28 +517,35 @@ Some work needs Windows itself: a desktop program, Office, a certificate in a to
 
 **The session.** The server runs in the session of the logged-on user, so a script that opens windows (a visible browser, Excel, a program driven by its interface) has the desktop. A locked screen keeps it running; what clicks on the screen by coordinates (pyautogui) needs it unlocked. Keep the VM logged on (automatic logon), and start the server at logon.
 
-**Setting it up by hand** (the installer for it is the next step): the config is `%LOCALAPPDATA%\shutup-and-run\server\config.json`, and its presence makes the `.exe`'s `config`, `jobs`, `doctor`, `pause` and `bans` this server's, not WSL's.
+**Installing it** (0.2.52). In PowerShell, as the user who stays logged on (no administrator), with the line of the monitor's **+ New server** for `REACH` and `API_TOKEN`:
+
+```powershell
+$env:SHUTUP_AND_RUN_PROFILE = "server"
+$env:SHUTUP_AND_RUN_ALLOWLIST = "https://scripts.example.com/rpa/"
+$env:SHUTUP_AND_RUN_REACH = "sars://vm-client-3:SECRET@relay.example.com:7000?token=TOKEN"
+$env:SHUTUP_AND_RUN_API_TOKEN = "REPLACE_WITH_THE_TOKEN_THE_MONITOR_KEEPS"
+irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
+```
+
+It puts the `.exe` in `%ProgramData%\shutup-and-run` (checked against `SHA256SUMS`, as every install), writes `%LOCALAPPDATA%\shutup-and-run\server\config.json` once, registers the logon task `shutup-and-run-server` (this user, no elevation, started again a minute after it fails), starts it and checks `/health` with the token. Its presence makes the `.exe`'s `config`, `jobs`, `doctor`, `pause` and `bans` this server's, not WSL's, so a PC with the WSL worker is refused. Also: `SHUTUP_AND_RUN_PYTHON` (a virtual environment's `python.exe`), `SHUTUP_AND_RUN_MAX_SLOTS` (otherwise 1 CPU and 1.5 GiB per job, as on Linux, less 4 to 8 GiB for Windows) and `SHUTUP_AND_RUN_PORT` (8787). The file it writes:
 
 ```json
 {
-  "resource_profile": "server",
   "listen": "127.0.0.1:8787",
   "http": true,
-  "token": "REPLACE_WITH_A_LONG_RANDOM_TOKEN",
+  "token": "...",
   "max_slots": 2,
   "allowlist": ["https://scripts.example.com/rpa/"],
-  "python": "C:\\rpa\\venv\\Scripts\\python.exe",
+  "resource_profile": "server",
+  "status_page": true,
+  "admin_password": "...",
   "reach": "sars://vm-client-3:SECRET@relay.example.com:7000?token=TOKEN"
 }
 ```
 
-```powershell
-schtasks /Create /TN shutup-and-run-server /SC ONLOGON /RL LIMITED `
-  /TR "conhost.exe --headless C:\ProgramData\shutup-and-run\shutup-and-run.exe serve"
-shutup-and-run doctor
-```
+The API answers on loopback, in plain HTTP: `reach` is how it is reached from elsewhere, with nothing open on the VM. Without `SHUTUP_AND_RUN_REACH` it answers on the VM only; run the line again with it. A key of your own (`python`, `scripts_dir`, a certificate) is `shutup-and-run config set KEY VALUE`; `--apply` does not restart a Windows server yet, the install line does. The same line with no variables is the update: it keeps the config and the token, ends the server (the scripts running then are reported `interrupted`), swaps the `.exe`, starts it and checks `/health`, and puts the previous `.exe` back if the new one does not answer. To remove it: `schtasks /Delete /TN shutup-and-run-server /F`, end `shutup-and-run.exe`, and delete `%LOCALAPPDATA%\shutup-and-run\server`.
 
-`reach` (the line of the monitor's **+ New server**) makes it reachable through your relay with nothing open on the VM, as above; then `listen` stays on loopback. `shutup-and-run doctor` checks the config and that `python` answers (`PYTHON_NOT_FOUND` otherwise; scripts of `.ps1`, `.cmd` and `.exe` need none). In the monitor it is a server like the others: its URL, its token, the relay's pin.
+`shutup-and-run doctor` checks the config and that `python` answers (`PYTHON_NOT_FOUND` otherwise; scripts of `.ps1`, `.cmd` and `.exe` need none). In the monitor it is a server like the others: its URL, its token, the relay's pin.
 
 ## What is not in the binary, and why
 
