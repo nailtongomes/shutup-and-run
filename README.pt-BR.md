@@ -235,7 +235,7 @@ Cada job também registra o que usou: o tempo de CPU, o máximo de memória que 
 
 ## O monitor: seus servidores e relays no seu PC
 
-`shutup-and-run monitor` é uma página no seu próprio PC (`127.0.0.1:8789`, nada a abrir num servidor) que lê seus servidores com os tokens deles e seus relays com o do operador: vagas, memória e disco, o que roda agora com o log e um botão de cancelar, e um lote de tarefas a partir de um modelo. As tarefas encerradas ficam recolhidas numa linha, quantas e quantas falharam, até você abrir. Mais: [docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor).
+`shutup-and-run monitor` é uma página no seu próprio PC (`127.0.0.1:8789`, nada a abrir num servidor) que lê seus servidores com os tokens deles e seus relays com o do operador: vagas, memória e disco, o que roda agora com o log e um botão de cancelar, e um lote de tarefas a partir de um modelo. As tarefas encerradas ficam recolhidas numa linha, quantas e quantas falharam, até você abrir. Mais: [docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor). Um servidor atrás da VPN ou do NAT de um cliente, ou sem domínio nem porta aberta, é alcançado pelo seu relay (0.2.50): **+ Novo servidor** no monitor faz a linha de instalação, e a API dele responde em `https://RELAY:7000/s/ID` ([docs/SERVER.md, Through your relay](docs/SERVER.md#through-your-relay-no-domain-no-port-no-reverse-proxy-0250)).
 
 ![O monitor: dois servidores, o selecionado com vagas, memória, disco, gráficos dos últimos 30 minutos e as tarefas rodando agora; as encerradas recolhidas numa linha](docs/screenshots/pt-monitor.png)
 

@@ -30,6 +30,7 @@ const ENV_KEYS: &[&str] = &[
     "SHUTUP_AND_RUN_POLL_URL",
     "SHUTUP_AND_RUN_POLL_INTERVAL_SECS",
     "SHUTUP_AND_RUN_POLL_TOKEN",
+    "SHUTUP_AND_RUN_REACH",
     "SHUTUP_AND_RUN_POLL_ANY_IMAGE",
     "SHUTUP_AND_RUN_WORKER_NAME",
     "SHUTUP_AND_RUN_WORKER_OS",
@@ -96,6 +97,9 @@ pub struct Settings {
     pub poll_interval_raised_from: Option<u64>,
     /// Bearer token for `poll_url`. Environment only, so it cannot be committed in TOML.
     pub poll_token: Option<PollToken>,
+    /// Reached through the operator's relay (`src/reach.rs`, 0.2.50): the
+    /// line the monitor made. config.json, or `SHUTUP_AND_RUN_REACH`.
+    pub reach: Option<crate::reach::Reach>,
     /// A task from `poll_url` skips the allowlist. Push jobs never do. Needs `poll_url`.
     pub poll_any_image: bool,
     /// Sent in the poll body so one URL can serve many machines. Default: the hostname.
@@ -239,8 +243,9 @@ struct FileConfig {
     certificate_consent: Option<bool>,
     certificate_name: Option<String>,
     screen_view: Option<bool>,
-    // config.json only. config.toml refuses these three.
+    // config.json only. config.toml refuses these.
     poll_token: Option<String>,
+    reach: Option<String>,
     admin_user: Option<String>,
     language: Option<String>,
     admin_password: Option<String>,
@@ -311,6 +316,9 @@ impl Settings {
         if let Some(token) = file.poll_token.clone().filter(|t| !t.is_empty()) {
             env.insert("SHUTUP_AND_RUN_POLL_TOKEN".to_string(), token);
         }
+        if let Some(reach) = file.reach.clone().filter(|r| !r.is_empty()) {
+            env.insert("SHUTUP_AND_RUN_REACH".to_string(), reach);
+        }
         let admin_user = file.admin_user.clone();
         let admin_password = file.admin_password.clone();
         let language = file.language.clone();
@@ -370,13 +378,14 @@ impl Settings {
             toml::from_str(toml_text).map_err(|err| ConfigError(format!("config.toml: {err}")))?
         };
         if file.poll_token.is_some()
+            || file.reach.is_some()
             || file.admin_user.is_some()
             || file.admin_password.is_some()
             || file.language.is_some()
         {
             return Err(ConfigError(
-                "config.toml: poll_token, admin_user, admin_password and language are config.json keys. \
-                 The poll token of a config.toml machine is SHUTUP_AND_RUN_POLL_TOKEN."
+                "config.toml: poll_token, reach, admin_user, admin_password and language are config.json keys. \
+                 On a config.toml machine they are SHUTUP_AND_RUN_POLL_TOKEN and SHUTUP_AND_RUN_REACH."
                     .into(),
             ));
         }
@@ -739,6 +748,23 @@ impl Settings {
             None
         };
 
+        // A secret like the poll token: never in the error.
+        let reach = match env
+            .get("SHUTUP_AND_RUN_REACH")
+            .map(|raw| raw.trim())
+            .filter(|raw| !raw.is_empty())
+        {
+            Some(raw) => Some(crate::reach::parse(raw).map_err(ConfigError)?),
+            None => None,
+        };
+        // A machine reached from outside runs only jobs: a client's PC
+        // dials out to lend, never to be reached.
+        if reach.is_some() && !server {
+            return Err(ConfigError(
+                "reach is for resource_profile server: a server reached through the relay".into(),
+            ));
+        }
+
         let history_dir = Path::new(&history_path)
             .parent()
             .map(Path::to_path_buf)
@@ -769,6 +795,7 @@ impl Settings {
             poll_interval: Duration::from_secs(poll_interval_secs),
             poll_interval_raised_from,
             poll_token,
+            reach,
             poll_any_image,
             worker_name,
             worker_os,
@@ -913,6 +940,7 @@ pub const KEYS: &[Key] = &[
     key("max_timeout_secs", Kind::Int, OnPage::Locked),
     secret("token"),
     secret("poll_token"),
+    secret("reach"),
     key("admin_user", Kind::Text, OnPage::Locked),
     secret("admin_password"),
     key("language", Kind::Text, OnPage::No),
@@ -1105,6 +1133,7 @@ pub fn reset_map(old: Option<&JsonMap>) -> JsonMap {
         for name in [
             "token",
             "poll_token",
+            "reach",
             "worker_name",
             "worker_os",
             "language",
@@ -1724,6 +1753,29 @@ mod tests {
             let err = load(extra).unwrap_err().0;
             assert!(err.contains(message), "{extra}: {err}");
         }
+    }
+
+    #[test]
+    fn reach_is_for_a_server_only_and_its_error_never_shows_the_line() {
+        let line = "sars://vm-3:a-secret-of-the-test-0001@relay.example.com:7000?token=servers-token-of-the-test";
+        let load = |extra: &str, reach: &str| {
+            Settings::from_toml_and_env(&base_toml(extra), &env(&[("SHUTUP_AND_RUN_REACH", reach)]))
+        };
+        let err = load("worker_os = \"linux\"", line).unwrap_err().0;
+        assert!(
+            err.contains("reach is for resource_profile server"),
+            "{err}"
+        );
+        let server = load("resource_profile = \"server\"", line).unwrap();
+        let reach = server.reach.expect("reach");
+        assert_eq!(reach.url(), "https://relay.example.com:7000/s/vm-3");
+        let err = load(
+            "resource_profile = \"server\"",
+            "sars://vm-3@relay.example.com:7000?token=x-secret-x",
+        )
+        .unwrap_err()
+        .0;
+        assert!(!err.contains("x-secret-x"), "{err}");
     }
 
     #[test]

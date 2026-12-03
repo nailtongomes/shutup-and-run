@@ -1998,8 +1998,42 @@ async fn service_checks(found: &mut Found, settings: &Settings) {
             });
         }
     }
+    if let Some(check) = settings
+        .reach
+        .as_ref()
+        .and_then(|reach| reach_check(reach, fresh.map(|s| &s["reach"])))
+    {
+        checks.push(check);
+    }
     found.checks = checks;
     found.status = status;
+}
+
+/// Present only while the config has `reach` and a running service says
+/// how its connections to the relay are (`status.json`, `reach`).
+pub fn reach_check(reach: &crate::reach::Reach, seen: Option<&serde_json::Value>) -> Option<Check> {
+    let seen = seen?;
+    let error = seen["error"].as_str().unwrap_or("no answer yet");
+    Some(match seen["state"].as_str()? {
+        "connected" => check(
+            "relay",
+            true,
+            format!("reached through {} at {}", reach.relay, reach.url()),
+        ),
+        "refused" => check(
+            "relay",
+            false,
+            format!("the relay {} refused this server: {error}", reach.relay),
+        )
+        .coded(crate::reach::REFUSED),
+        _ => soft(
+            "relay",
+            false,
+            format!("not connected to the relay {}: {error}", reach.relay),
+        )
+        .coded(crate::reach::NOT_CONNECTED)
+        .with(reach.relay.clone()),
+    })
 }
 
 /// Present only while passthrough is on: is there a certificate to give?

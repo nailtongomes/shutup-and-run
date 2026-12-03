@@ -132,7 +132,17 @@ impl Server {
                     .to_string(),
             );
         }
-        if self.url.starts_with("https://") {
+        if self.url.starts_with("https://") && route_of(&self.url).is_some() {
+            // Through a relay (0.2.50): the relay's certificate, checked
+            // against the authorities Mozilla trusts, or pinned like a
+            // relay's when it is self-signed.
+            self.fingerprint = match self.fingerprint.trim() {
+                "" => String::new(),
+                raw => normalize_fingerprint(raw).ok_or(
+                    "the relay's certificate fingerprint is 64 hex digits, or empty for a certificate of a public authority",
+                )?,
+            };
+        } else if self.url.starts_with("https://") {
             self.fingerprint = normalize_fingerprint(&self.fingerprint).ok_or(
                 "an https server needs its certificate's SHA-256 fingerprint, 64 hex digits, as its install printed it",
             )?;
@@ -550,11 +560,18 @@ fn origin(raw: &str) -> Result<String, String> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err("the URL carries no user or password: the token has its own field".into());
     }
-    if url.query().is_some() || url.fragment().is_some() || url.path() != "/" {
-        return Err(
-            "the URL is the server's address only, such as https://203.0.113.10:8787".into(),
-        );
+    let only = "the URL is the server's address only, such as https://203.0.113.10:8787, or its route on your relay, https://relay.example.com:7000/s/ID";
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(only.into());
     }
+    // A server reached through the operator's relay (0.2.50): its route.
+    let route = match url.path() {
+        "/" => String::new(),
+        path => match path.strip_prefix("/s/").map(|id| id.trim_end_matches('/')) {
+            Some(id) if crate::internet::valid_word(id, 1..=64) => format!("/s/{id}"),
+            _ => return Err(only.into()),
+        },
+    };
     let host = url.host_str().ok_or("the URL has no host")?;
     match url.scheme() {
         "https" => {}
@@ -568,7 +585,20 @@ fn origin(raw: &str) -> Result<String, String> {
         other => return Err(format!("{other}: the URL starts with https://")),
     }
     let port = url.port_or_known_default().unwrap_or(443);
-    Ok(format!("{}://{host}:{port}", url.scheme()))
+    Ok(format!("{}://{host}:{port}{route}", url.scheme()))
+}
+
+/// The route of a server reached through a relay, `/s/ID`, in a URL that
+/// `origin` gave; `None` for a server's own address.
+fn route_of(url: &str) -> Option<&str> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.find('/').map(|i| &rest[i..])
+}
+
+/// `host:port` of a URL that `origin` gave.
+fn address_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
 }
 
 fn is_loopback(host: &str) -> bool {
@@ -617,7 +647,11 @@ fn client(
             "shutup-and-run-monitor/",
             env!("CARGO_PKG_VERSION")
         ));
-    if url.starts_with("https://") {
+    if url.starts_with("https://") && fingerprint.is_empty() && route_of(url).is_some() {
+        // Through a relay with a certificate of a public authority.
+        let config = crate::tls::client_config(None)?;
+        builder = builder.use_preconfigured_tls((*config).clone());
+    } else if url.starts_with("https://") {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -960,6 +994,8 @@ struct RelaySeen {
     certificate: Value,
     /// The PCs connected at the last answer.
     up: std::collections::BTreeSet<String>,
+    /// The servers reached through it (`servers` of `GET /pcs`, 0.2.50).
+    servers: Value,
 }
 
 /// The PCs a relay's `GET /pcs` says are connected.
@@ -974,7 +1010,18 @@ fn connected_ids(pcs: &Value) -> std::collections::BTreeSet<String> {
 
 /// `GET /pcs` on the relay's port for PCs, with its operator token: the
 /// PCs, the suspects and, with TLS, the certificate.
+#[cfg(test)]
 async fn read_relay(relay: &RelayServer) -> Result<(Value, Value, Value), (&'static str, String)> {
+    read_relay_all(relay)
+        .await
+        .map(|(pcs, suspects, certificate, _)| (pcs, suspects, certificate))
+}
+
+/// `read_relay`, and the servers reached through it (0.2.50; `[]` from an
+/// older relay).
+async fn read_relay_all(
+    relay: &RelayServer,
+) -> Result<(Value, Value, Value, Value), (&'static str, String)> {
     let client = relay.client().map_err(|e| (RELAY_UNREACHABLE, e))?;
     let response = client
         .get(format!("{}/pcs", relay.base()))
@@ -1013,6 +1060,7 @@ async fn read_relay(relay: &RelayServer) -> Result<(Value, Value, Value), (&'sta
                     pcs,
                     v.get("suspects").cloned().unwrap_or(json!([])),
                     v.get("certificate").cloned().unwrap_or(Value::Null),
+                    v.get("servers").cloned().unwrap_or(json!([])),
                 ))
             })
             .ok_or((RELAY_REFUSED, "the answer is not a list of PCs".to_string())),
@@ -1091,7 +1139,7 @@ impl Monitor {
         let relays: Vec<RelayServer> = self.book.lock().expect("book").relays.clone();
         let (results, relay_results) = futures_util::future::join(
             futures_util::future::join_all(servers.iter().map(read)),
-            futures_util::future::join_all(relays.iter().map(read_relay)),
+            futures_util::future::join_all(relays.iter().map(read_relay_all)),
         )
         .await;
         let now = crate::status::now_unix();
@@ -1108,7 +1156,8 @@ impl Monitor {
                 let s = seen.entry(relay.name.clone()).or_default();
                 s.checked_at = Some(now);
                 match result {
-                    Ok((pcs, suspects, certificate)) => {
+                    Ok((pcs, suspects, certificate, servers)) => {
+                        s.servers = servers;
                         // Suspended here and not on the relay: it restarted.
                         for pc in pcs.as_array().into_iter().flatten() {
                             if let Some(id) = pc["id"].as_str() {
@@ -1249,6 +1298,7 @@ impl Monitor {
                     "checked_at": s.checked_at,
                     "ok_at": s.ok_at,
                     "pcs": s.pcs,
+                    "servers": s.servers,
                 })
             })
             .collect();
@@ -1369,6 +1419,7 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/relays", post(save_relay))
         .route("/api/relays/remove", post(remove_relay))
         .route("/api/relays/invite", post(invite_pc))
+        .route("/api/relays/server", post(new_server))
         .route("/api/relays/forget", post(forget_pc))
         .route("/api/relays/approve", post(approve_pc))
         .route("/api/relays/suspend", post(suspend_pc))
@@ -1578,8 +1629,9 @@ struct UrlForm {
 /// refused: nothing reaches its HTTP side, no token included. The page
 /// asks the person to compare it with what the install printed.
 async fn read_fingerprint(Json(form): Json<UrlForm>) -> Response {
+    // Of the address only: through a relay, the relay's certificate.
     let url = match origin(&form.url) {
-        Ok(url) if url.starts_with("https://") => url,
+        Ok(url) if url.starts_with("https://") => format!("https://{}", address_of(&url)),
         Ok(_) => return refused(StatusCode::BAD_REQUEST, "plain http has no certificate"),
         Err(e) => return refused(StatusCode::BAD_REQUEST, e),
     };
@@ -1827,18 +1879,17 @@ async fn screen_proxy(State(monitor): State<Arc<Monitor>>, request: Request) -> 
         if !crate::status::same_origin(request.headers()) {
             return StatusCode::FORBIDDEN.into_response();
         }
-        let address = server
-            .url
-            .split_once("://")
-            .map_or(server.url.as_str(), |(_, rest)| rest)
-            .to_string();
+        let address = address_of(&server.url).to_string();
+        // Through a relay, the server's route comes first.
+        let target = format!("{}{target}", route_of(&server.url).unwrap_or_default());
+        let pin = (!server.fingerprint.is_empty()).then_some(server.fingerprint.as_str());
         let Ok(Ok(tcp)) =
             tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&address)).await
         else {
             return StatusCode::BAD_GATEWAY.into_response();
         };
         let stream: crate::tls::Stream = if server.url.starts_with("https://") {
-            match crate::tls::connect(tcp, &address, Some(&server.fingerprint)).await {
+            match crate::tls::connect(tcp, &address, pin).await {
                 Ok(stream) => stream,
                 Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
             }
@@ -2883,6 +2934,112 @@ async fn invite_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<InviteF
                 "reused": reused,
                 "join": join,
                 "lines": lines,
+            }))
+            .into_response()
+        }
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewServerForm {
+    relay: String,
+    /// The server's id on the relay, and its name here: `vm-3`, `win-1`.
+    id: String,
+    /// The images it may run, comma separated. Empty: the install's
+    /// placeholder, set later on the server.
+    #[serde(default)]
+    allowlist: String,
+}
+
+/// The line of a server reached through `relay` (0.2.50): its id, a
+/// password, and the relay's servers' token (derived from the operator's,
+/// `relay::servers_token`), with the pin of a self-signed relay.
+fn reach_line(relay: &RelayServer, id: &str, secret: &str) -> String {
+    let scheme = if relay.tls { "sars" } else { "sar" };
+    let mut line = format!(
+        "{scheme}://{id}:{secret}@{}?token={}",
+        relay.address,
+        crate::relay::servers_token(&relay.token)
+    );
+    if !relay.fingerprint.is_empty() {
+        line.push_str(&format!("&pin={}", relay.fingerprint.replace(':', "")));
+    }
+    line
+}
+
+/// A new server reached through a relay: it goes on this monitor's list at
+/// once (its URL the relay's route, its token made here), and the answer
+/// carries the one line that installs it, with that token and its reach
+/// line inside. The page shows it once; nothing else ever shows it.
+async fn new_server(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<NewServerForm>,
+) -> Response {
+    let id = form.id.trim().to_string();
+    if !crate::internet::valid_word(&id, 1..=40) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("server {id:?}: 1 to 40 letters, digits, '-', '_' or '.'"),
+        );
+    }
+    let mut images = Vec::new();
+    for image in form
+        .allowlist
+        .split([',', ' ', '\n'])
+        .filter(|i| !i.is_empty())
+    {
+        let ok = image
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._:/@-".contains(c));
+        if !ok {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                format!("image {image:?}: lowercase letters, digits and ._:/@- only"),
+            );
+        }
+        images.push(image.to_string());
+    }
+    let result = monitor.change(|book| {
+        let relay = book
+            .relays
+            .iter()
+            .find(|r| r.name == form.relay)
+            .cloned()
+            .ok_or_else(|| format!("no relay named {:?}", form.relay))?;
+        if book.servers.iter().any(|s| s.name == id) {
+            return Err(format!("a server named {id:?} is on this monitor already"));
+        }
+        let secret = new_password()?;
+        let token = new_password()?;
+        let server = Server {
+            name: id.clone(),
+            url: format!("{}/s/{id}", relay.base()),
+            token: token.clone(),
+            fingerprint: relay.fingerprint.clone(),
+        }
+        .checked()?;
+        let url = server.url.clone();
+        book.servers.push(server);
+        Ok((reach_line(&relay, &id, &secret), token, url))
+    });
+    match result {
+        Ok((reach, token, url)) => {
+            monitor.wake.notify_one();
+            let raw = "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts";
+            let allow = match images.is_empty() {
+                true => String::new(),
+                false => format!(" SHUTUP_AND_RUN_ALLOWLIST='{}'", images.join(",")),
+            };
+            let linux = format!(
+                "curl -fsSL {raw}/install.sh | sudo SHUTUP_AND_RUN_PROFILE=server SHUTUP_AND_RUN_REACH='{reach}' SHUTUP_AND_RUN_API_TOKEN='{token}'{allow} bash"
+            );
+            Json(json!({
+                "ok": true,
+                "id": id,
+                "url": url,
+                "lines": {"linux": linux, "reach": reach},
             }))
             .into_response()
         }
@@ -3962,6 +4119,63 @@ mod tests {
             public,
             format!("sars://{address}?pin={}", pin.replace(':', ""))
         );
+
+        // A server through this relay (0.2.50): on the list at once, its
+        // line with the servers' token (never the operator's or the PCs'),
+        // and reached at the relay's route over the pinned certificate.
+        let (status, made) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/relays/server",
+                Some(json!({"relay": "tls", "id": "vm-3", "allowlist": "ghcr.io/example/worker"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let linux = made["lines"]["linux"].as_str().unwrap();
+        assert!(!linux.contains(admin) && !linux.contains(join), "{linux}");
+        assert!(
+            linux.contains("SHUTUP_AND_RUN_ALLOWLIST='ghcr.io/example/worker'"),
+            "{linux}"
+        );
+        let reach = crate::reach::parse(made["lines"]["reach"].as_str().unwrap()).unwrap();
+        assert!(linux.contains(made["lines"]["reach"].as_str().unwrap()));
+        assert_eq!(reach.url(), format!("https://{address}/s/vm-3"));
+        let added = monitor.book.lock().unwrap().servers[0].clone();
+        assert_eq!(added.url, format!("https://{address}/s/vm-3"));
+        assert_eq!(added.fingerprint, pin);
+        assert!(linux.contains(&format!("SHUTUP_AND_RUN_API_TOKEN='{}'", added.token)));
+        let (status, again) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/relays/server",
+                Some(json!({"relay": "tls", "id": "vm-3"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{again}");
+        let api = axum::Router::new().route("/health", axum::routing::get(|| async { "up" }));
+        crate::reach::spawn(reach, api);
+        let seen = Arc::new(Mutex::new(None));
+        let through = client(&added.url, &added.fingerprint, seen).unwrap();
+        let mut said = String::new();
+        for _ in 0..100 {
+            if let Ok(answer) = through.get(format!("{}/health", added.url)).send().await {
+                said = answer.text().await.unwrap_or_default();
+                if said == "up" {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(said, "up");
+        let first = monitor.book.lock().unwrap().relays[0].clone();
+        let relay_list = ask_relay(&first, reqwest::Method::GET, "/pcs")
+            .await
+            .unwrap();
+        assert_eq!(relay_list["servers"][0]["id"], "vm-3", "{relay_list}");
 
         // Read over https with the operator's token: the list and the
         // certificate; the page never carries either token.

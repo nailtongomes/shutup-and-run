@@ -26,7 +26,9 @@ pub fn router(launcher: Arc<Launcher>) -> Router {
     }
 }
 
-fn api_router(launcher: Arc<Launcher>) -> Router {
+/// The API alone, with its token: also what the relay reaches (`src/reach.rs`),
+/// which never gets the local page.
+pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
     let mut router = Router::new();
     // A server's own: elsewhere the cleanup runs by itself once a day, and
     // the daemon's other images and volumes are its owner's.

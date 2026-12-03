@@ -69,6 +69,11 @@
       "description": "Bearer token sent to poll_url: who this machine is to the queue. Secret. Changing it makes the machine a new one that the poll URL has to approve.",
       "minLength": 16
     },
+    "reach": {
+      "type": "string",
+      "description": "Reached through the operator's relay, with no public address, domain or port of its own (0.2.50): sars://ID:SECRET@HOST:PORT?token=TOKEN, the line the monitor makes (sar:// for a relay --plain). The worker keeps connections open to the relay, and the relay answers https://HOST:PORT/s/ID/... with this machine's API, its token checked here. The token is the relay's servers' token, never the PCs'. Secret. On a config.toml machine, SHUTUP_AND_RUN_REACH.",
+      "pattern": "^sars?://"
+    },
     "language": {
       "type": "string",
       "description": "Language of the hints the CLI prints with every error and warning: en or pt.",

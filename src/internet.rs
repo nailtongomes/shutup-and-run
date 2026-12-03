@@ -374,17 +374,32 @@ impl Shared {
 /// A connection to the relay: TCP and, when the settings say so, TLS with
 /// the relay's certificate checked. Never plain instead.
 async fn connect_relay(current: &Settings) -> Result<crate::tls::Stream, String> {
-    let tcp = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(&current.relay))
+    dial_relay(
+        &current.relay,
+        current.relay_tls,
+        current.relay_pin.as_deref(),
+    )
+    .await
+}
+
+/// `connect_relay`, from its three fields: also a server's, which dials the
+/// relay to be reached (`src/reach.rs`).
+pub(crate) async fn dial_relay(
+    relay: &str,
+    tls: bool,
+    pin: Option<&str>,
+) -> Result<crate::tls::Stream, String> {
+    let tcp = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(relay))
         .await
-        .map_err(|_| format!("the relay {} did not answer in 10s", current.relay))?
-        .map_err(|e| format!("the relay {}: {e}", current.relay))?;
+        .map_err(|_| format!("the relay {relay} did not answer in 10s"))?
+        .map_err(|e| format!("the relay {relay}: {e}"))?;
     let _ = tcp.set_nodelay(true);
-    if !current.relay_tls {
+    if !tls {
         return Ok(Box::new(tcp));
     }
-    crate::tls::connect(tcp, &current.relay, current.relay_pin.as_deref())
+    crate::tls::connect(tcp, relay, pin)
         .await
-        .map_err(|e| format!("the relay {}: {e}", current.relay))
+        .map_err(|e| format!("the relay {relay}: {e}"))
 }
 
 /// The greeting, with what this PC says of itself when the relay takes it.
@@ -409,6 +424,7 @@ fn about(wait: Option<&Hold>) -> crate::relay::Hello {
                 .map(|at| (at - crate::status::now_unix()).max(0) as u64);
             (hold.code.clone(), left)
         }),
+        server: false,
     }
 }
 

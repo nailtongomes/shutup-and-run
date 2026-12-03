@@ -533,6 +533,10 @@ Every route needs `Authorization: Bearer <runner-token>`, `/health` and `/metric
 
 On a Windows worker these exist only on `127.0.0.1` inside the WSL2 distribution. Nothing outside the PC can call them.
 
+### Through the operator's relay (0.2.50)
+
+A server with `reach` in its config answers every route above, with the same token and the same answers, at `https://RELAY:PORT/s/ID` + the route: `POST https://relay.example.com:7000/s/vm-3/v1/jobs`. The relay strips `/s/ID`, replaces `X-Forwarded-For` with the caller's address (which the server's bans use), and closes the connection after each answer (an `Upgrade`, the screen's WebSocket, stays open). What the relay itself answers on that path, before the server: `503` `server ID is not connected to this relay now` and `502` when its connections did not answer, both with `Retry-After: 10`; `403` while the operator suspended it; `400` for a request that is not HTTP/1.x. All plain text. Verify the relay's certificate, not the server's. [SERVER.md](SERVER.md#through-your-relay-no-domain-no-port-no-reverse-proxy-0250).
+
 ## 8. Validating against the schemas
 
 The schemas reference each other by relative `$ref`, so load them all and register them by `$id`:
@@ -594,6 +598,7 @@ What an orchestrator may rely on, and what `src/contract.rs` fails on if it chan
 - `reason` on every refusal of a push, `409` `image not present`, `machine` in `/health`, `POST`/`GET /v1/images/pull` and `POST /v1/maintenance/cleanup` were added in 0.2.35. A key more in a body a reader already parses; the `409` only on a machine with `pull_policy` `never`, which is the `server` profile's default and nobody else's.
 - `GET /v1/jobs?state=ended` was added in 0.2.38. Before it, that `state` was `400`; nothing else changed.
 - `GET /v1/jobs/{id}/screen` and `GET /v1/jobs/{id}/screen/{path}` were added in 0.2.49. A caller that does not call them sees nothing new.
+- From 0.2.50 a server with `reach` also answers every route at `https://RELAY:PORT/s/ID` + the route, through the operator's relay ([Through the operator's relay](#through-the-operators-relay-0250)). Its own port answers as before.
 - `concurrency_key`, `429` `concurrency key busy`, the `reason` `launcher_kill`, `GET /v1/jobs?state=running`, `DELETE /v1/jobs/{id}` and the `server` profile were added in 0.2.34. A caller that sends no `concurrency_key` and calls neither route sees nothing new; a reader that treats a `reason` it does not know as "not succeeded" needs no change, and one that validates against the schema needs the new one.
 - Every poll answer form in [section 3](#3-poll), the bare task and the empty forms included.
 - Unknown fields rejected in a JobRequest, a poll answer and a manifest.

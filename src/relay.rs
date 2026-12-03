@@ -186,6 +186,9 @@ type Claim = oneshot::Sender<oneshot::Sender<Link>>;
 pub(crate) struct Hello {
     pub(crate) version: Option<String>,
     pub(crate) wait: Option<(String, Option<u64>)>,
+    /// A worker that dials in to be reached (`k=server`, 0.2.50): its
+    /// connections carry requests to its API, never a container's stream.
+    pub(crate) server: bool,
 }
 
 impl Hello {
@@ -196,6 +199,9 @@ impl Hello {
             if let Some(secs) = resumes {
                 word.push_str(&format!(",r={secs}"));
             }
+        }
+        if self.server {
+            word.push_str(",k=server");
         }
         word
     }
@@ -209,6 +215,7 @@ impl Hello {
                 ("v", v) if valid_word(v, 1..=32) => hello.version = Some(v.to_string()),
                 ("w", w) if valid_word(w, 1..=64) => code = Some(w.to_string()),
                 ("r", r) => resumes = Some(r.parse::<u64>().ok()?),
+                ("k", "server") => hello.server = true,
                 // A later release may say more: not a reason to refuse it.
                 _ => {}
             }
@@ -361,6 +368,9 @@ struct Pool {
     /// Its newest connection came without the relay's token, from the
     /// public invitation (`--public`): the operator has not invited it.
     public: bool,
+    /// A worker reached through `/s/ID/` (`Hello::server`), not a PC: no
+    /// container's stream ever goes out through it.
+    server: bool,
 }
 
 impl Pool {
@@ -496,6 +506,16 @@ impl Relay {
         self.admin_token.as_deref().or(self.token.as_deref())
     }
 
+    /// What a server sends in its greeting instead of the PCs' token
+    /// (0.2.50): derived from the operator's token, so the relay needs no
+    /// third one, the monitor makes a server's install line by itself, and a
+    /// server that leaks it gives away no PC's password and no list. A PC's
+    /// token never makes a server: a client's PC could then take the id of
+    /// a server that is away and read the requests meant for it.
+    fn servers_token(&self) -> Option<String> {
+        self.admin_token().map(servers_token)
+    }
+
     /// The connection as the relay speaks on it: TLS when it has a
     /// certificate and `tls` is asked, plain otherwise. `None` when the
     /// handshake failed (said at most once a minute).
@@ -578,9 +598,11 @@ impl Relay {
     ) -> Result<OwnedSemaphorePermit, ClaimError> {
         let (streams, stats) = {
             let pools = self.pools.lock().unwrap();
+            // A server's connections carry its API's requests, never a
+            // container's stream: its id is no login of the proxy.
             let pool = pools
                 .get(id)
-                .filter(|pool| same(&pool.secret, secret))
+                .filter(|pool| !pool.server && same(&pool.secret, secret))
                 .ok_or(ClaimError::Login)?;
             (pool.streams.clone(), pool.stats.clone())
         };
@@ -664,15 +686,17 @@ impl Relay {
             version: None,
             waiting: None,
             public,
+            server: hello.server,
         });
         let first = !pool.alive(now);
-        if !same(&pool.secret, secret) {
+        if !same(&pool.secret, secret) || pool.server != hello.server {
             let alive = !pool.idle.is_empty() || pool.stats.open.load(Ordering::Relaxed) > 0;
             let quiet_ms = now.saturating_sub(pool.stats.seen.load(Ordering::Relaxed));
             if alive || (!fresh_pool && quiet_ms < self.reserve.as_millis() as u64) {
                 return Err("id in use by another PC");
             }
             pool.secret = secret.to_string();
+            pool.server = hello.server;
         }
         if pool.idle.len() >= IDLE_MAX {
             return Err("too many connections");
@@ -771,7 +795,7 @@ impl Relay {
         let mut pools = self.pools.lock().unwrap();
         let pool = pools
             .get_mut(id)
-            .filter(|pool| same(&pool.secret, secret))?;
+            .filter(|pool| !pool.server && same(&pool.secret, secret))?;
         Some(pool_state(id, pool, now))
     }
 
@@ -800,7 +824,7 @@ impl Relay {
         let mut known = false;
         let mut chosen = None;
         for name in names {
-            let Some(pool) = pools.get_mut(*name) else {
+            let Some(pool) = pools.get_mut(*name).filter(|pool| !pool.server) else {
                 continue;
             };
             if !same(&pool.secret, secret) {
@@ -869,10 +893,12 @@ impl Relay {
         let mut pools = self.pools.lock().unwrap();
         let pcs: Vec<serde_json::Value> = names
             .iter()
-            .map(|name| match pools.get_mut(*name) {
-                Some(pool) => pool_state(name, pool, now),
-                None => serde_json::json!({"id": name, "connected": false}),
-            })
+            .map(
+                |name| match pools.get_mut(*name).filter(|pool| !pool.server) {
+                    Some(pool) => pool_state(name, pool, now),
+                    None => serde_json::json!({"id": name, "connected": false}),
+                },
+            )
             .collect();
         Some(serde_json::json!({
             "id": names.join("+"),
@@ -887,8 +913,18 @@ impl Relay {
     fn pcs(&self) -> serde_json::Value {
         let now = self.now_ms();
         let mut pools = self.pools.lock().unwrap();
+        let mut servers: Vec<serde_json::Value> = pools
+            .iter_mut()
+            .filter(|(_, pool)| pool.server)
+            .map(|(id, pool)| {
+                let mut state = pool_state(id, pool, now);
+                state["suspended"] = serde_json::json!(self.is_suspended(id));
+                state
+            })
+            .collect();
         let mut list: Vec<serde_json::Value> = pools
             .iter_mut()
+            .filter(|(_, pool)| !pool.server)
             .map(|(id, pool)| {
                 let mut state = pool_state(id, pool, now);
                 let (flags, ports, users_hour) = pool.stats.flags(now);
@@ -900,13 +936,21 @@ impl Relay {
                 state
             })
             .collect();
-        list.sort_by_key(|pc| {
+        let order = |pc: &serde_json::Value| {
             (
                 pc["connected"] != true,
                 pc["id"].as_str().map(str::to_owned),
             )
+        };
+        list.sort_by_key(order);
+        servers.sort_by_key(order);
+        // The servers apart (0.2.50): a monitor of before takes the list of
+        // `pcs` as PCs only.
+        let mut answer = serde_json::json!({
+            "pcs": list,
+            "servers": servers,
+            "suspects": self.suspects(),
         });
-        let mut answer = serde_json::json!({ "pcs": list, "suspects": self.suspects() });
         if let Some(tls) = &self.tls {
             answer["certificate"] = serde_json::json!({
                 "expires": crate::status::unix_to_iso(tls.not_after()),
@@ -940,8 +984,10 @@ impl Relay {
                     n => format!(", {n} refused at {PC_STREAMS} streams"),
                 };
                 lines.push(format!(
-                    "relay: PC {id}: {} idle, {} open{busy}",
-                    now.0, now.1
+                    "relay: {} {id}: {} idle, {} open{busy}",
+                    kind(pool.server),
+                    now.0,
+                    now.1
                 ));
             }
             // Every PC was connected when the relay first saw it. One that
@@ -949,7 +995,8 @@ impl Relay {
             if before.is_none_or(|b| b.3) && !alive && !waits {
                 let quiet = ms.saturating_sub(stats.seen.load(Ordering::Relaxed)) / 1000;
                 lines.push(format!(
-                    "relay: PC {id} disconnected, last heard {quiet}s ago"
+                    "relay: {} {id} disconnected, last heard {quiet}s ago",
+                    kind(pool.server)
                 ));
             }
             last.insert(id.clone(), now);
@@ -990,6 +1037,25 @@ fn pool_state(id: &str, pool: &mut Pool, now: u64) -> serde_json::Value {
         "sent_bytes": stats.sent.load(Ordering::Relaxed),
         "received_bytes": stats.received.load(Ordering::Relaxed),
     })
+}
+
+/// The servers' token of a relay whose operator token is `admin`: HMAC-SHA256
+/// of a fixed text, in hex. The monitor, which holds `admin`, computes the
+/// same for a server's install line.
+pub(crate) fn servers_token(admin: &str) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, admin.as_bytes());
+    let tag = ring::hmac::sign(&key, b"shutup-and-run servers 1");
+    tag.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// How the log names one of the relay's own: a PC that lends its
+/// connection, or a server reached through it.
+fn kind(server: bool) -> &'static str {
+    if server {
+        "server"
+    } else {
+        "PC"
+    }
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -1108,6 +1174,22 @@ fn joining(
     }
 }
 
+/// `joining`, for a PC or a server: a server sends the servers' token,
+/// never comes from the public invitation, and needs a relay with an
+/// operator token.
+fn admitted(relay: &Relay, hello: &str) -> Result<(String, String, Hello, bool), &'static str> {
+    let (_, _, about) = greeting(hello, None)?;
+    if !about.server {
+        return joining(hello, relay.token.as_deref(), relay.public);
+    }
+    let token = relay
+        .servers_token()
+        .ok_or("this relay takes no servers: it has no operator token")?;
+    let (id, secret, about) =
+        greeting(hello, Some(&token)).map_err(|_| "wrong or missing servers' token")?;
+    Ok((id, secret, about, false))
+}
+
 fn greeting(hello: &str, token: Option<&str>) -> Result<(String, String, Hello), &'static str> {
     let mut words: Vec<&str> = hello.split(' ').collect();
     let about = match words.last() {
@@ -1143,12 +1225,16 @@ async fn agent(relay: Arc<Relay>, stream: crate::tls::Stream, peer: SocketAddr) 
         return;
     };
     // The owner's monitor, from outside: the proxy port is not reachable
-    // there, on purpose. Only the list, with the relay's token.
-    if hello.starts_with("GET ") || hello.starts_with("POST ") {
+    // there, on purpose. The list, with the relay's token, and a server's
+    // API, with that server's own (0.2.50).
+    if is_http(&hello) {
         let Ok(Ok(rest)) = tokio::time::timeout(REPLY_TIMEOUT, read_head(&mut link)).await else {
             return;
         };
         let lines: Vec<String> = std::iter::once(hello).chain(rest).collect();
+        if server_path(&lines[0]).is_some() {
+            return to_server(&relay, link, &lines, peer.ip()).await;
+        }
         return match parse_head(&lines) {
             Ok(Request {
                 admin: Some(admin),
@@ -1158,25 +1244,32 @@ async fn agent(relay: Arc<Relay>, stream: crate::tls::Stream, peer: SocketAddr) 
             _ => answer(&mut link, "404 Not Found", "", "only /pcs on this port").await,
         };
     }
-    let registered = joining(&hello, relay.token.as_deref(), relay.public).and_then(
-        |(id, secret, about, public)| {
-            relay
-                .register_as(&id, &secret, Some(peer.ip()), &about, public)
-                .map(|registered| (id, about, registered, public))
-        },
-    );
+    let registered = admitted(&relay, &hello).and_then(|(id, secret, about, public)| {
+        relay
+            .register_as(&id, &secret, Some(peer.ip()), &about, public)
+            .map(|registered| (id, about, registered, public))
+    });
     let (claimed, heard, stats) = match registered {
         Ok((id, about, (claimed, heard, stats, first), public)) => {
             if let Some((code, _)) = &about.wait {
                 println!("relay: PC {id} waits: {code}");
             } else if first {
                 let public = if public { " (public invitation)" } else { "" };
-                println!("relay: PC {id} connected from {}{public}", peer.ip());
+                println!(
+                    "relay: {} {id} connected from {}{public}",
+                    kind(about.server),
+                    peer.ip()
+                );
             }
             (claimed, heard, stats)
         }
         Err(reason) => {
-            println!("relay: refused a PC from {}: {reason}", peer.ip());
+            let who = if hello.contains(",k=server") {
+                "a server"
+            } else {
+                "a PC"
+            };
+            println!("relay: refused {who} from {}: {reason}", peer.ip());
             let _ = link.write_all(format!("NO {reason}\n").as_bytes()).await;
             return;
         }
@@ -1477,6 +1570,9 @@ async fn answer_admin(relay: &Relay, client: &mut Link, bearer: Option<String>, 
                     .lock()
                     .unwrap()
                     .get(id)
+                    // A server's password is no one's to take: with it, a
+                    // machine could stand in for the server.
+                    .filter(|p| !p.server)
                     .map(|p| p.secret.clone())
             };
             match admin {
@@ -1490,13 +1586,13 @@ async fn answer_admin(relay: &Relay, client: &mut Link, bearer: Option<String>, 
                 },
                 Admin::Suspend(id) => {
                     if relay.suspended.lock().unwrap().insert(id.clone()) {
-                        println!("relay: PC {id} suspended by the operator");
+                        println!("relay: {id} suspended by the operator");
                     }
                     answer_json(client, &serde_json::json!({"id": id, "suspended": true})).await
                 }
                 Admin::Resume(id) => {
                     if relay.suspended.lock().unwrap().remove(&id) {
-                        println!("relay: PC {id} resumed by the operator");
+                        println!("relay: {id} resumed by the operator");
                     }
                     answer_json(client, &serde_json::json!({"id": id, "suspended": false})).await
                 }
@@ -1534,9 +1630,13 @@ type Opened = (String, OwnedSemaphorePermit, Link, Arc<Stats>);
 
 /// Sends `C target` on a claimed connection: `true` when the PC says `A`.
 async fn ask_pc(link: &mut Link, target: &str) -> bool {
-    link.write_all(format!("C {target}\n").as_bytes())
-        .await
-        .is_ok()
+    ask_line(link, &format!("C {target}\n")).await
+}
+
+/// Sends one line on a claimed connection: `true` when the other end says
+/// `A` at once.
+async fn ask_line(link: &mut Link, line: &str) -> bool {
+    link.write_all(line.as_bytes()).await.is_ok()
         && matches!(
             tokio::time::timeout(ACK_TIMEOUT, next_line(link)).await,
             Ok(Ok(line)) if line == "A"
@@ -1811,6 +1911,161 @@ async fn proxy(
     println!("relay: {id} {} sent {up} received {down}", request.target);
 }
 
+// ---------------------------------------------------------------------------
+// Servers (0.2.50)
+
+/// The methods of the API a server is asked with through `/s/ID/`, and of
+/// the operator's routes.
+fn is_http(line: &str) -> bool {
+    [
+        "GET ", "POST ", "DELETE ", "PUT ", "PATCH ", "HEAD ", "OPTIONS ",
+    ]
+    .iter()
+    .any(|method| line.starts_with(method))
+}
+
+/// `METHOD /s/ID/rest VERSION`: the server's id and the path it is asked
+/// for (`/` when there is none), or `None` for another route.
+fn server_path(first: &str) -> Option<(&str, String)> {
+    let mut parts = first.split(' ');
+    let (_, uri) = (parts.next()?, parts.next()?);
+    let rest = uri.strip_prefix("/s/")?;
+    let (id, path) = match rest.find(['/', '?']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let path = match path.strip_prefix('?') {
+        Some(query) => format!("/?{query}"),
+        None if path.is_empty() => "/".to_string(),
+        None => path.to_string(),
+    };
+    valid_word(id, 1..=64).then_some((id, path))
+}
+
+/// The request's head as the server gets it: its own path, the address
+/// the relay saw as `X-Forwarded-For` (whatever the client said there is
+/// dropped), and one request per connection, or the upgrade it asked for
+/// (a job's screen is a WebSocket).
+fn server_head(lines: &[String], from: IpAddr) -> Result<(String, Vec<u8>), &'static str> {
+    let (id, path) = server_path(&lines[0]).ok_or("bad request line")?;
+    let mut parts = lines[0].split(' ');
+    let method = parts.next().unwrap_or_default();
+    let version = parts.nth(1).ok_or("bad request line")?;
+    if !matches!(version, "HTTP/1.1" | "HTTP/1.0") || parts.next().is_some() {
+        return Err("bad request line");
+    }
+    let mut head = format!("{method} {path} {version}\r\n");
+    let mut upgrade = false;
+    for line in &lines[1..] {
+        let Some((name, _)) = line.split_once(':') else {
+            return Err("bad header");
+        };
+        match name.trim().to_ascii_lowercase().as_str() {
+            "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "proxy-authorization"
+            | "x-forwarded-for"
+            | "forwarded" => {}
+            other => {
+                upgrade |= other == "upgrade";
+                head.push_str(line);
+                head.push_str("\r\n");
+            }
+        }
+    }
+    head.push_str(&format!("X-Forwarded-For: {from}\r\n"));
+    head.push_str(if upgrade {
+        "Connection: Upgrade\r\n\r\n"
+    } else {
+        "Connection: close\r\n\r\n"
+    });
+    Ok((id.to_string(), head.into_bytes()))
+}
+
+/// One of the server's connections, told who asks (`H address`), once it
+/// said `A`.
+async fn open_on_server(
+    relay: &Relay,
+    id: &str,
+    from: IpAddr,
+) -> Result<(Link, Arc<Stats>), (&'static str, String)> {
+    let secret = {
+        let pools = relay.pools.lock().unwrap();
+        pools
+            .get(id)
+            .filter(|pool| pool.server)
+            .map(|pool| pool.secret.clone())
+    };
+    let not_connected = || {
+        (
+            "503 Service Unavailable",
+            format!("server {id} is not connected to this relay now"),
+        )
+    };
+    let secret = secret.ok_or_else(not_connected)?;
+    for _ in 0..ATTEMPTS {
+        let (mut link, stats) = relay
+            .claim(id, &secret, CLAIM_WAIT)
+            .await
+            .map_err(|_| not_connected())?;
+        if ask_line(&mut link, &format!("H {from}\n")).await {
+            return Ok((link, stats));
+        }
+        relay.failed(id);
+    }
+    Err((
+        "502 Bad Gateway",
+        format!("server {id}: {ATTEMPTS} of its connections did not answer"),
+    ))
+}
+
+/// `/s/ID/...` on the PCs' port: the request goes to server `ID`'s API,
+/// through a connection the server opened, and its answer back. The relay
+/// asks no login of its own: the server's token is the server's to check,
+/// and it bans by the address the relay saw. Over TLS only, unless the
+/// address is private (a relay `--plain` on the operator's own network).
+async fn to_server(relay: &Relay, mut client: Link, lines: &[String], from: IpAddr) {
+    if relay.tls.is_none() && crate::internet::is_public(from) {
+        return answer(
+            &mut client,
+            "403 Forbidden",
+            "",
+            "a server is reached over TLS only: this relay is --plain",
+        )
+        .await;
+    }
+    let (id, head) = match server_head(lines, from) {
+        Ok(head) => head,
+        Err(why) => return answer(&mut client, "400 Bad Request", "", why).await,
+    };
+    if relay.is_suspended(&id) {
+        return answer(
+            &mut client,
+            "403 Forbidden",
+            "",
+            &format!("server {id} is suspended by the operator"),
+        )
+        .await;
+    }
+    let (mut link, stats) = match open_on_server(relay, &id, from).await {
+        Ok(opened) => opened,
+        Err((status, why)) => {
+            return answer(&mut client, status, "Retry-After: 10\r\n", &why).await
+        }
+    };
+    if link.write_all(&head).await.is_err() {
+        return;
+    }
+    // shortcut: one request per connection (`Connection: close`), so a
+    // burst waits a round trip for each next one; multiplex when that shows.
+    stats.open.fetch_add(1, Ordering::Relaxed);
+    let (up, down) = splice(&mut client, &mut link, STREAM_IDLE).await;
+    stats.open.fetch_sub(1, Ordering::Relaxed);
+    stats.sent.fetch_add(up, Ordering::Relaxed);
+    stats.received.fetch_add(down, Ordering::Relaxed);
+}
+
 /// The next line from a PC that is not a ping.
 async fn next_line(link: &mut Link) -> Result<String, String> {
     loop {
@@ -1872,6 +2127,9 @@ shutup-and-run relay (--tls-cert PATH --tls-key PATH | --plain)
     SHUTUP_AND_RUN_RELAY_ADMIN_TOKEN, for /pcs and below) are both needed,
     and differ. --plain (or SHUTUP_AND_RUN_RELAY_PLAIN=1): no TLS, for a
     private network or a test; one of the two is required.
+    Servers (a worker with `reach`, 0.2.50) dial --agents too, with the
+    servers' token the monitor makes from the operator's; their API answers
+    on --agents at /s/ID/..., with their own token (docs/SERVER.md).
     docs/INTERNET.md."
 }
 
@@ -2513,6 +2771,7 @@ mod tests {
         let about = Hello {
             version: Some("0.2.43".into()),
             wait: Some(("INTERNET_PAUSED".into(), Some(60))),
+            server: false,
         };
         assert_eq!(about.word(), "v=0.2.43,w=INTERNET_PAUSED,r=60");
         let hello = format!("{HELLO} pc-a {SECRET}");
@@ -3360,5 +3619,230 @@ mod tests {
         assert!(parse_head(&["GET ftp://x/ HTTP/1.1".to_string()]).is_err());
         assert_eq!(parse_open("8101=pc-a:0123456789abcdef").unwrap().0, 8101);
         assert!(parse_open("8101=pc-a").is_err());
+    }
+
+    #[test]
+    fn a_servers_request_keeps_its_path_and_loses_what_the_client_said_of_itself() {
+        let lines: Vec<String> = [
+            "POST /s/vm-3/v1/jobs?x=1 HTTP/1.1",
+            "Host: relay.example.com:7000",
+            "Authorization: Bearer abc",
+            "X-Forwarded-For: 198.51.100.1",
+            "Connection: keep-alive",
+            "Content-Length: 2",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (id, head) = server_head(&lines, "203.0.113.5".parse().unwrap()).unwrap();
+        let head = String::from_utf8(head).unwrap();
+        assert_eq!(id, "vm-3");
+        assert!(head.starts_with("POST /v1/jobs?x=1 HTTP/1.1\r\n"), "{head}");
+        assert!(head.contains("Authorization: Bearer abc\r\n"));
+        assert!(!head.contains("198.51.100.1") && !head.contains("keep-alive"));
+        assert!(head.ends_with("X-Forwarded-For: 203.0.113.5\r\nConnection: close\r\n\r\n"));
+        assert_eq!(
+            server_path("GET /s/vm-3 HTTP/1.1"),
+            Some(("vm-3", "/".to_string()))
+        );
+        assert_eq!(
+            server_path("GET /s/vm-3?a=b HTTP/1.1"),
+            Some(("vm-3", "/?a=b".to_string()))
+        );
+        assert_eq!(server_path("GET /s/ HTTP/1.1"), None);
+        assert_eq!(server_path("GET /pcs HTTP/1.1"), None);
+        let upgrade: Vec<String> = [
+            "GET /s/vm-3/x HTTP/1.1",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (_, head) = server_head(&upgrade, "10.0.0.1".parse().unwrap()).unwrap();
+        let head = String::from_utf8(head).unwrap();
+        assert!(
+            head.contains("Upgrade: websocket\r\n")
+                && head.ends_with("Connection: Upgrade\r\n\r\n")
+        );
+        let bad: Vec<String> = vec!["GET /s/vm-3/x HTTP/2".to_string()];
+        assert!(server_head(&bad, "10.0.0.1".parse().unwrap()).is_err());
+    }
+
+    /// A server of the operator's (`src/reach.rs`) behind the relay: an API
+    /// that says who asked, echoes a body, and upgrades.
+    async fn server_behind(relay: SocketAddr, token: &str) {
+        use axum::routing::{get, post};
+        async fn up(mut request: axum::extract::Request) -> axum::response::Response {
+            let on = hyper::upgrade::on(&mut request);
+            tokio::spawn(async move {
+                if let Ok(upgraded) = on.await {
+                    let mut io = hyper_util::rt::TokioIo::new(upgraded);
+                    let mut buf = [0u8; 5];
+                    if io.read_exact(&mut buf).await.is_ok() {
+                        let _ = io.write_all(&buf).await;
+                    }
+                }
+            });
+            axum::response::Response::builder()
+                .status(101)
+                .header("connection", "upgrade")
+                .header("upgrade", "echo")
+                .body(axum::body::Body::empty())
+                .unwrap()
+        }
+        let api =
+            axum::Router::new()
+                .route(
+                    "/who",
+                    get(
+                        |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<
+                            SocketAddr,
+                        >| async move { format!("from {}", peer.ip()) },
+                    ),
+                )
+                .route("/echo", post(|body: String| async move { body }))
+                .route("/up", get(up));
+        let line = format!("sar://vm-3:{SECRET}@{relay}?token={}", servers_token(token));
+        crate::reach::spawn(crate::reach::parse(&line).unwrap(), api);
+    }
+
+    #[tokio::test]
+    async fn a_server_is_reached_through_the_relay_and_is_no_pc() {
+        let token = "the-operators-token-0123456789";
+        let agents = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agents_addr = agents.local_addr().unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        let relay = Relay::new(proxy_addr.port(), Some(token.to_string()));
+        tokio::spawn(accept_agents(relay.clone(), agents));
+        tokio::spawn(accept_proxy(relay.clone(), proxy, None));
+
+        // Not connected yet: said so, with when to try again.
+        let out = ask(
+            agents_addr,
+            "GET /s/vm-3/who HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+        )
+        .await;
+        assert!(
+            out.starts_with("HTTP/1.1 503") && out.contains("Retry-After: 10"),
+            "{out}"
+        );
+
+        server_behind(agents_addr, token).await;
+        for _ in 0..100 {
+            if relay
+                .pools
+                .lock()
+                .unwrap()
+                .get("vm-3")
+                .is_some_and(|p| !p.idle.is_empty())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // A request, served as the address the relay saw, never this
+        // machine's loopback.
+        let out = ask(
+            agents_addr,
+            "GET /s/vm-3/who HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        assert!(out.ends_with("from 0.0.0.0"), "{out}");
+        // A body, and many requests in a row: each takes a connection, and
+        // the server dials the next.
+        for i in 0..20 {
+            let body = format!("payload {i}");
+            let out = ask(
+                agents_addr,
+                format!(
+                    "POST /s/vm-3/echo HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+            .await;
+            assert!(out.ends_with(&body), "{out}");
+        }
+        // An upgrade: the bytes after it cross both ways (a job's screen).
+        let mut s = TcpStream::connect(agents_addr).await.unwrap();
+        s.write_all(
+            b"GET /s/vm-3/up HTTP/1.1\r\nHost: x\r\nUpgrade: echo\r\nConnection: Upgrade\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut reader = BufReader::new(s);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("HTTP/1.1 101"), "{line}");
+        loop {
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            if line == "\r\n" {
+                break;
+            }
+        }
+        reader.get_mut().write_all(b"ping!").await.unwrap();
+        let mut echo = [0u8; 5];
+        reader.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"ping!");
+
+        // Its id and password are no login of the proxy, and the operator
+        // cannot take its password.
+        let auth = login("vm-3", SECRET);
+        let out = ask(
+            proxy_addr,
+            format!(
+                "CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 407"), "{out}");
+        let out = ask(
+            agents_addr,
+            format!("GET /pcs/vm-3/secret HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 404"), "{out}");
+        // The list names it apart from the PCs.
+        let out = ask(
+            agents_addr,
+            format!("GET /pcs HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        let body: serde_json::Value =
+            serde_json::from_str(out.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["pcs"].as_array().unwrap().len(), 0, "{body}");
+        assert_eq!(body["servers"][0]["id"], "vm-3");
+        assert_eq!(body["servers"][0]["connected"], true);
+        // Suspended by the operator: refused at the relay.
+        relay.suspended.lock().unwrap().insert("vm-3".into());
+        let out = ask(agents_addr, "GET /s/vm-3/who HTTP/1.1\r\n\r\n".into()).await;
+        assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+    }
+
+    #[test]
+    fn a_server_joins_with_the_servers_token_only() {
+        let relay = Relay::new(0, Some("pcs-token-0123456789".into()));
+        let servers = servers_token("pcs-token-0123456789");
+        let hello = |token: &str| format!("SAR2 vm-3 {SECRET} {token} v=0.2.50,k=server");
+        assert!(admitted(&relay, &hello(&servers)).is_ok());
+        // The PCs' token makes a PC, never a server.
+        assert_eq!(
+            admitted(&relay, &hello("pcs-token-0123456789")).unwrap_err(),
+            "wrong or missing servers' token"
+        );
+        assert!(admitted(
+            &relay,
+            &format!("SAR2 pc-1 {SECRET} pcs-token-0123456789 v=0.2.50")
+        )
+        .is_ok());
+        // No public server, and none on a relay with no token at all.
+        let public = Relay::serving(0, Some("pcs-token-0123456789".into()), Vec::new(), true);
+        assert!(admitted(&public, &format!("SAR2 vm-3 {SECRET} v=0.2.50,k=server")).is_err());
+        let open = Relay::new(0, None);
+        assert!(admitted(&open, &hello(&servers)).is_err());
     }
 }

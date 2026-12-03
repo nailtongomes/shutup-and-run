@@ -347,6 +347,8 @@ async fn serve() -> ExitCode {
     spawn_poller(launcher.clone());
     shutup_and_run::managed::spawn(launcher.clone());
 
+    // No public address of its own: the relay's, for the monitor (0.2.50).
+    shutup_and_run::reach::start(&launcher);
     // A job's screen on the page's links: its own listener, its own origin.
     if launcher.settings().status_page {
         match shutup_and_run::screen::serve_local(launcher.clone()).await {
