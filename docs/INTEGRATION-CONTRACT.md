@@ -598,6 +598,7 @@ What an orchestrator may rely on, and what `src/contract.rs` fails on if it chan
 - `reason` on every refusal of a push, `409` `image not present`, `machine` in `/health`, `POST`/`GET /v1/images/pull` and `POST /v1/maintenance/cleanup` were added in 0.2.35. A key more in a body a reader already parses; the `409` only on a machine with `pull_policy` `never`, which is the `server` profile's default and nobody else's.
 - `GET /v1/jobs?state=ended` was added in 0.2.38. Before it, that `state` was `400`; nothing else changed.
 - `GET /v1/jobs/{id}/screen` and `GET /v1/jobs/{id}/screen/{path}` were added in 0.2.49. A caller that does not call them sees nothing new.
+- From 0.2.50 a server with `reach` also answers every route at `https://RELAY:PORT/s/ID` + the route, through the operator's relay ([Through the operator's relay](#through-the-operators-relay-0250)). Its own port answers as before.
 - `concurrency_key`, `429` `concurrency key busy`, the `reason` `launcher_kill`, `GET /v1/jobs?state=running`, `DELETE /v1/jobs/{id}` and the `server` profile were added in 0.2.34. A caller that sends no `concurrency_key` and calls neither route sees nothing new; a reader that treats a `reason` it does not know as "not succeeded" needs no change, and one that validates against the schema needs the new one.
 - Every poll answer form in [section 3](#3-poll), the bare task and the empty forms included.
 - Unknown fields rejected in a JobRequest, a poll answer and a manifest.
