@@ -159,6 +159,31 @@ Every route needs the token. Three wrong tokens from one address ban it for 48 h
 - **Behind a reverse proxy:** only one you run, restricted to the orchestrator. Set `trust_x_forwarded_for` only when that proxy sets the header, or every address is the proxy's and one bad token bans all of them.
 - **Verify, do not skip:** copy `/etc/shutup-and-run/cert.pem` to the orchestrator and verify against it. Python: `requests.post(..., verify="sar-cert.pem")`. The certificate names the server's address as the installer saw it. A different address needs a new certificate: delete `cert.pem` and `key.pem`, then run the install line again.
 
+### Through your relay: no domain, no port, no reverse proxy (0.2.50)
+
+A server behind a client's VPN or NAT, or one you would rather not open at all, is reached through the relay you already run for internet sharing ([INTERNET.md](INTERNET.md#the-operator-the-relay)). The server dials out to the relay and keeps 8 connections open; the relay answers `https://RELAY:7000/s/ID/...` on its PCs' port, with its own certificate, by sending each request down one of them. The API, its token, its bans and its limits are the server's own, unchanged; nothing listens on the server but loopback.
+
+1. In the monitor, on the relay's card, **+ New server**: a name (`vm-cliente-3`) and the allowlist. It adds the server to the monitor's list (its URL `https://RELAY:7000/s/vm-cliente-3`, its token made there) and shows the install line once:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh \
+     | sudo SHUTUP_AND_RUN_PROFILE=server \
+            SHUTUP_AND_RUN_REACH='sars://vm-cliente-3:SECRET@relay.example.com:7000?token=TOKEN' \
+            SHUTUP_AND_RUN_API_TOKEN='API_TOKEN' \
+            SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/nailtongomes/rpa-worker-selenium bash
+   ```
+
+   With `REACH` the API listens on `127.0.0.1:8787` and no firewall rule is added. On a server already installed, `sudo shutup-and-run config set reach 'sars://...' --apply` does the same (a `config.toml` machine: `SHUTUP_AND_RUN_REACH` in its environment).
+2. `sudo shutup-and-run doctor` says `relay` ok once the relay took it; `REACH_REFUSED` (the line is wrong, or the relay has no operator token) and `REACH_NOT_CONNECTED` (the relay does not answer) say what to do. `status.json` has `reach` with the URL, the state and the connections waiting.
+3. An orchestrator uses that URL as it would `https://IP:8787`, with the server's token: `POST https://relay.example.com:7000/s/vm-cliente-3/v1/jobs`. It verifies the relay's certificate (Let's Encrypt, or the relay's pin), not the server's.
+
+What to know:
+
+- **The token in the line is the servers' token,** made by the monitor from the relay's operator token (HMAC-SHA256 of a fixed text, `relay::servers_token`). The PCs' token is not enough, and a public invitation never makes a server: a client's PC cannot stand in for one of your servers. A server's secret is never given by `GET /pcs/ID/secret`.
+- **The relay sees the requests:** it holds the certificate, so it reads the path, the body and the server's token on the way. It is yours, as the monitor is. A relay with `--plain` answers this route on loopback and private addresses only.
+- **One request per connection** (`Connection: close`), or one WebSocket (a job's screen). Each one the server dials again at once; a burst of the monitor waits for those a round trip. `GET /pcs` lists servers under `servers`, apart from the PCs, and they are no proxy. **Suspend** on the monitor (`POST /pcs/ID/suspend`) answers `403` for the server until **Release**.
+- **The address of whoever asks** comes from the relay (it sends it before the request), so three wrong tokens ban that address as on a server reached directly. A route that is not connected answers `503` with `Retry-After: 10`.
+
 ### The status page
 
 A page of slots in use and free, the jobs running with what each uses, the last jobs and their logs. It answers only on the machine itself, never on the network: that is by design, and the API above is what the network gets. From your computer, through SSH:
@@ -458,7 +483,7 @@ shutup-and-run monitor on     # Windows: now and at every logon, with a desktop 
 
 On Windows `monitor on` is also the update and the restart: it ends the monitor that runs (0.2.43; before, it went on running the old version and holding the port), puts this `.exe` in its place, starts it and says `monitor 0.2.43 running`, or `MONITOR_NOT_STARTED` with what answers instead. The Windows install line (`install.ps1`) runs it by itself when the monitor's task is there. `monitor off` ends it too.
 
-Add a server on the page with its address (`https://IP:8787`), its token and its certificate's fingerprint, the one the install printed (`sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256`). Let your PC's address in on 8787 (`sudo ufw allow from YOUR_IP to any port 8787 proto tcp`).
+Add a server on the page with its address (`https://IP:8787`), its token and its certificate's fingerprint, the one the install printed (`sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256`). Let your PC's address in on 8787 (`sudo ufw allow from YOUR_IP to any port 8787 proto tcp`). Or, with a relay on the monitor's list, **+ New server** on its card makes the server and its install line at once, reached through the relay: nothing to open on the server ([above](#through-your-relay-no-domain-no-port-no-reverse-proxy-0250)).
 
 - It reads `/health`, `/v1/jobs?state=running` and `/metrics` every 15 seconds. It writes two things, after a confirmation: `DELETE /v1/jobs/{id}`, and a burst of `POST /v1/jobs`: one request sent N times, each `{i}` becoming 1 to N, each job once, the refused ones listed with their reason and `Retry-After`. A managed container of the PC can be the request: its policy stays on the PC, its secrets come by name and are typed for the server. It talks to the servers listed and nothing else.
 - Its `/docs` shows how to push a job and a burst with curl and with Python `requests`, honoring `Retry-After`.

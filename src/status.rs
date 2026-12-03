@@ -1857,6 +1857,13 @@ fn field_text(name: &str, lang: Lang) -> (&'static str, &'static str) {
                 "Quem esta máquina é para a URL de poll. Vazio mantém.",
             ),
         ),
+        "reach" => (
+            lang.t("Reached through the relay", "Alcançado pelo relay"),
+            lang.t(
+                "The sars:// line the monitor made: the monitor and your orchestrators reach this machine's API through your relay, with no public address. Blank keeps it.",
+                "A linha sars:// que o monitor fez: o monitor e seus orquestradores chegam à API desta máquina pelo seu relay, sem endereço público. Vazio mantém.",
+            ),
+        ),
         "admin_user" => (lang.t("Admin user", "Usuário admin"), ""),
         "admin_password" => (
             lang.t("Admin password", "Senha admin"),
@@ -1915,7 +1922,13 @@ fn field_groups(lang: Lang) -> [(&'static str, &'static [&'static str]); 7] {
         ),
         (
             lang.t("Tokens and the admin login", "Tokens e o login admin"),
-            &["token", "poll_token", "admin_user", "admin_password"],
+            &[
+                "token",
+                "poll_token",
+                "reach",
+                "admin_user",
+                "admin_password",
+            ],
         ),
     ]
 }
@@ -3415,6 +3428,7 @@ impl Live {
                     )
                 })
                 .collect::<String>()
+            + &crate::reach::signature()
     }
 
     pub fn state(&self, stopped: bool) -> &'static str {
@@ -3539,6 +3553,9 @@ struct FileBody<'a> {
     /// their env or secrets.
     managed: Vec<serde_json::Value>,
     limits: &'a Limits,
+    /// Reached through the operator's relay (0.2.50): its address, the URL
+    /// the monitor uses, and whether it is connected. Null without `reach`.
+    reach: serde_json::Value,
     config_warning: Option<String>,
     version: &'a str,
     pid: u32,
@@ -3598,6 +3615,7 @@ pub fn document(live: &Live, now_unix: i64, stopped: bool, failed: Option<&str>)
         mode: if live.managed_mode { "managed" } else { "jobs" },
         managed: live.managed.iter().map(crate::managed::view_json).collect(),
         limits: &live.limits,
+        reach: crate::reach::view(),
         config_warning: live.config_warning.as_deref().map(one_line),
         version: env!("CARGO_PKG_VERSION"),
         pid: std::process::id(),

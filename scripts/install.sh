@@ -39,6 +39,11 @@
 #   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_PROFILE=server \
 #     SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/you/worker SHUTUP_AND_RUN_ALLOW_FROM=203.0.113.20 bash
 # Optional there: SHUTUP_AND_RUN_MAX_SLOTS, SHUTUP_AND_RUN_BIND (default 0.0.0.0).
+# Reached through your relay, with no public address, domain or open port
+# (0.2.50): the monitor's "+ New server" gives the whole line, with
+#   SHUTUP_AND_RUN_REACH='sars://<id>:<password>@relay.example.com:7000?token=<servers token>'
+#   SHUTUP_AND_RUN_API_TOKEN=<the token the monitor keeps>
+# The API then listens on 127.0.0.1 only (SHUTUP_AND_RUN_BIND to change it).
 # Remove it:            sudo bash scripts/install.sh --uninstall
 # Remove config too:    sudo bash scripts/install.sh --uninstall --purge
 set -euo pipefail
@@ -60,6 +65,23 @@ case "${SHUTUP_AND_RUN_PROFILE:-}" in
     exit 2
     ;;
 esac
+
+reach="${SHUTUP_AND_RUN_REACH:-}"
+api_token="${SHUTUP_AND_RUN_API_TOKEN:-}"
+if [[ -n "$reach" || -n "$api_token" ]] && [[ -z "$server" ]]; then
+  echo "SHUTUP_AND_RUN_REACH and SHUTUP_AND_RUN_API_TOKEN go with SHUTUP_AND_RUN_PROFILE=server" >&2
+  exit 2
+fi
+# Never echoed: both carry secrets.
+reach_shape='^sars?://[A-Za-z0-9._-]+:[A-Za-z0-9._-]+@[^?@/[:space:]]+[?][A-Za-z0-9._=&-]+$'
+if [[ -n "$reach" && ! "$reach" =~ $reach_shape ]]; then
+  echo "SHUTUP_AND_RUN_REACH is not the monitor's line: sars://ID:PASSWORD@HOST:PORT?token=TOKEN" >&2
+  exit 2
+fi
+if [[ -n "$api_token" && ! "$api_token" =~ ^[A-Za-z0-9._-]{16,512}$ ]]; then
+  echo "SHUTUP_AND_RUN_API_TOKEN: 16 to 512 letters, digits, '.', '_' or '-'" >&2
+  exit 2
+fi
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "run as root (sudo)" >&2
@@ -402,7 +424,12 @@ for image in "${images[@]}"; do
   fi
   allow+="  \"${image}\","$'\n'
 done
-bind="${SHUTUP_AND_RUN_BIND:-0.0.0.0}"
+# Reached through the relay: nothing listens on the network.
+if [[ -n "$reach" ]]; then
+  bind="${SHUTUP_AND_RUN_BIND:-127.0.0.1}"
+else
+  bind="${SHUTUP_AND_RUN_BIND:-0.0.0.0}"
+fi
 if [[ ! "$bind" =~ ^[0-9.]+$ ]]; then
   echo "SHUTUP_AND_RUN_BIND must be an IPv4 address, like 0.0.0.0 or 127.0.0.1" >&2
   exit 2
@@ -424,7 +451,7 @@ elif [[ -n "$server" && ! -f "$ETC/config.json" ]]; then
   cat >"$ETC/config.json" <<JSON_END
 {
   "listen": "${bind}:${PORT}",
-  "token": "$(openssl rand -hex 32)",
+  "token": "${api_token:-$(openssl rand -hex 32)}",
   "max_slots": ${slots},
   "allowlist": [
 ${allow%,$'\n'}
@@ -445,6 +472,9 @@ JSON_END
   fi
 elif [[ -n "$server" ]]; then
   echo "kept existing $ETC/config.json"
+  if [[ -n "$api_token" ]]; then
+    "$PREFIX/$NAME" config set token "$api_token" >/dev/null
+  fi
 elif [[ ! -f "$ETC/config.toml" ]]; then
   umask 077
   cat >"$ETC/config.toml" <<EOF
@@ -459,6 +489,12 @@ EOF
   chmod 600 "$ETC/config.toml"
 else
   echo "kept existing $ETC/config.toml"
+fi
+
+# Its line from the monitor, checked by the binary (`config set` refuses a
+# line it cannot read, and prints no secret).
+if [[ -n "$reach" ]]; then
+  "$PREFIX/$NAME" config set reach "$reach" >/dev/null
 fi
 
 # A server comes back whatever stopped it, and its journal is capped.
@@ -498,7 +534,9 @@ systemctl daemon-reload
 systemctl enable "$NAME" >/dev/null
 systemctl restart "$NAME"
 
-if [[ "${SHUTUP_AND_RUN_NO_UFW:-}" != 1 ]] && command -v ufw >/dev/null 2>&1; then
+if [[ -n "$reach" && "$bind" == 127.* ]]; then
+  : # Reached through the relay: no port to open.
+elif [[ "${SHUTUP_AND_RUN_NO_UFW:-}" != 1 ]] && command -v ufw >/dev/null 2>&1; then
   if ufw status | grep -q 'Status: active'; then
     if [[ -n "${SHUTUP_AND_RUN_ALLOW_FROM:-}" ]]; then
       # Only the orchestrator's addresses reach the API.
@@ -530,7 +568,19 @@ done
 
 echo
 echo "shutup-and-run"
-echo "  url:           https://${ip}:${PORT}"
+if [[ -n "$reach" ]]; then
+  # sars://ID:PASSWORD@HOST:PORT?... -> https://HOST:PORT/s/ID
+  reach_id=${reach#*://}
+  reach_id=${reach_id%%:*}
+  reach_host=${reach#*@}
+  reach_host=${reach_host%%[?]*}
+  reach_scheme=https
+  [[ "$reach" == sar://* ]] && reach_scheme=http
+  echo "  url:           ${reach_scheme}://${reach_host}/s/${reach_id}  (through the relay)"
+  echo "  local:         https://127.0.0.1:${PORT}"
+else
+  echo "  url:           https://${ip}:${PORT}"
+fi
 if [[ -n "$server" ]]; then
   echo "  token:         sudo ${NAME} config get token --reveal"
 else

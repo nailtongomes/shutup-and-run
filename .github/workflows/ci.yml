@@ -443,6 +443,12 @@ jobs:
       - name: the monitor of servers
         timeout-minutes: 5
         run: sudo bash tests/server/monitor.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
+      # A server reached through the relay (0.2.50): no port of its own
+      # open, its API at /s/ID on the relay's port, the servers' token, the
+      # relay restarted.
+      - name: a server reached through the relay
+        timeout-minutes: 5
+        run: sudo bash tests/server/reach.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
       # Internet sharing on Linux: a relay on loopback, `internet on` as a
       # systemd unit, curl through it, a pause, the relay restarted.
       - name: internet sharing, relay and PC on this runner

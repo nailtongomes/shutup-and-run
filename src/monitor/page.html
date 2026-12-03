@@ -182,6 +182,27 @@
   </form>
 </dialog>
 
+<dialog id="ns-dialog">
+  <form id="ns-form" method="dialog">
+    <h2 id="ns-title"></h2>
+    <div id="ns-ask">
+      <label><span data-t="ns_id"></span><input name="id" required maxlength="40" placeholder="vm-3" autocomplete="off" spellcheck="false"></label>
+      <label><span data-t="ns_allow"></span><input name="allowlist" maxlength="2000" placeholder="ghcr.io/you/worker" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div id="ns-out" hidden>
+      <p class="warn small" data-t="ns_once"></p>
+      <textarea id="ns-line" rows="6" readonly spellcheck="false"></textarea>
+      <p class="muted small" id="ns-note"></p>
+    </div>
+    <p id="ns-error" class="bad" hidden></p>
+    <div class="row">
+      <button type="submit" id="ns-go" class="primary"></button>
+      <button type="button" id="ns-copy" hidden></button>
+      <button type="button" id="ns-close"></button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="log-dialog">
   <h2 id="log-title" class="mono"></h2>
   <p id="log-meta" class="muted small"></p>

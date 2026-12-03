@@ -30,6 +30,10 @@ const T = {
     take_control: "Take control", confirm_screen: "Take control of job {} on {}?\n\nIts screen opens in a tab of its own, with your mouse and keyboard. One job at a time: another job's screen closes this one.",
     screen_taken: "The screen of job {} is open in its tab.", screen_bar: "Controlling the screen of job {} on {}.", screen_open: "Open again", screen_close: "Close",
     screen_closed: "Screen closed.", screen_popup: "The browser blocked the tab: open {}",
+    relay_new_server: "+ New server", relay_servers: "Servers through it: {}", srv_up: "{} (connected)", srv_down: "{} (not connected)",
+    ns_title: "New server through relay {}", ns_id: "Name (its id on the relay)", ns_allow: "Images it may run (optional, comma separated)",
+    ns_note: "Run this line on the Linux server, as root. It needs no public address, domain or open port: it dials this relay, and this monitor reaches it at {}. It is on your list already, and its token is kept here.",
+    ns_once: "Shown once: it carries the server's token and its password on the relay.", ns_make: "Make the line",
     cancelled: "Job {} cancelled.", images: "Images prepared", no_images: "None since the service started. Prepare one with POST /v1/images/pull (see Docs).",
     prepare_failures: "Preparations that failed: {}", refusals: "Refused since the service started", no_refusals: "None.",
     ended: "Ended jobs in the history", averages: "Pulls: {} (average {} s) · starts: {} (average {} s)",
@@ -161,6 +165,10 @@ const T = {
     take_control: "Assumir controle", confirm_screen: "Assumir o controle da tarefa {} em {}?\n\nA tela dela abre numa aba própria, com o seu mouse e teclado. Uma tarefa por vez: a tela de outra tarefa fecha esta.",
     screen_taken: "A tela da tarefa {} está aberta na aba dela.", screen_bar: "Controlando a tela da tarefa {} em {}.", screen_open: "Abrir de novo", screen_close: "Fechar",
     screen_closed: "Tela fechada.", screen_popup: "O navegador bloqueou a aba: abra {}",
+    relay_new_server: "+ Novo servidor", relay_servers: "Servidores por ele: {}", srv_up: "{} (conectado)", srv_down: "{} (desconectado)",
+    ns_title: "Novo servidor pelo relay {}", ns_id: "Nome (o id dele no relay)", ns_allow: "Imagens que pode rodar (opcional, separadas por vírgula)",
+    ns_note: "Rode esta linha no servidor Linux, como root. Ele não precisa de endereço público, domínio nem porta aberta: disca para este relay, e este monitor o alcança em {}. Ele já está na sua lista, e o token dele fica guardado aqui.",
+    ns_once: "Mostrada uma vez: leva o token do servidor e a senha dele no relay.", ns_make: "Gerar a linha",
     cancelled: "Tarefa {} cancelada.", images: "Imagens preparadas", no_images: "Nenhuma desde que o serviço iniciou. Prepare com POST /v1/images/pull (veja Docs).",
     prepare_failures: "Preparos que falharam: {}", refusals: "Recusas desde que o serviço iniciou", no_refusals: "Nenhuma.",
     ended: "Tarefas encerradas no histórico", averages: "Pulls: {} (média {} s) · inícios: {} (média {} s)",
@@ -1527,12 +1535,55 @@ function renderRelays() {
     return `<div class="relay"><div class="row"><strong>${esc(r.name)}</strong> <span class="mono muted">${esc((r.tls ? "TLS " : "") + r.address)}</span> ${head}
       <span class="grow"></span>
       <button type="button" class="small primary" data-invite="${esc(r.name)}">${esc(T.relay_new_pc)}</button>
+      <button type="button" class="small" data-new-server="${esc(r.name)}">${esc(T.relay_new_server)}</button>
       <button type="button" class="small" data-public="${esc(r.name)}">${esc(T.relay_public)}</button>
       <button type="button" class="small" data-env="${esc(r.name)}">${esc(T.relay_env)}</button>
       <button type="button" class="small" data-relay-edit="${esc(r.name)}">${esc(T.edit)}</button>
-      <button type="button" class="small danger" data-relay-remove="${esc(r.name)}">${esc(T.remove)}</button></div>${body}</div>`;
+      <button type="button" class="small danger" data-relay-remove="${esc(r.name)}">${esc(T.remove)}</button></div>${body}${serversLine(r)}</div>`;
   }).join("") : `<p class="muted small">${esc(T.relay_none)}</p>`;
 }
+
+// The servers reached through a relay (0.2.50): their state only; each is
+// on the list of servers above, read like any other.
+function serversLine(r) {
+  const list = Array.isArray(r.servers) ? r.servers : [];
+  if (r.code || !list.length) return "";
+  const names = list.map((s) => `<span class="${s.connected ? "ok" : "bad"}">${esc(fmt(s.connected ? T.srv_up : T.srv_down, s.id))}</span>`).join(", ");
+  return `<p class="small">${fmt(esc(T.relay_servers), names)}</p>`;
+}
+
+const nsField = (name) => $("ns-form").elements.namedItem(name);
+function openNewServer(relay) {
+  $("ns-form").reset();
+  $("ns-form").dataset.relay = relay;
+  $("ns-title").textContent = fmt(T.ns_title, relay);
+  $("ns-ask").hidden = false;
+  $("ns-out").hidden = true;
+  $("ns-go").hidden = false;
+  $("ns-copy").hidden = true;
+  $("ns-error").hidden = true;
+  $("ns-line").value = "";
+  $("ns-dialog").showModal();
+}
+$("ns-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const r = await call("/api/relays/server", { relay: $("ns-form").dataset.relay, id: nsField("id").value, allowlist: nsField("allowlist").value });
+  if (!r.ok) { $("ns-error").textContent = r.data.error; $("ns-error").hidden = false; return; }
+  $("ns-error").hidden = true;
+  $("ns-ask").hidden = true;
+  $("ns-out").hidden = false;
+  $("ns-go").hidden = true;
+  $("ns-copy").hidden = false;
+  $("ns-line").value = r.data.lines.linux;
+  $("ns-note").textContent = fmt(T.ns_note, r.data.url);
+  $("ns-close").textContent = T.log_close;
+  refresh();
+});
+$("ns-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("ns-line").value); $("ns-copy").textContent = T.env_copied; } catch (_) { $("ns-line").select(); }
+});
+$("ns-close").addEventListener("click", () => $("ns-dialog").close());
+$("ns-dialog").addEventListener("close", () => { $("ns-line").value = ""; $("ns-copy").textContent = T.i_copy; $("ns-close").textContent = T.cancel; });
 
 let envNow = null;
 function showEnv(name) {
@@ -1584,6 +1635,8 @@ document.addEventListener("click", async (event) => {
     showEnv(d.env);
   } else if (d.invite) {
     openInvite(d.invite);
+  } else if (d.newServer) {
+    openNewServer(d.newServer);
   } else if (d.relayEdit) {
     openRelay((state.relays || []).find((r) => r.name === d.relayEdit));
   } else if (d.relayRemove) {
@@ -1731,7 +1784,7 @@ $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("relays-docs").href = "/docs?lang=" + LANG + "#relays";
 $("push-request").value = JSON.stringify(EXAMPLE, null, 2);
-for (const [id, key] of [["push-check", "check"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
+for (const [id, key] of [["push-check", "check"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;

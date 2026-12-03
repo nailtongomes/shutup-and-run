@@ -533,6 +533,10 @@ Every route needs `Authorization: Bearer <runner-token>`, `/health` and `/metric
 
 On a Windows worker these exist only on `127.0.0.1` inside the WSL2 distribution. Nothing outside the PC can call them.
 
+### Through the operator's relay (0.2.50)
+
+A server with `reach` in its config answers every route above, with the same token and the same answers, at `https://RELAY:PORT/s/ID` + the route: `POST https://relay.example.com:7000/s/vm-3/v1/jobs`. The relay strips `/s/ID`, replaces `X-Forwarded-For` with the caller's address (which the server's bans use), and closes the connection after each answer (an `Upgrade`, the screen's WebSocket, stays open). What the relay itself answers on that path, before the server: `503` `server ID is not connected to this relay now` and `502` when its connections did not answer, both with `Retry-After: 10`; `403` while the operator suspended it; `400` for a request that is not HTTP/1.x. All plain text. Verify the relay's certificate, not the server's. [SERVER.md](SERVER.md#through-your-relay-no-domain-no-port-no-reverse-proxy-0250).
+
 ## 8. Validating against the schemas
 
 The schemas reference each other by relative `$ref`, so load them all and register them by `$id`:
