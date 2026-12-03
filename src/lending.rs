@@ -47,13 +47,23 @@ impl std::fmt::Display for Hold {
     }
 }
 
-/// The first reason there is to wait, or None. `lend_on_metered`: the
-/// person accepted that jobs spend the data of a metered network.
+/// What the owner of the machine accepted, so it is no reason to wait:
+/// jobs and streams that spend a metered network's data
+/// (`lend_on_metered`, `internet on --metered`), and that start while a
+/// program is in full screen (`lend_on_presenting`, `--lend-on-presenting`:
+/// a machine with no one at its screen, such as a virtual machine).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Accepts {
+    pub metered: bool,
+    pub presenting: bool,
+}
+
+/// The first reason there is to wait, or None.
 pub fn hold(
     hours: Option<&LendHours>,
     feed: Option<Feed>,
     now_unix: i64,
-    lend_on_metered: bool,
+    accepts: Accepts,
 ) -> Option<Hold> {
     let hold = |code: &str, detail: String| {
         Some(Hold {
@@ -105,13 +115,13 @@ pub fn hold(
             }
         }
     }
-    if feed.presenting == Some(true) {
+    if feed.presenting == Some(true) && !accepts.presenting {
         return hold(
             USER_PRESENTING,
             "the person at the PC is presenting or has a program in full screen".to_string(),
         );
     }
-    if feed.metered == Some(true) && !lend_on_metered {
+    if feed.metered == Some(true) && !accepts.metered {
         return hold(
             METERED_NETWORK,
             "the PC is on a metered network (a phone's hotspot or a mobile plan)".to_string(),
@@ -498,7 +508,7 @@ mod tests {
             utc_offset_secs: Some(-3 * 3600),
             ..Feed::default()
         };
-        let held = hold(Some(&hours), Some(sao_paulo), now, false).unwrap();
+        let held = hold(Some(&hours), Some(sao_paulo), now, Accepts::default()).unwrap();
         assert_eq!(held.code, OUTSIDE_LEND_HOURS);
         assert_eq!(
             held.detail,
@@ -511,7 +521,7 @@ mod tests {
             utc_offset_secs: Some(0),
             ..Feed::default()
         };
-        assert_eq!(hold(Some(&hours), Some(utc), now, false), None);
+        assert_eq!(hold(Some(&hours), Some(utc), now, Accepts::default()), None);
         assert_eq!(offset_secs(Some(sao_paulo), now), -10_800);
         assert_eq!(clock(Some(sao_paulo), now), "wed 18:30, UTC-03:00");
         assert_eq!(hour_at(Some(sao_paulo), now + 3600), "19:30");
@@ -545,7 +555,7 @@ mod tests {
             presenting,
             ..Feed::default()
         };
-        let code = |f: Option<Feed>| hold(None, f, 0, false).map(|h| h.code);
+        let code = |f: Option<Feed>| hold(None, f, 0, Accepts::default()).map(|h| h.code);
         assert_eq!(
             code(Some(feed(Some(true), Some(59), None))).as_deref(),
             Some(BATTERY_LOW)
@@ -563,6 +573,16 @@ mod tests {
             code(Some(feed(None, None, Some(true)))).as_deref(),
             Some(USER_PRESENTING)
         );
+        // A machine whose owner accepted it: the full screen holds nothing,
+        // the battery still does.
+        let accepts = Accepts {
+            presenting: true,
+            ..Accepts::default()
+        };
+        let present = Some(feed(None, None, Some(true)));
+        assert_eq!(hold(None, present, 0, accepts), None);
+        let low = Some(feed(Some(true), Some(10), Some(true)));
+        assert_eq!(hold(None, low, 0, accepts).unwrap().code, BATTERY_LOW);
         assert_eq!(code(Some(Feed::default())), None);
         assert_eq!(code(None), None);
         // The hours come first.
@@ -571,7 +591,7 @@ mod tests {
             Some(&never),
             Some(feed(Some(true), Some(10), None)),
             1_795_010_700,
-            false,
+            Accepts::default(),
         );
         assert_eq!(held.unwrap().code, OUTSIDE_LEND_HOURS);
         for code in [
@@ -586,15 +606,22 @@ mod tests {
 
     #[test]
     fn a_metered_network_holds_unless_the_person_accepted_it() {
+        const METERED: Accepts = Accepts {
+            metered: true,
+            presenting: false,
+        };
         let metered = |metered| Feed {
             metered,
             ..Feed::default()
         };
-        let held = hold(None, Some(metered(Some(true))), 0, false).unwrap();
+        let held = hold(None, Some(metered(Some(true))), 0, Accepts::default()).unwrap();
         assert_eq!(held.code, METERED_NETWORK);
-        assert_eq!(hold(None, Some(metered(Some(true))), 0, true), None);
-        assert_eq!(hold(None, Some(metered(Some(false))), 0, false), None);
+        assert_eq!(hold(None, Some(metered(Some(true))), 0, METERED), None);
+        assert_eq!(
+            hold(None, Some(metered(Some(false))), 0, Accepts::default()),
+            None
+        );
         // Windows does not know what the network costs: no wait.
-        assert_eq!(hold(None, Some(metered(None)), 0, false), None);
+        assert_eq!(hold(None, Some(metered(None)), 0, Accepts::default()), None);
     }
 }

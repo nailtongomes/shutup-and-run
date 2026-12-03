@@ -753,7 +753,10 @@ impl Launcher {
             self.settings.lend_hours.as_ref(),
             crate::host::current(),
             self.clock.now_unix() as i64,
-            self.settings.lend_on_metered,
+            crate::lending::Accepts {
+                metered: self.settings.lend_on_metered,
+                presenting: self.settings.lend_on_presenting,
+            },
         )
     }
 

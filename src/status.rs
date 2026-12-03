@@ -1762,6 +1762,13 @@ fn field_text(name: &str, lang: Lang) -> (&'static str, &'static str) {
                 "Windows: no roteador do celular ou num plano móvel, as tarefas começam e gastam os dados dele. Desligado: esperam outra rede.",
             ),
         ),
+        "lend_on_presenting" => (
+            lang.t("Lend during a presentation or full screen too", "Emprestar também em apresentação ou tela cheia"),
+            lang.t(
+                "Windows: jobs start while a program is in full screen. For a machine no one sits at, such as a virtual machine. Off: they wait.",
+                "Windows: as tarefas começam com um programa em tela cheia. Para uma máquina sem ninguém à frente, como uma máquina virtual. Desligado: esperam.",
+            ),
+        ),
         "allowlist" => (
             lang.t("Allowed images", "Imagens permitidas"),
             lang.t("One per line. A job with any other image is refused.", "Uma por linha. Uma tarefa com outra imagem é recusada."),
@@ -1891,6 +1898,7 @@ fn field_groups(lang: Lang) -> [(&'static str, &'static [&'static str]); 7] {
                 "min_idle_secs",
                 "lend_hours",
                 "lend_on_metered",
+                "lend_on_presenting",
             ],
         ),
         (

@@ -129,13 +129,13 @@ const T = {
     waits: { INTERNET_PAUSED: "paused at the PC", WORKER_PAUSED: "its worker is paused", OUTSIDE_LEND_HOURS: "outside its hours", BATTERY_LOW: "battery low", ON_BATTERY: "on battery", USER_PRESENTING: "someone presents or plays full screen", METERED_NETWORK: "metered network", INTERNET_DAILY_LIMIT: "the day's data is used", INTERNET_NOT_ON_WIFI: "not on Wi-Fi" },
     pc_confirm_forget: "Forget {} in this relay's list? Its value stays in Values.", pick_note: "Tick PCs in the order to use them: the first connected one takes each new connection.",
     i_title: "New PC for {}", i_id: "PC id (vm-1, phone-home)", i_group: "Group (PCs of one group share a password, so one login names them all)", i_group_note: "Empty: a group of its own. The password is kept in Values as INTERNET_<GROUP>.",
-    i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM, no one logs on (PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)", k_container: "A container elsewhere (AWS): proxy URL",
+    i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM or a machine only for this (starts at boot, does not wait for a full screen; PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)", k_container: "A container elsewhere (AWS): proxy URL",
     i_make: "Make the line", i_copy: "Copy", i_message: "Copy a message for the client", i_once: "Shown only now: it carries the PC's password and the relay's token. Paste it on that machine (or send the message to its owner) and close this.",
     i_where: { windows: "in PowerShell, as the person who uses this PC", windows_boot: "in PowerShell as administrator", android: "in Termux (install Termux from F-Droid first)", linux: "in a terminal (it asks for sudo)" },
     i_msg: "Hello! To lend this machine's internet connection, run the line below {}. It installs shutup-and-run for internet sharing only: no task or container runs on your machine, it never reaches your own network (printers, router, other PCs), and it starts again after a restart. To see it or pause it for an hour: http://127.0.0.1:8788 on that machine; `shutup-and-run internet status` says whether it is connected. Step by step, for you or your AI assistant: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENT.md\n\n{}\n\nThis line carries a password: do not share it.", i_reused: "Same password as the other PCs of {}, kept in {}.", i_new: "New password, kept in {}.",
     env_title: "Env for containers", env_note: "Through {} in this order. {{kv.{}}} is the password's name: the monitor puts it in when it pushes; an outside orchestrator puts its own secret there. EGRESS_PROXY_URL is read by images with a forwarder of their own, such as rpa-worker-selenium, which sends Chrome, Firefox and Java through it too.",
     env_mixed: "These PCs have different passwords ({}): a login of several needs one. Invite them in the same group.", env_unknown: "{} was not invited here: add its password to Values as {}.",
-    env_copy: "Copy as JSON", env_use: "Put in the push", env_copied: "Copied.", env_used: "Put in the push's env.", env_pick: "Tick at least one PC.",
+    env_copy: "Copy as JSON", env_use: "Put in the push", env_real_env: "Copy ENV with the password", env_real_json: "Copy JSON with the password", env_real_confirm: "Copy the env with the real password of {}? It is for an orchestrator of yours (Kestra, n8n, your own API): keep it there as a secret. Whoever has it sends traffic through these PCs.", env_real_copied: "Copied with the real password: keep it as your orchestrator's secret.", env_copied: "Copied.", env_used: "Put in the push's env.", env_pick: "Tick at least one PC.",
     restore_relays: "Relays",
     codes: {
       MONITOR_UNREACHABLE: "Server not answering", MONITOR_TOKEN_REJECTED: "Wrong token",
@@ -264,13 +264,13 @@ const T = {
     waits: { INTERNET_PAUSED: "pausado no PC", WORKER_PAUSED: "o worker dele está pausado", OUTSIDE_LEND_HOURS: "fora do horário", BATTERY_LOW: "bateria baixa", ON_BATTERY: "na bateria", USER_PRESENTING: "alguém apresentando ou em tela cheia", METERED_NETWORK: "rede limitada", INTERNET_DAILY_LIMIT: "dados do dia usados", INTERNET_NOT_ON_WIFI: "fora do Wi-Fi" },
     pc_confirm_forget: "Esquecer {} na lista deste relay? O valor continua em Valores.", pick_note: "Marque os PCs na ordem de uso: o primeiro conectado leva cada conexão nova.",
     i_title: "Novo PC para {}", i_id: "Id do PC (vm-1, celular-casa)", i_group: "Grupo (PCs de um grupo têm a mesma senha, então um login nomeia todos)", i_group_note: "Vazio: um grupo só dele. A senha fica em Valores como INTERNET_<GRUPO>.",
-    i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows, sem ninguém logado (PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)", k_container: "Um contêiner em outro lugar (AWS): URL do proxy",
+    i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows ou máquina só para isso (inicia no boot, não espera tela cheia; PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)", k_container: "Um contêiner em outro lugar (AWS): URL do proxy",
     i_make: "Gerar a linha", i_copy: "Copiar", i_message: "Copiar mensagem para o cliente", i_once: "Mostrada só agora: leva a senha do PC e o token do relay. Cole nessa máquina (ou mande a mensagem ao dono dela) e feche isto.",
     i_where: { windows: "no PowerShell, com o usuário que usa este PC", windows_boot: "no PowerShell como administrador", android: "no Termux (instale o Termux pelo F-Droid antes)", linux: "num terminal (ele pede sudo)" },
     i_msg: "Olá! Para emprestar a internet desta máquina, rode a linha abaixo {}. Ela instala o shutup-and-run só para compartilhar a internet: nenhuma tarefa ou contêiner roda na sua máquina, ele nunca acessa a sua rede (impressoras, roteador, outros PCs) e volta sozinho depois de reiniciar. Para ver ou pausar por 1 hora: http://127.0.0.1:8788 nessa máquina; `shutup-and-run internet status` diz se está conectado. Passo a passo, para você ou o seu assistente de IA: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENTE.pt-BR.md\n\n{}\n\nEssa linha leva uma senha: não a compartilhe.", i_reused: "Mesma senha dos outros PCs de {}, guardada em {}.", i_new: "Senha nova, guardada em {}.",
     env_title: "Env para contêineres", env_note: "Por {} nesta ordem. {{kv.{}}} é o nome da senha: o monitor põe o valor ao empurrar; um orquestrador de fora põe o próprio segredo ali. EGRESS_PROXY_URL é lida por imagens com um repassador próprio, como a rpa-worker-selenium, que faz o Chrome, o Firefox e o Java saírem por ela também.",
     env_mixed: "Estes PCs têm senhas diferentes ({}): um login de vários precisa de uma só. Convide-os no mesmo grupo.", env_unknown: "{} não foi convidado aqui: adicione a senha dele em Valores como {}.",
-    env_copy: "Copiar como JSON", env_use: "Pôr no envio", env_copied: "Copiado.", env_used: "Posto no env do envio.", env_pick: "Marque pelo menos um PC.",
+    env_copy: "Copiar como JSON", env_use: "Pôr no envio", env_real_env: "Copiar ENV com a senha", env_real_json: "Copiar JSON com a senha", env_real_confirm: "Copiar o env com a senha real de {}? É para um orquestrador seu (Kestra, n8n, sua própria API): guarde-o lá como segredo. Quem tiver o env manda tráfego por estes PCs.", env_real_copied: "Copiado com a senha real: guarde-o como segredo do orquestrador.", env_copied: "Copiado.", env_used: "Posto no env do envio.", env_pick: "Marque pelo menos um PC.",
     restore_relays: "Relays",
     codes: {
       MONITOR_UNREACHABLE: "Servidor sem resposta", MONITOR_TOKEN_REJECTED: "Token errado",
@@ -1611,6 +1611,19 @@ $("env-copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(text); } catch (_) { $("env-out").value = text; $("env-out").select(); }
   $("env-msg").className = "small ok"; $("env-msg").textContent = T.env_copied;
 });
+// The real password, only on this explicit ask: the monitor puts it in, the
+// page copies it and keeps nothing (envNow keeps {{kv.NAME}}).
+for (const [id, json] of [["env-real-env", false], ["env-real-json", true]]) {
+  $(id).addEventListener("click", async () => {
+    if (!envNow || !confirm(fmt(T.env_real_confirm, pick.ids.join(" → ")))) return;
+    const r = await call("/api/relays/env", { relay: pick.relay, ids: pick.ids });
+    if (!r.ok) { $("env-msg").className = "small bad"; $("env-msg").textContent = r.data.error; return; }
+    const env = Object.fromEntries(Object.keys(envNow).map((k) => [k, r.data.env[k]]));
+    const text = json ? JSON.stringify({ env }, null, 2) : Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n");
+    try { await navigator.clipboard.writeText(text); } catch (_) { $("env-out").value = text; $("env-out").select(); }
+    $("env-msg").className = "small ok"; $("env-msg").textContent = T.env_real_copied;
+  });
+}
 $("env-use").addEventListener("click", () => {
   if (!envNow) return;
   let request;
@@ -1784,7 +1797,7 @@ $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("relays-docs").href = "/docs?lang=" + LANG + "#relays";
 $("push-request").value = JSON.stringify(EXAMPLE, null, 2);
-for (const [id, key] of [["push-check", "check"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
+for (const [id, key] of [["push-check", "check"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;

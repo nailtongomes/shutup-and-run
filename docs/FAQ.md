@@ -35,7 +35,7 @@ A job that is already running is never stopped by the battery. 60% is fixed; no 
 
 ### And during a meeting or a presentation?
 
-While Windows says the person is presenting, or has a program in full screen (a slide show, a video or a game in full screen, a call in full screen), no new job starts. When that ends, jobs start again by themselves. A call in a window, not in full screen, is not noticed. The code is `USER_PRESENTING`.
+While Windows says the person is presenting, or has a program in full screen (a slide show, a video or a game in full screen, a call in full screen), no new job starts. When that ends, jobs start again by themselves. A call in a window, not in full screen, is not noticed. The code is `USER_PRESENTING`. A machine no one sits at, such as a virtual machine reached by Remote Desktop, may skip this wait: `lend_on_presenting` (jobs) or `internet on --lend-on-presenting` (internet sharing).
 
 To also wait while the person is typing or using the mouse: `shutup-and-run config set min_idle_secs 300 --apply` (five minutes without input).
 

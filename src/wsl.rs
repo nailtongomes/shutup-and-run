@@ -3528,18 +3528,86 @@ pub(crate) fn metered_of(cost: i32, over_data_limit: bool, roaming: bool) -> Opt
 }
 
 /// Whether the person presents or has a program in full screen, from
-/// `SHQueryUserNotificationState`.
+/// `SHQueryUserNotificationState`, asked only in a session someone is at.
 #[cfg(windows)]
 fn host_presenting() -> Option<bool> {
     #[link(name = "shell32")]
     extern "system" {
         fn SHQueryUserNotificationState(state: *mut i32) -> i32;
     }
+    if !session_active() {
+        return Some(false);
+    }
     let mut state = 0i32;
     // SAFETY: one i32 of our own for the QUERY_USER_NOTIFICATION_STATE,
     // read only when the call returned S_OK.
     let ok = unsafe { SHQueryUserNotificationState(&mut state) } == 0;
     ok.then(|| presenting_of(state))
+}
+
+/// Whether this process's Windows session has someone at its screen:
+/// not session 0 (`internet on --at-boot` runs there, as SYSTEM, with no
+/// desktop anyone sees) and not a Remote Desktop session left
+/// disconnected. Outside one, `SHQueryUserNotificationState` answers
+/// "busy" for a screen nobody looks at, and a virtual machine reached by
+/// RDP waited for a presentation forever. A state Windows does not give
+/// counts as active: the reading is kept.
+#[cfg(windows)]
+fn session_active() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
+    }
+    #[link(name = "wtsapi32")]
+    extern "system" {
+        fn WTSQuerySessionInformationW(
+            server: isize,
+            session: u32,
+            class: i32,
+            buffer: *mut *mut u16,
+            bytes: *mut u32,
+        ) -> i32;
+        fn WTSFreeMemory(memory: *mut core::ffi::c_void);
+    }
+    const WTS_CURRENT_SESSION: u32 = u32::MAX;
+    const WTS_CONNECT_STATE: i32 = 8;
+    let mut session = u32::MAX;
+    // SAFETY: one u32 of our own, read only when the call succeeded.
+    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } != 0 && session == 0 {
+        return false;
+    }
+    let mut buffer: *mut u16 = std::ptr::null_mut();
+    let mut bytes = 0u32;
+    // SAFETY: Windows allocates the buffer, which holds one
+    // WTS_CONNECTSTATE_CLASS (an i32) for this class; it is read only when
+    // the call succeeded and is at least that long, and freed with
+    // WTSFreeMemory.
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            0,
+            WTS_CURRENT_SESSION,
+            WTS_CONNECT_STATE,
+            &mut buffer,
+            &mut bytes,
+        )
+    } != 0;
+    if !ok || buffer.is_null() {
+        return true;
+    }
+    let state = (bytes as usize >= std::mem::size_of::<i32>())
+        // SAFETY: as above.
+        .then(|| unsafe { buffer.cast::<i32>().read_unaligned() });
+    // SAFETY: the buffer WTSQuerySessionInformationW gave.
+    unsafe { WTSFreeMemory(buffer.cast()) };
+    session_state_active(state)
+}
+
+/// WTSActive (0), or a state Windows did not give. WTSDisconnected (4)
+/// and the rest have no one at the screen.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn session_state_active(state: Option<i32>) -> bool {
+    state.is_none_or(|state| state == 0)
 }
 
 #[cfg(not(windows))]
@@ -4962,5 +5030,9 @@ mod tests {
         assert_eq!(metered_of(1, false, true), Some(true));
         assert_eq!(metered_of(0, true, false), Some(true));
         assert!(!presenting_of(1) && !presenting_of(5) && !presenting_of(6) && !presenting_of(7));
+        // A session is someone's only while active: not disconnected (4,
+        // an RDP window closed) or listening (6).
+        assert!(session_state_active(Some(0)) && session_state_active(None));
+        assert!(!session_state_active(Some(4)) && !session_state_active(Some(6)));
     }
 }

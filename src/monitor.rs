@@ -1425,6 +1425,7 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
         .route("/api/relays/suspend", post(suspend_pc))
         .route("/api/relays/resume", post(resume_pc))
         .route("/api/relays/public", post(public_invite))
+        .route("/api/relays/env", post(relay_env))
         .route("/api/screen", post(take_screen))
         .route("/api/screen/close", post(close_screen))
         .route("/api/export", post(export))
@@ -2856,7 +2857,7 @@ fn install_lines(join: &str) -> Value {
     json!({
         "windows": format!("$env:SHUTUP_AND_RUN_JOIN = \"{join}\"; irm {raw}/install.ps1 | iex"),
         "windows_boot": format!(
-            "$env:SHUTUP_AND_RUN_JOIN = \"{join}\"; $env:SHUTUP_AND_RUN_AT_BOOT = \"1\"; irm {raw}/install.ps1 | iex"
+            "$env:SHUTUP_AND_RUN_JOIN = \"{join}\"; $env:SHUTUP_AND_RUN_AT_BOOT = \"1\"; $env:SHUTUP_AND_RUN_LEND_ON_PRESENTING = \"1\"; irm {raw}/install.ps1 | iex"
         ),
         "android": format!("curl -fsSL {raw}/install-termux.sh | SHUTUP_AND_RUN_JOIN='{join}' bash"),
         "linux": format!("curl -fsSL {raw}/install.sh | sudo SHUTUP_AND_RUN_JOIN='{join}' bash"),
@@ -3144,6 +3145,77 @@ async fn approve_pc(State(monitor): State<Arc<Monitor>>, Json(form): Json<Forget
         Ok(()) => Json(json!({"ok": true, "value": value})).into_response(),
         Err(e) => refused(StatusCode::BAD_REQUEST, e),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvForm {
+    relay: String,
+    /// The PCs in the order a new connection tries them.
+    ids: Vec<String>,
+}
+
+/// The env for containers with the real password, for an orchestrator
+/// outside this monitor (Kestra, n8n, a program of the owner's) that keeps
+/// it as its own secret. Only on the person's explicit ask on the page,
+/// after a confirmation; the page's default is `{{kv.NAME}}`. The one
+/// answer of the monitor with a value in it: the password of the PCs
+/// named, never a token or another value.
+async fn relay_env(State(monitor): State<Arc<Monitor>>, Json(form): Json<EnvForm>) -> Response {
+    let relay = match relay_named(&monitor, &form.relay) {
+        Ok(relay) => relay,
+        Err(e) => return refused(StatusCode::NOT_FOUND, e),
+    };
+    match real_env(&monitor.book.lock().expect("book"), &relay, &form.ids) {
+        Ok(env) => Json(json!({"ok": true, "env": env})).into_response(),
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+/// `HTTPS_PROXY`, `HTTP_PROXY`, `PROXY_STATUS_URL` and `EGRESS_PROXY_URL`
+/// through the PCs `ids`, in that order, with the password of their group.
+fn real_env(
+    book: &Book,
+    relay: &RelayServer,
+    ids: &[String],
+) -> Result<BTreeMap<&'static str, String>, String> {
+    use crate::internet::valid_word;
+    if ids.is_empty() || ids.len() > crate::relay::GROUP_MAX {
+        return Err(format!("tick 1 to {} PCs", crate::relay::GROUP_MAX));
+    }
+    let mut value: Option<String> = None;
+    for (i, id) in ids.iter().enumerate() {
+        if !valid_word(id, 1..=64) || ids[..i].contains(id) {
+            return Err(format!("PC {id:?}: not a PC's id, or named twice"));
+        }
+        let named = relay
+            .pcs
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| group_value(id));
+        match &value {
+            Some(first) if first != &named => {
+                return Err(format!(
+                    "these PCs have different passwords ({first}, {named}): a login of several needs one"
+                ))
+            }
+            _ => value = Some(named),
+        }
+    }
+    let value = value.expect("one PC at least");
+    let secret = book
+        .kv
+        .get(&value)
+        .filter(|secret| valid_word(secret, 16..=128))
+        .ok_or_else(|| format!("no password in Values as {value}"))?;
+    let scheme = if relay.tls { "https" } else { "http" };
+    let url = format!("{scheme}://{}:{secret}@{}", ids.join("+"), relay.proxy);
+    Ok(BTreeMap::from([
+        ("HTTPS_PROXY", url.clone()),
+        ("HTTP_PROXY", url.clone()),
+        ("PROXY_STATUS_URL", format!("{url}/status")),
+        ("EGRESS_PROXY_URL", url),
+    ]))
 }
 
 /// Suspend a PC: the relay sends no stream through it until it is resumed
@@ -4265,10 +4337,17 @@ mod tests {
         assert_eq!(found.token.as_deref(), Some(relay_token));
         let (id, secret) = found.login.unwrap();
         assert_eq!(id, "vm-1");
-        assert!(first["lines"]["windows_boot"]
+        // A Windows VM starts at boot and does not wait for a presentation:
+        // no one sits at it. A person's PC does.
+        let boot = first["lines"]["windows_boot"].as_str().unwrap();
+        assert!(
+            boot.contains("SHUTUP_AND_RUN_AT_BOOT")
+                && boot.contains("SHUTUP_AND_RUN_LEND_ON_PRESENTING")
+        );
+        assert!(!first["lines"]["windows"]
             .as_str()
             .unwrap()
-            .contains("SHUTUP_AND_RUN_AT_BOOT"));
+            .contains("LEND_ON_PRESENTING"));
         // And, for a container this monitor does not push, the proxy's
         // address with that password.
         assert_eq!(
@@ -4282,6 +4361,46 @@ mod tests {
             monitor.book.lock().unwrap().kv.get("INTERNET_CASA"),
             Some(&secret)
         );
+
+        // The env with the real password, on the person's explicit ask: for
+        // an orchestrator of the owner's. Only the group's password is in it.
+        let env = |ids: Value| {
+            local(
+                "POST",
+                "/api/relays/env",
+                Some(json!({"relay": "home", "ids": ids})),
+            )
+        };
+        let (status, real) = answer(&app, env(json!(["vm-2", "vm-1"]))).await;
+        assert_eq!(status, StatusCode::OK, "{real}");
+        let url = format!("http://vm-2+vm-1:{secret}@{RELAY_PROXY_DEFAULT}");
+        assert_eq!(real["env"]["HTTPS_PROXY"], url);
+        assert_eq!(real["env"]["HTTP_PROXY"], url);
+        assert_eq!(real["env"]["EGRESS_PROXY_URL"], url);
+        assert_eq!(real["env"]["PROXY_STATUS_URL"], format!("{url}/status"));
+        assert!(!real.to_string().contains(relay_token), "{real}");
+        // A PC with no password here, a group of two passwords, nothing
+        // ticked, a relay this monitor does not list: refused, by name.
+        for ids in [
+            json!(["vm-9"]),
+            json!(["vm-1", "vm-9"]),
+            json!([]),
+            json!(["vm-1", "vm-1"]),
+        ] {
+            let (status, body) = answer(&app, env(ids.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{ids}: {body}");
+            assert!(!body.to_string().contains(&secret), "{body}");
+        }
+        let (status, _) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/relays/env",
+                Some(json!({"relay": "elsewhere", "ids": ["vm-1"]})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
 
         // vm-1 connects; the relay's list says so, and the page never
         // carries the token or the password.
