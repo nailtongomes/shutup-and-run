@@ -8,6 +8,10 @@
 # Without it the test uses the .exe that install.ps1 downloads.
 # Results and logs land in -ResultsDir. Exit code 1 when an item failed.
 param(
+    # "user": install.ps1 and the logon task as a user who is not an
+    # administrator. "server": a Windows server and its scripts, internet
+    # sharing and a full screen (server.ps1, docs/RUNBOOK-SANDBOX.pt-BR.md).
+    [ValidateSet("user", "server")][string]$Suite = "user",
     [string]$Exe = "",
     [string]$ResultsDir = "C:\sar-sandbox-results",
     [int]$TimeoutMinutes = 20
@@ -35,7 +39,7 @@ if ($Exe) {
 
 $Wsb = Join-Path $env:TEMP "sar-sandbox.wsb"
 $Template = Get-Content -Raw (Join-Path $Here "sar.wsb")
-Set-Content -Encoding UTF8 -Path $Wsb -Value $Template.Replace("__REPO__", $Repo).Replace("__RESULTS__", $ResultsDir)
+Set-Content -Encoding UTF8 -Path $Wsb -Value $Template.Replace("__REPO__", $Repo).Replace("__RESULTS__", $ResultsDir).Replace("__SCRIPT__", $(if ($Suite -eq "server") { "server.ps1" } else { "in-sandbox.ps1" }))
 
 Write-Host "opening Windows Sandbox; results go to $ResultsDir"
 Start-Process $Sandbox -ArgumentList "`"$Wsb`""

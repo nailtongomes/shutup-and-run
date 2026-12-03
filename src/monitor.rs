@@ -2519,6 +2519,9 @@ fn open_snapshot(file: Value, password: &str) -> Result<Opened, NotOpened> {
     let text = |v: Option<Value>| v.and_then(|v| v.as_str().map(str::to_string));
     let saved_at = text(map.remove("saved_at"));
     let version = text(map.remove("version"));
+    // A server shared with its client says so in the clear, to restore by
+    // merging; what it carries is sealed like the rest.
+    map.remove("share");
     let sealed = map.remove("sealed");
     let is_sealed = sealed.is_some();
     if let Some(sealed) = sealed {
@@ -2571,6 +2574,27 @@ struct ExportForm {
     password: String,
     #[serde(default)]
     page: BTreeMap<String, String>,
+    /// One server to hand to its client (0.2.52): that server, its token and
+    /// the templates bound to it, sealed, nothing else of this monitor.
+    #[serde(default)]
+    server: String,
+}
+
+/// What a client's monitor gets of one server: the server and the
+/// templates bound to it. Not the Values (other clients' secrets among
+/// them), not the relays, not this page's preferences.
+fn shared_book(book: &Book, name: &str) -> Option<Book> {
+    let server = book.servers.iter().find(|s| s.name == name)?.clone();
+    Some(Book {
+        servers: vec![server],
+        templates: book
+            .templates
+            .iter()
+            .filter(|t| t.server.as_deref() == Some(name))
+            .cloned()
+            .collect(),
+        ..Book::default()
+    })
 }
 
 /// The snapshot to keep and to restore on another PC: the servers, their
@@ -2584,16 +2608,56 @@ async fn export(State(monitor): State<Arc<Monitor>>, form: Option<Json<ExportFor
             format!("the password is at least {SNAPSHOT_MIN_PASSWORD} characters"),
         );
     }
-    let book = monitor.book.lock().expect("book").clone();
-    let page = page_checked(form.page);
-    let file = tokio::task::spawn_blocking(move || snapshot(&book, page, &form.password)).await;
+    let share = form.server.trim().to_string();
+    let (book, page) = if share.is_empty() {
+        let book = monitor.book.lock().expect("book").clone();
+        (book, page_checked(form.page))
+    } else {
+        // A file that travels to someone else is always sealed.
+        if form.password.is_empty() {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                "a server shared with its client is sealed: give a password",
+            );
+        }
+        let shared = shared_book(&monitor.book.lock().expect("book"), &share);
+        match shared {
+            Some(book) => (book, BTreeMap::new()),
+            None => return refused(StatusCode::NOT_FOUND, format!("no server named {share}")),
+        }
+    };
+    let shared = !share.is_empty();
+    let file = tokio::task::spawn_blocking(move || {
+        snapshot(&book, page, &form.password).map(|mut file| {
+            if shared {
+                file["share"] = json!(true);
+            }
+            file
+        })
+    })
+    .await;
     let file = match file {
         Ok(Ok(file)) => file,
         Ok(Err(e)) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
     let name = format!(
-        "attachment; filename=\"shutup-and-run-monitor-{}.json\"",
+        "attachment; filename=\"shutup-and-run-{}-{}.json\"",
+        if share.is_empty() {
+            "monitor".to_string()
+        } else {
+            let safe: String = share
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            format!("server-{safe}")
+        },
         run_id(crate::status::now_unix())
     );
     (
@@ -3859,6 +3923,104 @@ mod tests {
         // Only a monitor's command line, never the worker's or this command.
         let pattern = PROCESS;
         assert!(pattern.starts_with(r"\smonitor"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_server_shared_with_its_client_carries_that_server_alone_sealed() {
+        let dir = temp_dir("share");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let secret = "fictitious-value-0123456789";
+        let other_token = "other-client-token-0123456789";
+        monitor
+            .change(|book| {
+                book.servers
+                    .push(server("client-a", "http://127.0.0.1:9", TOKEN).checked()?);
+                book.servers
+                    .push(server("client-b", "http://127.0.0.2:9", other_token).checked()?);
+                book.kv.insert("INTERNET_B".into(), secret.into());
+                for (name, on) in [("a-nightly", "client-a"), ("b-nightly", "client-b")] {
+                    book.templates.push(Template {
+                        name: name.into(),
+                        request: json!({"image": "alpine"}),
+                        count: 1,
+                        server: Some(on.into()),
+                    });
+                }
+                Ok(())
+            })
+            .unwrap();
+        let ask = |body: Value| local("POST", "/api/export", Some(body));
+        // Always sealed, and only a server this monitor has.
+        assert_eq!(
+            answer(&app, ask(json!({"server": "client-a"}))).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            answer(
+                &app,
+                ask(json!({"server": "nobody", "password": "a long password"}))
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let password = "the client's password";
+        let (status, file) = answer(
+            &app,
+            ask(
+                json!({"server": "client-a", "password": password, "page": {"monitor.lang": "pt"}}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{file}");
+        assert_eq!(file["share"], json!(true));
+        for clear in [TOKEN, other_token, secret, "client-a", "a-nightly"] {
+            assert!(
+                !file.to_string().contains(clear),
+                "{clear} is sealed: {file}"
+            );
+        }
+
+        // The client's monitor, with a server of its own: merged, it keeps it.
+        let client = Monitor::open(&temp_dir("share-client"), None).unwrap();
+        client
+            .change(|book| {
+                book.servers
+                    .push(server("mine", "http://127.0.0.1:8", TOKEN).checked()?);
+                Ok(())
+            })
+            .unwrap();
+        let (status, plan) = answer(
+            &router(client.clone()),
+            local(
+                "POST",
+                "/api/import",
+                Some(json!({"file": file, "password": password})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        assert_eq!(
+            (
+                plan["changes"]["servers"].clone(),
+                plan["changes"]["values"]["add"].clone(),
+                plan["changes"]["templates"]["add"].clone(),
+                plan["page"].clone(),
+            ),
+            (
+                json!({"add": ["client-a"], "replace": [], "remove": []}),
+                json!([]),
+                json!(["a-nightly"]),
+                json!({}),
+            )
+        );
+        let book = client.book.lock().unwrap().clone();
+        let names: Vec<&str> = book.servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["mine", "client-a"]);
+        assert_eq!(book.servers[1].token, TOKEN);
+        assert!(book.kv.is_empty() && book.relays.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

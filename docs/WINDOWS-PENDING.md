@@ -176,6 +176,8 @@ O CI roda `tests/windows-server/serve.ps1` no runner do Windows (um script `.py`
 
 ## 0.2.52: instalar o servidor Windows pela linha
 
+O roteiro para um agente de IA testar no Windows Sandbox, e o relatório a devolver: [RUNBOOK-SANDBOX.pt-BR.md](RUNBOOK-SANDBOX.pt-BR.md).
+
 O CI roda `install.ps1` com `SHUTUP_AND_RUN_PROFILE=server` no runner do Windows (a tarefa no logon, `/health` com o token dado, a allowlist, e a atualização que mantém o token e reinicia o processo). Numa VM de verdade:
 
 - [ ] **Instalação.** Com a linha de **+ Novo servidor** do monitor (`SHUTUP_AND_RUN_REACH`, `SHUTUP_AND_RUN_API_TOKEN`) e `SHUTUP_AND_RUN_PROFILE=server`, num PowerShell sem administrador: termina com `health: ok`, e o monitor vê o servidor pelo relay.

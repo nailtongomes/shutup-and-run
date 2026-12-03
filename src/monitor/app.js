@@ -84,6 +84,10 @@ const T = {
     snap_password: "Password (recommended)", snap_again: "The password again",
     snap_password_note: "At least 8 characters. With it the file is sealed (AES-256-GCM): nobody opens it without the password, and there is no way to recover it. Without one, the tokens and Values are readable in the file.",
     snap_mismatch: "The two passwords differ.", snap_saved: "Snapshot saved: {}. Keep it somewhere safe, off this PC too.",
+    share: "Share with its client", share_title: "Share {} with its client",
+    share_intro: "One file with this server, its token and the templates bound to it, for the client's own monitor: no other server, no Values, no relays. The client can see, push and cancel there; you keep watching here. To take it back, change the server's token. On the client's PC: shutup-and-run monitor on, Restore snapshot, Merge.",
+    share_needs_password: "A file that goes to someone else is sealed: give a password, and send it by another channel than the file.",
+    share_saved: "Saved {}. Send the password by another channel than the file.",
     snap_clear_warn: "No password: the file carries the servers' tokens and the Values readable. Save it anyway?",
     restore_title: "Restore a snapshot", restore_meta: "Saved {} by version {}, {}.", restore_sealed: "sealed with a password", restore_plain: "in the clear",
     restore_old: "An export of an older version: servers, Values and templates.", restore_password: "The snapshot's password", restore_open: "Open",
@@ -219,6 +223,10 @@ const T = {
     snap_password: "Senha (recomendada)", snap_again: "A senha de novo",
     snap_password_note: "No mínimo 8 caracteres. Com ela o arquivo fica selado (AES-256-GCM): ninguém abre sem a senha, e não há como recuperá-la. Sem senha, os tokens e os Valores ficam legíveis no arquivo.",
     snap_mismatch: "As duas senhas são diferentes.", snap_saved: "Snapshot salvo: {}. Guarde num lugar seguro, fora deste PC também.",
+    share: "Compartilhar com o cliente", share_title: "Compartilhar {} com o cliente",
+    share_intro: "Um arquivo com este servidor, o token dele e os templates ligados a ele, para o monitor do próprio cliente: nenhum outro servidor, nenhum Valor, nenhum relay. O cliente acompanha, envia e cancela por lá; você continua vendo aqui. Para tirar o acesso, troque o token do servidor. No PC do cliente: shutup-and-run monitor on, Restaurar snapshot, Mesclar.",
+    share_needs_password: "Um arquivo que vai para outra pessoa é selado: dê uma senha e mande-a por outro canal que não o do arquivo.",
+    share_saved: "Salvo {}. Mande a senha por outro canal que não o do arquivo.",
     snap_clear_warn: "Sem senha: o arquivo traz os tokens dos servidores e os Valores legíveis. Salvar assim mesmo?",
     restore_title: "Restaurar um snapshot", restore_meta: "Salvo em {} pela versão {}, {}.", restore_sealed: "selado com senha", restore_plain: "sem senha",
     restore_old: "Uma exportação de versão anterior: servidores, Valores e templates.", restore_password: "A senha do snapshot", restore_open: "Abrir",
@@ -676,6 +684,7 @@ function serverCard(s) {
     <dt>${esc(T.checked)}</dt><dd>${s.checked_at ? esc(clock(s.checked_at)) : "–"}</dd>
     <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd></dl>
     <div class="row"><button type="button" data-edit="${esc(s.name)}">${esc(T.edit)}</button>
+    <button type="button" data-share="${esc(s.name)}">${esc(T.share)}</button>
     ${s.health ? `<button type="button" data-drain="${s.health.draining ? "false" : "true"}">${esc(s.health.draining ? T.resume : T.pause)}</button>` : ""}
     <button type="button" class="danger" data-remove="${esc(s.name)}">${esc(T.remove)}</button></div></div>`;
 }
@@ -744,6 +753,8 @@ document.addEventListener("click", async (event) => {
     const r = await call("/api/kv/remove", { name: d.kvRemove });
     if (!r.ok) flash(r.data.error, "bad");
     refresh();
+  } else if (d.share) {
+    openSnap(d.share);
   } else if (d.edit) {
     openForm(state.servers.find((s) => s.name === d.edit));
   }
@@ -800,23 +811,34 @@ function pagePrefs() {
   return out;
 }
 const snapError = (text) => { $("snap-error").textContent = text; $("snap-error").hidden = !text; };
-$("export").addEventListener("click", () => { $("snap-form").reset(); snapError(""); $("snap-dialog").showModal(); });
+// The same dialog shares one server: always sealed, nothing else in it.
+let sharing = null;
+function openSnap(server) {
+  sharing = server;
+  $("snap-form").reset(); snapError("");
+  $("snap-form").querySelector("h2").textContent = server ? fmt(T.share_title, server) : T.snap_title;
+  $("snap-form").querySelector("p").textContent = server ? T.share_intro : T.snap_intro;
+  $("snap-dialog").showModal();
+}
+$("export").addEventListener("click", () => openSnap(null));
 $("snap-cancel").addEventListener("click", () => { $("snap-form").reset(); $("snap-dialog").close(); });
 $("snap-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const f = event.target;
   const password = f.elements.password.value;
   if (password !== f.elements.again.value) { snapError(T.snap_mismatch); return; }
+  if (!password && sharing) { snapError(T.share_needs_password); return; }
   if (!password && !confirm(T.snap_clear_warn)) return;
+  const body = sharing ? { password, server: sharing } : { password, page: pagePrefs() };
   let response;
   try {
-    response = await fetch("/api/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password, page: pagePrefs() }) });
+    response = await fetch("/api/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   } catch (_) { snapError(T.local_down); return; }
   if (!response.ok) { let e = String(response.status); try { e = (await response.json()).error || e; } catch (_) { /* not JSON */ } snapError(e); return; }
-  const name = `shutup-and-run-monitor-${runNow()}.json`;
+  const name = sharing ? `shutup-and-run-server-${sharing.replace(/[^A-Za-z0-9._-]/g, "-")}-${runNow()}.json` : `shutup-and-run-monitor-${runNow()}.json`;
   download(await response.blob(), name);
   f.reset(); $("snap-dialog").close();
-  flash(fmt(T.snap_saved, name), "ok");
+  flash(fmt(sharing ? T.share_saved : T.snap_saved, name), "ok");
 });
 
 // A restore is looked at first (preview), then done: all of it or none.
@@ -834,7 +856,8 @@ $("import").addEventListener("change", async (event) => {
   try { parsed = JSON.parse(await file.text()); } catch (e) { flash(fmt(T.bad_file, e.message), "bad"); return; }
   restoring = { file: parsed, name: file.name, plan: null };
   restoreForm().reset();
-  restoreForm().elements.mode.value = "mirror";
+  // A server shared by its owner joins what this monitor has.
+  restoreForm().elements.mode.value = parsed && parsed.share ? "merge" : "mirror";
   $("restore-file").textContent = file.name;
   $("restore-pw").hidden = !(parsed && parsed.sealed);
   $("restore-plan").innerHTML = "";

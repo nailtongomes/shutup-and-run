@@ -21,6 +21,14 @@ To test a build that is not released yet, give it the `.exe`: the `shutup-and-ru
 
 `install.ps1` always downloads the latest release; `-Exe` replaces the binary only for the task items. `wsl task` exists from v0.2.2, so against an older release the task items fail unless `-Exe` is given.
 
+## The server suite (0.2.52)
+
+```powershell
+.\tests\windows-sandbox\run.ps1 -Suite server -ResultsDir C:\sar-sandbox-results-server -TimeoutMinutes 30
+```
+
+`server.ps1` runs as the Sandbox's own user, logged on at its desktop: `install.ps1` as a Windows server, the scripts of `scripts/` fetched from GitHub's `main` (a `.ps1`, a `.cmd`, a child process and Edge ended by a cancel, a memory limit), the update with a job running, and internet sharing through a relay on loopback with Edge in full screen, with and without `--lend-on-presenting`. Every file it writes to the host has the server's token replaced by `***`. What each item means, and the manual part with the owner's monitor and relay: [docs/RUNBOOK-SANDBOX.pt-BR.md](../../docs/RUNBOOK-SANDBOX.pt-BR.md).
+
 ## What it does not test
 
 **Windows Sandbox cannot run WSL2.** It is itself a VM and has no nested virtualization. So this test never runs `wsl install`: no distribution, no Docker, no container, no poll. The full install, steps 1 to 8 and the smoke test, needs a real Windows 11 machine; [docs/TESTING.md](../../docs/TESTING.md) is that test.

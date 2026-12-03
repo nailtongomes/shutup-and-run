@@ -117,6 +117,17 @@ pre { background: var(--code); border: 1px solid var(--line); border-radius: 10p
 .fact b { display: block; font-size: 1.5em; letter-spacing: -0.02em; }
 .fact span { color: var(--muted); font-size: 0.92em; }
 
+.news { display: grid; gap: 14px; padding: 0; margin: 0; list-style: none; }
+.news li { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; }
+.news b { display: block; }
+.news span { color: var(--muted); font-size: 0.95em; }
+.commands { display: grid; gap: 16px; }
+.cmd { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+.cmd h3 { margin: 0 0 4px; font-size: 1.02em; }
+.cmd p { margin: 0 0 10px; color: var(--muted); font-size: 0.95em; }
+/* A command shows whole, wrapped; what is copied is the same text. */
+.cmd pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 footer { border-top: 1px solid var(--line); padding: 28px 0 40px; color: var(--muted); font-size: 0.92em; }
 footer .wrap { display: flex; gap: 16px; flex-wrap: wrap; justify-content: space-between; }
 
@@ -131,11 +142,12 @@ footer .wrap { display: flex; gap: 16px; flex-wrap: wrap; justify-content: space
 }
 
 /* A long command scrolls inside its box; it never widens the page. */
-.steps, .screens, .cards, .story, .facts { grid-template-columns: minmax(0, 1fr); }
-.steps > *, .screens > *, .cards > *, .story > *, .facts > *, .pair > * { min-width: 0; }
+.steps, .screens, .cards, .story, .facts, .news, .commands { grid-template-columns: minmax(0, 1fr); }
+.steps > *, .screens > *, .cards > *, .story > *, .facts > *, .pair > *, .news > *, .commands > * { min-width: 0; }
 @media (min-width: 861px) {
   .story { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
   .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .screens { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .news, .commands { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

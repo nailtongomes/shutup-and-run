@@ -1,5 +1,6 @@
 <!-- Template. run.ps1 replaces __REPO__ and __RESULTS__ with absolute host
-     paths (a .wsb cannot hold a relative one) and opens the copy. -->
+     paths (a .wsb cannot hold a relative one), __SCRIPT__ with the suite's
+     script, and opens the copy. -->
 <Configuration>
   <Networking>Enable</Networking>
   <VGpu>Disable</VGpu>
@@ -17,6 +18,6 @@
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\sar-repo\tests\windows-sandbox\in-sandbox.ps1</Command>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\sar-repo\tests\windows-sandbox\__SCRIPT__</Command>
   </LogonCommand>
 </Configuration>
