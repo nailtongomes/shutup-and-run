@@ -544,7 +544,7 @@ impl Launcher {
             return given;
         }
         crate::safety::Readings::read(
-            self.settings.worker_os == "windows",
+            self.settings.worker_os == "windows" && !self.settings.scripts,
             &crate::resources::disk_path(&self.settings.history_path),
         )
     }
@@ -815,7 +815,7 @@ impl Launcher {
         let before = crate::resources::read(&disk).disk;
         let images = self.remove_unused_images(now).await?;
         let mut dangling = 0;
-        if self.settings.worker_os == "windows" {
+        if self.settings.worker_os == "windows" && !self.settings.scripts {
             // The distribution and its Docker are the worker's own; on a
             // Linux machine the daemon is the owner's, and so are its
             // untagged images.
@@ -851,10 +851,7 @@ impl Launcher {
     /// there, the image counts as used now, so the cleanup keeps it.
     pub fn prepare_image(self: &Arc<Self>, image: &str) -> Result<Prepare, LaunchError> {
         let image = image.trim();
-        validate_image_name(image).map_err(LaunchError::BadRequest)?;
-        if !image_allowed(image, &self.settings.allowlist) {
-            return Err(LaunchError::Forbidden);
-        }
+        check_image(image, &self.settings, false)?;
         let mut prepares = self.prepares.lock().expect("prepares");
         if let Some(running) = prepares.get(image).filter(|p| p.state == "pulling") {
             return Ok(running.clone());
@@ -927,7 +924,7 @@ impl Launcher {
     /// not asked for since the process started is read from the machine.
     pub async fn image_state(&self, image: &str) -> Result<Prepare, LaunchError> {
         let image = image.trim();
-        validate_image_name(image).map_err(LaunchError::BadRequest)?;
+        check_image(image, &self.settings, true)?;
         let known = self.prepares.lock().expect("prepares").get(image).cloned();
         if let Some(prepare) = known.clone().filter(|p| p.state != "ready") {
             return Ok(prepare);
@@ -1898,7 +1895,7 @@ impl Launcher {
     /// to Windows instead of keeping it until WSL restarts. Linux keeps its
     /// cache: that machine is the owner's, and the cache is its business.
     fn give_back_memory(&self) {
-        if self.settings.worker_os != "windows" {
+        if self.settings.worker_os != "windows" || self.settings.scripts {
             return;
         }
         if !self
@@ -2482,11 +2479,8 @@ pub fn check_request(
     settings: &Settings,
     source: JobSource,
 ) -> Result<Checked, LaunchError> {
-    validate_image_name(&req.image).map_err(LaunchError::BadRequest)?;
     let skip_allowlist = source == JobSource::Poll && settings.poll_any_image;
-    if !skip_allowlist && !image_allowed(&req.image, &settings.allowlist) {
-        return Err(LaunchError::Forbidden);
-    }
+    check_image(&req.image, settings, skip_allowlist)?;
     let timeout = resolve_timeout(req.timeout_secs, settings)?;
     let env = validate_env(req.env)?;
     let command = validate_command(req.command)?;
@@ -2516,6 +2510,23 @@ pub fn check_request(
         callback_url,
         concurrency_key,
     })
+}
+
+/// The image's name and the allowlist: a container image's, or on a
+/// Windows server (0.2.51) a script's address and the addresses and folders
+/// it lists (`src/native.rs`).
+fn check_image(image: &str, settings: &Settings, skip_allowlist: bool) -> Result<(), LaunchError> {
+    let allowed = if settings.scripts {
+        let script = crate::native::parse(image).map_err(LaunchError::BadRequest)?;
+        crate::native::allowed(&script, &settings.allowlist)
+    } else {
+        validate_image_name(image).map_err(LaunchError::BadRequest)?;
+        image_allowed(image, &settings.allowlist)
+    };
+    if !skip_allowlist && !allowed {
+        return Err(LaunchError::Forbidden);
+    }
+    Ok(())
 }
 
 /// A job that names no limit gets the machine's; one that names more than the

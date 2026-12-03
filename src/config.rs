@@ -44,13 +44,38 @@ const ENV_KEYS: &[&str] = &[
     "SHUTUP_AND_RUN_DEFAULT_JOB_SHM",
     "SHUTUP_AND_RUN_PULL_POLICY",
     "SHUTUP_AND_RUN_CLEANUP_HOURS",
+    "SHUTUP_AND_RUN_SCRIPTS_DIR",
+    "SHUTUP_AND_RUN_PYTHON",
 ];
+
+/// This is the Windows `.exe`, where `resource_profile = "server"` is a
+/// Windows server of scripts (0.2.51). In a unit test the machine is a
+/// Linux server on every platform, as for `worker_os`; a test asks for the
+/// Windows server with [`TEST_WINDOWS_EXE`] in the map it passes.
+const WINDOWS_EXE: bool = cfg!(windows) && !cfg!(test);
+/// Read from a test's own map only: [`process_env`] never reads it, and it
+/// is not compiled outside the tests.
+#[cfg(test)]
+pub(crate) const TEST_WINDOWS_EXE: &str = "TEST_WINDOWS_EXE";
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 const DEFAULT_TIMEOUT: u64 = 3600;
 const DEFAULT_MAX_TIMEOUT: u64 = 21_600;
 const DEFAULT_REAPER: u64 = 2;
 const DEFAULT_HISTORY: &str = "/var/lib/shutup-and-run/jobs.sqlite";
+
+/// The history's default place: `/var/lib/shutup-and-run` on Linux, the
+/// server's folder of the user's profile on Windows (0.2.51).
+fn default_history() -> String {
+    if WINDOWS_EXE {
+        crate::native::data_dir()
+            .join("jobs.sqlite")
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        DEFAULT_HISTORY.to_string()
+    }
+}
 const DEFAULT_HISTORY_DAYS: u64 = 30;
 const DEFAULT_PURGE: u64 = 3600;
 const DEFAULT_LOG_LINES: u64 = 200;
@@ -138,6 +163,16 @@ pub struct Settings {
     /// image is not here is refused, `IMAGE_NOT_PRESENT`; the server's
     /// default, whose images are prepared with `POST /v1/images/pull`).
     pub pull_policy: PullPolicy,
+    /// A Windows server (0.2.51, `src/native.rs`): `resource_profile =
+    /// "server"` on the Windows `.exe`, no WSL and no Docker. A job's image
+    /// is a script's address, the allowlist lists addresses or folders of
+    /// them, and the job is a process in a Job Object.
+    pub scripts: bool,
+    /// Where a Windows server keeps the scripts it fetched, in folders named
+    /// after their addresses. Default: `scripts` beside the history.
+    pub scripts_dir: PathBuf,
+    /// The program that runs a `.py` script. Default: `python`, on the PATH.
+    pub python: String,
     /// Server only: when the cleanup of what no job uses runs by itself,
     /// on an idle machine. `sun 01-03` unless set.
     pub cleanup_hours: Option<crate::lending::LendHours>,
@@ -236,6 +271,8 @@ struct FileConfig {
     default_job_shm: Option<String>,
     pull_policy: Option<String>,
     cleanup_hours: Option<String>,
+    scripts_dir: Option<String>,
+    python: Option<String>,
     min_idle_secs: Option<u64>,
     lend_hours: Option<String>,
     lend_on_metered: Option<bool>,
@@ -364,7 +401,7 @@ impl Settings {
         };
         Ok(PathBuf::from(
             take_string(env, "SHUTUP_AND_RUN_HISTORY_PATH", file.history_path)
-                .unwrap_or_else(|| DEFAULT_HISTORY.to_string()),
+                .unwrap_or_else(default_history),
         ))
     }
 
@@ -393,6 +430,10 @@ impl Settings {
     }
 
     fn build(file: FileConfig, env: &HashMap<String, String>) -> Result<Self, ConfigError> {
+        #[cfg(test)]
+        let windows_exe = WINDOWS_EXE || env.contains_key(TEST_WINDOWS_EXE);
+        #[cfg(not(test))]
+        let windows_exe = WINDOWS_EXE;
         let listen = take_string(env, "SHUTUP_AND_RUN_LISTEN", file.listen)
             .unwrap_or_else(|| DEFAULT_LISTEN.to_string());
         let listen: SocketAddr = listen
@@ -430,9 +471,6 @@ impl Settings {
             return Err(ConfigError(
                 "allowlist is empty. List permitted images, for example ghcr.io/OWNER/selenium-worker.".into(),
             ));
-        }
-        for image in &allowlist {
-            validate_image_name(image).map_err(ConfigError)?;
         }
 
         let default_timeout_secs = take_u64(
@@ -507,7 +545,7 @@ impl Settings {
         }
 
         let history_path = take_string(env, "SHUTUP_AND_RUN_HISTORY_PATH", file.history_path)
-            .unwrap_or_else(|| DEFAULT_HISTORY.to_string());
+            .unwrap_or_else(default_history);
         let docker_config =
             take_string(env, "SHUTUP_AND_RUN_DOCKER_CONFIG", file.docker_config).map(PathBuf::from);
 
@@ -563,9 +601,11 @@ impl Settings {
             Some(PROFILE_SHARED_PC) => (true, false),
             Some(PROFILE_NONE) => (false, false),
             // A client's PC is never a server: its person comes first.
-            Some(PROFILE_SERVER) if worker_os == "windows" => {
+            // Inside WSL2 a Windows machine is a client's PC; the Windows
+            // `.exe` itself may be a server (0.2.51), with no WSL.
+            Some(PROFILE_SERVER) if worker_os == "windows" && !windows_exe => {
                 return Err(ConfigError(
-                    "resource_profile server is for a Linux machine that only runs jobs, not for worker_os windows".into(),
+                    "resource_profile server is for a Linux machine that only runs jobs, not for worker_os windows inside WSL; a Windows server runs the Windows .exe itself".into(),
                 ))
             }
             Some(PROFILE_SERVER) => (false, true),
@@ -578,6 +618,14 @@ impl Settings {
             // server unless its config says otherwise.
             None => (worker_os == "windows", false),
         };
+        let scripts = server && windows_exe;
+        for entry in &allowlist {
+            if scripts {
+                crate::native::validate_entry(entry).map_err(ConfigError)?;
+            } else {
+                validate_image_name(entry).map_err(ConfigError)?;
+            }
+        }
         // The server takes pushes only: its jobs come from the orchestrator
         // that knows them, and a poll would be a second way in.
         if server && poll_url.is_some() {
@@ -650,10 +698,13 @@ impl Settings {
                     0 => None,
                     bytes => Some(bytes),
                 },
-                None => server.then_some(crate::resources::SERVER_JOB_SHM),
+                None => (server && !scripts).then_some(crate::resources::SERVER_JOB_SHM),
             };
         let pull_policy =
             match take_string(env, "SHUTUP_AND_RUN_PULL_POLICY", file.pull_policy).as_deref() {
+                // A script is fetched again only when its server says it
+                // changed: always asking is what keeps it current.
+                None if scripts => PullPolicy::Always,
                 None if server => PullPolicy::Never,
                 None | Some(PULL_ALWAYS) => PullPolicy::Always,
                 Some(PULL_MISSING) => PullPolicy::Missing,
@@ -769,6 +820,21 @@ impl Settings {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_default();
+        let scripts_dir = take_string(env, "SHUTUP_AND_RUN_SCRIPTS_DIR", file.scripts_dir);
+        let python = take_string(env, "SHUTUP_AND_RUN_PYTHON", file.python);
+        if !scripts && (scripts_dir.is_some() || python.is_some()) {
+            return Err(ConfigError(
+                "scripts_dir and python are for a Windows server: resource_profile server on the Windows .exe".into(),
+            ));
+        }
+        if python
+            .as_deref()
+            .is_some_and(|p| p.trim().is_empty() || p.contains('\n'))
+        {
+            return Err(ConfigError(
+                "python names the program that runs a .py script".into(),
+            ));
+        }
         Ok(Settings {
             listen,
             max_slots,
@@ -810,13 +876,19 @@ impl Settings {
             default_job_shm,
             pull_policy,
             cleanup_hours,
+            scripts,
+            scripts_dir: scripts_dir
+                .map(PathBuf::from)
+                .unwrap_or_else(|| history_dir.join("scripts")),
+            python: python.unwrap_or_else(|| "python".to_string()),
             min_idle_secs,
             lend_hours,
             lend_on_metered,
             certificate_enabled,
             certificate_name,
             // A server is the owner's: its jobs' screens are his to take.
-            screen_view: file.screen_view.unwrap_or(server),
+            // A script has no screen of ours to show.
+            screen_view: file.screen_view.unwrap_or(server && !scripts),
             certificate_dir: PathBuf::from(CERTIFICATE_DIR),
             secrets_dir: default_secrets_dir(&history_dir),
             config_json: None,
@@ -960,6 +1032,8 @@ pub const KEYS: &[Key] = &[
     key("default_job_shm", Kind::Text, OnPage::Locked),
     key("pull_policy", Kind::Text, OnPage::Locked),
     key("cleanup_hours", Kind::Text, OnPage::Locked),
+    key("scripts_dir", Kind::Text, OnPage::No),
+    key("python", Kind::Text, OnPage::No),
     key("min_idle_secs", Kind::Int, OnPage::Open),
     key("lend_hours", Kind::Text, OnPage::Open),
     key("lend_on_metered", Kind::Bool, OnPage::Open),
@@ -1314,6 +1388,16 @@ fn process_env() -> HashMap<String, String> {
     for key in ENV_KEYS {
         if let Ok(value) = std::env::var(key) {
             env.insert((*key).to_string(), value);
+        }
+    }
+    // A Windows server keeps its config.json in the user's profile (0.2.51).
+    if cfg!(windows) && !env.contains_key("SHUTUP_AND_RUN_CONFIG") {
+        let native = crate::native::config_path();
+        if native.exists() {
+            env.insert(
+                "SHUTUP_AND_RUN_CONFIG".to_string(),
+                native.to_string_lossy().into_owned(),
+            );
         }
     }
     env
@@ -1967,5 +2051,56 @@ mod tests {
             );
         }
         assert_eq!(validate_worker_field("worker_os", " wsl ").unwrap(), "wsl");
+    }
+
+    #[test]
+    fn the_windows_exe_as_a_server_runs_scripts_from_addresses_it_lists() {
+        let env = |extra: &[(&str, &str)]| {
+            let mut env: HashMap<String, String> = extra
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            env.insert(TEST_WINDOWS_EXE.into(), String::new());
+            env
+        };
+        let base = "token = \"test-token-value-ok\"\nmax_slots = 2\nhistory_path = 'C:/sar/jobs.sqlite'\nworker_os = \"windows\"\nresource_profile = \"server\"\n";
+        let server = Settings::from_toml_and_env(
+            &format!("{base}allowlist = [\"https://scripts.example.com/rpa/\"]"),
+            &env(&[]),
+        )
+        .unwrap();
+        assert!(server.scripts && server.server && !server.shared_pc);
+        assert_eq!(server.pull_policy, PullPolicy::Always);
+        assert_eq!(server.default_job_shm, None);
+        assert!(!server.screen_view);
+        assert_eq!(server.python, "python");
+        assert_eq!(server.scripts_dir, Path::new("C:/sar").join("scripts"));
+        let named = Settings::from_toml_and_env(
+            &format!("{base}allowlist = [\"https://scripts.example.com/rpa/\"]\npython = 'C:/venv/python.exe'\nscripts_dir = 'D:/rpa'"),
+            &env(&[]),
+        )
+        .unwrap();
+        assert_eq!(named.python, "C:/venv/python.exe");
+        assert_eq!(named.scripts_dir, Path::new("D:/rpa"));
+        // An image is not an address, and a folder must say it is one.
+        for list in ["[\"alpine\"]", "[\"https://scripts.example.com/rpa\"]"] {
+            let err = Settings::from_toml_and_env(&format!("{base}allowlist = {list}"), &env(&[]))
+                .unwrap_err();
+            assert!(err.0.contains("allowlist entry"), "{err:?}");
+        }
+        // A Windows PC that is not the server keeps its images, and the
+        // two keys of scripts are refused there and on Linux.
+        let pc = Settings::from_toml_and_env(
+            "token = \"test-token-value-ok\"\nmax_slots = 1\nallowlist = [\"alpine\"]\nworker_os = \"windows\"\nhistory_path = 'C:/sar/jobs.sqlite'",
+            &env(&[]),
+        )
+        .unwrap();
+        assert!(!pc.scripts && pc.shared_pc);
+        let err = Settings::from_toml_and_env(
+            "token = \"test-token-value-ok\"\nmax_slots = 1\nallowlist = [\"alpine\"]\npython = 'python3'\nhistory_path = '/tmp/x.sqlite'",
+            &HashMap::new(),
+        )
+        .unwrap_err();
+        assert!(err.0.contains("for a Windows server"), "{err:?}");
     }
 }

@@ -94,15 +94,50 @@ pub fn read(disk_path: &Path) -> Free {
 }
 
 /// `MemTotal` of `/proc/meminfo`. None where that file does not exist.
+/// On Windows (a server without WSL, 0.2.51), the physical memory.
 pub fn memory_total() -> Option<u64> {
+    #[cfg(windows)]
+    return windows_memory().map(|(total, _)| total);
+    #[cfg(not(windows))]
     meminfo("MemTotal:")
 }
 
-/// `MemAvailable`: what a new program could take without swapping.
+/// `MemAvailable`: what a new program could take without swapping. On
+/// Windows, the available physical memory.
 pub fn memory_available() -> Option<u64> {
+    #[cfg(windows)]
+    return windows_memory().map(|(_, available)| available);
+    #[cfg(not(windows))]
     meminfo("MemAvailable:")
 }
 
+#[cfg(windows)]
+fn windows_memory() -> Option<(u64, u64)> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    extern "system" {
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+    // SAFETY: the struct is the documented MEMORYSTATUSEX, zeroed, with its
+    // own size in the first field as the call requires.
+    unsafe {
+        let mut status: MemoryStatusEx = std::mem::zeroed();
+        status.length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        (GlobalMemoryStatusEx(&mut status) != 0).then_some((status.total_phys, status.avail_phys))
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
 fn meminfo(field: &str) -> Option<u64> {
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     meminfo_field(&text, field)
@@ -180,7 +215,38 @@ pub fn disk_free(path: &Path) -> Option<u64> {
     (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64)
 }
 
-#[cfg(not(unix))]
+/// Bytes this user could still write on the drive that holds `path`.
+#[cfg(windows)]
+pub fn disk_free(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory: *const u16,
+            free_to_caller: *mut u64,
+            total: *mut u64,
+            free: *mut u64,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut available = 0u64;
+    // SAFETY: a NUL-terminated path and one u64 to fill; the two totals are
+    // optional and passed as null. Read only when the call succeeded.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ) != 0
+    };
+    ok.then_some(available)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn disk_free(_path: &Path) -> Option<u64> {
     None
 }

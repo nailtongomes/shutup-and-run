@@ -2,6 +2,7 @@ use shutup_and_run::bollard_rt::{spawn_exit_watcher, BollardRuntime};
 use shutup_and_run::cert::fingerprint_file;
 use shutup_and_run::config::Settings;
 use shutup_and_run::launcher::{spawn_maintenance, Launcher};
+use shutup_and_run::native::ProcessRuntime;
 use shutup_and_run::poll::spawn_poller;
 use shutup_and_run::runtime::Runtime;
 use shutup_and_run::store::Store;
@@ -19,15 +20,17 @@ async fn main() -> ExitCode {
     let rest = args.get(1..).unwrap_or(&[]);
     // The language of the hints: `language` in config.json, when it is here.
     // On Windows the file is inside the distribution, and the supervisor
-    // reads the copy it keeps on the host.
-    if cfg!(windows) {
+    // reads the copy it keeps on the host; a Windows server's is its own.
+    let native = shutup_and_run::native::here();
+    if cfg!(windows) && !native {
         shutup_and_run::wsl::load_language();
     } else if !matches!(args.first().map(String::as_str), None | Some("serve")) {
         shutup_and_run::hints::load_language();
     }
     // On Windows the config, the job history and the service are inside the
-    // distribution, so these run there. `status` reads the host's copy.
-    if cfg!(windows) {
+    // distribution, so these run there. `status` reads the host's copy. A
+    // Windows server (0.2.51) has no distribution: they run here.
+    if cfg!(windows) && !native {
         match args.first().map(String::as_str) {
             Some("managed") if rest.iter().any(|a| a == "--help" || a == "-h") => {
                 println!("{}", shutup_and_run::managed::usage());
@@ -282,22 +285,42 @@ async fn serve() -> ExitCode {
         }
     };
 
-    let docker = match shutup_and_run::bollard_rt::connect_docker() {
-        Ok(docker) => docker,
-        Err(err) => {
-            eprintln!("shutup-and-run: {err}");
+    // A Windows server's jobs are scripts in Job Objects (0.2.51); every
+    // other worker's are Docker containers.
+    let (runtime, docker, scripts): (Arc<dyn Runtime>, _, _) = if settings.scripts {
+        let runs = settings
+            .history_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join("runs");
+        match ProcessRuntime::new(settings.scripts_dir.clone(), runs, settings.python.clone()) {
+            Ok(runtime) => {
+                let runtime = Arc::new(runtime);
+                (runtime.clone() as Arc<dyn Runtime>, None, Some(runtime))
+            }
+            Err(err) => {
+                eprintln!("shutup-and-run: {err}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        let docker = match shutup_and_run::bollard_rt::connect_docker() {
+            Ok(docker) => docker,
+            Err(err) => {
+                eprintln!("shutup-and-run: {err}");
+                return ExitCode::from(1);
+            }
+        };
+        if let Err(err) = docker.ping().await {
+            eprintln!("shutup-and-run: docker did not answer: {err}");
             return ExitCode::from(1);
         }
+        let runtime = Arc::new(BollardRuntime::new(
+            docker.clone(),
+            settings.docker_config.clone(),
+        ));
+        (runtime as Arc<dyn Runtime>, Some(docker), None)
     };
-    if let Err(err) = docker.ping().await {
-        eprintln!("shutup-and-run: docker did not answer: {err}");
-        return ExitCode::from(1);
-    }
-
-    let runtime: Arc<dyn Runtime> = Arc::new(BollardRuntime::new(
-        docker.clone(),
-        settings.docker_config.clone(),
-    ));
     match runtime.cleanup_created().await {
         Ok(0) => {}
         Ok(removed) => tracing::warn!(removed, "removed our containers left in created"),
@@ -336,13 +359,18 @@ async fn serve() -> ExitCode {
         tracing::warn!("{warning}");
     }
     // On Windows the supervisor writes the PC's idle time to stdin.
-    if launcher.settings().worker_os == "windows" {
+    if launcher.settings().worker_os == "windows" && !launcher.settings().scripts {
         shutup_and_run::host::spawn_reader();
     }
     launcher.reconcile().await;
     let pending = launcher.clone();
     let status_file = shutup_and_run::status::spawn(launcher.clone());
-    spawn_exit_watcher(docker, launcher.clone());
+    if let Some(docker) = docker {
+        spawn_exit_watcher(docker, launcher.clone());
+    }
+    if let Some(scripts) = scripts {
+        shutup_and_run::native::spawn_exit_watcher(scripts, launcher.clone());
+    }
     spawn_maintenance(launcher.clone());
     spawn_poller(launcher.clone());
     shutup_and_run::managed::spawn(launcher.clone());

@@ -1,0 +1,127 @@
+# A Windows server without WSL (0.2.51), on a Windows machine with Python:
+# the .exe itself serves the API on loopback with resource_profile = "server",
+# its jobs are scripts fetched from a local web server of scripts, each in a
+# Job Object. Checks: a job runs with its env and arguments and its exit code
+# and output come back; a script outside the allowlist is 403 and a container
+# image 400; a cancel ends the script and the process it started; the token
+# never reaches the script; the doctor runs here, not in WSL. Runs in CI on
+# windows-latest (pwsh):
+#
+#   pwsh tests/windows-server/serve.ps1 target\release\shutup-and-run.exe
+#
+# It removes everything on exit.
+param([Parameter(Mandatory = $true)][string]$Exe)
+$ErrorActionPreference = "Stop"
+
+$Exe = (Resolve-Path $Exe).Path
+$work = Join-Path ([IO.Path]::GetTempPath()) ("sar-winserver-" + [Guid]::NewGuid().ToString("N"))
+$scripts = Join-Path $work "published\rpa"
+New-Item -ItemType Directory -Force -Path $scripts | Out-Null
+$filesPort = 18797
+$apiPort = 18798
+$token = [Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N")
+$base = "http://127.0.0.1:$apiPort"
+$headers = @{ Authorization = "Bearer $token" }
+$failed = 0
+function Pass($what) { Write-Host "PASS: $what" }
+function Bad($what) { Write-Host "FAIL: $what"; $script:failed = 1 }
+
+Set-Content -Encoding ascii -Path (Join-Path $scripts "hello.py") -Value @'
+import os, sys
+print(os.environ.get("GREETING"), *sys.argv[1:])
+print("token seen:", any(k.upper().startswith("SHUTUP_AND_RUN_") for k in os.environ))
+sys.exit(3)
+'@
+Set-Content -Encoding ascii -Path (Join-Path $scripts "tree.py") -Value @'
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+open("child.pid", "w").write(str(child.pid))
+print("started", flush=True)
+time.sleep(600)
+'@
+
+$files = Start-Process -PassThru -WindowStyle Hidden python -ArgumentList @("-m", "http.server", "$filesPort", "--bind", "127.0.0.1", "--directory", (Join-Path $work "published"))
+$config = Join-Path $work "server\config.json"
+New-Item -ItemType Directory -Force -Path (Split-Path $config) | Out-Null
+$history = (Join-Path $work "server\jobs.sqlite").Replace("\", "/")
+@"
+{
+  "listen": "127.0.0.1:$apiPort",
+  "http": true,
+  "token": "$token",
+  "max_slots": 2,
+  "resource_profile": "server",
+  "allowlist": ["http://127.0.0.1:$filesPort/rpa/"],
+  "min_free_disk": "0",
+  "min_free_memory": "0",
+  "history_path": "$history"
+}
+"@ | Set-Content -Encoding ascii -Path $config
+
+$env:SHUTUP_AND_RUN_CONFIG = $config
+$server = Start-Process -PassThru -WindowStyle Hidden -FilePath $Exe -ArgumentList "serve" `
+  -RedirectStandardOutput (Join-Path $work "out.log") -RedirectStandardError (Join-Path $work "err.log")
+
+function Api($method, $path, $body) {
+  $call = @{ Method = $method; Uri = "$base$path"; Headers = $headers; SkipHttpErrorCheck = $true; TimeoutSec = 15 }
+  if ($null -ne $body) { $call.Body = ($body | ConvertTo-Json -Compress -Depth 5); $call.ContentType = "application/json" }
+  $response = Invoke-WebRequest @call
+  $json = $null
+  if ($response.Content) { try { $json = $response.Content | ConvertFrom-Json } catch {} }
+  return @{ Status = [int]$response.StatusCode; Json = $json }
+}
+
+function Ended($id) {
+  for ($i = 0; $i -lt 120; $i++) {
+    $job = (Api GET "/v1/jobs/${id}?logs=true" $null).Json
+    if ($null -ne $job.ended_at) { return $job }
+    Start-Sleep -Milliseconds 500
+  }
+  return $null
+}
+
+try {
+  $up = $false
+  for ($i = 0; $i -lt 60; $i++) {
+    try { if ((Api GET "/health" $null).Status -eq 200) { $up = $true; break } } catch {}
+    Start-Sleep -Milliseconds 500
+  }
+  if (-not $up) { throw "the server did not answer on $base" }
+  Pass "the .exe serves as a server, with no WSL and no Docker"
+
+  $job = Api POST "/v1/jobs" @{ image = "http://127.0.0.1:$filesPort/rpa/hello.py"; command = @("a", "b"); env = @{ GREETING = "hi" } }
+  if ($job.Status -ne 202) { throw "POST /v1/jobs answered $($job.Status): $($job.Json | ConvertTo-Json -Compress)" }
+  $done = Ended $job.Json.id
+  if ($null -ne $done -and $done.exit_code -eq 3 -and $done.logs -match "hi a b") { Pass "a script runs with its env and arguments; exit 3 and its output come back" }
+  else { Bad "the job: $($done | ConvertTo-Json -Compress)" }
+  if ($done.logs -match "token seen: False") { Pass "the script sees none of the server's variables" } else { Bad "the script saw SHUTUP_AND_RUN_*" }
+
+  if ((Api POST "/v1/jobs" @{ image = "https://elsewhere.example/rpa/hello.py" }).Status -eq 403) { Pass "an address off the allowlist: 403" } else { Bad "an address off the allowlist was not refused" }
+  if ((Api POST "/v1/jobs" @{ image = "alpine" }).Status -eq 400) { Pass "a container image: 400" } else { Bad "a container image was not refused" }
+
+  $tree = Api POST "/v1/jobs" @{ image = "http://127.0.0.1:$filesPort/rpa/tree.py" }
+  $pidFile = Join-Path $work "server\scripts\127.0.0.1_$filesPort\rpa\child.pid"
+  for ($i = 0; $i -lt 60 -and -not (Test-Path $pidFile); $i++) { Start-Sleep -Milliseconds 500 }
+  $child = [int](Get-Content $pidFile)
+  if (Get-Process -Id $child -ErrorAction SilentlyContinue) { Pass "the script started a child ($child)" } else { Bad "no child" }
+  $cancel = Api DELETE "/v1/jobs/$($tree.Json.id)" $null
+  $ended = Ended $tree.Json.id
+  Start-Sleep -Seconds 1
+  if ($cancel.Status -lt 300 -and $null -ne $ended -and -not (Get-Process -Id $child -ErrorAction SilentlyContinue)) { Pass "a cancel ends the script and the process it started" }
+  else { Bad "after the cancel ($($cancel.Status)): $($ended | ConvertTo-Json -Compress); child alive: $([bool](Get-Process -Id $child -ErrorAction SilentlyContinue))" }
+
+  $doctor = (& $Exe doctor --json) -join "`n"
+  if ($doctor -match '"python"' -and $doctor -notmatch '"wsl"') { Pass "the doctor runs here and checks Python" } else { Bad "doctor: $doctor" }
+  if ($doctor -match [regex]::Escape($token)) { Bad "the doctor printed the token" }
+  foreach ($log in "out.log", "err.log") {
+    if ((Get-Content -Raw (Join-Path $work $log)) -match [regex]::Escape($token)) { Bad "$log carries the token" }
+  }
+}
+finally {
+  foreach ($p in $server, $files) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
+  Start-Sleep -Seconds 1
+  if ($failed -ne 0) { Get-Content (Join-Path $work "err.log") -Tail 30 -ErrorAction SilentlyContinue }
+  Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+}
+if ($failed -ne 0) { exit 1 }
+Write-Host "all passed"

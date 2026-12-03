@@ -73,6 +73,8 @@ const JOB_EXAMPLES: &[(&str, &str)] = &[
     example!("job-request.minimal.json"),
     example!("job-request.full.json"),
 ];
+/// A job of a Windows server (0.2.51): its image is a script's address.
+const SCRIPT_EXAMPLE: (&str, &str) = example!("job-request.script.json");
 const POLL_ANSWER_EXAMPLES: &[(&str, &str)] = &[
     example!("poll-response.task.json"),
     example!("poll-response.bare-task.json"),
@@ -335,6 +337,50 @@ async fn documented_job_requests_are_accepted_by_a_push() {
     let nulls = r#"{"image":"alpine","job_key":null,"command":null,"timeout_secs":null,"cpu":null,"memory":null,"shm":null,"callback_url":null}"#;
     assert_valid(&request, &parse(nulls, "nulls"), "nulls");
     assert_eq!(push(&m.app, nulls).await.0, StatusCode::ACCEPTED);
+}
+
+// 1b. A Windows server takes the address of a script on its allowlist as the
+// image; it refuses a container image, and a Linux machine the address.
+#[tokio::test]
+async fn a_windows_server_takes_a_scripts_address_as_the_image() {
+    let request = schema("job-request.schema.json");
+    let result = schema("job-result.schema.json");
+    let (name, text) = SCRIPT_EXAMPLE;
+    let body = parse(text, name);
+    assert_valid(&request, &body, name);
+    let m = machine(
+        2,
+        "",
+        &[
+            ("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server"),
+            ("SHUTUP_AND_RUN_WORKER_OS", "windows"),
+            (
+                "SHUTUP_AND_RUN_ALLOWLIST",
+                "https://scripts.example.com/rpa/",
+            ),
+            ("SHUTUP_AND_RUN_MIN_FREE_MEMORY", "0"),
+            ("SHUTUP_AND_RUN_MIN_FREE_DISK", "0"),
+            (crate::config::TEST_WINDOWS_EXE, ""),
+        ],
+    );
+    assert!(m.launcher.settings().scripts);
+    let (status, job) = push(&m.app, text).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_valid(&result, &job, name);
+    assert_eq!(job["image"], body["image"]);
+    m.launcher.settled().await;
+    assert_eq!(
+        m.mock.specs().await[0].command,
+        Some(vec!["--day".to_string(), "2026-01-31".to_string()])
+    );
+
+    let (status, refused) = push(&m.app, r#"{"image":"alpine"}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let elsewhere = r#"{"image":"https://scripts.example.com/other/x.py"}"#;
+    assert_valid(&request, &parse(elsewhere, "elsewhere"), "elsewhere");
+    assert_eq!(push(&m.app, elsewhere).await.0, StatusCode::FORBIDDEN);
+    let linux = machine(2, "", &[]);
+    assert_eq!(push(&linux.app, text).await.0, StatusCode::BAD_REQUEST);
 }
 
 // 2. Invalid payloads are rejected, with the documented body.

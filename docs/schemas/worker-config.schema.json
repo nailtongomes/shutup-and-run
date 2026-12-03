@@ -39,7 +39,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Image repositories this machine may run. `repo` allows repo:tag and repo@digest. May be empty only with poll_any_image."
+      "description": "Image repositories this machine may run. `repo` allows repo:tag and repo@digest. May be empty only with poll_any_image. On a Windows server (resource_profile server on the Windows .exe, 0.2.51) the addresses of scripts instead: https://HOST/PATH/NAME.EXT allows that script, and an entry ending in / allows every script under that folder."
     },
     "poll_any_image": {
       "type": "boolean",
@@ -130,7 +130,7 @@
         "server",
         "none"
       ],
-      "description": "shared-pc: the machine is someone's everyday computer. Each job gets at most 1 CPU and 2g of memory with no extra swap, and no new job starts with less than 2g of memory or 5g of disk free; on a machine (on Windows, the WSL2 VM) with under 4g the two memory figures are half of what it has. server (0.2.34, Linux only, never with worker_os windows): a machine that only runs jobs, many at once. Each job gets at most 1 CPU, 1.5g of memory and a 1g /dev/shm; a new job needs 10g of disk free and a sixteenth of the memory (2g to 8g) left over; at most 5 start at once; the memory limits of the jobs that have not ended add up against the memory less min_free_memory; no safety assessment and no owner's consent, since nobody uses it. none: no such defaults. Default: shared-pc when worker_os is windows, otherwise none. The keys below replace one figure each, under any profile."
+      "description": "shared-pc: the machine is someone's everyday computer. Each job gets at most 1 CPU and 2g of memory with no extra swap, and no new job starts with less than 2g of memory or 5g of disk free; on a machine (on Windows, the WSL2 VM) with under 4g the two memory figures are half of what it has. server (0.2.34): a machine that only runs jobs, many at once: a Linux machine, never with worker_os windows inside WSL2, or the Windows .exe itself (0.2.51), whose jobs are scripts in Job Objects (docs/SERVER.md). Each job gets at most 1 CPU, 1.5g of memory and a 1g /dev/shm; a new job needs 10g of disk free and a sixteenth of the memory (2g to 8g) left over; at most 5 start at once; the memory limits of the jobs that have not ended add up against the memory less min_free_memory; no safety assessment and no owner's consent, since nobody uses it. none: no such defaults. Default: shared-pc when worker_os is windows, otherwise none. The keys below replace one figure each, under any profile."
     },
     "max_job_cpus": {
       "type": "string",
@@ -173,12 +173,22 @@
     "pull_policy": {
       "type": "string",
       "enum": ["always", "missing", "never"],
-      "description": "always: every job asks the registry for its tag, so a pushed tag is picked up. missing: an image already on this machine is used as it is, with no registry call; pin a version tag or a digest. never (0.2.35): a job whose image is not on this machine is refused (409 IMAGE_NOT_PRESENT) and nothing is pulled for a job; images are prepared with POST /v1/images/pull. An image named by its digest is never asked again under any of them. Default: never under resource_profile server, always elsewhere."
+      "description": "always: every job asks the registry for its tag, so a pushed tag is picked up. missing: an image already on this machine is used as it is, with no registry call; pin a version tag or a digest. never (0.2.35): a job whose image is not on this machine is refused (409 IMAGE_NOT_PRESENT) and nothing is pulled for a job; images are prepared with POST /v1/images/pull. An image named by its digest is never asked again under any of them. Default: never under resource_profile server, always elsewhere and on a Windows server, where always means the script is fetched again only when its server says it changed (If-None-Match, If-Modified-Since)."
     },
     "cleanup_hours": {
       "type": "string",
       "minLength": 1,
       "description": "resource_profile server only (0.2.35): when the server cleans up by itself, on its own clock, in the lend_hours form ('sun 01-03', '01-03' for every night). Inside the window, once, after 30 minutes with no job running or starting: stopped containers of jobs that ended, images no job used or prepared for 30 days, untagged images, anonymous volumes no container uses, job logs older than 7 days. POST /v1/maintenance/cleanup runs it at any time. Default 'sun 01-03'."
+    },
+    "scripts_dir": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Windows server only (0.2.51): where the scripts it fetched are kept, each at scripts_dir\\HOST\\PATH\\NAME.EXT, and run from that folder. Default: scripts beside the job history (%LOCALAPPDATA%\\shutup-and-run\\server\\scripts)."
+    },
+    "python": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Windows server only (0.2.51): the program that runs a .py script, a name on the PATH or a full path (a virtual environment's python.exe). Default: python."
     },
     "min_idle_secs": {
       "type": "integer",
