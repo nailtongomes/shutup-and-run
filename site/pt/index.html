@@ -22,6 +22,7 @@
       <a href="#como">Como funciona</a>
       <a href="#telas">Telas</a>
       <a href="#comecar">Começar</a>
+      <a href="#comandos">Comandos</a>
       <a href="https://github.com/nailtongomes/shutup-and-run/blob/main/README.pt-BR.md">GitHub</a>
       <a href="../" lang="en">English</a>
     </nav>
@@ -74,11 +75,12 @@
       <div class="card">
         <div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div>
         <h3>Seus servidores</h3>
-        <p>Envie tarefas por HTTPS para uma máquina Linux sua, x86 ou ARM.</p>
+        <p>Envie tarefas por HTTPS para uma máquina Linux sua, x86 ou ARM, ou para uma VM Windows sua que roda scripts.</p>
         <ul>
           <li>Vagas, memória e disco conferidos antes de cada tarefa começar</li>
           <li>Imagens preparadas antes, limpeza quando está ocioso</li>
           <li>Cancele, liste e leia logs pela API ou pelo monitor</li>
+          <li>Atrás da VPN ou do NAT de um cliente: alcançado pelo seu relay, sem abrir nada</li>
         </ul>
       </div>
       <div class="card">
@@ -117,6 +119,21 @@
       <div class="node"><b>seu contêiner</b><small>com limites e tempo máximo</small></div>
     </div>
     <p class="flow-note">Um servidor recebe as tarefas enviadas a ele. O PC de um cliente atrás de um roteador pede trabalho a cada 30 segundos. Nos dois casos, o resultado volta à sua URL de callback, uma vez, dizendo como a tarefa terminou. Um contêiner que precisa da internet de um cliente só recebe um endereço de proxy no ambiente.</p>
+  </div>
+</section>
+
+<section id="novidades">
+  <div class="wrap">
+    <p class="kicker">Novidades</p>
+    <h2>O que as últimas versões trouxeram.</h2>
+    <ul class="news">
+      <li><b>Uma VM Windows como servidor (0.2.51, 0.2.52)</b><span>Sem WSL e sem Docker: uma tarefa é um script (.py, .ps1, .cmd, .bat, .exe) baixado de um endereço que você permite, rodando num Job Object que encerra tudo o que ele abriu. Uma linha de instalação, que também é a atualização.</span></li>
+      <li><b>Servidores alcançados pelo seu relay (0.2.50)</b><span>Um servidor atrás da VPN ou do NAT de um cliente, sem domínio e sem porta aberta, responde em https://RELAY:7000/s/ID. O + Novo servidor do monitor faz a linha de instalação.</span></li>
+      <li><b>Compartilhar um servidor com o cliente (0.2.52)</b><span>Um arquivo selado só com aquele servidor, para o monitor do próprio cliente: ele acompanha e comanda os robôs dele, e você continua vendo tudo.</span></li>
+      <li><b>Assumir a tela de uma tarefa (0.2.49)</b><span>Pelo monitor, o navegador de uma tarefa em andamento numa aba, com seu mouse e teclado: para um captcha, um segundo fator ou uma caixa que o robô não passa.</span></li>
+      <li><b>Máquinas virtuais que continuam emprestando (0.2.51)</b><span>Uma VM acessada por Área de Trabalho Remota não fica mais em espera como se alguém apresentasse; lend_on_presenting diz isso numa máquina sem ninguém à frente.</span></li>
+      <li><b>O env do proxy com a senha, quando pedido (0.2.51)</b><span>Para um orquestrador seu: o monitor copia o HTTPS_PROXY e os outros com a senha real, depois de uma confirmação. Os marcadores continuam o padrão.</span></li>
+    </ul>
   </div>
 </section>
 
@@ -199,6 +216,75 @@ shutup-and-run wsl install --poll-url "https://orquestrador.example/poll"</code>
     <div class="cta">
       <a class="button primary" href="https://github.com/nailtongomes/shutup-and-run/blob/main/README.pt-BR.md#início-rápido">Ler o início rápido</a>
       <a class="button" href="https://github.com/nailtongomes/shutup-and-run/releases/latest">Última versão</a>
+    </div>
+  </div>
+</section>
+
+<section id="comandos">
+  <div class="wrap">
+    <p class="kicker">Uma linha cada</p>
+    <h2>Cada tipo de máquina, um comando.</h2>
+    <p class="intro">Cada linha baixa a última versão, confere com o SHA256SUMS e prepara aquela máquina. Rode de novo para atualizar. Os valores em maiúsculas são seus; o monitor faz as linhas que levam senha ou token.</p>
+    <div class="commands">
+      <div class="cmd">
+        <h3>Um servidor Linux que roda muitas tarefas</h3>
+        <p>Como root. Mostra o endereço, o token e a impressão digital do certificado.</p>
+        <pre><code>curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_PROFILE=server SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/voce/worker bash</code></pre>
+      </div>
+      <div class="cmd">
+        <h3>Um servidor Linux atrás de VPN ou NAT</h3>
+        <p>A linha do + Novo servidor do monitor: alcançado pelo seu relay, sem abrir porta.</p>
+        <pre><code>curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_PROFILE=server SHUTUP_AND_RUN_REACH='sars://ID:SENHA@relay.example.com:7000?token=TOKEN' SHUTUP_AND_RUN_API_TOKEN=API_TOKEN SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/voce/worker bash</code></pre>
+      </div>
+      <div class="cmd">
+        <h3>Uma VM Windows que roda scripts</h3>
+        <p>PowerShell, como o usuário que fica logado. Acrescente REACH e API_TOKEN do + Novo servidor para alcançá-la pelo seu relay.</p>
+        <pre><code>$env:SHUTUP_AND_RUN_PROFILE = "server"
+$env:SHUTUP_AND_RUN_ALLOWLIST = "https://scripts.example.com/rpa/"
+irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex</code></pre>
+      </div>
+      <div class="cmd">
+        <h3>Um PC Windows 11 que pede trabalho</h3>
+        <p>WSL2 ativado uma vez. PowerShell, como o usuário que fica conectado.</p>
+        <pre><code>$env:SHUTUP_AND_RUN_POLL_URL = "https://orquestrador.example/poll"
+irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex</code></pre>
+      </div>
+      <div class="cmd">
+        <h3>Um PC Windows que empresta a internet</h3>
+        <p>O convite do + Novo PC do monitor. Sem administrador, sem WSL.</p>
+        <pre><code>$env:SHUTUP_AND_RUN_JOIN = "sars://ID:SENHA@relay.example.com:7000?token=TOKEN"
+irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex</code></pre>
+      </div>
+      <div class="cmd">
+        <h3>Uma VM Windows que empresta a internet</h3>
+        <p>PowerShell como administrador: inicia no boot, sem ninguém logado, e não espera tela cheia.</p>
+        <pre><code>$env:SHUTUP_AND_RUN_JOIN = "sars://ID:SENHA@relay.example.com:7000?token=TOKEN"
+$env:SHUTUP_AND_RUN_AT_BOOT = "1"
+$env:SHUTUP_AND_RUN_LEND_ON_PRESENTING = "1"
+irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex</code></pre>
+      </div>
+      <div class="cmd">
+        <h3>Um PC Linux que empresta a internet</h3>
+        <p>Como root.</p>
+        <pre><code>curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_JOIN='sars://ID:SENHA@relay.example.com:7000?token=TOKEN' bash</code></pre>
+      </div>
+      <div class="cmd">
+        <h3>Um celular que empresta o Wi-Fi</h3>
+        <p>No Termux, sem root.</p>
+        <pre><code>curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install-termux.sh | SHUTUP_AND_RUN_JOIN='sars://ID:SENHA@relay.example.com:7000?token=TOKEN' bash</code></pre>
+      </div>
+      <div class="cmd">
+        <h3>Seu relay, com TLS</h3>
+        <p>Numa VPS com Docker: seu nome de DNS, dois tokens e um token de DNS da Cloudflare vão no .env.</p>
+        <pre><code>git clone https://github.com/nailtongomes/shutup-and-run &amp;&amp; cd shutup-and-run/examples/relay
+cp .env.example .env &amp;&amp; docker compose up -d</code></pre>
+      </div>
+      <div class="cmd">
+        <h3>O monitor, no seu PC</h3>
+        <p>Uma página em http://127.0.0.1:8789/ para seus servidores e relays. No PC de um cliente também, para restaurar um servidor que você compartilhou.</p>
+        <pre><code>shutup-and-run monitor on   # Windows: agora e a cada logon
+shutup-and-run monitor      # nos outros: em primeiro plano</code></pre>
+      </div>
     </div>
   </div>
 </section>

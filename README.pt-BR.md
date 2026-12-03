@@ -242,6 +242,8 @@ Cada job também registra o que usou: o tempo de CPU, o máximo de memória que 
 
 **Assumir controle**, numa tarefa rodando, abre a tela dela numa aba, com o seu mouse e teclado, uma tarefa por vez: para um captcha, um segundo fator ou uma janela que o robô não passa. A imagem da tarefa serve noVNC (`rpa-worker-selenium` com `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1`); o servidor não precisa de mais nada.
 
+**Compartilhar com o cliente** (0.2.52), no cartão de um servidor, salva um arquivo com aquele servidor, o token dele e os templates ligados a ele, selado com senha, para o monitor do próprio cliente: ele acompanha, envia e cancela no servidor dele, e você continua vendo no seu. Nada mais do seu monitor vai junto ([docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor)).
+
 Os **Relays de internet** listam os PCs que emprestam a conexão: de onde cada um conecta, quantos contêineres o usam, qual está em espera e qual está fora, com a instalação de um PC novo em uma linha.
 
 ![Relays de internet no monitor: quatro PCs, três conectados com endereço, conexões, contêineres e bytes, um fora há 26 horas](docs/screenshots/pt-monitor-relays.png)
