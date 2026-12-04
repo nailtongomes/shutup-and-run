@@ -23,8 +23,11 @@ $Port = 8787
 $Base = "http://127.0.0.1:$Port"
 $Token = ""
 
+# Each item also goes to the host as it comes (partial.txt, token masked), so
+# a Sandbox that ends early still leaves what it had.
 function Item([string]$Word, [string]$Name, [string]$Detail) {
     Add-Content -Encoding utf8 -Path $ResultFile -Value "$Word  $Name  $Detail"
+    Add-Content -Encoding utf8 -Path (Join-Path $Results "partial.txt") -Value (Clean "$Word  $Name  $Detail") -ErrorAction SilentlyContinue
 }
 function Check([bool]$Ok, [string]$Name, [string]$Detail) {
     $word = if ($Ok) { "PASS" } else { "FAIL" }
@@ -142,8 +145,10 @@ try {
     # 5. The memory limit.
     $r = Push @{ image = "${Folder}hog.ps1"; memory = "256m" }
     $job = if ($r.Status -eq 202) { Ended $r.Json.id 120 } else { $null }
-    $held = if ($job.logs -match "holding (\d+) MiB(?![\s\S]*holding)") { $Matches[1] } else { "?" }
-    Check ($null -ne $job -and $job.exit_code -ne 0 -and $job.logs -notmatch "never refused") "memory-limit-refuses" "$(Summary $job); last held $held MiB"
+    $refused = if ($job.logs -match "refused at (\d+) MiB") { $Matches[1] } else { "?" }
+    # The limit held: the script was refused (exit 1) or the Job Object saw it
+    # reach its limit (oom_killed), and it never held all it asked for.
+    Check ($null -ne $job -and ($job.exit_code -ne 0 -or $job.oom_killed -eq $true) -and $job.logs -notmatch "never refused") "memory-limit-refuses" "$(Summary $job); refused at $refused MiB"
     Keep "job-hog.txt" ($job | ConvertTo-Json -Depth 5)
 
     # 6. What the agent CLI says, here and not in WSL.

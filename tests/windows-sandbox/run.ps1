@@ -48,7 +48,7 @@ $Done = Join-Path $ResultsDir "done.txt"
 $Deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 while (-not (Test-Path $Done)) {
     if ((Get-Date) -gt $Deadline) {
-        Write-Host "no result after $TimeoutMinutes minutes. Look at the Sandbox window and at $ResultsDir."
+        Write-Host "no result after $TimeoutMinutes minutes. Look at the Sandbox window and at $ResultsDir (partial.txt has the items that ran)."
         exit 3
     }
     Start-Sleep -Seconds 5
@@ -62,6 +62,12 @@ Write-Host "logs: $ResultsDir"
 
 # Close the Sandbox. Its process name changed between Windows builds.
 Get-Process -Name "WindowsSandbox*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# Its VM ends a while later, and the mapped folders stay locked until then.
+$Vm = (Get-Date).AddMinutes(2)
+while ((Get-Process -Name "vmmemWindowsSandbox" -ErrorAction SilentlyContinue) -and (Get-Date) -lt $Vm) { Start-Sleep -Seconds 5 }
+if (Get-Process -Name "vmmemWindowsSandbox" -ErrorAction SilentlyContinue) {
+    Write-Host "the Sandbox's VM is still ending; $ResultsDir and the repository stay locked until it does"
+}
 
 if (Select-String -Path $Summary -Pattern "^FAIL" -Quiet) { exit 1 }
 exit 0
