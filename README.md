@@ -512,9 +512,10 @@ How the process defends itself: [SECURITY.md](SECURITY.md). What an operator acc
 | `SHUTUP_AND_RUN_PORT` | Default 8787. |
 | `SHUTUP_AND_RUN_NO_UFW=1` | Do not open the port in ufw. |
 | `SHUTUP_AND_RUN_SHOW_TOKEN=1` | Print the token. |
-| `SHUTUP_AND_RUN_BIN=./shutup-and-run` | Install a binary you already have. No download, no checksum. |
+| `SHUTUP_AND_RUN_BIN=./shutup-and-run` | Install a binary you already have. No download, no checksum: for a slow link, [download it apart](docs/SERVER.md#a-slow-link). |
+| `SHUTUP_AND_RUN_NO_JOURNALD=1` | Server profile: do not cap the machine's journal. |
 
-The download is checked against `SHA256SUMS` of the same release. Running it again upgrades the binary and keeps the token, certificate and config. `--uninstall` removes the service and the binary; `--uninstall --purge` also removes `/etc/shutup-and-run` and `/var/lib/shutup-and-run`. A container image, `ghcr.io/nailtongomes/shutup-and-run`, exists for people who run everything under Docker; it needs the host's Docker socket, which is root on the host. The systemd install is the supported path.
+Each step says what it does before it starts. The download shows its progress on a terminal, tries again from where it stopped when the link stalls (under 1 KiB/s for a minute), and is checked against `SHA256SUMS` of the same release; a binary already installed that matches it is not downloaded again. Only missing packages are installed: a Docker already there is kept, and a running Docker is never restarted. Running it again upgrades the binary and keeps the token, certificate and config. `--uninstall` removes the service and the binary; `--uninstall --purge` also removes `/etc/shutup-and-run` and `/var/lib/shutup-and-run`. A container image, `ghcr.io/nailtongomes/shutup-and-run`, exists for people who run everything under Docker; it needs the host's Docker socket, which is root on the host. The systemd install is the supported path.
 
 **Windows 11**, `scripts/install.ps1`, then `shutup-and-run wsl install`:
 

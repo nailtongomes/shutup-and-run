@@ -61,13 +61,17 @@ Ubuntu 22.04 or 24.04 (cgroup v2), x86_64 or ARM (aarch64, from 0.2.45: install.
             SHUTUP_AND_RUN_ALLOW_FROM=203.0.113.20 bash
    ```
 
-   It installs Docker if it is missing, writes `/etc/shutup-and-run/config.json` (mode 600) with a new token and a new admin password, makes a self-signed certificate, and installs the systemd unit `shutup-and-run` with `Restart=always`. It caps the journal at 1 GiB (`/etc/systemd/journald.conf.d/shutup-and-run.conf`). Every container's own log is already capped by the worker at two files of 5 MB. With `ufw` active, port 8787 is opened to `ALLOW_FROM` only.
+   It installs only what is missing (curl, openssl, and `docker.io` when there is no `docker` command), writes `/etc/shutup-and-run/config.json` (mode 600) with a new token and a new admin password, makes a self-signed certificate, and installs the systemd unit `shutup-and-run` with `Restart=always`. It caps the machine's journal at 1 GiB and a month (`/etc/systemd/journald.conf.d/shutup-and-run.conf`), unless the machine already sets `SystemMaxUse` or `MaxRetentionSec` itself. Every container's own log is already capped by the worker at two files of 5 MB. With `ufw` active, port 8787 is opened to `ALLOW_FROM` only; with `reach` (below), no port is opened.
+
+   Each step is named before it starts (`==> Checking Docker`, `==> Installing the binary`, ...), and the summary at the end says separately whether the service runs, whether `/health` answers, and, with `reach`, whether the relay took the server (`relay: connected`) or not yet (`REACH_NOT_CONNECTED`: it keeps dialing). The config is checked by the binary before it is put in place: a run that stops there leaves no `config.json`, and the same line can be run again.
 
    Optional variables:
 
    - `SHUTUP_AND_RUN_MAX_SLOTS=75` sets the number of slots instead of computing it.
    - `SHUTUP_AND_RUN_BIND=127.0.0.1` listens on loopback only (see [Reaching the API](#reaching-the-api)).
    - `SHUTUP_AND_RUN_PORT` changes the port.
+   - `SHUTUP_AND_RUN_NO_JOURNALD=1` leaves the machine's journal as it is.
+   - `SHUTUP_AND_RUN_BIN=/root/shutup-and-run` installs that file instead of downloading one ([A slow link](#a-slow-link)).
 
    To update, run the plain line, without the profile (0.2.53): `curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo bash`. It finds the server in the unit (`SHUTUP_AND_RUN_CONFIG=/etc/shutup-and-run/config.json`, whose `resource_profile` is `server`) and keeps it: the profile, the token, the certificate, `config.json` as it is (allowlist, slots, limits, `reach`) and the history. The same line with `SHUTUP_AND_RUN_PROFILE=server` does the same. After the restart it checks that the service runs on `config.json` and that `/health` answers `200` to the token in it; anything else (a `401` included) is a failed update, and it puts the previous binary and unit back (`/var/lib/shutup-and-run/previous/`). It prints no token.
 
@@ -119,6 +123,37 @@ Ubuntu 22.04 or 24.04 (cgroup v2), x86_64 or ARM (aarch64, from 0.2.45: install.
    curl -s --cacert /etc/shutup-and-run/cert.pem -H "Authorization: Bearer $TOKEN" \
      'https://127.0.0.1:8787/v1/images/pull?image=ghcr.io/nailtongomes/rpa-worker-selenium:latest'
    ```
+
+### A slow link
+
+The binary is about 15 MB. On a terminal curl shows its progress; a link that stalls (under 1 KiB/s for a minute) is tried again, three times, from where it stopped. A slow link that keeps moving is never cut. When the server's link is too poor even for that, download the file apart, check it, and install that file:
+
+```bash
+base=https://github.com/nailtongomes/shutup-and-run/releases/latest/download
+curl -fL -C - --retry 5 -o /root/shutup-and-run-x86_64-unknown-linux-musl "$base/shutup-and-run-x86_64-unknown-linux-musl"
+curl -fL -o /root/SHA256SUMS "$base/SHA256SUMS"
+(cd /root && grep ' shutup-and-run-x86_64-unknown-linux-musl$' SHA256SUMS | sha256sum -c -)
+curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh \
+  | sudo SHUTUP_AND_RUN_BIN=/root/shutup-and-run-x86_64-unknown-linux-musl SHUTUP_AND_RUN_PROFILE=server ... bash
+```
+
+`-C -` resumes the first line where it stopped when you run it again. On ARM the file is `shutup-and-run-aarch64-unknown-linux-musl`. `SHUTUP_AND_RUN_BIN` skips the checksum, which is why the third line is there. A run that failed after the download (a bad config, a busy port) finds that release's binary already installed and does not download it again.
+
+### On a machine with other services
+
+The install changes these things on the machine, and nothing else: the binary in `/usr/local/bin`, `/etc/shutup-and-run`, `/var/lib/shutup-and-run`, the unit `shutup-and-run`, the journal cap above (not over the machine's own, nor with `SHUTUP_AND_RUN_NO_JOURNALD=1`; journald is restarted only when that file changes), the packages that were missing, and with `ufw` active and no `reach`, one rule for port 8787. It never replaces a Docker that is there (Docker CE, a pinned version), never writes Docker's `daemon.json`, and never restarts Docker: it starts Docker's service only when it is not running, and when Docker runs but `docker info` fails or does not answer in 30 seconds, it stops, says what Docker said, and changes nothing. A server's jobs are containers labeled `shutup-and-run=1`, and it stops no container it did not start. Its cleanup (`cleanup_hours`, below) is the one thing that reaches past its own jobs: besides the images its jobs left unused for 30 days, it removes the machine's untagged images and anonymous volumes that no container uses, other projects' leftovers included. A volume of a stopped container is in use and stays; a named volume always stays.
+
+`max_slots` is computed from the whole machine. When other containers run there, the install says how many and leaves the number to you. The keys that decide how much this server takes:
+
+| Key | What it limits |
+| --- | --- |
+| `max_slots` | Jobs at once, whatever they are. Set it from what the machine can spare, not from its total. |
+| `max_job_cpus`, `max_job_memory` | One job's ceiling, enforced by Docker; a request above it is refused. |
+| `min_free_memory`, `min_free_disk` | What must stay free for everything else: no job starts while less is free, and the memory limits of the running jobs plus the new one may not pass the machine's memory less `min_free_memory`. This is the reservation for the other services. |
+| `max_starting` | Jobs starting at the same moment (a burst is accepted and starts in turns). |
+| `max_jobs_per_key` | Jobs at once with the same `concurrency_key`. |
+
+On a machine whose other services use 6 GiB at their peak, `min_free_memory` 6g (or more) keeps them that room: `sudo shutup-and-run config set min_free_memory 6g --apply`. `jobs --summary` and the doctor (`ROOM_FOR_MORE_SLOTS`) suggest `max_slots` from what the jobs really used; a suggestion never changes a limit.
 
 ### A config for 128 GiB
 

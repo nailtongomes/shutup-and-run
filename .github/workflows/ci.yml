@@ -16,6 +16,13 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: shellcheck scripts/*.sh tests/poll-mock/*.sh tests/internet/*.sh tests/screen/*.sh tests/server/*.sh
+      # The allowlist install.sh writes, read back as JSON and TOML, with this
+      # runner's bash and with bash 5.1 (Ubuntu 22.04), where 0.2.54 left a
+      # trailing comma (#95).
+      - name: install.sh allowlist (bash 5.2 and 5.1)
+        run: |
+          bash tests/server/allowlist.sh
+          bash tests/server/allowlist.sh ubuntu:22.04
       - name: windows fallback launcher shape
         run: python3 scripts/windows/check-sar-launcher.py
       # Seconds, before the long jobs: the JSON files, the compose files with
