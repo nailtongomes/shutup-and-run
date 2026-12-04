@@ -87,7 +87,7 @@ O roteiro curto para uma VPS com IP público onde os outros serviços já saem p
    docker run -d --name relay --restart unless-stopped --init --ulimit nofile=65536 \
      -p 127.0.0.1:7000:7000 -p 172.17.0.1:8080:8080 \
      -e SHUTUP_AND_RUN_RELAY_PLAIN=1 -e SHUTUP_AND_RUN_RELAY_TOKEN="$TOKEN" \
-     ghcr.io/nailtongomes/shutup-and-run-relay:0.2.52
+     ghcr.io/nailtongomes/shutup-and-run-relay:0.2.53
    ```
 
    O relay diz `PLAIN: no TLS` na primeira linha do log: senhas e tokens passam em claro. Sem certificado e sem `PLAIN` ele não sobe. Os PCs entram com `sar://` e os contêineres usam `http://`.
