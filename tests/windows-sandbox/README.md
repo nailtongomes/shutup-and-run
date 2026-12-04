@@ -49,4 +49,6 @@ And network access from the Sandbox to github.com.
 - `in-sandbox.ps1` (Sandbox, its built-in administrator) creates the local user `sartest`, a member of `Users` only, and starts `as-user.ps1` as that user.
 - `as-user.ps1` (Sandbox, `sartest`) runs the items and writes `results.txt`.
 
-The test user is started with a secondary logon, not at the Sandbox's own desktop. A task that runs "only when the user is logged on" may be registered that way and still not start; if `task-ran` is the only `FAIL`, that is the likely reason, and a real machine is the check.
+The test user is started with a secondary logon, not at the Sandbox's own desktop. A task that runs "only when the user is logged on" may be registered that way and still not start, so a `task-ran` that did not run is an `INFO` line, not a `FAIL`: a real machine is the check.
+
+`server.ps1` writes each item to `partial.txt` in the results folder as it comes, so a Sandbox that ends early (its window shows a logoff when the process that started `run.ps1` is killed) still leaves what it had; start `run.ps1` from a process that lives until it ends. After `run.ps1` closes the Sandbox, its VM (`vmmemWindowsSandbox`) can take a few minutes to end, and the mapped folders stay locked until it does; `run.ps1` waits up to two minutes and says so.

@@ -22,8 +22,9 @@ O PC já tem o **monitor** instalado e em uso (`http://127.0.0.1:8789/`). **Não
    git clone https://github.com/nailtongomes/shutup-and-run C:\src\shutup-and-run   # se ainda não existir
    cd C:\src\shutup-and-run; git checkout main; git pull
    ```
-3. A versão publicada mais recente tem o que vai ser testado: `https://github.com/nailtongomes/shutup-and-run/releases/latest` deve ser **0.2.52** ou mais nova. O Sandbox baixa sempre a última versão publicada.
+3. Anote a versão publicada mais recente, em `https://github.com/nailtongomes/shutup-and-run/releases/latest`: é ela que o Sandbox baixa, e o passo B3.3 compara com ela. Se o dono pediu para testar uma mudança, ela tem que estar nessa versão ou numa anterior.
 4. Só um Sandbox pode estar aberto por vez. Feche o anterior antes de cada etapa.
+5. Rode o `run.ps1` de um processo que vive até ele terminar (um PowerShell aberto, ou uma tarefa agendada). Se o processo que o iniciou for encerrado à força, a janela do Sandbox mostra um logoff e o resultado não chega inteiro; o que já rodou fica em `partial.txt` na pasta de resultados.
 
 ## Parte A: testes automáticos (sem segredos, sem o relay de produção)
 
@@ -37,6 +38,8 @@ cd C:\src\shutup-and-run
 ```
 
 Testa o `install.ps1` duas vezes (instalação e atualização) e a tarefa de logon criada por um usuário que **não** é administrador. Os detalhes estão em [tests/windows-sandbox/README.md](../tests/windows-sandbox/README.md).
+
+`task-ran` sai como `INFO`, não `FAIL`, quando a tarefa foi registrada mas não chegou a rodar: o usuário de teste entra por um logon secundário, não pela área de trabalho do Sandbox, e uma tarefa "só com o usuário logado" pode não disparar para ele. Isso só se confere numa máquina de verdade.
 
 ### A2. Servidor Windows, scripts, atualização e tela cheia
 
@@ -55,7 +58,7 @@ Como o usuário logado no Sandbox ([tests/windows-sandbox/server.ps1](../tests/w
 | `off-the-allowlist-403`, `a-container-image-400` | as recusas |
 | `cancel-ends-the-child` | cancelar a tarefa encerra o processo filho que o script abriu (Job Object) |
 | `cancel-closes-edge` | um script que abre o Edge visível: cancelar fecha todos os `msedge.exe` dele |
-| `memory-limit-refuses` | `memory: 256m` num script que tenta alocar 2 GiB: a alocação é recusada |
+| `memory-limit-refuses` | `memory: 256m` num script que tenta alocar 2 GiB: a alocação é recusada, o script para com `refused at N MiB` e sai com código 1 (ou o servidor marca `oom_killed`), e nunca escreve `never refused` |
 | `doctor-is-the-servers` | o `doctor` roda no servidor (não no WSL) e não imprime o token |
 | `server-update`, `update-interrupts-the-running-job` | a mesma linha sem variáveis atualiza, mantém o token, e a tarefa que rodava aparece como `interrupted` |
 | `internet-connected` | o compartilhamento de internet conecta num relay local (127.0.0.1) |
@@ -64,10 +67,11 @@ Como o usuário logado no Sandbox ([tests/windows-sandbox/server.ps1](../tests/w
 
 ### O que guardar da Parte A
 
-- O `summary.txt` de cada pasta (`C:\sar-sandbox-results-user`, `C:\sar-sandbox-results-server`), inteiro.
+- O `summary.txt` de cada pasta (`C:\sar-sandbox-results-user`, `C:\sar-sandbox-results-server`), inteiro. Sem `summary.txt`, o `partial.txt` da pasta do servidor.
 - Para cada `FAIL`: o nome do item, a linha inteira, e os arquivos `*.stdout.log` e `*.stderr.log` daquela etapa (por exemplo `install-server.*` para `server-install`).
 - Da pasta do servidor: `doctor.json`, `job-hog.txt`, `internet-status-full-screen.json` (todos já sem o token).
 - Se o Sandbox não fechar sozinho ou o `run.ps1` disser "no result after N minutes", um print da janela do Sandbox.
+- Depois que o `run.ps1` fecha o Sandbox, a VM dele (`vmmemWindowsSandbox`) pode levar alguns minutos para sair, e as pastas mapeadas (a de resultados e o repositório) ficam travadas até lá. O `run.ps1` espera até 2 minutos e avisa se ela ainda não saiu; espere antes de apagar ou abrir outro Sandbox.
 
 ## Parte B: com o monitor do PC e o relay de produção (manual)
 
@@ -122,7 +126,7 @@ Feche o Sandbox e abra outro (`Start-Process C:\sar-manual.wsb`), limpo.
 
 1. **[dono]** No monitor do host, **+ Novo PC** com o id `sandbox-pc`, tipo **VM Windows**. Copie a linha.
 2. Cole e rode a linha no PowerShell do Sandbox (ele já é administrador). Anote a última linha que ela imprime.
-3. **[dono]** No monitor do host, em **Relays de internet**, o `sandbox-pc` aparece conectado, sem "em espera", com a versão 0.2.52?
+3. **[dono]** No monitor do host, em **Relays de internet**, o `sandbox-pc` aparece conectado, sem "em espera", com a versão que o pré-requisito 3 mostrou?
 4. No Sandbox, abra um vídeo no Edge em tela cheia (F11) por 1 minuto. **[dono]** O `sandbox-pc` continua conectado, sem `USER_PRESENTING`?
 5. No Sandbox: `shutup-and-run internet status --json`. Copie só os campos `state`, `waiting` e o código da espera, se houver (a senha não aparece nesse comando).
 
@@ -136,13 +140,15 @@ Feche o Sandbox e abra outro (`Start-Process C:\sar-manual.wsb`), limpo.
 
 ### Antes de enviar: procurar segredos
 
+Rode depois de escrever `C:\sar-relatorio.md` (o formato está abaixo), e de novo a cada vez que mudar o relatório: ele recebe o texto das Partes B1 a B3, onde podem aparecer mensagens com valores sensíveis.
+
 ```powershell
-$pastas = "C:\sar-sandbox-results-user", "C:\sar-sandbox-results-server"
+$pastas = "C:\sar-sandbox-results-user", "C:\sar-sandbox-results-server", "C:\sar-relatorio.md"
 Get-ChildItem $pastas -File -Recurse | Select-String -Pattern 'sars?://[^\s"]*@', 'token=', 'Bearer [A-Za-z0-9_\-]{8,}', '"token"\s*:\s*"[^*]' |
   Select-Object Path, LineNumber
 ```
 
-Tem que sair vazio. Se aparecer algo, não envie aquele arquivo: diga só que ele tinha um valor sensível e qual etapa o gerou.
+Tem que sair vazio. Se aparecer algo numa pasta de resultados, não envie aquele arquivo: diga só que ele tinha um valor sensível e qual etapa o gerou. Se aparecer no relatório, troque o valor por `<REMOVIDO>` e rode de novo.
 
 ### Formato
 
@@ -162,7 +168,7 @@ Falhas: (para cada FAIL: o item, a linha e o trecho relevante dos logs)
 ## A2 (servidor)
 (summary.txt inteiro)
 Leitura da tela cheia: (a linha INFO full-screen-without-the-setting e o conteúdo de internet-status-full-screen.json)
-Memória: (o "exit", "reason" e "oom_killed" de job-hog.txt, e a última linha "holding N MiB" do log)
+Memória: (o "exit", "reason" e "oom_killed" de job-hog.txt, e a linha "refused at N MiB" do log)
 Falhas: (como em A1)
 
 ## B1 a B3
@@ -171,6 +177,13 @@ Para cada passo numerado: OK, FALHOU ou NÃO FEITO (e por quê), o que apareceu 
 ## Observações
 Qualquer coisa estranha: janelas que abriram sozinhas, demoras, textos confusos no monitor ou na página, sugestões.
 ```
+
+## Respostas esperadas que parecem erro
+
+- `task-ran` como `INFO` em A1: o logon secundário do usuário de teste (acima).
+- Um destino em `127.0.0.1` ou na rede do próprio PC, pelo proxy de um PC: `502` com "is on this PC's own network, which is not lent". O PC não empresta a rede dele.
+- Senha errada no proxy: `407 Proxy Authentication Required`. Num endereço `https://`, o `curl` mostra `http_code=000` e `http_connect=407`, porque a resposta é a do `CONNECT`.
+- `internet status` logo depois de `internet on` numa máquina Linux sem systemd: `INTERNET_NOT_RUNNING` até o `internet serve` escrever o primeiro estado, alguns segundos depois; é só perguntar de novo.
 
 ## O que o Sandbox não testa (fica para uma VM de verdade)
 

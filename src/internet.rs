@@ -2253,7 +2253,7 @@ fn start_process(dir: &Path, at_boot: bool) -> Result<String, String> {
         ));
     }
     if !Path::new("/run/systemd/system").exists() {
-        return Ok("no systemd here: keep `shutup-and-run internet serve` running".to_string());
+        return Ok("no systemd here: keep `shutup-and-run internet serve` running; `internet status` says `connected` a few seconds after it starts".to_string());
     }
     let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
     std::fs::write(UNIT_PATH, unit_text(&exe)).map_err(|e| format!("{UNIT_PATH}: {e}"))?;
