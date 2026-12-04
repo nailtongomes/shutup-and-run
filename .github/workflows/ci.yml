@@ -683,6 +683,13 @@ jobs:
           sudo bash scripts/install.sh --uninstall --purge
           test ! -e /usr/local/bin/shutup-and-run
           test ! -e /etc/shutup-and-run
+      # install.sh as the update (0.2.53): a worker and a server, each updated
+      # by the plain line and with its profile said, beside a stray config,
+      # from the state an older update left, and to a binary that does not
+      # start (rolled back). Token, certificate, config, history kept.
+      - name: install.sh updates keep the profile
+        timeout-minutes: 15
+        run: sudo bash tests/server/update.sh "target/${TARGET}/release/shutup-and-run"
       # The relay of TLS as an operator runs it: examples/relay/compose.yml
       # with certbot (from Pebble), a PC by sars://, curl, requests, httpx
       # and rpa-worker-selenium (this machine's architecture) through the

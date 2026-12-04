@@ -44,7 +44,12 @@
 #   SHUTUP_AND_RUN_REACH='sars://<id>:<password>@relay.example.com:7000?token=<servers token>'
 #   SHUTUP_AND_RUN_API_TOKEN=<the token the monitor keeps>
 # The API then listens on 127.0.0.1 only (SHUTUP_AND_RUN_BIND to change it).
-# Remove it:            sudo bash scripts/install.sh --uninstall
+# Update (0.2.53): the plain online line, whatever is installed. It keeps the
+# profile the service runs (a server stays a server), the token, the
+# certificate, the config and the history; then checks /health with the
+# token of that config, and puts the previous binary and unit back if it
+# does not answer. SHUTUP_AND_RUN_PROFILE=worker is a worker said by name.
+# Remove it:           sudo bash scripts/install.sh --uninstall
 # Remove config too:    sudo bash scripts/install.sh --uninstall --purge
 set -euo pipefail
 
@@ -57,21 +62,18 @@ RELAY_UNIT=/etc/systemd/system/shutup-and-run-relay.service
 JOURNALD=/etc/systemd/journald.conf.d/shutup-and-run.conf
 PORT="${SHUTUP_AND_RUN_PORT:-8787}"
 server=
-case "${SHUTUP_AND_RUN_PROFILE:-}" in
-  "") ;;
+profile="${SHUTUP_AND_RUN_PROFILE:-}"
+case "$profile" in
+  "" | worker) ;;
   server) server=1 ;;
   *)
-    echo "SHUTUP_AND_RUN_PROFILE must be server, or unset" >&2
+    echo "SHUTUP_AND_RUN_PROFILE must be server, worker, or unset" >&2
     exit 2
     ;;
 esac
 
 reach="${SHUTUP_AND_RUN_REACH:-}"
 api_token="${SHUTUP_AND_RUN_API_TOKEN:-}"
-if [[ -n "$reach" || -n "$api_token" ]] && [[ -z "$server" ]]; then
-  echo "SHUTUP_AND_RUN_REACH and SHUTUP_AND_RUN_API_TOKEN go with SHUTUP_AND_RUN_PROFILE=server" >&2
-  exit 2
-fi
 # Never echoed: both carry secrets.
 reach_shape='^sars?://[A-Za-z0-9._-]+:[A-Za-z0-9._-]+@[^?@/[:space:]]+[?][A-Za-z0-9._=&-]+$'
 if [[ -n "$reach" && ! "$reach" =~ $reach_shape ]]; then
@@ -125,6 +127,54 @@ fi
 relay_server=
 if [[ "${SHUTUP_AND_RUN_RELAY_SERVER:-}" == 1 ]]; then
   relay_server=1
+fi
+
+# An update keeps the profile the service runs (0.2.53): the plain line is
+# also a server's update. The unit names the config the service reads; a
+# config.json with resource_profile "server" is a server's. Without a unit,
+# the files say it. Two configs of different kinds and nothing to tell
+# which one is meant: nothing is changed, and it says why.
+unit_config=
+if [[ -f "$UNIT" ]]; then
+  unit_config=$(sed -n 's/^Environment=SHUTUP_AND_RUN_CONFIG=//p' "$UNIT" | head -n 1)
+fi
+server_json() {
+  [[ -f "$1" ]] && grep -Eq '"resource_profile"[[:space:]]*:[[:space:]]*"server"' "$1"
+}
+was=
+ambiguous=
+if [[ "$unit_config" == *.json ]] && server_json "$unit_config"; then
+  was=server
+elif [[ -n "$unit_config" ]]; then
+  was=worker
+  # The service on config.toml, a server's config.json beside it: what an
+  # update before 0.2.53 left on a server run without the profile.
+  if server_json "$ETC/config.json"; then ambiguous=1; fi
+elif server_json "$ETC/config.json"; then
+  was=server
+  if [[ -f "$ETC/config.toml" ]]; then ambiguous=1; fi
+elif [[ -f "$ETC/config.toml" ]]; then
+  was=worker
+fi
+if [[ -z "$internet_only" && -z "$relay_server" ]]; then
+  if [[ -z "$profile" && -n "$ambiguous" ]]; then
+    echo "this machine has two configs: ${ETC}/config.json (a server's) and ${ETC}/config.toml (a worker's)${unit_config:+; the service reads ${unit_config}}." >&2
+    echo "Nothing was changed. Run this again with SHUTUP_AND_RUN_PROFILE=server to keep the server (config.json and its token), or SHUTUP_AND_RUN_PROFILE=worker to keep the worker (config.toml and env)." >&2
+    exit 1
+  fi
+  if [[ "$profile" == worker && "$was" == server && -z "$ambiguous" ]]; then
+    echo "this machine is a server (${unit_config:-${ETC}/config.json}); SHUTUP_AND_RUN_PROFILE=worker would turn it into a worker." >&2
+    echo "Nothing was changed. To update it, leave SHUTUP_AND_RUN_PROFILE out. To make it a worker, run this with --uninstall, move ${ETC}/config.json away, then run it again." >&2
+    exit 1
+  fi
+  if [[ -z "$profile" && "$was" == server ]]; then
+    server=1
+    echo "updating the server profile (${unit_config:-${ETC}/config.json})"
+  fi
+fi
+if [[ -n "$reach" || -n "$api_token" ]] && [[ -z "$server" ]]; then
+  echo "SHUTUP_AND_RUN_REACH and SHUTUP_AND_RUN_API_TOKEN go with SHUTUP_AND_RUN_PROFILE=server" >&2
+  exit 2
 fi
 
 export DEBIAN_FRONTEND=noninteractive
@@ -184,7 +234,39 @@ install_bin() {
   install -m 0755 "$tmp" "$PREFIX/$NAME"
   rm -rf "$dir"
 }
+# An update of the service keeps the binary and the unit it replaces, to
+# put them back if the new one does not answer (below).
+previous=
+if [[ -z "$internet_only" && -z "$relay_server" && -f "$UNIT" && -x "$PREFIX/$NAME" ]]; then
+  previous="$LIB/previous"
+  mkdir -p "$previous"
+  chmod 700 "$LIB" "$previous"
+  cp -p "$PREFIX/$NAME" "$previous/$NAME"
+  cp -p "$UNIT" "$previous/unit"
+fi
+replaced=
+rolled_back=
+rollback() {
+  rolled_back=1
+  install -m 0755 "$previous/$NAME" "$PREFIX/$NAME"
+  cp -p "$previous/unit" "$UNIT"
+  systemctl daemon-reload
+  systemctl restart "$NAME" || true
+  if [[ -f "$RELAY_UNIT" ]]; then systemctl restart "$NAME-relay" || true; fi
+  echo "rolled back: the previous binary and unit run again. The config files were not changed by the rollback." >&2
+}
+# Any later step that fails puts them back too.
+on_exit() {
+  local code=$?
+  if [[ "$code" -ne 0 && -n "$replaced" && -n "$previous" && -z "$rolled_back" ]]; then
+    echo "update failed (exit ${code})" >&2
+    rollback
+  fi
+  exit "$code"
+}
+trap on_exit EXIT
 install_bin
+replaced=1
 # The relay runs this same binary: an update starts it again on the new one.
 if [[ -f "$RELAY_UNIT" && -z "$relay_server" ]]; then
   systemctl restart "$NAME-relay" || true
@@ -376,7 +458,16 @@ fi
 mkdir -p "$ETC" "$LIB"
 chmod 700 "$ETC" "$LIB"
 
-if [[ -z "$server" ]] && { [[ ! -f "$ETC/env" ]] || ! grep -q '^SHUTUP_AND_RUN_TOKEN=.\+' "$ETC/env"; }; then
+# The file the service reads: a server's config.json; a worker's config.toml,
+# or the config.json its unit already names (kept as it is).
+config="$ETC/config.toml"
+if [[ -n "$server" ]]; then
+  config="$ETC/config.json"
+elif [[ "$unit_config" == *.json ]]; then
+  config="$unit_config"
+fi
+
+if [[ "$config" == *.toml ]] && { [[ ! -f "$ETC/env" ]] || ! grep -q '^SHUTUP_AND_RUN_TOKEN=.\+' "$ETC/env"; }; then
   umask 077
   printf 'SHUTUP_AND_RUN_TOKEN=%s\n' "$(openssl rand -hex 32)" >"$ETC/env"
   chmod 600 "$ETC/env"
@@ -434,11 +525,6 @@ if [[ ! "$bind" =~ ^[0-9.]+$ ]]; then
   echo "SHUTUP_AND_RUN_BIND must be an IPv4 address, like 0.0.0.0 or 127.0.0.1" >&2
   exit 2
 fi
-config="$ETC/config.toml"
-if [[ -n "$server" ]]; then
-  config="$ETC/config.json"
-fi
-
 if [[ -n "$server" && -f "$ETC/config.toml" && ! -f "$ETC/config.json" ]]; then
   echo "this machine has $ETC/config.toml; the server profile is config.json." >&2
   echo "Move config.toml away (keep its token and allowlist), then run this again." >&2
@@ -475,6 +561,8 @@ elif [[ -n "$server" ]]; then
   if [[ -n "$api_token" ]]; then
     "$PREFIX/$NAME" config set token "$api_token" >/dev/null
   fi
+elif [[ "$config" != *.toml ]]; then
+  echo "kept existing $config"
 elif [[ ! -f "$ETC/config.toml" ]]; then
   umask 077
   cat >"$ETC/config.toml" <<EOF
@@ -489,6 +577,15 @@ EOF
   chmod 600 "$ETC/config.toml"
 else
   echo "kept existing $ETC/config.toml"
+fi
+# Another config beside it is left where it is, and named.
+for other in "$ETC/config.json" "$ETC/config.toml"; do
+  if [[ "$other" != "$config" && -f "$other" ]]; then
+    echo "note: ${other} is here too, and the service does not read it: it reads ${config}. Nothing was removed (doctor: CONFIG_FILES_BOTH)." >&2
+  fi
+done
+if [[ "$config" == *.json ]] && grep -q '^SHUTUP_AND_RUN_TOKEN=' "$ETC/env" 2>/dev/null; then
+  echo "note: ${ETC}/env holds a worker's token, which ${config} does not use: the token is the one in ${config}." >&2
 fi
 
 # Its line from the monitor, checked by the binary (`config set` refuses a
@@ -550,21 +647,52 @@ elif [[ "${SHUTUP_AND_RUN_NO_UFW:-}" != 1 ]] && command -v ufw >/dev/null 2>&1; 
   fi
 fi
 
-if [[ -n "$server" ]]; then
-  token=$(sed -n 's/^ *"token": *"\([^"]*\)".*/\1/p' "$ETC/config.json" | head -n 1)
+# After the restart: running, on the file meant, and answering /health with
+# the token of that file. A 401 is a failed update, never an ok one.
+if [[ "$config" == *.json ]]; then
+  token=$(sed -n 's/^ *"token": *"\([^"]*\)".*/\1/p' "$config" | head -n 1)
 else
   token=$(sed -n 's/^SHUTUP_AND_RUN_TOKEN=//p' "$ETC/env" | head -n 1)
 fi
-health=0
+# The address the config listens on; on every address, loopback.
+listen=$(sed -n 's/^ *"\{0,1\}listen"\{0,1\} *[:=] *"\([^"]*\)".*/\1/p' "$config" | head -n 1)
+check_port=${listen##*:}
+check_host=${listen%:*}
+if [[ ! "$check_port" =~ ^[0-9]+$ ]]; then check_port=$PORT; fi
+if [[ -z "$check_host" || "$check_host" == 0.0.0.0 || "$check_host" == "[::]" || "$check_host" == "$listen" ]]; then check_host=127.0.0.1; fi
+# Plain HTTP only where the operator took TLS out (behind a proxy of theirs).
+scheme=https
+if ! grep -q '^ *"\{0,1\}tls_cert' "$config" && { [[ "$config" == *.json ]] || ! grep -q '^SHUTUP_AND_RUN_TLS_CERT=.' "$ETC/env" 2>/dev/null; }; then
+  scheme=http
+fi
+health=000
 for _ in $(seq 1 50); do
-  if curl -fsS --cacert "$ETC/cert.pem" \
-    -H "Authorization: Bearer ${token}" \
-    "https://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
-    health=1
-    break
-  fi
+  set +e
+  health=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --cacert "$ETC/cert.pem" \
+    -H "Authorization: Bearer ${token}" "${scheme}://${check_host}:${check_port}/health" 2>/dev/null)
+  curl_code=$?
+  set -e
+  # A certificate the operator replaced with one not for this address:
+  # the token is not sent unchecked, so the answer is unknown, not bad.
+  if [[ "$curl_code" == 60 || "$curl_code" == 51 ]]; then health=tls; break; fi
+  if [[ "$health" == 200 || "$health" == 401 || "$health" == 403 ]]; then break; fi
   sleep 0.2
 done
+problem=
+if ! systemctl is-active --quiet "$NAME"; then
+  problem="the service is not running (journalctl -u ${NAME} -n 40)"
+elif ! systemctl show -p Environment "$NAME" | grep -q "SHUTUP_AND_RUN_CONFIG=${config}\( \|\$\)"; then
+  problem="the service does not run on ${config} (systemctl cat ${NAME})"
+elif [[ "$health" == 401 || "$health" == 403 ]]; then
+  problem="/health answered ${health} to the token in ${config##*/}: the service is not reading that file"
+elif [[ "$health" != 200 && "$health" != tls ]]; then
+  problem="/health is not answering on ${check_host}:${check_port} (journalctl -u ${NAME} -n 40)"
+fi
+if [[ -n "$problem" && -n "$previous" ]]; then
+  echo "update failed: ${problem}" >&2
+  rollback
+  exit 1
+fi
 
 echo
 echo "shutup-and-run"
@@ -581,7 +709,7 @@ if [[ -n "$reach" ]]; then
 else
   echo "  url:           https://${ip}:${PORT}"
 fi
-if [[ -n "$server" ]]; then
+if [[ "$config" == *.json ]]; then
   echo "  token:         sudo ${NAME} config get token --reveal"
 else
   echo "  token file:    ${ETC}/env"
@@ -589,16 +717,18 @@ fi
 echo "  certificate:   ${ETC}/cert.pem"
 echo "  fingerprint:   ${fingerprint}"
 echo "  config:        ${config}"
-if [[ -n "$server" ]]; then
-  echo "  allowlist:     $("$PREFIX/$NAME" config get allowlist 2>/dev/null | tr '\n' ' ')"
+if [[ "$config" == *.json ]]; then
+  echo "  allowlist:     $(SHUTUP_AND_RUN_CONFIG="$config" "$PREFIX/$NAME" config get allowlist 2>/dev/null | tr '\n' ' ')"
 else
   echo "  allowlist:     $(tr -d '\n"' <"$ETC/config.toml" | sed -n 's/.*allowlist = \[ *\([^]]*[^], ]\)[, ]*\].*/\1/p' | tr -s ' ')"
 fi
-if [[ "$health" == 1 ]]; then
-  echo "  health:        ok"
-else
-  echo "  health:        not answering (journalctl -u ${NAME} -n 40)"
+if [[ -n "$problem" ]]; then
+  echo "  health:        ${problem}"
   exit 1
+elif [[ "$health" == tls ]]; then
+  echo "  health:        not checked: ${ETC}/cert.pem is not the certificate it serves on ${check_host}"
+else
+  echo "  health:        ok"
 fi
 if [[ "${placeholder:-}" == 1 ]]; then
   echo
