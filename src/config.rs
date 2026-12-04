@@ -1254,6 +1254,36 @@ pub fn json_path(env: &HashMap<String, String>) -> Option<PathBuf> {
     }
 }
 
+/// The unit of a Linux install, whose `SHUTUP_AND_RUN_CONFIG` names the
+/// file the service reads.
+pub const LINUX_UNIT: &str = "/etc/systemd/system/shutup-and-run.service";
+
+/// config.json and config.toml side by side in `dir` (an update before
+/// 0.2.53 left a worker's config.toml beside a server's config.json): the
+/// detail of the doctor's warning, with the file the unit's text names.
+/// None while there is one file or none.
+pub fn both_files(dir: &Path, unit: Option<&str>) -> Option<String> {
+    if !dir.join("config.json").exists() || !dir.join("config.toml").exists() {
+        return None;
+    }
+    let named = unit
+        .into_iter()
+        .flat_map(str::lines)
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("Environment=SHUTUP_AND_RUN_CONFIG=")
+        })
+        .map(|path| path.trim().rsplit('/').next().unwrap_or(path).to_string());
+    let reads = match named {
+        Some(file) => format!("the service reads {file}"),
+        None => "no unit names either".to_string(),
+    };
+    Some(format!(
+        "config.json and config.toml are both in {}; {reads}",
+        dir.display()
+    ))
+}
+
 /// The JSON file the `config` commands work on. A machine with no config
 /// file at all gets config.json; one with a config.toml is left alone.
 pub fn json_path_for_cli() -> Result<PathBuf, ConfigError> {
@@ -1542,6 +1572,29 @@ fn default_worker_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_config_files_name_the_one_the_unit_reads() {
+        let dir = std::env::temp_dir().join(format!("sar-both-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let unit = "[Service]\nExecStart=/usr/local/bin/shutup-and-run\nEnvironment=SHUTUP_AND_RUN_CONFIG=/etc/shutup-and-run/config.toml\nEnvironment=HOME=/root\n";
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        assert_eq!(
+            both_files(&dir, Some(unit)),
+            None,
+            "one file is not a warning"
+        );
+        std::fs::write(dir.join("config.toml"), "").unwrap();
+        let detail = both_files(&dir, Some(unit)).unwrap();
+        assert!(
+            detail.ends_with("; the service reads config.toml"),
+            "{detail}"
+        );
+        let detail = both_files(&dir, None).unwrap();
+        assert!(detail.ends_with("; no unit names either"), "{detail}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs

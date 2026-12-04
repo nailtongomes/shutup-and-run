@@ -1588,6 +1588,17 @@ pub async fn base_checks() -> (Found, Option<Settings>) {
         },
     };
 
+    // Both config files in /etc/shutup-and-run: the service reads only one.
+    if cfg!(unix) {
+        let unit = std::fs::read_to_string(config::LINUX_UNIT).ok();
+        let dir = Path::new(config::JSON_DEFAULT)
+            .parent()
+            .unwrap_or(Path::new("/"));
+        if let Some(detail) = config::both_files(dir, unit.as_deref()) {
+            checks.push(soft("config-files", false, detail).coded("CONFIG_FILES_BOTH"));
+        }
+    }
+
     // A Windows server has no Docker: its jobs are scripts (0.2.51).
     if let Some(settings) = settings.as_ref().filter(|s| s.scripts) {
         checks.push(python_check(settings));

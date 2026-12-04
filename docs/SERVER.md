@@ -69,7 +69,9 @@ Ubuntu 22.04 or 24.04 (cgroup v2), x86_64 or ARM (aarch64, from 0.2.45: install.
    - `SHUTUP_AND_RUN_BIND=127.0.0.1` listens on loopback only (see [Reaching the API](#reaching-the-api)).
    - `SHUTUP_AND_RUN_PORT` changes the port.
 
-   Run the same line again to update the binary: it keeps `config.json`.
+   To update, run the plain line, without the profile (0.2.53): `curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo bash`. It finds the server in the unit (`SHUTUP_AND_RUN_CONFIG=/etc/shutup-and-run/config.json`, whose `resource_profile` is `server`) and keeps it: the profile, the token, the certificate, `config.json` as it is (allowlist, slots, limits, `reach`) and the history. The same line with `SHUTUP_AND_RUN_PROFILE=server` does the same. After the restart it checks that the service runs on `config.json` and that `/health` answers `200` to the token in it; anything else (a `401` included) is a failed update, and it puts the previous binary and unit back (`/var/lib/shutup-and-run/previous/`). It prints no token.
+
+   Before 0.2.53 the plain line on a server installed a worker beside it: a `config.toml`, an `env` with another token, and the unit on `config.toml`, so the API answered `401` to the server's token while `config get token` still showed it. On such a machine the plain line now changes nothing and says so; `SHUTUP_AND_RUN_PROFILE=server` puts the service back on `config.json`. The `config.toml` and `env` it left are not removed: `doctor` names them (`CONFIG_FILES_BOTH`), and you move them out of `/etc/shutup-and-run`. `SHUTUP_AND_RUN_PROFILE=worker` on a server is refused: a server becomes a worker only after `--uninstall` and with `config.json` moved away.
 
    The server takes pushes only. A `poll_url` in its config, or `SHUTUP_AND_RUN_POLL_URL`, is refused when the config is read: there is no way to turn the poll on under this profile.
 
