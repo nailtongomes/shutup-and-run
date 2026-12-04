@@ -147,6 +147,7 @@ ok "stray config.toml and env kept, named, server kept"
 # SHUTUP_AND_RUN_PROFILE=server puts the server back.
 sed -i "s|^Environment=SHUTUP_AND_RUN_CONFIG=.*|Environment=SHUTUP_AND_RUN_CONFIG=$ETC/config.toml|" "$UNIT"
 systemctl daemon-reload
+systemctl reset-failed shutup-and-run >/dev/null 2>&1 || true
 systemctl restart shutup-and-run
 # One wrong token, under the ban's three: what the monitor met.
 code=000

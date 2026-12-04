@@ -251,6 +251,7 @@ rollback() {
   install -m 0755 "$previous/$NAME" "$PREFIX/$NAME"
   cp -p "$previous/unit" "$UNIT"
   systemctl daemon-reload
+  systemctl reset-failed "$NAME" >/dev/null 2>&1 || true
   systemctl restart "$NAME" || true
   if [[ -f "$RELAY_UNIT" ]]; then systemctl restart "$NAME-relay" || true; fi
   echo "rolled back: the previous binary and unit run again. The config files were not changed by the rollback." >&2
@@ -629,6 +630,9 @@ EOF
 
 systemctl daemon-reload
 systemctl enable "$NAME" >/dev/null
+# An install is a restart asked for: systemd's limit of starts in a row
+# (several runs of this line in a minute) does not refuse it.
+systemctl reset-failed "$NAME" >/dev/null 2>&1 || true
 systemctl restart "$NAME"
 
 if [[ -n "$reach" && "$bind" == 127.* ]]; then
