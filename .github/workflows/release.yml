@@ -17,9 +17,10 @@
 # fetches the musl asset of its own version for the WSL distribution. A later
 # job runs the README one-liner on a fresh runner and smokes the service it
 # installed. The one-liners fetch install.sh and install.ps1 from main.
-# Two images are built from the release's own musl binaries: the relay's,
-# ghcr.io/nailtongomes/shutup-and-run-relay as <version> and latest, and the
-# worker's, ghcr.io/nailtongomes/shutup-and-run as v<version> and latest, each
+# Three images are built from the release's own musl binaries: the relay's,
+# ghcr.io/nailtongomes/shutup-and-run-relay as <version> and latest, the web
+# panel's, ghcr.io/nailtongomes/shutup-and-run-monitor the same way (0.2.56),
+# and the worker's, ghcr.io/nailtongomes/shutup-and-run as v<version> and latest, each
 # for linux/amd64 and linux/arm64 (a tag per architecture, <tag>-amd64 and
 # <tag>-arm64, and the plain tag listing both).
 # image.yml cannot do the second: a tag this workflow creates with
@@ -250,19 +251,24 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           image=ghcr.io/nailtongomes/shutup-and-run-relay
+          monitor=ghcr.io/nailtongomes/shutup-and-run-monitor
           worker=ghcr.io/nailtongomes/shutup-and-run
           for arch in amd64 arm64; do
             case "$arch" in amd64) bin=x86_64 ;; arm64) bin=aarch64 ;; esac
             cp "bin/shutup-and-run-${bin}-unknown-linux-musl" examples/relay/shutup-and-run
+            cp "bin/shutup-and-run-${bin}-unknown-linux-musl" examples/monitor/shutup-and-run
             cp "bin/shutup-and-run-${bin}-unknown-linux-musl" ./shutup-and-run
             docker buildx build --platform "linux/${arch}" --provenance=false --load \
               -t "${image}:${TAG#v}-${arch}" examples/relay
             docker buildx build --platform "linux/${arch}" --provenance=false --load \
+              -t "${monitor}:${TAG#v}-${arch}" examples/monitor
+            docker buildx build --platform "linux/${arch}" --provenance=false --load \
               -t "${worker}:${TAG}-${arch}" .
           done
           docker run --rm "${image}:${TAG#v}-amd64" --help | head -n 3
+          docker run --rm "${monitor}:${TAG#v}-amd64" --help | head -n 3
           docker run --rm "${worker}:${TAG}-amd64" version --json
-          docker image inspect --format '{{.Architecture}}' "${image}:${TAG#v}-arm64" "${worker}:${TAG}-arm64" | sort -u | grep -qx arm64
+          docker image inspect --format '{{.Architecture}}' "${image}:${TAG#v}-arm64" "${monitor}:${TAG#v}-arm64" "${worker}:${TAG}-arm64" | sort -u | grep -qx arm64
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -275,16 +281,21 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           image=ghcr.io/nailtongomes/shutup-and-run-relay
+          monitor=ghcr.io/nailtongomes/shutup-and-run-monitor
           worker=ghcr.io/nailtongomes/shutup-and-run
           for arch in amd64 arm64; do
             docker push "${image}:${TAG#v}-${arch}"
+            docker push "${monitor}:${TAG#v}-${arch}"
             docker push "${worker}:${TAG}-${arch}"
           done
           docker buildx imagetools create -t "${image}:${TAG#v}" -t "${image}:latest" \
             "${image}:${TAG#v}-amd64" "${image}:${TAG#v}-arm64"
+          docker buildx imagetools create -t "${monitor}:${TAG#v}" -t "${monitor}:latest" \
+            "${monitor}:${TAG#v}-amd64" "${monitor}:${TAG#v}-arm64"
           docker buildx imagetools create -t "${worker}:${TAG}" -t "${worker}:latest" \
             "${worker}:${TAG}-amd64" "${worker}:${TAG}-arm64"
           docker buildx imagetools inspect "${image}:${TAG#v}"
+          docker buildx imagetools inspect "${monitor}:${TAG#v}"
           docker buildx imagetools inspect "${worker}:${TAG}"
 
   install:

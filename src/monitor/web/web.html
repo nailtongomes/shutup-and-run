@@ -1,0 +1,26 @@
+<header>
+  <h1>shutup-and-run <span class="muted">monitor</span></h1>
+  <nav><a id="back" href="/"></a> <button id="logout" type="button" class="small"></button></nav>
+</header>
+<p id="flash" class="flash" hidden></p>
+<section class="card">
+  <h2 id="links-title"></h2>
+  <p id="links-lead" class="small muted"></p>
+  <div class="row">
+    <label class="small"><span id="l-server"></span> <select id="server"></select></label>
+    <label class="small"><span id="l-label"></span> <input id="label" maxlength="60"></label>
+    <label class="small"><span id="l-days"></span> <input id="days" type="number" min="0" max="3650" value="0"></label>
+    <button id="create" type="button" class="primary"></button>
+  </div>
+  <div id="made" class="flash ok" hidden>
+    <p id="made-lead" class="small"></p>
+    <p><input id="made-link" class="mono wide" readonly></p>
+    <p><button id="copy" type="button" class="small"></button></p>
+  </div>
+  <div id="links"></div>
+</section>
+<section class="card">
+  <h2 id="access-title"></h2>
+  <p id="access-lead" class="small muted"></p>
+  <div id="access"></div>
+</section>

@@ -3,3 +3,4 @@
 **/*.rs.bk
 .DS_Store
 __pycache__/
+/examples/*/shutup-and-run

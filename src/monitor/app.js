@@ -10,7 +10,7 @@ const store = {
 const LANG = (store.get("monitor.lang") || document.documentElement.dataset.lang) === "pt" ? "pt" : "en";
 const T = {
   en: {
-    add: "+ Add server", export: "Save snapshot", import: "Restore snapshot", docs: "Docs",
+    add: "+ Add server", export: "Save snapshot", import: "Restore snapshot", docs: "Docs", web_link: "Client links and access",
     add_title: "Add a server", edit_title: "Edit {}", save: "Save", cancel: "Cancel",
     f_name: "Name", f_url: "Address (https://IP:8787)", f_token: "Token (SHUTUP_AND_RUN_TOKEN of the server)",
     f_fp: "Certificate fingerprint (SHA-256)", read_fp: "Read from the server",
@@ -149,7 +149,7 @@ const T = {
     },
   },
   pt: {
-    add: "+ Adicionar servidor", export: "Salvar snapshot", import: "Restaurar snapshot", docs: "Docs",
+    add: "+ Adicionar servidor", export: "Salvar snapshot", import: "Restaurar snapshot", docs: "Docs", web_link: "Links de clientes e acessos",
     add_title: "Adicionar servidor", edit_title: "Editar {}", save: "Salvar", cancel: "Cancelar",
     f_name: "Nome", f_url: "Endereço (https://IP:8787)", f_token: "Token (SHUTUP_AND_RUN_TOKEN do servidor)",
     f_fp: "Impressão digital do certificado (SHA-256)", read_fp: "Ler do servidor",
@@ -566,7 +566,7 @@ function jobsCard(s) {
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td>
       <td>${esc(bytes(j.memory_peak_bytes))}</td>
       <td><button type="button" class="small" data-log="${esc(j.id)}">${esc(T.log)}</button>
-        <button type="button" class="small" data-screen="${esc(j.id)}">${esc(T.take_control)}</button>
+        ${state.web ? "" : `<button type="button" class="small" data-screen="${esc(j.id)}">${esc(T.take_control)}</button>`}
         <button type="button" class="small danger" data-cancel="${esc(j.id)}" data-key="${esc(j.job_key ?? "")}">${esc(T.cancel_job)}</button></td></tr>`;
   }
   return out + `</tbody></table></div></div>`;
@@ -1463,6 +1463,7 @@ $("export").textContent = T.export;
 document.querySelector("#import-label span").textContent = T.import;
 $("docs-link").textContent = T.docs;
 $("docs-link").href = "/docs?lang=" + LANG;
+if ($("web-link")) $("web-link").textContent = T.web_link;
 document.documentElement.lang = LANG === "pt" ? "pt-BR" : "en";
 $("lang").textContent = LANG === "pt" ? "EN" : "PT";
 // ---- relays of internet sharing: their PCs, a new PC, the env for containers

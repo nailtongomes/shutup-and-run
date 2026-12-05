@@ -38,6 +38,7 @@ pub mod screen;
 pub mod status;
 pub mod store;
 pub mod tls;
+pub mod webpanel;
 pub mod wsl;
 
 #[cfg(test)]

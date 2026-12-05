@@ -244,6 +244,8 @@ Each job also records what it used: its CPU time, the most memory it held, the b
 
 **Share with its client** (0.2.52), on a server's card, saves one file with that server, its token and the templates bound to it, sealed with a password, for the client's own monitor: they watch, push and cancel on their server, and you keep watching it on yours. Nothing else of your monitor goes with it ([docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor)).
 
+**As a web panel** (0.2.56): the same monitor on a server of yours, behind your Caddy or cloudflared, so you open it from anywhere (`examples/monitor/compose.yml`, the image `ghcr.io/nailtongomes/shutup-and-run-monitor`). You sign in with one administrator's credential; every visit is kept 30 days. For a client, a link shows the running jobs of one server and their logs, read only, with no install and no token in their hands; rotate it and the old one stops. About 15 to 30 MiB and a few percent of one core with 32 servers and 200 clients looking ([docs/MONITOR-WEB.md](docs/MONITOR-WEB.md)).
+
 Its **Internet relays** list the PCs that lend their connection: where each connects from, how many containers use it, which waits and which is down, with a one-line install for a new PC.
 
 ![Internet relays in the monitor: four PCs, three connected with their address, connections, containers and bytes, one down for 26 hours](docs/screenshots/en-monitor-relays.png)
