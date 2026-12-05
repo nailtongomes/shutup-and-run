@@ -213,6 +213,29 @@ Cada sinal também vira uma linha `relay: flag: ...` no log do relay, na primeir
 - **Cópia do monitor:** em **Salvar snapshot**, com uma senha, sai um arquivo com relays, tokens e valores; guarde-o fora do notebook. É a única coisa a guardar: o relay não guarda nada.
 - **Remover:** `docker compose down` na pasta do relay (ou `docker rm -f relay`); sem Docker, `curl -fsSL .../install.sh | sudo bash -s -- --uninstall` tira o worker e o relay (com `--purge`, também a configuração e o token).
 
+## O monitor no mesmo servidor, como painel web (0.2.56)
+
+O monitor também roda nesta VPS, atrás do seu Caddy, para você abrir de qualquer lugar e dar a um cliente um link que mostra as tarefas em execução de um servidor, com o log delas, só leitura. Tudo está em [MONITOR-WEB.md](MONITOR-WEB.md); o essencial:
+
+```bash
+mkdir monitor && cd monitor
+curl -fsSLO https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/examples/monitor/compose.yml
+docker compose up -d
+docker compose exec monitor /shutup-and-run monitor web-credential --dir /data
+```
+
+A última linha mostra a credencial de administrador uma vez só: guarde-a no gerenciador de senhas. Rodar de novo troca a credencial e derruba quem estiver logado. No Caddyfile, duas linhas com o seu nome (`monitor.seudominio` aponta para esta máquina; na Cloudflare, "só DNS" ou com proxy, tanto faz):
+
+```
+monitor.seudominio {
+	reverse_proxy 127.0.0.1:8789
+}
+```
+
+Entre em `https://monitor.seudominio/`, **Restaurar snapshot** com o arquivo salvo no monitor do notebook, e pronto. Os links de clientes ficam em **Links de clientes e acessos** no topo: escolha o servidor, o nome do cliente e quantos dias vale (0 = até girar), copie o link na hora (ele não aparece de novo) e mande. **Girar** faz um link novo e o antigo para na próxima vez que o cliente atualizar; **Revogar** encerra. Cada acesso (entradas, links abertos, visitas e ações) fica 30 dias na lista **Acessos**, com hora, endereço e navegador.
+
+Os servidores pelo relay (`https://RELAY:7000/s/ID`) funcionam igual; um servidor que você alcança por um IP da sua rede não responde daqui, e precisa de um reach antes (**+ Novo servidor**). Se o container não alcançar o endereço público do próprio relay, descomente o `extra_hosts` do compose com o nome do relay. A tela de uma tarefa ainda não está no painel: assumir o controle continua no monitor do notebook. Tamanho: cerca de 15 a 30 MiB e poucos por cento de um núcleo para 32 servidores e 200 clientes olhando ([SIZING.md](SIZING.md#the-web-panel)); o compose reserva 256 MiB.
+
 ## Tarefas em outro servidor
 
 Com o compose de produção, nada a fazer: o proxy em `relay.seudominio.com:8080` atende qualquer endereço com o login de um PC (`RELAY_PROXY_FROM=any`). Um contêiner na AWS, no Google, numa VPS de outro provedor ou no seu PC usa `https://ID:SENHA@relay.seudominio.com:8080`.

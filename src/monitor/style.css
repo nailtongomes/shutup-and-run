@@ -118,3 +118,6 @@ td.pick { width: 1%; }
 .order { display: inline-block; min-width: 1.4em; text-align: center; font-weight: 600; color: var(--accent); }
 button[hidden] { display: none; }
 td.actions { white-space: nowrap; }
+/* The web panel (0.2.56): sign-in and links */
+.narrow { max-width: 420px; margin: 24px auto; }
+input.wide { width: 100%; padding: 6px; }

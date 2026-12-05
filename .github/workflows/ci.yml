@@ -637,6 +637,14 @@ jobs:
           docker build -t shutup-and-run:ci .
           docker run --rm shutup-and-run:ci --help
           rm ./shutup-and-run
+      # The web panel (0.2.56): its image as the compose file runs it, then
+      # the panel with stand-in servers, an administrator and clients for
+      # 20 seconds (tests/monitor/web-load.py fails on any refused request).
+      - name: the web panel's image and a short load
+        timeout-minutes: 5
+        run: |
+          bash tests/monitor/web-image.sh "target/${TARGET}/release/shutup-and-run"
+          python3 tests/monitor/web-load.py "target/${TARGET}/release/shutup-and-run" --servers 4 --jobs 5 --viewers 20 --secs 20
       # What a release does, with the binary just built: install.sh downloads
       # the asset and SHA256SUMS, checks them, and starts the systemd service
       # over HTTPS. Then every smoke scenario runs against that service.

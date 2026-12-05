@@ -64,3 +64,23 @@ The relay of internet sharing (`shutup-and-run relay`) is small next to the traf
 The relay's CPU is every handshake of the burst (2000 containers and 960 idle PC connections) and the bytes encrypted twice: about half a millisecond a handshake. The longer opening times are mostly the load generator's: one Python process makes all 2000 handshakes in turn on the same machine, where in use each container makes its own. Memory grows about 40% (some 15 KB more a connection). 512 MiB still covers several thousand streams; the homes' upload stays the limit. The certificate is ECDSA (`certbot.sh`), whose handshake costs a fraction of an RSA one when hundreds of PCs reconnect after a restart.
 
 Reserve **512 MiB** (`examples/relay/compose.yml`): the kernel's socket buffers count in a container's memory, and under real traffic they are larger than in the test. Give it **65536 open files** (two per stream): with 1024 a burst of 900 spent 16 s of CPU on failed `accept`s. The machine's bandwidth is what to watch: with the containers on the relay's own server, each byte crosses its link once.
+
+## The web panel
+
+The monitor as a web panel (`monitor web`, 0.2.56, [MONITOR-WEB.md](MONITOR-WEB.md)) reads every server once every 15 seconds, whoever is looking. Clients add only their own requests to the panel: a client's page asks the panel for its state every 15 seconds, and for a job's log every 5 seconds while the log is open. A job's log is asked of its server at most once every 5 seconds, however many clients look at it.
+
+Measured with `tests/monitor/web-load.py` (0.2.56, the release binary, a 4-core machine). Each run lasted 90 seconds, with one administrator on the whole page (refreshed every 5 seconds) and half of the clients with a log of 200 lines open:
+
+| Servers × running jobs each | Clients | Requests to the panel | Memory, end (peak) | CPU, average |
+| --- | --- | --- | --- | --- |
+| idle, no visitor | 0 | – | 11 to 15 MiB | ~0 |
+| 5 × 10 | 10 | 2 a second | 14 MiB (15) | 0.2% of one core |
+| 20 × 20 | 50 | 9 a second | 22 MiB (24) | 1.1% |
+| 32 × 30 | 200 | 35 a second | 25 MiB (30) | 3.9% |
+| 32 × 30 | 500 | 80 a second | 33 MiB (38) | 7.8% |
+
+The slowest answer was 19 ms, and no request failed.
+
+These stand-in servers answer plain HTTP on the same machine. Real servers reached through the relay add a TLS handshake per request: with 32 servers, about 9 handshakes a second at roughly half a millisecond each, which is well under 1% of a core more. That cost is on the relay too.
+
+32 is the monitor's limit of servers. Reserve **256 MiB and one CPU** (`examples/monitor/compose.yml`). That is several times the peak above, and leaves room for a large snapshot restore (up to 24 MiB) and for the access log, which is read whole when `/web` opens. A kvm8 with the relay, Caddy and cloudflared on it has room for this many times over. What grows with clients is the number of requests and the bandwidth: a client with a log open receives about 20 KB every 5 seconds.

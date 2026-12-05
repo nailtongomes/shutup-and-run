@@ -961,6 +961,15 @@ impl Seen {
     }
 }
 
+/// The last reading of one server, as `Monitor::last_reading` gives it.
+pub(crate) struct Reading {
+    pub checked_at: Option<i64>,
+    pub ok_at: Option<i64>,
+    pub answers: bool,
+    /// `GET /v1/jobs?state=running` as the server answered it.
+    pub jobs: Option<Value>,
+}
+
 pub struct Monitor {
     dir: PathBuf,
     // Lock order: `book`, then `seen`.
@@ -978,6 +987,10 @@ pub struct Monitor {
     screen_turn: tokio::sync::watch::Sender<u64>,
     /// The port of the screen's own listener on 127.0.0.1 (`serve_screen`).
     screen_port: std::sync::OnceLock<u16>,
+    /// Served as the web panel (`monitor web`, `src/webpanel.rs`): no
+    /// screen and no tasks of this machine, which a browser elsewhere
+    /// cannot reach.
+    pub(crate) web: std::sync::atomic::AtomicBool,
 }
 
 /// What a relay last said: its PCs, or why not.
@@ -1122,6 +1135,7 @@ impl Monitor {
             screen: Mutex::new(None),
             screen_turn: tokio::sync::watch::channel(0).0,
             screen_port: std::sync::OnceLock::new(),
+            web: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -1314,7 +1328,75 @@ impl Monitor {
             "templates": book.templates,
             "relays": relays,
             "screen": self.screen.lock().expect("screen").as_ref().map(|(name, id)| json!({"name": name, "id": id})),
+            "web": self.is_web(),
         })
+    }
+
+    pub(crate) fn is_web(&self) -> bool {
+        self.web.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The names of the servers on the list.
+    pub(crate) fn server_names(&self) -> Vec<String> {
+        let book = self.book.lock().expect("book");
+        book.servers.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// What the last reading of one server said, for a client's view:
+    /// when it was read, whether it answered, and its running jobs.
+    pub(crate) fn last_reading(&self, name: &str) -> Option<Reading> {
+        self.server(name)?;
+        let seen = self.seen.lock().expect("seen");
+        let s = seen.get(name).cloned().unwrap_or_default();
+        Some(Reading {
+            checked_at: s.checked_at,
+            ok_at: s.ok_at,
+            answers: s.code.is_none() && s.ok_at.is_some(),
+            jobs: s.jobs,
+        })
+    }
+
+    /// One GET to a server, with its token, its pin and the same stop on a
+    /// `401` or `403` as the page's calls: the status and the JSON body.
+    pub(crate) async fn get_json(&self, name: &str, path: &str) -> Result<(u16, Value), String> {
+        let server = self
+            .server(name)
+            .ok_or_else(|| format!("no server named {name:?}"))?;
+        if self.stopped(&server.name).is_some() {
+            return Err("this server is not read until its token is fixed".to_string());
+        }
+        let seen = Arc::new(Mutex::new(None));
+        let client = client(&server.url, &server.fingerprint, seen.clone())?;
+        match send(&client, &server, reqwest::Method::GET, path, None, &seen).await {
+            Ok((status, _, body)) => {
+                let code = match status {
+                    401 => Some(TOKEN_REJECTED),
+                    403 => Some(BANNED),
+                    _ => None,
+                };
+                if let Some(code) = code {
+                    self.mark(&server.name, code, path.to_string());
+                }
+                Ok((
+                    status,
+                    serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                ))
+            }
+            Err(Fail::Stop(code, detail)) | Err(Fail::Keep(code, detail)) => {
+                Err(format!("{code}: {detail}"))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_reading(&self, name: &str, jobs: Value) {
+        let mut seen = self.seen.lock().expect("seen");
+        let s = seen.entry(name.to_string()).or_default();
+        let now = crate::status::now_unix();
+        s.checked_at = Some(now);
+        s.ok_at = Some(now);
+        s.code = None;
+        s.jobs = Some(jobs);
     }
 
     fn server(&self, name: &str) -> Option<Server> {
@@ -1392,6 +1474,15 @@ impl Monitor {
 // The page and its calls: loopback only, a POST only from its own origin
 
 pub fn router(monitor: Arc<Monitor>) -> Router {
+    routes()
+        .layer(axum::middleware::from_fn(locked_down))
+        .layer(axum::middleware::from_fn(crate::status::local_only))
+        .with_state(monitor)
+}
+
+/// Every route of the page, without the gate in front: loopback here, the
+/// administrator's session on the web panel (`src/webpanel.rs`).
+pub(crate) fn routes() -> Router<Arc<Monitor>> {
     use axum::routing::{get, post};
     Router::new()
         .route("/", get(page))
@@ -1434,14 +1525,11 @@ pub fn router(monitor: Arc<Monitor>) -> Router {
             post(import).layer(DefaultBodyLimit::max(SNAPSHOT_MAX_BYTES)),
         )
         .layer(DefaultBodyLimit::max(256 * 1024))
-        .layer(axum::middleware::from_fn(locked_down))
-        .layer(axum::middleware::from_fn(crate::status::local_only))
-        .with_state(monitor)
 }
 
 /// The page runs only its own script and talks only to this process, so a
 /// name or an image a server sends cannot become code that reaches out.
-async fn locked_down(request: Request, next: Next) -> Response {
+pub(crate) async fn locked_down(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(
@@ -1467,10 +1555,16 @@ fn pt() -> bool {
     crate::hints::lang() == crate::hints::Lang::Pt
 }
 
-async fn page() -> Html<String> {
+async fn page(State(monitor): State<Arc<Monitor>>) -> Html<String> {
     let (lang, html) = if pt() { ("pt", "pt-BR") } else { ("en", "en") };
+    let web = if monitor.is_web() {
+        r#"<a id="web-link" href="/web"></a>"#
+    } else {
+        ""
+    };
     Html(
         include_str!("monitor/page.html")
+            .replace("{{WEB_NAV}}", web)
             .replace("{{HTML_LANG}}", html)
             .replace("{{LANG}}", lang)
             .replace("{{VERSION}}", env!("CARGO_PKG_VERSION")),
@@ -1726,6 +1820,14 @@ async fn take_screen(
     };
     if let Some(answer) = monitor.stopped(&server.name) {
         return answer;
+    }
+    if monitor.is_web() {
+        // shortcut: no screen on the web panel yet; it needs an origin of
+        // its own behind the proxy, the next step of docs/MONITOR-WEB.md.
+        return refused(
+            StatusCode::NOT_FOUND,
+            "the web panel shows no screen yet: take control from the monitor on your PC",
+        );
     }
     let Some(port) = monitor.screen_port.get().copied() else {
         return refused(
@@ -3590,6 +3692,12 @@ shutup-and-run monitor [serve] [--port N] [--background]
     from a request or a managed container of this PC. It talks to the
     servers you add on the page and to nothing else. Ctrl+C stops it.
 
+shutup-and-run monitor web [--listen ADDRESS:PORT] [--dir DIR] [--trust LIST]
+shutup-and-run monitor web-credential [--dir DIR]
+    the same page as a web panel behind your reverse proxy, with links that
+    show a client the running jobs of one server (0.2.56; the image
+    ghcr.io/nailtongomes/shutup-and-run-monitor). `monitor web --help`.
+
 shutup-and-run monitor on
     Windows: start it now and at every logon (task shutup-and-run-monitor),
     with a shortcut on the desktop. Run it again after an update.
@@ -3613,6 +3721,12 @@ pub async fn cli(args: &[String]) -> ExitCode {
         }
         None => serve_cli(&[]).await,
         Some("serve") => serve_cli(rest).await,
+        Some("web") if rest.first().is_some_and(|a| a == "--help" || a == "-h") => {
+            println!("{}", crate::webpanel::usage());
+            return ExitCode::SUCCESS;
+        }
+        Some("web") => crate::webpanel::cli(rest, false).await,
+        Some("web-credential") => crate::webpanel::cli(rest, true).await,
         Some("on") if rest.is_empty() => on(),
         Some("off") if rest.is_empty() => off(),
         Some(flag) if flag.starts_with("--") => serve_cli(args).await,
@@ -3646,6 +3760,15 @@ async fn serve_cli(args: &[String]) -> Result<ExitCode, String> {
             .ok_or("--port is a number from 1 to 65535")?,
     };
     serve(&dir(), port, flags.has("--background")).await
+}
+
+/// The monitor of `dir` for the web panel, and its log, echoed to the
+/// terminal (in the image, `docker logs`).
+pub(crate) fn open_for_web(dir: &Path) -> Result<(Arc<Monitor>, crate::wsl::Logger), String> {
+    let log = crate::wsl::Logger::open(&dir.join(LOG_FILE), true).map_err(|e| e.0)?;
+    let monitor =
+        Monitor::open(dir, Some(log.clone())).map_err(|e| format!("{FILE_INVALID}: {e}"))?;
+    Ok((monitor, log))
 }
 
 pub async fn serve(dir: &Path, port: u16, background: bool) -> Result<ExitCode, String> {

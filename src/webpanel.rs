@@ -1,0 +1,1632 @@
+//! `shutup-and-run monitor web`: the owner's monitor served to a browser
+//! anywhere, behind the owner's own reverse proxy (Caddy, cloudflared), as
+//! the image `ghcr.io/nailtongomes/shutup-and-run-monitor` (0.2.56).
+//!
+//! Two kinds of visitor, and nothing else:
+//!
+//! - The administrator: one credential, made by `monitor web-credential`
+//!   and printed once at that terminal; only its SHA-256 is kept
+//!   (`web-admin.json`). It opens a session (a cookie, memory only, 12
+//!   hours) on the whole monitor page, the same routes as on the PC
+//!   (`monitor::routes`) less the screen and this machine's tasks. A new
+//!   credential ends every session.
+//! - A client: a link `/v/SECRET`, one per client and server, made on
+//!   `/web`; only its SHA-256 is kept (`web-shares.json`). It sees the
+//!   running jobs of that one server and what they print, read only; never
+//!   the server's address, token, metrics, other servers or anything of
+//!   the monitor. Rotating the link or revoking it ends its access at the
+//!   next request.
+//!
+//! Every visit is written to `web-access.jsonl` (time, address, browser,
+//! who, what; never a credential or a link's secret) and kept 30 days.
+//! Ten wrong credentials or links from one address in 15 minutes and that
+//! address waits the rest of them.
+//!
+//! The address is the socket's, or the one a proxy on a trusted address
+//! (loopback and private networks, `--trust`) put in `X-Forwarded-For`.
+//! TLS is the proxy's: this listens on plain HTTP, never published to the
+//! Internet by itself. Cookies are `Secure`, `HttpOnly`, `SameSite=Strict`;
+//! a POST needs its own origin.
+
+use crate::monitor::{self, Monitor};
+use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Where the image listens; the compose file publishes it on loopback only.
+pub const LISTEN: &str = "127.0.0.1:8789";
+const ADMIN_FILE: &str = "web-admin.json";
+const SHARES_FILE: &str = "web-shares.json";
+const ACCESS_FILE: &str = "web-access.jsonl";
+const ADMIN_COOKIE: &str = "__Host-sar_admin";
+const VIEW_COOKIE: &str = "__Host-sar_view";
+/// An administrator's session, from the credential.
+const SESSION_SECS: i64 = 12 * 3600;
+/// How long the access log keeps a visit.
+pub const ACCESS_DAYS: i64 = 30;
+/// Wrong credentials or links from one address before it waits.
+const MAX_FAILURES: u32 = 10;
+const FAILURE_WINDOW_SECS: i64 = 15 * 60;
+const MAX_SHARES: usize = 200;
+const MAX_SESSIONS: usize = 64;
+/// A job's output read for clients is kept this long, so ten clients
+/// looking at one job ask its server once.
+const LOG_CACHE: Duration = Duration::from_secs(5);
+/// The longest line of the access log read back for the page.
+const ACCESS_PAGE: usize = 1000;
+
+// ---------------------------------------------------------------------------
+// Files
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminFile {
+    sha256: String,
+    created: i64,
+}
+
+/// One client's link: the server it shows, and the SHA-256 of its secret.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Share {
+    pub id: String,
+    pub server: String,
+    #[serde(default)]
+    pub label: String,
+    sha256: String,
+    pub created: i64,
+    #[serde(default)]
+    pub rotated: Option<i64>,
+    /// Unix seconds; `None` until it is revoked or rotated.
+    #[serde(default)]
+    pub expires: Option<i64>,
+}
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn same_hash(a: &str, b: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+/// `bytes` random bytes from the system, as lowercase hex.
+fn random_hex(bytes: usize) -> Result<String, String> {
+    use ring::rand::SecureRandom;
+    let mut buf = vec![0u8; bytes];
+    ring::rand::SystemRandom::new()
+        .fill(&mut buf)
+        .map_err(|_| "no random source".to_string())?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Writes `text` to `name` in `dir` through a temporary file, mode 600.
+fn write_private(dir: &Path, name: &str, text: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = options.open(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    };
+    write().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn read_admin(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(ADMIN_FILE)).ok()?;
+    let file: AdminFile = serde_json::from_str(&text).ok()?;
+    (file.sha256.len() == 64).then_some(file.sha256)
+}
+
+/// A new administrator's credential: written as its hash, given back once.
+pub fn new_credential(dir: &Path) -> Result<String, String> {
+    let credential = format!("sarw_{}", random_hex(32)?);
+    let file = AdminFile {
+        sha256: sha256_hex(&credential),
+        created: crate::status::now_unix(),
+    };
+    let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
+    write_private(dir, ADMIN_FILE, &text)?;
+    Ok(credential)
+}
+
+fn read_shares(dir: &Path) -> Result<Vec<Share>, String> {
+    let path = dir.join(SHARES_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The panel
+
+struct Session {
+    /// The credential's hash when it opened: a new credential ends it.
+    credential: String,
+    until: i64,
+}
+
+pub struct Web {
+    monitor: Arc<Monitor>,
+    dir: PathBuf,
+    trusted: Vec<(IpAddr, u8)>,
+    /// By the SHA-256 of the cookie.
+    sessions: Mutex<HashMap<String, Session>>,
+    failures: Mutex<HashMap<IpAddr, (u32, i64)>>,
+    shares: Mutex<Vec<Share>>,
+    access: Mutex<()>,
+    logs: Mutex<HashMap<(String, String), (Instant, Value)>>,
+}
+
+/// Who a request is, once the gate let it through.
+#[derive(Clone)]
+enum Visitor {
+    Admin,
+    Client(Share),
+}
+
+impl Web {
+    pub fn open(
+        monitor: Arc<Monitor>,
+        dir: &Path,
+        trusted: Vec<(IpAddr, u8)>,
+    ) -> Result<Arc<Web>, String> {
+        monitor
+            .web
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(Arc::new(Web {
+            monitor,
+            dir: dir.to_path_buf(),
+            trusted,
+            sessions: Mutex::new(HashMap::new()),
+            failures: Mutex::new(HashMap::new()),
+            shares: Mutex::new(read_shares(dir)?),
+            access: Mutex::new(()),
+            logs: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    fn trusts(&self, ip: IpAddr) -> bool {
+        self.trusted
+            .iter()
+            .any(|(net, bits)| in_net(ip, *net, *bits))
+    }
+
+    /// The visitor's address: the socket's, or the last address in
+    /// `X-Forwarded-For` that is not a trusted proxy, when the socket is one.
+    fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+        let peer = canonical(peer);
+        if !self.trusts(peer) {
+            return peer;
+        }
+        let forwarded: Vec<IpAddr> = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .filter_map(|part| part.trim().parse::<IpAddr>().ok())
+            .map(canonical)
+            .collect();
+        forwarded
+            .iter()
+            .rev()
+            .find(|ip| !self.trusts(**ip))
+            .copied()
+            .unwrap_or(peer)
+    }
+
+    fn waiting(&self, ip: IpAddr, now: i64) -> Option<i64> {
+        let failures = self.failures.lock().expect("failures");
+        let (count, since) = failures.get(&ip).copied()?;
+        let left = since + FAILURE_WINDOW_SECS - now;
+        (count >= MAX_FAILURES && left > 0).then_some(left)
+    }
+
+    fn failed(&self, ip: IpAddr, now: i64) {
+        let mut failures = self.failures.lock().expect("failures");
+        if failures.len() > 10_000 {
+            failures.retain(|_, (_, since)| *since + FAILURE_WINDOW_SECS > now);
+        }
+        let entry = failures.entry(ip).or_insert((0, now));
+        if entry.1 + FAILURE_WINDOW_SECS <= now {
+            *entry = (0, now);
+        }
+        entry.0 += 1;
+    }
+
+    /// One line of the access log. Never a credential, a cookie or a secret.
+    fn note(&self, ip: IpAddr, headers: &HeaderMap, who: &str, what: &str) {
+        let agent: String = headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect();
+        let line = json!({
+            "at": crate::status::now_unix(),
+            "ip": ip.to_string(),
+            "who": who,
+            "what": what,
+            "agent": agent,
+        })
+        .to_string()
+            + "\n";
+        let _guard = self.access.lock().expect("access");
+        let mut options = std::fs::OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let written = options
+            .open(self.dir.join(ACCESS_FILE))
+            .and_then(|mut file| {
+                use std::io::Write;
+                file.write_all(line.as_bytes())
+            });
+        if let Err(e) = written {
+            tracing::warn!("web panel: the access log: {e}");
+        }
+    }
+
+    /// Drops the visits older than `ACCESS_DAYS`. Returns how many are kept.
+    pub fn prune_access(&self, now: i64) -> usize {
+        let _guard = self.access.lock().expect("access");
+        let path = self.dir.join(ACCESS_FILE);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return 0;
+        };
+        let cut = now - ACCESS_DAYS * 86_400;
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .and_then(|v| v["at"].as_i64())
+                    .is_some_and(|at| at >= cut)
+            })
+            .collect();
+        if kept.len() != text.lines().count() {
+            let body = kept.iter().map(|l| format!("{l}\n")).collect::<String>();
+            if let Err(e) = write_private(&self.dir, ACCESS_FILE, &body) {
+                tracing::warn!("web panel: pruning the access log: {e}");
+            }
+        }
+        kept.len()
+    }
+
+    fn access_page(&self) -> Vec<Value> {
+        let _guard = self.access.lock().expect("access");
+        let text = std::fs::read_to_string(self.dir.join(ACCESS_FILE)).unwrap_or_default();
+        text.lines()
+            .rev()
+            .take(ACCESS_PAGE)
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    fn admin_session(&self, headers: &HeaderMap, now: i64) -> bool {
+        let Some(cookie) = cookie(headers, ADMIN_COOKIE) else {
+            return false;
+        };
+        let Some(current) = read_admin(&self.dir) else {
+            return false;
+        };
+        let key = sha256_hex(cookie);
+        let mut sessions = self.sessions.lock().expect("sessions");
+        match sessions.get(&key) {
+            Some(s) if s.until > now && same_hash(&s.credential, &current) => true,
+            Some(_) => {
+                sessions.remove(&key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// The link a secret opens, while it is valid.
+    fn share_of(&self, secret: &str, now: i64) -> Option<Share> {
+        if secret.len() > 128 {
+            return None;
+        }
+        let hash = sha256_hex(secret);
+        let shares = self.shares.lock().expect("shares");
+        shares
+            .iter()
+            .find(|s| same_hash(&s.sha256, &hash))
+            .filter(|s| s.expires.is_none_or(|at| at > now))
+            .cloned()
+    }
+
+    fn save_shares(&self, shares: &[Share]) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(shares).map_err(|e| e.to_string())? + "\n";
+        write_private(&self.dir, SHARES_FILE, &text)
+    }
+
+    /// What a client sees of its server: the running jobs, and when they
+    /// were read. Built field by field: nothing else of the monitor.
+    fn client_state(&self, share: &Share) -> Value {
+        let now = crate::status::now_unix();
+        let Some(reading) = self.monitor.last_reading(&share.server) else {
+            return json!({"now": now, "server": share.label_or_server(), "known": false, "jobs": []});
+        };
+        let jobs: Vec<Value> = reading
+            .jobs
+            .as_ref()
+            .and_then(|j| j["jobs"].as_array())
+            .into_iter()
+            .flatten()
+            .map(client_job)
+            .collect();
+        json!({
+            "now": now,
+            "server": share.label_or_server(),
+            "known": true,
+            "answers": reading.answers,
+            "checked_at": reading.checked_at,
+            "ok_at": reading.ok_at,
+            "poll_secs": monitor::POLL_SECS,
+            "expires": share.expires,
+            "jobs": jobs,
+        })
+    }
+
+    /// What one running job printed, for a client of its server: only a job
+    /// the last reading lists as running there, and only its lines.
+    async fn client_log(&self, share: &Share, id: &str) -> Result<Value, (StatusCode, String)> {
+        let running = self
+            .monitor
+            .last_reading(&share.server)
+            .and_then(|r| r.jobs)
+            .and_then(|j| j["jobs"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .any(|j| j["id"].as_str() == Some(id));
+        if !running {
+            return Err((
+                StatusCode::NOT_FOUND,
+                "this job is not running on this server".into(),
+            ));
+        }
+        let key = (share.server.clone(), id.to_string());
+        if let Some((at, value)) = self.logs.lock().expect("logs").get(&key) {
+            if at.elapsed() < LOG_CACHE {
+                return Ok(value.clone());
+            }
+        }
+        let (status, answer) = self
+            .monitor
+            .get_json(&share.server, &format!("/v1/jobs/{id}?logs=true"))
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "the server does not answer now".to_string(),
+                )
+            })?;
+        if status != 200 {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("the server answered {status}"),
+            ));
+        }
+        let logs = match &answer["logs"] {
+            v @ (Value::Array(_) | Value::String(_)) => v.clone(),
+            _ => Value::Null,
+        };
+        let value = json!({"id": id, "logs": logs, "state": answer["state"].as_str()});
+        let mut cache = self.logs.lock().expect("logs");
+        cache.retain(|_, (at, _)| at.elapsed() < LOG_CACHE);
+        cache.insert(key, (Instant::now(), value.clone()));
+        Ok(value)
+    }
+}
+
+impl Share {
+    fn label_or_server(&self) -> &str {
+        if self.label.is_empty() {
+            &self.server
+        } else {
+            &self.label
+        }
+    }
+
+    fn public(&self, now: i64) -> Value {
+        json!({
+            "id": self.id,
+            "server": self.server,
+            "label": self.label,
+            "created": self.created,
+            "rotated": self.rotated,
+            "expires": self.expires,
+            "valid": self.expires.is_none_or(|at| at > now),
+        })
+    }
+}
+
+/// The fields of a running job a client sees; never its env, command,
+/// callback or concurrency key (the server does not send the first three).
+fn client_job(job: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for key in [
+        "id",
+        "image",
+        "job_key",
+        "phase",
+        "started_at",
+        "cpu_ms",
+        "memory_peak_bytes",
+        "pull_done_bytes",
+        "pull_total_bytes",
+    ] {
+        out.insert(
+            key.to_string(),
+            job.get(key).cloned().unwrap_or(Value::Null),
+        );
+    }
+    Value::Object(out)
+}
+
+fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+fn in_net(ip: IpAddr, net: IpAddr, bits: u8) -> bool {
+    match (canonical(ip), net) {
+        (IpAddr::V4(a), IpAddr::V4(n)) => {
+            let bits = bits.min(32);
+            let mask = if bits == 0 {
+                0
+            } else {
+                u32::MAX << (32 - bits)
+            };
+            u32::from(a) & mask == u32::from(n) & mask
+        }
+        (IpAddr::V6(a), IpAddr::V6(n)) => {
+            let bits = bits.min(128);
+            let mask = if bits == 0 {
+                0
+            } else {
+                u128::MAX << (128 - bits)
+            };
+            u128::from(a) & mask == u128::from(n) & mask
+        }
+        _ => false,
+    }
+}
+
+/// `private` (loopback and private networks), `none`, or a comma list of
+/// addresses and networks (`172.18.0.0/16,10.0.0.5`).
+pub fn parse_trust(text: &str) -> Result<Vec<(IpAddr, u8)>, String> {
+    let mut out = Vec::new();
+    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part {
+            "none" => {}
+            "private" => {
+                for (net, bits) in [
+                    ("127.0.0.0", 8),
+                    ("10.0.0.0", 8),
+                    ("172.16.0.0", 12),
+                    ("192.168.0.0", 16),
+                    ("::1", 128),
+                    ("fc00::", 7),
+                ] {
+                    out.push((net.parse().expect("network"), bits));
+                }
+            }
+            _ => {
+                let (addr, bits) = part.split_once('/').unwrap_or((part, ""));
+                let ip: IpAddr = addr
+                    .parse()
+                    .map_err(|_| format!("--trust: {part:?} is not an address or a network"))?;
+                let max = if ip.is_ipv4() { 32 } else { 128 };
+                let bits = if bits.is_empty() {
+                    max
+                } else {
+                    bits.parse::<u8>()
+                        .ok()
+                        .filter(|b| *b <= max)
+                        .ok_or_else(|| format!("--trust: {part:?} has a wrong prefix length"))?
+                };
+                out.push((ip, bits));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+        .filter(|v| !v.is_empty() && v.len() <= 256)
+}
+
+fn set_cookie(name: &str, value: &str, max_age: i64) -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict"
+    ))
+    .expect("cookie")
+}
+
+/// A POST from this panel's own page: the browser says so with
+/// `Sec-Fetch-Site`, and its `Origin` names the host it asked for.
+fn own_origin(headers: &HeaderMap) -> bool {
+    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if site != "same-origin" {
+            return false;
+        }
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let forwarded = headers
+        .get("x-forwarded-host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|o| {
+            o.strip_prefix("https://")
+                .or_else(|| o.strip_prefix("http://"))
+        })
+        .is_some_and(|o| !o.is_empty() && (o == host || o == forwarded))
+}
+
+fn refused(status: StatusCode, error: impl Into<String>) -> Response {
+    (status, Json(json!({"ok": false, "error": error.into()}))).into_response()
+}
+
+fn peer(request: &Request) -> IpAddr {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip())
+        .unwrap_or(IpAddr::from([0, 0, 0, 0]))
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+
+pub fn router(web: Arc<Web>) -> Router {
+    use axum::routing::{get, post};
+    let admin_monitor = monitor::routes().with_state(web.monitor.clone());
+    let panel = Router::new()
+        .route("/login", get(login_page))
+        .route(
+            "/login.js",
+            get(|| async { asset("text/javascript", include_str!("monitor/web/login.js")) }),
+        )
+        .route(
+            "/web.js",
+            get(|| async { asset("text/javascript", include_str!("monitor/web/web.js")) }),
+        )
+        .route(
+            "/view.js",
+            get(|| async { asset("text/javascript", include_str!("monitor/web/view.js")) }),
+        )
+        .route(
+            "/style.css",
+            get(|| async { asset("text/css", include_str!("monitor/style.css")) }),
+        )
+        .route("/api/web/login", post(login))
+        .route("/api/web/logout", post(logout))
+        .route("/v/{secret}", get(open_link))
+        .route("/view", get(view_page))
+        .route("/view/api/state", get(view_state))
+        .route("/view/api/log/{id}", get(view_log))
+        .route("/web", get(web_page))
+        .route("/api/web/shares", get(list_shares).post(new_share))
+        .route("/api/web/shares/rotate", post(rotate_share))
+        .route("/api/web/shares/revoke", post(revoke_share))
+        .route("/api/web/access", get(access_log))
+        .with_state(web.clone());
+    panel
+        .fallback_service(admin_monitor)
+        .layer(axum::middleware::from_fn_with_state(web, gate))
+        .layer(axum::middleware::from_fn(monitor::locked_down))
+}
+
+/// Every request: who it is, whether it may, and the line of the log.
+async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> Response {
+    let now = crate::status::now_unix();
+    let ip = web.client_ip(peer(&request), request.headers());
+    let path = request.uri().path().to_string();
+    let method = request.method().clone();
+    if method == Method::POST && !own_origin(request.headers()) {
+        return refused(StatusCode::FORBIDDEN, "not from this panel's page");
+    }
+    request.extensions_mut().insert(ip);
+    let public = matches!(
+        path.as_str(),
+        "/login" | "/login.js" | "/view.js" | "/style.css" | "/api/web/login"
+    ) || path.starts_with("/v/");
+    if public {
+        return next.run(request).await;
+    }
+    if path == "/view" || path.starts_with("/view/") {
+        let share =
+            cookie(request.headers(), VIEW_COOKIE).and_then(|secret| web.share_of(secret, now));
+        let Some(share) = share else {
+            if path == "/view" {
+                return Html(message_page(
+                    "This link is no longer valid. Ask for a new one.",
+                    "Este link não vale mais. Peça um novo.",
+                ))
+                .into_response();
+            }
+            return refused(StatusCode::UNAUTHORIZED, "this link is no longer valid");
+        };
+        if path == "/view" {
+            web.note(ip, request.headers(), &format!("link:{}", share.id), "view");
+        }
+        request.extensions_mut().insert(Visitor::Client(share));
+        return next.run(request).await;
+    }
+    if !web.admin_session(request.headers(), now) {
+        if method == Method::GET && (path == "/" || path == "/web") {
+            return Redirect::to("/login").into_response();
+        }
+        return refused(
+            StatusCode::UNAUTHORIZED,
+            "sign in with the credential at /login",
+        );
+    }
+    if (method == Method::GET && (path == "/" || path == "/web")) || method == Method::POST {
+        let what = if method == Method::POST {
+            format!("POST {path}")
+        } else {
+            format!("GET {path}")
+        };
+        web.note(ip, request.headers(), "admin", &what);
+    }
+    request.extensions_mut().insert(Visitor::Admin);
+    next.run(request).await
+}
+
+fn asset(kind: &'static str, body: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, kind)], body).into_response()
+}
+
+fn lang_of(headers: &HeaderMap) -> &'static str {
+    let accept = headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if accept.trim_start().to_ascii_lowercase().starts_with("pt") {
+        "pt"
+    } else {
+        "en"
+    }
+}
+
+fn shell(lang: &str, title: &str, script: &str, body: &str) -> String {
+    format!(
+        "<!doctype html>\n<html lang=\"{}\" data-lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n\
+         <link rel=\"stylesheet\" href=\"/style.css\">\n{script}</head>\n<body>\n{body}\n</body>\n</html>\n",
+        if lang == "pt" { "pt-BR" } else { "en" },
+    )
+}
+
+fn message_page(en: &str, pt: &str) -> String {
+    shell(
+        "en",
+        "shutup-and-run",
+        "",
+        &format!("<main class=\"card\"><p>{en}</p><p lang=\"pt-BR\">{pt}</p></main>"),
+    )
+}
+
+async fn login_page(headers: HeaderMap) -> Html<String> {
+    Html(shell(
+        lang_of(&headers),
+        "shutup-and-run monitor",
+        "<script src=\"/login.js\" defer></script>\n",
+        include_str!("monitor/web/login.html"),
+    ))
+}
+
+async fn view_page(headers: HeaderMap) -> Html<String> {
+    Html(shell(
+        lang_of(&headers),
+        "shutup-and-run",
+        "<script src=\"/view.js\" defer></script>\n",
+        include_str!("monitor/web/view.html"),
+    ))
+}
+
+async fn web_page(headers: HeaderMap) -> Html<String> {
+    let lang = if crate::hints::lang() == crate::hints::Lang::Pt {
+        "pt"
+    } else {
+        lang_of(&headers)
+    };
+    Html(shell(
+        lang,
+        "shutup-and-run monitor: links",
+        "<script src=\"/web.js\" defer></script>\n",
+        include_str!("monitor/web/web.html"),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginForm {
+    credential: String,
+}
+
+async fn login(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    Json(form): Json<LoginForm>,
+) -> Response {
+    let now = crate::status::now_unix();
+    if let Some(left) = web.waiting(ip, now) {
+        web.note(ip, &headers, "admin", "login_blocked");
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, left.to_string())],
+            Json(json!({"ok": false, "error": "too many wrong attempts from this address: wait"})),
+        )
+            .into_response();
+    }
+    let Some(current) = read_admin(&web.dir) else {
+        return refused(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no credential yet: run `shutup-and-run monitor web-credential` where the panel runs",
+        );
+    };
+    if !same_hash(&sha256_hex(form.credential.trim()), &current) {
+        web.failed(ip, now);
+        web.note(ip, &headers, "admin", "login_refused");
+        return refused(StatusCode::UNAUTHORIZED, "wrong credential");
+    }
+    let Ok(cookie_value) = random_hex(32) else {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, "no random source");
+    };
+    {
+        let mut sessions = web.sessions.lock().expect("sessions");
+        sessions.retain(|_, s| s.until > now && same_hash(&s.credential, &current));
+        if sessions.len() >= MAX_SESSIONS {
+            if let Some(oldest) = sessions
+                .iter()
+                .min_by_key(|(_, s)| s.until)
+                .map(|(k, _)| k.clone())
+            {
+                sessions.remove(&oldest);
+            }
+        }
+        sessions.insert(
+            sha256_hex(&cookie_value),
+            Session {
+                credential: current,
+                until: now + SESSION_SECS,
+            },
+        );
+    }
+    web.note(ip, &headers, "admin", "login");
+    (
+        [(
+            header::SET_COOKIE,
+            set_cookie(ADMIN_COOKIE, &cookie_value, SESSION_SECS),
+        )],
+        Json(json!({"ok": true})),
+    )
+        .into_response()
+}
+
+async fn logout(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(value) = cookie(&headers, ADMIN_COOKIE) {
+        web.sessions
+            .lock()
+            .expect("sessions")
+            .remove(&sha256_hex(value));
+    }
+    web.note(ip, &headers, "admin", "logout");
+    (
+        [(header::SET_COOKIE, set_cookie(ADMIN_COOKIE, "", 0))],
+        Json(json!({"ok": true})),
+    )
+        .into_response()
+}
+
+/// `/v/SECRET`: the link becomes a cookie, and the address bar loses it.
+async fn open_link(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    UrlPath(secret): UrlPath<String>,
+) -> Response {
+    let now = crate::status::now_unix();
+    if web.waiting(ip, now).is_some() {
+        web.note(ip, &headers, "link", "link_blocked");
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Html(message_page(
+                "Too many wrong links from this address. Try again later.",
+                "Muitos links errados deste endereço. Tente mais tarde.",
+            )),
+        )
+            .into_response();
+    }
+    let Some(share) = web.share_of(&secret, now) else {
+        web.failed(ip, now);
+        web.note(ip, &headers, "link", "link_refused");
+        return (
+            StatusCode::NOT_FOUND,
+            Html(message_page(
+                "This link is no longer valid. Ask for a new one.",
+                "Este link não vale mais. Peça um novo.",
+            )),
+        )
+            .into_response();
+    };
+    web.note(ip, &headers, &format!("link:{}", share.id), "link_opened");
+    let max_age = share.expires.map_or(400 * 86_400, |at| (at - now).max(0));
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (
+                header::SET_COOKIE,
+                set_cookie(VIEW_COOKIE, &secret, max_age),
+            ),
+            (header::LOCATION, HeaderValue::from_static("/view")),
+        ],
+    )
+        .into_response()
+}
+
+async fn view_state(
+    State(web): State<Arc<Web>>,
+    axum::Extension(visitor): axum::Extension<Visitor>,
+) -> Response {
+    match visitor {
+        Visitor::Client(share) => Json(web.client_state(&share)).into_response(),
+        Visitor::Admin => refused(StatusCode::UNAUTHORIZED, "a client's link only"),
+    }
+}
+
+async fn view_log(
+    State(web): State<Arc<Web>>,
+    axum::Extension(visitor): axum::Extension<Visitor>,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let Visitor::Client(share) = visitor else {
+        return refused(StatusCode::UNAUTHORIZED, "a client's link only");
+    };
+    let id_ok = (1..=80).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !id_ok {
+        return refused(StatusCode::BAD_REQUEST, "not a job id");
+    }
+    match web.client_log(&share, &id).await {
+        Ok(value) => Json(value).into_response(),
+        Err((status, error)) => refused(status, error),
+    }
+}
+
+async fn list_shares(State(web): State<Arc<Web>>) -> Response {
+    let now = crate::status::now_unix();
+    let shares: Vec<Value> = web
+        .shares
+        .lock()
+        .expect("shares")
+        .iter()
+        .map(|s| s.public(now))
+        .collect();
+    Json(json!({"ok": true, "shares": shares, "servers": web.monitor.server_names(), "access_days": ACCESS_DAYS}))
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewShare {
+    server: String,
+    #[serde(default)]
+    label: String,
+    /// 0: until rotated or revoked.
+    #[serde(default)]
+    days: u32,
+}
+
+fn label_ok(label: &str) -> bool {
+    label.chars().count() <= 60 && !label.chars().any(char::is_control)
+}
+
+async fn new_share(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    Json(form): Json<NewShare>,
+) -> Response {
+    if !web.monitor.server_names().contains(&form.server) {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no server named {:?}", form.server),
+        );
+    }
+    let label = form.label.trim().to_string();
+    if !label_ok(&label) || form.days > 3650 {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "a label of at most 60 characters, and 0 to 3650 days",
+        );
+    }
+    let (Ok(id), Ok(secret)) = (random_hex(4), random_hex(32)) else {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, "no random source");
+    };
+    let now = crate::status::now_unix();
+    let share = Share {
+        id: id.clone(),
+        server: form.server,
+        label,
+        sha256: sha256_hex(&secret),
+        created: now,
+        rotated: None,
+        expires: (form.days > 0).then(|| now + i64::from(form.days) * 86_400),
+    };
+    let mut shares = web.shares.lock().expect("shares");
+    if shares.len() >= MAX_SHARES {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("at most {MAX_SHARES} links"),
+        );
+    }
+    let mut next = shares.clone();
+    next.push(share.clone());
+    if let Err(e) = web.save_shares(&next) {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    *shares = next;
+    drop(shares);
+    web.note(ip, &headers, "admin", &format!("link_new:{id}"));
+    Json(json!({"ok": true, "share": share.public(now), "path": format!("/v/{secret}")}))
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShareId {
+    id: String,
+}
+
+async fn rotate_share(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    Json(form): Json<ShareId>,
+) -> Response {
+    let Ok(secret) = random_hex(32) else {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, "no random source");
+    };
+    let now = crate::status::now_unix();
+    let mut shares = web.shares.lock().expect("shares");
+    let mut next = shares.clone();
+    let Some(share) = next.iter_mut().find(|s| s.id == form.id) else {
+        return refused(StatusCode::NOT_FOUND, "no such link");
+    };
+    share.sha256 = sha256_hex(&secret);
+    share.rotated = Some(now);
+    let public = share.public(now);
+    if let Err(e) = web.save_shares(&next) {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    *shares = next;
+    drop(shares);
+    web.note(ip, &headers, "admin", &format!("link_rotated:{}", form.id));
+    Json(json!({"ok": true, "share": public, "path": format!("/v/{secret}")})).into_response()
+}
+
+async fn revoke_share(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    Json(form): Json<ShareId>,
+) -> Response {
+    let mut shares = web.shares.lock().expect("shares");
+    let next: Vec<Share> = shares.iter().filter(|s| s.id != form.id).cloned().collect();
+    if next.len() == shares.len() {
+        return refused(StatusCode::NOT_FOUND, "no such link");
+    }
+    if let Err(e) = web.save_shares(&next) {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    *shares = next;
+    drop(shares);
+    web.note(ip, &headers, "admin", &format!("link_revoked:{}", form.id));
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn access_log(State(web): State<Arc<Web>>) -> Response {
+    Json(json!({"ok": true, "days": ACCESS_DAYS, "entries": web.access_page()})).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// The command
+
+pub fn usage() -> &'static str {
+    "\
+shutup-and-run monitor web [--listen ADDRESS:PORT] [--dir DIR] [--trust LIST]
+    the monitor as a web panel, behind your reverse proxy (it speaks plain
+    HTTP; TLS is the proxy's). The administrator signs in with the
+    credential below; a client opens a link made on /web and sees the
+    running jobs of one server, read only. Every visit is kept 30 days in
+    DIR/web-access.jsonl. --listen is 127.0.0.1:8789 unless given; --dir is
+    the folder of monitor.json; --trust is who may set X-Forwarded-For:
+    `private` (loopback and private networks, the default), `none`, or
+    addresses and networks, comma-separated.
+
+shutup-and-run monitor web-credential [--dir DIR]
+    a new administrator's credential, printed once here. Only its hash is
+    kept; every open session ends."
+}
+
+pub async fn cli(args: &[String], credential: bool) -> Result<ExitCode, String> {
+    let flags =
+        crate::wsl::parse_flags(args, &["--listen", "--dir", "--trust"], &[]).map_err(|e| e.0)?;
+    let dir = flags.get("--dir").map_or_else(monitor::dir, PathBuf::from);
+    if credential {
+        if flags.get("--listen").is_some() || flags.get("--trust").is_some() {
+            return Err("web-credential takes --dir only".to_string());
+        }
+        let value = new_credential(&dir)?;
+        println!("{value}");
+        eprintln!(
+            "the administrator's credential of the web panel in {}: shown this once, only its hash is kept; every open session ended",
+            dir.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let listen: SocketAddr = flags
+        .get("--listen")
+        .unwrap_or(LISTEN)
+        .parse()
+        .map_err(|_| "--listen is ADDRESS:PORT, such as 0.0.0.0:8789".to_string())?;
+    let trusted = parse_trust(flags.get("--trust").unwrap_or("private"))?;
+    serve(&dir, listen, trusted).await
+}
+
+pub async fn serve(
+    dir: &Path,
+    listen: SocketAddr,
+    trusted: Vec<(IpAddr, u8)>,
+) -> Result<ExitCode, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let (monitor, log) = monitor::open_for_web(dir)?;
+    let web = Web::open(monitor.clone(), dir, trusted)?;
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .map_err(|e| format!("{listen}: {e}"))?;
+    log.raw(&format!(
+        "monitor web: {} on http://{listen}/, {} servers, {} client links, data in {}",
+        env!("CARGO_PKG_VERSION"),
+        monitor.server_names().len(),
+        web.shares.lock().expect("shares").len(),
+        dir.display()
+    ));
+    if read_admin(dir).is_none() {
+        log.raw("monitor web: no administrator's credential yet: run `shutup-and-run monitor web-credential` (in the image: docker compose exec monitor /shutup-and-run monitor web-credential --dir /data)");
+    }
+    let pruner = web.clone();
+    tokio::spawn(async move {
+        loop {
+            pruner.prune_access(crate::status::now_unix());
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
+    });
+    tokio::spawn(monitor.clone().run());
+    axum::serve(
+        listener,
+        router(web).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sar-web-{name}-{}-{}",
+            std::process::id(),
+            crate::launcher::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A panel over a monitor.json with two servers, nothing running.
+    fn panel(name: &str) -> (Arc<Web>, PathBuf) {
+        let dir = temp_dir(name);
+        std::fs::write(
+            dir.join("monitor.json"),
+            json!({"servers": [
+                {"name": "s1", "url": "https://203.0.113.10:8787", "token": "TOKEN-ONE-0123456789", "fingerprint": "AA".repeat(32)},
+                {"name": "s2", "url": "https://203.0.113.11:8787", "token": "TOKEN-TWO-0123456789", "fingerprint": "AA".repeat(32)}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let web = Web::open(monitor, &dir, parse_trust("private").unwrap()).unwrap();
+        (web, dir)
+    }
+
+    struct Call<'a> {
+        method: &'a str,
+        path: &'a str,
+        cookie: Option<String>,
+        body: Option<Value>,
+        origin: bool,
+        peer: &'a str,
+        forwarded: Option<&'a str>,
+    }
+
+    impl<'a> Call<'a> {
+        fn get(path: &'a str) -> Self {
+            Call {
+                method: "GET",
+                path,
+                cookie: None,
+                body: None,
+                origin: false,
+                peer: "198.51.100.7",
+                forwarded: None,
+            }
+        }
+        fn post(path: &'a str, body: Value) -> Self {
+            Call {
+                method: "POST",
+                path,
+                cookie: None,
+                body: Some(body),
+                origin: true,
+                peer: "198.51.100.7",
+                forwarded: None,
+            }
+        }
+        fn cookie(mut self, cookie: &str) -> Self {
+            self.cookie = Some(cookie.to_string());
+            self
+        }
+    }
+
+    async fn call(web: &Arc<Web>, c: Call<'_>) -> (StatusCode, HeaderMap, Value, String) {
+        let mut request = Request::builder()
+            .method(c.method)
+            .uri(c.path)
+            .header(header::HOST, "panel.example.com")
+            .header(header::USER_AGENT, "test-agent");
+        if c.origin {
+            request = request
+                .header(header::ORIGIN, "https://panel.example.com")
+                .header("sec-fetch-site", "same-origin");
+        }
+        if let Some(cookie) = &c.cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        if let Some(f) = c.forwarded {
+            request = request.header("x-forwarded-for", f);
+        }
+        let body = match &c.body {
+            Some(b) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let mut request = request.body(body).unwrap();
+        let peer: SocketAddr = format!("{}:50000", c.peer).parse().unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        let response = router(web.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        (
+            status,
+            headers,
+            serde_json::from_str(&text).unwrap_or(Value::Null),
+            text,
+        )
+    }
+
+    fn cookie_from(headers: &HeaderMap) -> String {
+        let set = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        assert!(
+            set.contains("HttpOnly") && set.contains("Secure") && set.contains("SameSite=Strict"),
+            "{set}"
+        );
+        set.split(';').next().unwrap().to_string()
+    }
+
+    async fn admin(web: &Arc<Web>) -> String {
+        let credential = new_credential(&web.dir).unwrap();
+        let (status, headers, _, _) = call(
+            web,
+            Call::post("/api/web/login", json!({"credential": credential})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        cookie_from(&headers)
+    }
+
+    #[tokio::test]
+    async fn the_administrator_signs_in_with_the_credential_and_nothing_else() {
+        let (web, dir) = panel("admin");
+        // No credential yet: nobody gets in.
+        let (status, _, _, _) = call(
+            &web,
+            Call::post("/api/web/login", json!({"credential": "x"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, headers, _, _) = call(&web, Call::get("/")).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/login");
+        let (status, _, _, _) = call(&web, Call::get("/api/state")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let credential = new_credential(&dir).unwrap();
+        let kept = std::fs::read_to_string(dir.join(ADMIN_FILE)).unwrap();
+        assert!(!kept.contains(&credential), "only the hash is kept");
+        let (status, _, _, _) = call(
+            &web,
+            Call::post("/api/web/login", json!({"credential": "sarw_wrong"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, headers, _, _) = call(
+            &web,
+            Call::post("/api/web/login", json!({"credential": credential})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let session = cookie_from(&headers);
+        let (status, _, state, _) = call(&web, Call::get("/api/state").cookie(&session)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state["web"], true);
+        assert_eq!(state["servers"].as_array().unwrap().len(), 2);
+        let (status, _, page, text) = call(&web, Call::get("/").cookie(&session)).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(text.contains("id=\"web-link\""));
+        // No screen from the web panel.
+        let (status, _, _, _) = call(
+            &web,
+            Call::post("/api/screen", json!({"name": "s1", "id": "abc"})).cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // A POST from elsewhere is refused, session or not.
+        let mut foreign =
+            Call::post("/api/drain", json!({"name": "s1", "draining": true})).cookie(&session);
+        foreign.origin = false;
+        let (status, _, _, _) = call(&web, foreign).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // A new credential ends the session.
+        new_credential(&dir).unwrap();
+        let (status, _, _, _) = call(&web, Call::get("/api/state").cookie(&session)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn ten_wrong_attempts_make_the_address_wait() {
+        let (web, dir) = panel("wait");
+        let credential = new_credential(&dir).unwrap();
+        for _ in 0..MAX_FAILURES {
+            let (status, _, _, _) = call(
+                &web,
+                Call::post("/api/web/login", json!({"credential": "sarw_wrong"})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, headers, _, _) = call(
+            &web,
+            Call::post("/api/web/login", json!({"credential": credential})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        // Another address is not held.
+        let mut other = Call::post("/api/web/login", json!({"credential": credential}));
+        other.peer = "198.51.100.8";
+        assert_eq!(call(&web, other).await.0, StatusCode::OK);
+        // Wrong links count too.
+        let mut link = Call::get("/v/0000");
+        link.peer = "198.51.100.9";
+        for _ in 0..MAX_FAILURES {
+            let (status, ..) = call(
+                &web,
+                Call {
+                    peer: "198.51.100.9",
+                    ..Call::get("/v/0000")
+                },
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        link.path = "/v/1111";
+        assert_eq!(call(&web, link).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn a_client_link_shows_the_running_jobs_of_one_server_and_nothing_else() {
+        let (web, dir) = panel("view");
+        let session = admin(&web).await;
+        web.monitor.set_reading(
+            "s1",
+            json!({"state": "running", "slots_total": 4, "slots_used": 1, "jobs": [{
+                "id": "job-1", "image": "ghcr.io/owner/selenium-worker:1", "job_key": "k-1",
+                "concurrency_key": "secret-ish", "phase": "running", "started_at": 1700000000,
+                "cpu_ms": 1200, "memory_peak_bytes": 1048576, "network_bytes": 10,
+                "pull_done_bytes": null, "pull_total_bytes": null, "env": {"PASSWORD": "never"}
+            }]}),
+        );
+        web.monitor
+            .set_reading("s2", json!({"jobs": [{"id": "other-job"}]}));
+        let (status, _, made, _) = call(
+            &web,
+            Call::post(
+                "/api/web/shares",
+                json!({"server": "s1", "label": "Client A"}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let path = made["path"].as_str().unwrap().to_string();
+        let secret = path.trim_start_matches("/v/").to_string();
+        let kept = std::fs::read_to_string(dir.join(SHARES_FILE)).unwrap();
+        assert!(!kept.contains(&secret), "only the hash is kept");
+
+        let (status, headers, _, _) = call(&web, Call::get(&path)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/view");
+        let view = cookie_from(&headers);
+        let (status, _, _, text) = call(&web, Call::get("/view").cookie(&view)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(text.contains("view.js"));
+        let (status, _, state, text) = call(&web, Call::get("/view/api/state").cookie(&view)).await;
+        assert_eq!(status, StatusCode::OK);
+        let mut keys: Vec<&str> = state
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "answers",
+                "checked_at",
+                "expires",
+                "jobs",
+                "known",
+                "now",
+                "ok_at",
+                "poll_secs",
+                "server"
+            ]
+        );
+        assert_eq!(state["server"], "Client A");
+        let job = state["jobs"][0].as_object().unwrap();
+        let mut keys: Vec<&str> = job.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "cpu_ms",
+                "id",
+                "image",
+                "job_key",
+                "memory_peak_bytes",
+                "phase",
+                "pull_done_bytes",
+                "pull_total_bytes",
+                "started_at"
+            ]
+        );
+        for never in [
+            "TOKEN-ONE",
+            "203.0.113",
+            "s2",
+            "other-job",
+            "secret-ish",
+            "never",
+        ] {
+            assert!(!text.contains(never), "{never} in {text}");
+        }
+        // The link opens nothing of the administrator's.
+        for path in [
+            "/api/state",
+            "/",
+            "/web",
+            "/api/web/shares",
+            "/api/web/access",
+        ] {
+            let (status, ..) = call(&web, Call::get(path).cookie(&view)).await;
+            assert!(
+                status == StatusCode::UNAUTHORIZED || status == StatusCode::SEE_OTHER,
+                "{path}: {status}"
+            );
+        }
+        // Only a job running on its server.
+        let (status, ..) = call(&web, Call::get("/view/api/log/other-job").cookie(&view)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Rotated: the old link and its cookie stop at once.
+        let id = made["share"]["id"].as_str().unwrap();
+        let (status, _, rotated, _) = call(
+            &web,
+            Call::post("/api/web/shares/rotate", json!({"id": id})).cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(rotated["path"], made["path"]);
+        let (status, ..) = call(&web, Call::get("/view/api/state").cookie(&view)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, ..) = call(
+            &web,
+            Call {
+                peer: "198.51.100.20",
+                ..Call::get(&path)
+            },
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, headers, ..) = call(&web, Call::get(rotated["path"].as_str().unwrap())).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let view = cookie_from(&headers);
+        // Revoked: gone.
+        let (status, ..) = call(
+            &web,
+            Call::post("/api/web/shares/revoke", json!({"id": id})).cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, ..) = call(&web, Call::get("/view/api/state").cookie(&view)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Every visit is in the log, never a secret or a cookie.
+        let (status, _, log, text) =
+            call(&web, Call::get("/api/web/access").cookie(&session)).await;
+        assert_eq!(status, StatusCode::OK);
+        let whats: Vec<&str> = log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["what"].as_str())
+            .collect();
+        for what in ["login", "link_opened", "view", "link_refused"] {
+            assert!(whats.contains(&what), "{what} not in {whats:?}");
+        }
+        assert!(whats.iter().any(|w| w.starts_with("link_rotated:")));
+        assert!(whats.iter().any(|w| w.starts_with("link_revoked:")));
+        let file = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert!(!file.contains(&secret));
+        assert!(!file.contains(session.split('=').nth(1).unwrap()));
+        assert!(!text.contains(&secret));
+    }
+
+    #[tokio::test]
+    async fn an_expired_link_opens_nothing() {
+        let (web, _dir) = panel("expired");
+        let session = admin(&web).await;
+        let (_, _, made, _) = call(
+            &web,
+            Call::post("/api/web/shares", json!({"server": "s1", "days": 1})).cookie(&session),
+        )
+        .await;
+        let path = made["path"].as_str().unwrap().to_string();
+        web.shares.lock().unwrap()[0].expires = Some(crate::status::now_unix() - 1);
+        let (status, ..) = call(&web, Call::get(&path)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, ..) = call(
+            &web,
+            Call::post("/api/web/shares", json!({"server": "nope"})).cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn the_address_is_the_proxys_word_only_from_a_trusted_proxy() {
+        let monitor = Monitor::open(&temp_dir("ip"), None).unwrap();
+        let web = Web::open(monitor, &temp_dir("ip2"), parse_trust("private").unwrap()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "203.0.113.5, 10.0.0.2".parse().unwrap());
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(web.client_ip(ip("127.0.0.1"), &headers), ip("203.0.113.5"));
+        assert_eq!(
+            web.client_ip(ip("::ffff:172.18.0.3"), &headers),
+            ip("203.0.113.5")
+        );
+        // From the Internet, the header is the visitor's own word.
+        assert_eq!(
+            web.client_ip(ip("198.51.100.1"), &headers),
+            ip("198.51.100.1")
+        );
+        // A forged first entry does not win over what the proxy appended.
+        headers.insert("x-forwarded-for", "10.9.9.9, 198.51.100.2".parse().unwrap());
+        assert_eq!(web.client_ip(ip("127.0.0.1"), &headers), ip("198.51.100.2"));
+        assert!(parse_trust("10.0.0.0/33").is_err());
+        assert_eq!(parse_trust("none").unwrap(), vec![]);
+        assert_eq!(parse_trust("172.18.0.0/16, 10.0.0.5").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_access_log_keeps_thirty_days() {
+        let (web, dir) = panel("prune");
+        let now = 1_800_000_000;
+        let old = json!({"at": now - 31 * 86_400, "ip": "198.51.100.1", "who": "admin", "what": "login", "agent": ""});
+        let new = json!({"at": now - 29 * 86_400, "ip": "198.51.100.1", "who": "admin", "what": "login", "agent": ""});
+        std::fs::write(dir.join(ACCESS_FILE), format!("{old}\n{new}\nnot json\n")).unwrap();
+        assert_eq!(web.prune_access(now), 1);
+        let text = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains(&(now - 29 * 86_400).to_string()));
+    }
+}

@@ -244,6 +244,8 @@ Cada job também registra o que usou: o tempo de CPU, o máximo de memória que 
 
 **Compartilhar com o cliente** (0.2.52), no cartão de um servidor, salva um arquivo com aquele servidor, o token dele e os templates ligados a ele, selado com senha, para o monitor do próprio cliente: ele acompanha, envia e cancela no servidor dele, e você continua vendo no seu. Nada mais do seu monitor vai junto ([docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor)).
 
+**Como painel web** (0.2.56): o mesmo monitor num servidor seu, atrás do seu Caddy ou cloudflared, para abrir de qualquer lugar (`examples/monitor/compose.yml`, a imagem `ghcr.io/nailtongomes/shutup-and-run-monitor`). Você entra com uma credencial de administrador; cada acesso fica registrado por 30 dias. Para um cliente, um link mostra as tarefas em execução de um servidor e o log delas, só leitura, sem instalar nada e sem token na mão dele; gire o link e o antigo para. Cerca de 15 a 30 MiB e poucos por cento de um núcleo com 32 servidores e 200 clientes olhando ([docs/MONITOR-WEB.md](docs/MONITOR-WEB.md)).
+
 Os **Relays de internet** listam os PCs que emprestam a conexão: de onde cada um conecta, quantos contêineres o usam, qual está em espera e qual está fora, com a instalação de um PC novo em uma linha.
 
 ![Relays de internet no monitor: quatro PCs, três conectados com endereço, conexões, contêineres e bytes, um fora há 26 horas](docs/screenshots/pt-monitor-relays.png)

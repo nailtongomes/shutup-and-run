@@ -1,0 +1,7 @@
+# Two lines in your Caddyfile for the web panel (docs/MONITOR-WEB.md).
+# Caddy gets the certificate and passes Host and X-Forwarded-For on.
+# Replace monitor.example.com with your name; its DNS record points at this
+# machine (on Cloudflare, "DNS only" or proxied both work).
+monitor.example.com {
+	reverse_proxy 127.0.0.1:8789
+}

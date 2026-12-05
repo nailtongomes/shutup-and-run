@@ -1,0 +1,52 @@
+# The owner's monitor as a web panel (0.2.56), behind your reverse proxy.
+# docs/MONITOR-WEB.md.
+#
+#   docker compose up -d
+#   docker compose exec monitor /shutup-and-run monitor web-credential --dir /data
+#       # prints the administrator's credential once; keep it in your
+#       # password manager. Run it again to change it: every session ends.
+#
+# Then point a name of yours at it in Caddy (Caddyfile.example) or
+# cloudflared, open https://MONITOR_DOMAIN/, sign in, and restore the
+# snapshot saved on your PC's monitor (Restore snapshot). Client links are
+# made on /web ("Client links and access").
+#
+# It listens on plain HTTP on this machine's loopback only: TLS is the
+# proxy's. Do not publish the port on a public address.
+#
+# Sized in docs/SIZING.md ("The web panel").
+services:
+  monitor:
+    # This release. To update: change the version, `docker compose up -d`.
+    image: ghcr.io/nailtongomes/shutup-and-run-monitor:0.2.56
+    command:
+      - --listen=0.0.0.0:8789
+      - --dir=/data
+      # Who may set X-Forwarded-For (the visitor's address in the access
+      # log and the wait after wrong attempts): `private` takes loopback and
+      # private networks, where Caddy, cloudflared and Docker's gateway are.
+      - --trust=${MONITOR_TRUST:-private}
+    volumes:
+      # monitor.json (the servers' tokens), web-admin.json (the credential's
+      # hash), web-shares.json (the links' hashes), web-access.jsonl (30
+      # days of visits), monitor.log. Mode 600. Back it up like a secret.
+      - monitor-data:/data
+    ports:
+      - "127.0.0.1:${MONITOR_PORT:-8789}:8789"
+    # Your servers through your relay on this same machine
+    # (https://RELAY_DOMAIN:7000/s/ID): if the machine cannot reach its own
+    # public address, give the relay's name this machine's address.
+    # extra_hosts: ["relay.example.com:host-gateway"]
+    restart: unless-stopped
+    read_only: true
+    init: true
+    mem_limit: 256m
+    cpus: 1
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  monitor-data:
