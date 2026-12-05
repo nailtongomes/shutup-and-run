@@ -35,7 +35,8 @@
 # (examples/relay/compose.yml issues and renews that certificate with Docker.)
 # Run the plain line too, before or after, for a worker on the same server.
 # A server that only runs jobs, many at once (docs/SERVER.md: config.json,
-# resource_profile "server", Restart=always, journald capped at 1 GiB):
+# resource_profile "server", Restart=always, journald capped at 1 GiB unless
+# the machine sets its own limit or SHUTUP_AND_RUN_NO_JOURNALD=1):
 #   curl -fsSL .../install.sh | sudo SHUTUP_AND_RUN_PROFILE=server \
 #     SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/you/worker SHUTUP_AND_RUN_ALLOW_FROM=203.0.113.20 bash
 # Optional there: SHUTUP_AND_RUN_MAX_SLOTS, SHUTUP_AND_RUN_BIND (default 0.0.0.0).
@@ -177,29 +178,67 @@ if [[ -n "$reach" || -n "$api_token" ]] && [[ -z "$server" ]]; then
   exit 2
 fi
 
+# Each step says what it does before it starts, so a slow one is never
+# mistaken for a stuck one.
+step() { printf '\n==> %s\n' "$*"; }
+
+# Only what is missing is installed: a Docker already here (Docker CE, a
+# pinned version) is never replaced by the distribution's docker.io.
+step "Checking dependencies"
 export DEBIAN_FRONTEND=noninteractive
-if [[ -n "$internet_only" || -n "$relay_server" ]]; then
-  if ! command -v curl >/dev/null 2>&1; then
-    apt-get update
-    apt-get install -y curl ca-certificates
-  fi
+missing=()
+command -v curl >/dev/null 2>&1 || missing+=(curl ca-certificates)
+if [[ -z "$internet_only" && -z "$relay_server" ]]; then
+  command -v openssl >/dev/null 2>&1 || missing+=(openssl)
+  command -v docker >/dev/null 2>&1 || missing+=(docker.io)
+fi
+if [[ "${#missing[@]}" -gt 0 ]]; then
+  echo "installing: ${missing[*]}"
+  apt-get update
+  apt-get install -y "${missing[@]}"
 else
-  if ! command -v docker >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
-    apt-get update
-    apt-get install -y docker.io openssl curl ca-certificates
-  fi
-  if ! docker info >/dev/null 2>&1; then
+  echo "nothing to install"
+fi
+# Docker's service is started only when it is not running; one that runs
+# and does not answer is not restarted (its containers would stop with it):
+# the install stops and says what Docker said.
+if [[ -z "$internet_only" && -z "$relay_server" ]]; then
+  step "Checking Docker"
+  docker_info() { timeout 30 docker info --format '{{.ServerVersion}}' 2>&1; }
+  if ! docker_said=$(docker_info); then
+    if systemctl is-active --quiet docker; then
+      [[ -z "$docker_said" ]] && docker_said="no answer in 30 seconds"
+      echo "Docker's service runs, but \`docker info\` failed: $(printf '%s' "$docker_said" | head -n 1)" >&2
+      echo "Nothing was changed, and Docker was not restarted. Check \`sudo docker info\` and \`systemctl status docker\`, then run this again." >&2
+      exit 1
+    fi
+    echo "Docker's service is not running: starting it"
     systemctl enable --now docker
-    docker info >/dev/null
+    docker_said=$(docker_info) || {
+      echo "Docker does not answer after its start: $(printf '%s' "$docker_said" | head -n 1)" >&2
+      exit 1
+    }
   fi
+  echo "Docker ${docker_said} answers"
 fi
 
+# A slow link is fine; a link that stalls is not: under 1 KiB/s for 60
+# seconds is a stall, and curl tries again (3 times), from where it stopped.
+# The bar shows size, progress and speed on a terminal.
+fetch() {
+  local shown=(-sS)
+  if [[ "${3:-}" != quiet && -t 2 ]]; then shown=(--progress-bar); fi
+  curl -fL "${shown[@]}" --connect-timeout 20 --speed-limit 1024 --speed-time 60 \
+    --retry 3 --retry-delay 3 --retry-connrefused -C - -o "$2" "$1"
+}
 install_bin() {
+  step "Installing the binary"
   if [[ -n "${SHUTUP_AND_RUN_BIN:-}" ]]; then
     install -m 0755 "$SHUTUP_AND_RUN_BIN" "$PREFIX/$NAME"
+    echo "installed ${SHUTUP_AND_RUN_BIN} (SHUTUP_AND_RUN_BIN: no download, no checksum): $("$PREFIX/$NAME" --version 2>/dev/null || echo 'its version did not answer')"
     return
   fi
-  local url asset dir tmp expected actual arch
+  local url asset dir tmp expected actual arch shown began code host
   arch=$(uname -m)
   case "$arch" in
     x86_64 | amd64) arch=x86_64 ;;
@@ -211,10 +250,17 @@ install_bin() {
   esac
   url="${SHUTUP_AND_RUN_URL:-https://github.com/nailtongomes/shutup-and-run/releases/latest/download/shutup-and-run-${arch}-unknown-linux-musl}"
   asset=$(basename "$url")
+  # The address as printed: no login, no query.
+  shown=$(sed -e 's/[?#].*//' -e 's#://[^/@]*@#://#' <<<"$url")
   dir=$(mktemp -d)
   tmp="$dir/$asset"
-  curl -fsSL "$url" -o "$tmp"
-  curl -fsSL "${url%/*}/SHA256SUMS" -o "$dir/SHA256SUMS"
+  echo "checksums: ${shown%/*}/SHA256SUMS"
+  if ! fetch "${url%/*}/SHA256SUMS" "$dir/SHA256SUMS" quiet; then
+    host=${shown#*//}
+    echo "could not download SHA256SUMS from ${host%%/*}: check that this machine reaches it" >&2
+    rm -rf "$dir"
+    exit 1
+  fi
   # GNU sha256sum writes "<hash>  <filename>". v0.1.0 recorded the path
   # dist/<filename> because the hash was taken from outside dist/. Match the
   # base name so that release still installs. A wrong hash still stops us.
@@ -225,14 +271,36 @@ install_bin() {
       if (name == asset) { print $1; exit }
     }
   ' "$dir/SHA256SUMS")
+  if [[ -z "$expected" ]]; then
+    echo "SHA256SUMS has no line for ${asset}" >&2
+    rm -rf "$dir"
+    exit 1
+  fi
+  # Run again after a later step failed: that release's binary is here.
+  if [[ -x "$PREFIX/$NAME" && "$(sha256sum "$PREFIX/$NAME" | awk '{ print $1 }')" == "$expected" ]]; then
+    echo "already installed, and it matches SHA256SUMS: not downloaded again ($("$PREFIX/$NAME" --version 2>/dev/null || echo "$asset"))"
+    rm -rf "$dir"
+    return
+  fi
+  echo "downloading ${shown}"
+  began=$SECONDS
+  code=0
+  fetch "$url" "$tmp" || code=$?
+  if [[ "$code" -ne 0 ]]; then
+    echo "the download failed (curl exit ${code}) after $((SECONDS - began)) s. On a slow link, download the file apart and install it with SHUTUP_AND_RUN_BIN (docs/SERVER.md, \"A slow link\")." >&2
+    rm -rf "$dir"
+    exit 1
+  fi
+  echo "downloaded $(($(stat -c %s "$tmp") / 1024 / 1024)) MiB in $((SECONDS - began)) s; checking it against SHA256SUMS"
   actual=$(sha256sum "$tmp" | awk '{ print $1 }')
-  if [[ -z "$expected" || "$expected" != "$actual" ]]; then
+  if [[ "$expected" != "$actual" ]]; then
     echo "checksum mismatch for ${asset}" >&2
     rm -rf "$dir"
     exit 1
   fi
   install -m 0755 "$tmp" "$PREFIX/$NAME"
   rm -rf "$dir"
+  echo "checksum ok; installed $("$PREFIX/$NAME" --version 2>/dev/null || echo "$asset")"
 }
 # An update of the service keeps the binary and the unit it replaces, to
 # put them back if the new one does not answer (below).
@@ -412,6 +480,7 @@ if [[ -n "$lend" ]]; then
   fi
 fi
 
+step "Writing the config"
 cpus=$(nproc)
 mem_kb=$(awk '/MemTotal:/ {print $2}' /proc/meminfo)
 mem_gb=$((mem_kb / 1024 / 1024))
@@ -454,6 +523,11 @@ if [[ -n "$server" ]]; then
   echo "server profile: max_slots=${slots} (${cpus} CPUs, ${mem_gb} GiB RAM; 1 CPU and 1.5 GiB per job)"
 else
   echo "suggested max_slots=${slots} (${cpus} CPUs, ${mem_gb} GiB RAM; about 1 CPU and 2 GiB per slot)"
+fi
+# The count is of the whole machine: what else runs on it is not taken out.
+others=$(($(docker ps -q 2>/dev/null | wc -l) - $(docker ps -q --filter label=shutup-and-run=1 2>/dev/null | wc -l)))
+if [[ "$others" -gt 0 ]]; then
+  echo "note: ${others} other containers run here, and max_slots counts the whole machine. Leave them room: SHUTUP_AND_RUN_MAX_SLOTS, or later \`config set max_slots N --apply\` and \`config set min_free_memory 4g --apply\` (docs/SERVER.md, \"On a machine with other services\")."
 fi
 
 mkdir -p "$ETC" "$LIB"
@@ -505,17 +579,30 @@ fingerprint=$(openssl x509 -in "$ETC/cert.pem" -noout -fingerprint -sha256 | sed
 if [[ -z "${SHUTUP_AND_RUN_ALLOWLIST:-}" ]]; then
   placeholder=1
 fi
-allow=
-IFS=',' read -ra images <<<"${SHUTUP_AND_RUN_ALLOWLIST:-ghcr.io/owner/selenium-worker}"
-for image in "${images[@]}"; do
-  image="${image//[[:space:]]/}"
-  [[ -z "$image" ]] && continue
-  if [[ ! "$image" =~ ^[a-z0-9._:/@-]+$ ]]; then
-    echo "SHUTUP_AND_RUN_ALLOWLIST: invalid image name: ${image}" >&2
-    exit 1
+# The allowlist as array lines, joined here with no comma after the last:
+# the same text is valid JSON and TOML. Nothing is trimmed inside the
+# heredocs below, since bash before 5.2 leaves a $'\n' in a heredoc's
+# ${var%pattern} as it is (0.2.54 wrote a trailing comma there).
+allowlist_lines() {
+  local image images sep='' lines=''
+  IFS=',' read -ra images <<<"$1"
+  for image in "${images[@]}"; do
+    image="${image//[[:space:]]/}"
+    [[ -z "$image" ]] && continue
+    if [[ ! "$image" =~ ^[a-z0-9._:/@-]+$ ]]; then
+      echo "SHUTUP_AND_RUN_ALLOWLIST: invalid image name: ${image}" >&2
+      return 1
+    fi
+    lines+="${sep}    \"${image}\""
+    sep=$',\n'
+  done
+  if [[ -z "$lines" ]]; then
+    echo "SHUTUP_AND_RUN_ALLOWLIST names no image" >&2
+    return 1
   fi
-  allow+="  \"${image}\","$'\n'
-done
+  printf '%s\n' "$lines"
+}
+allow=$(allowlist_lines "${SHUTUP_AND_RUN_ALLOWLIST:-ghcr.io/owner/selenium-worker}") || exit 1
 # Reached through the relay: nothing listens on the network.
 if [[ -n "$reach" ]]; then
   bind="${SHUTUP_AND_RUN_BIND:-127.0.0.1}"
@@ -534,14 +621,16 @@ elif [[ -n "$server" && ! -f "$ETC/config.json" ]]; then
   # config.json: the file `shutup-and-run config` and the local page edit,
   # every key in it, mode 600. The token and the page's admin password are
   # made here and stay in it.
+  # Written beside it and checked by the binary first: config.json only
+  # appears once it is valid, so a run that stops here leaves nothing.
   umask 077
-  cat >"$ETC/config.json" <<JSON_END
+  cat >"$ETC/config.new.json" <<JSON_END
 {
   "listen": "${bind}:${PORT}",
   "token": "${api_token:-$(openssl rand -hex 32)}",
   "max_slots": ${slots},
   "allowlist": [
-${allow%,$'\n'}
+${allow}
   ],
   "resource_profile": "server",
   "tls_cert": "${ETC}/cert.pem",
@@ -551,12 +640,16 @@ ${allow%,$'\n'}
   "admin_password": "$(openssl rand -hex 16)"
 }
 JSON_END
-  chmod 600 "$ETC/config.json"
-  if ! "$PREFIX/$NAME" config validate >/dev/null; then
-    "$PREFIX/$NAME" config validate || true
-    rm -f "$ETC/config.json"
+  chmod 600 "$ETC/config.new.json"
+  if ! said=$(SHUTUP_AND_RUN_CONFIG="$ETC/config.new.json" "$PREFIX/$NAME" config validate 2>&1 >/dev/null); then
+    rm -f "$ETC/config.new.json"
+    echo "the config.json this install made is not valid, so nothing was written:" >&2
+    printf '%s\n' "$said" | grep -v '^hint:' >&2 || true
+    echo "Report it with that line, this binary's version ($("$PREFIX/$NAME" --version 2>/dev/null)) and bash ${BASH_VERSION}; none of them is a secret." >&2
     exit 1
   fi
+  mv "$ETC/config.new.json" "$ETC/config.json"
+  echo "wrote $ETC/config.json (validated)"
 elif [[ -n "$server" ]]; then
   echo "kept existing $ETC/config.json"
   if [[ -n "$api_token" ]]; then
@@ -570,7 +663,8 @@ elif [[ ! -f "$ETC/config.toml" ]]; then
 listen = "0.0.0.0:${PORT}"
 max_slots = ${slots}
 allowlist = [
-${allow}]
+${allow}
+]
 tls_cert = "${ETC}/cert.pem"
 tls_key = "${ETC}/key.pem"
 history_path = "${LIB}/jobs.sqlite"
@@ -595,17 +689,29 @@ if [[ -n "$reach" ]]; then
   "$PREFIX/$NAME" config set reach "$reach" >/dev/null
 fi
 
-# A server comes back whatever stopped it, and its journal is capped.
+step "Starting the service"
+# A server comes back whatever stopped it, and its journal is capped. The
+# cap is the whole machine's journal, so it is not written over a limit the
+# machine already sets, nor with SHUTUP_AND_RUN_NO_JOURNALD=1; journald is
+# restarted only when the file changed.
 restart="on-failure"
 if [[ -n "$server" ]]; then
   restart=always
-  mkdir -p "$(dirname "$JOURNALD")"
-  cat >"$JOURNALD" <<JOURNAL_END
-[Journal]
-SystemMaxUse=1G
-MaxRetentionSec=1month
-JOURNAL_END
-  systemctl restart systemd-journald || true
+  journal_own=$(grep -lsE '^[[:space:]]*(SystemMaxUse|MaxRetentionSec)=' \
+    /etc/systemd/journald.conf /etc/systemd/journald.conf.d/*.conf | grep -vxF "$JOURNALD" | head -n 1 || true)
+  journal_cap=$'[Journal]\nSystemMaxUse=1G\nMaxRetentionSec=1month'
+  if [[ "${SHUTUP_AND_RUN_NO_JOURNALD:-}" == 1 ]]; then
+    echo "journald: not changed (SHUTUP_AND_RUN_NO_JOURNALD=1)"
+  elif [[ -n "$journal_own" ]]; then
+    echo "journald: not changed, this machine sets its own limit in ${journal_own}"
+  elif [[ "$(cat "$JOURNALD" 2>/dev/null)" != "$journal_cap" ]]; then
+    mkdir -p "$(dirname "$JOURNALD")"
+    printf '%s\n' "$journal_cap" >"$JOURNALD"
+    systemctl restart systemd-journald || true
+    echo "journald: the machine's journal capped at 1 GiB and a month (${JOURNALD})"
+  else
+    echo "journald: capped at 1 GiB and a month, as before (${JOURNALD})"
+  fi
 fi
 
 cat >"$UNIT" <<EOF
@@ -651,6 +757,7 @@ elif [[ "${SHUTUP_AND_RUN_NO_UFW:-}" != 1 ]] && command -v ufw >/dev/null 2>&1; 
   fi
 fi
 
+step "Checking the service"
 # After the restart: running, on the file meant, and answering /health with
 # the token of that file. A 401 is a failed update, never an ok one.
 if [[ "$config" == *.json ]]; then
@@ -697,6 +804,19 @@ if [[ -n "$problem" && -n "$previous" ]]; then
   rollback
   exit 1
 fi
+# Answering here is not reached through the relay: that is the doctor's
+# relay check, read from what the running service says (20 seconds at most).
+relay_state=
+if [[ -z "$problem" && "$config" == *.json ]] && grep -q '^ *"reach": *"' "$config"; then
+  echo "waiting for the relay's answer"
+  deadline=$((SECONDS + 20))
+  while :; do
+    relay_state=$(SHUTUP_AND_RUN_CONFIG="$config" timeout 20 "$PREFIX/$NAME" doctor --json 2>/dev/null |
+      grep -oE '"(RELAY_OK|REACH_REFUSED|REACH_NOT_CONNECTED)"' | head -n 1 | tr -d '"' || true)
+    if [[ "$relay_state" == RELAY_OK || "$relay_state" == REACH_REFUSED || "$SECONDS" -ge "$deadline" ]]; then break; fi
+    sleep 2
+  done
+fi
 
 echo
 echo "shutup-and-run"
@@ -734,6 +854,12 @@ elif [[ "$health" == tls ]]; then
 else
   echo "  health:        ok"
 fi
+case "$relay_state" in
+  RELAY_OK) echo "  relay:         connected: the monitor reaches it through the relay" ;;
+  REACH_REFUSED) echo "  relay:         refused this server (REACH_REFUSED): sudo ${NAME} doctor says why" ;;
+  REACH_NOT_CONNECTED) echo "  relay:         not connected yet; it keeps dialing (REACH_NOT_CONNECTED): sudo ${NAME} doctor" ;;
+  *) [[ -z "$reach" ]] || echo "  relay:         no word yet from the service: sudo ${NAME} doctor" ;;
+esac
 if [[ "${placeholder:-}" == 1 ]]; then
   echo
   echo "WARNING: SHUTUP_AND_RUN_ALLOWLIST was not set. The allowlist is the placeholder"
