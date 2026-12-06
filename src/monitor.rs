@@ -1818,23 +1818,23 @@ async fn cancel_on(monitor: &Monitor, name: &str, id: &str) -> Response {
 impl Monitor {
     /// Whether the job's screen answers now (`GET /v1/jobs/{id}/screen`,
     /// 0.2.49), or the answer for the page: the server's code and its hint.
-    pub(crate) async fn probe_screen(&self, name: &str, id: &str) -> Result<(), Response> {
+    pub(crate) async fn probe_screen(&self, name: &str, id: &str) -> Result<(), Box<Response>> {
         if !job_id_ok(id) {
-            return Err(refused(StatusCode::BAD_REQUEST, "not a job id"));
+            return Err(Box::new(refused(StatusCode::BAD_REQUEST, "not a job id")));
         }
         let Some(server) = self.server(name) else {
-            return Err(refused(
+            return Err(Box::new(refused(
                 StatusCode::NOT_FOUND,
                 format!("no server named {name:?}"),
-            ));
+            )));
         };
         if let Some(answer) = self.stopped(&server.name) {
-            return Err(answer);
+            return Err(Box::new(answer));
         }
         let seen = Arc::new(Mutex::new(None));
         let client = match client(&server.url, &server.fingerprint, seen.clone()) {
             Ok(client) => client,
-            Err(e) => return Err(refused(StatusCode::BAD_GATEWAY, e)),
+            Err(e) => return Err(Box::new(refused(StatusCode::BAD_GATEWAY, e))),
         };
         let path = format!("/v1/jobs/{id}/screen");
         let failed = |code: &'static str, detail: String| {
@@ -1853,7 +1853,7 @@ impl Monitor {
             match send(&client, &server, reqwest::Method::GET, &path, None, &seen).await {
                 Ok(answer) => answer,
                 Err(Fail::Stop(code, detail)) | Err(Fail::Keep(code, detail)) => {
-                    return Err(failed(code, detail))
+                    return Err(Box::new(failed(code, detail)))
                 }
             };
         match status {
@@ -1865,7 +1865,7 @@ impl Monitor {
                     BANNED
                 };
                 self.mark(&server.name, code, format!("{path}: {status}"));
-                Err(failed(code, format!("{path}: {status}")))
+                Err(Box::new(failed(code, format!("{path}: {status}"))))
             }
             _ => {
                 let answer = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
@@ -1878,7 +1878,7 @@ impl Monitor {
                     // No code: a server before 0.2.49, without the route.
                     None => format!("{path}: {status}"),
                 };
-                Err(failed(code, detail))
+                Err(Box::new(failed(code, detail)))
             }
         }
     }
@@ -1992,7 +1992,7 @@ async fn take_screen(
         );
     };
     if let Err(answer) = monitor.probe_screen(&form.name, &form.id).await {
-        return answer;
+        return *answer;
     }
     let Some(server) = monitor.server(&form.name) else {
         return refused(StatusCode::NOT_FOUND, "no such server");

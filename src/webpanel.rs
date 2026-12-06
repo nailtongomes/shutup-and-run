@@ -1250,7 +1250,7 @@ async fn view_screen(
         return no_screens();
     }
     if let Err(answer) = web.monitor.probe_screen(&share.server, &form.id).await {
-        return answer;
+        return *answer;
     }
     let grant = Grant {
         who: Who::Link(share.id.clone()),
@@ -1322,7 +1322,7 @@ async fn admin_screen(
         return no_screens();
     }
     if let Err(answer) = web.monitor.probe_screen(&form.name, &form.id).await {
-        return answer;
+        return *answer;
     }
     let grant = Grant {
         who: Who::Admin(key),
