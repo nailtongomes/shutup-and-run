@@ -2441,8 +2441,15 @@ async fn local_cli(args: Vec<String>) -> Result<Value, String> {
     Ok(json)
 }
 
-/// The managed containers of this PC, by name.
-async fn local_tasks() -> Response {
+/// The managed containers of this PC, by name. Not on the web panel: the
+/// machine it runs on is not the owner's PC.
+async fn local_tasks(State(monitor): State<Arc<Monitor>>) -> Response {
+    if monitor.is_web() {
+        return refused(
+            StatusCode::NOT_FOUND,
+            "the web panel has no tasks of this machine",
+        );
+    }
     match local_cli(vec!["managed".into(), "list".into(), "--json".into()]).await {
         Ok(json) => {
             let names: Vec<Value> = json
@@ -2460,6 +2467,12 @@ async fn local_tasks() -> Response {
 /// Its secrets come by name, as `{{kv.NAME}}`: `managed show` never prints
 /// a value, and the person keeps the server's in the monitor's store.
 async fn local_task(State(monitor): State<Arc<Monitor>>, Json(form): Json<Named>) -> Response {
+    if monitor.is_web() {
+        return refused(
+            StatusCode::NOT_FOUND,
+            "the web panel has no tasks of this machine",
+        );
+    }
     let name_ok = (1..=64).contains(&form.name.len())
         && form
             .name

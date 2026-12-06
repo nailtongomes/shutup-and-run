@@ -3169,9 +3169,16 @@ pub(crate) struct Logger {
 impl Logger {
     pub(crate) fn open(path: &Path, echo: bool) -> WslResult<Self> {
         rotate(path);
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            // A log of this user's own: servers' names and addresses.
+            options.mode(0o600);
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        let file = options
             .open(path)
             .map_err(|e| err(format!("{}: {e}", path.display())))?;
         Ok(Self {

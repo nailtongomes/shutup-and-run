@@ -1037,22 +1037,25 @@ async fn login(
     Json(form): Json<LoginForm>,
 ) -> Response {
     let now = crate::status::now_unix();
-    if let Some(left) = web.waiting(ip, now) {
-        web.note(ip, &headers, "admin", "login_blocked");
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, left.to_string())],
-            Json(json!({"ok": false, "error": "too many wrong attempts from this address: wait"})),
-        )
-            .into_response();
-    }
     let Some(current) = read_admin(&web.dir) else {
         return refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "no credential yet: run `shutup-and-run monitor web-credential` where the panel runs",
         );
     };
+    // The credential is 256 random bits: the wait slows nobody's guess
+    // that matters, so it never holds the right one (issue #100). It only
+    // answers the wrong ones with 429 and keeps them out of the count.
     if !same_hash(&sha256_hex(form.credential.trim()), &current) {
+        if let Some(left) = web.waiting(ip, now) {
+            web.note(ip, &headers, "admin", "login_blocked");
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, left.to_string())],
+                Json(json!({"ok": false, "error": "too many wrong attempts from this address: wait"})),
+            )
+                .into_response();
+        }
         web.failed(ip, now);
         web.note(ip, &headers, "admin", "login_refused");
         return refused(StatusCode::UNAUTHORIZED, "wrong credential");
@@ -1119,18 +1122,20 @@ async fn open_link(
     UrlPath(secret): UrlPath<String>,
 ) -> Response {
     let now = crate::status::now_unix();
-    if web.waiting(ip, now).is_some() {
-        web.note(ip, &headers, "link", "link_blocked");
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Html(message_page(
-                "Too many wrong links from this address. Try again later.",
-                "Muitos links errados deste endereço. Tente mais tarde.",
-            )),
-        )
-            .into_response();
-    }
     let Some(share) = web.share_of(&secret, now) else {
+        // A valid link opens even while its address waits, as the
+        // credential does: only the wrong ones wait.
+        if web.waiting(ip, now).is_some() {
+            web.note(ip, &headers, "link", "link_blocked");
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Html(message_page(
+                    "Too many wrong links from this address. Try again later.",
+                    "Muitos links errados deste endereço. Tente mais tarde.",
+                )),
+            )
+                .into_response();
+        }
         web.failed(ip, now);
         web.note(ip, &headers, "link", "link_refused");
         return (
@@ -1598,10 +1603,6 @@ async fn redeem(
         return StatusCode::NOT_FOUND.into_response();
     };
     let now = crate::status::now_unix();
-    if web.waiting(ip, now).is_some() {
-        web.note(ip, &headers, "screen", "screen_blocked");
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
     let grant = (ticket.len() <= 128)
         .then(|| {
             screens
@@ -1615,6 +1616,10 @@ async fn redeem(
         .map(|(grant, _)| grant)
         .filter(|grant| web.grant_ok(grant, now));
     let Some(grant) = grant else {
+        if web.waiting(ip, now).is_some() {
+            web.note(ip, &headers, "screen", "screen_blocked");
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
         web.failed(ip, now);
         web.note(ip, &headers, "screen", "screen_refused");
         return (
@@ -2087,6 +2092,15 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        // This machine's tasks are not the owner's PC's.
+        for path in ["/api/local/tasks", "/api/local/task"] {
+            let (status, ..) = call(
+                &web,
+                Call::post(path, json!({"name": "x"})).cookie(&session),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        }
         // A POST from elsewhere is refused, session or not.
         let mut foreign =
             Call::post("/api/drain", json!({"name": "s1", "draining": true})).cookie(&session);
@@ -2100,7 +2114,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ten_wrong_attempts_make_the_address_wait() {
+    async fn ten_wrong_attempts_make_the_wrong_ones_wait_never_the_right_one() {
         let (web, dir) = panel("wait");
         let credential = new_credential(&dir).unwrap();
         for _ in 0..MAX_FAILURES {
@@ -2113,11 +2127,19 @@ mod tests {
         }
         let (status, headers, _, _) = call(
             &web,
-            Call::post("/api/web/login", json!({"credential": credential})),
+            Call::post("/api/web/login", json!({"credential": "sarw_wrong"})),
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert!(headers.contains_key(header::RETRY_AFTER));
+        // The right credential is never held: nobody can lock the
+        // administrator out by guessing wrong from the same address.
+        let (status, ..) = call(
+            &web,
+            Call::post("/api/web/login", json!({"credential": credential})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         // Another address is not held.
         let mut other = Call::post("/api/web/login", json!({"credential": credential}));
         other.peer = "198.51.100.8";

@@ -54,6 +54,18 @@ Open `https://monitor.example.com/`, sign in, and choose **Restore snapshot** wi
 
 Through cloudflared, the tunnel's service is `http://localhost:8789` (or the container's name on a shared Docker network), and the screens' name goes to `http://localhost:8790`. Keep the original `Host`, which is cloudflared's default.
 
+**cloudflared, then Caddy, then the panel.** Caddy replaces `X-Forwarded-For` unless it trusts who sent it, so without this every visitor is logged as cloudflared's address (and shares one count of wrong attempts). Tell Caddy to trust the private networks, in its global options at the top of the Caddyfile:
+
+```
+{
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+```
+
+Or point the tunnel straight at `:8789` and `:8790`. With Cloudflare's proxy on (the orange cloud) in front of Caddy, Caddy sees Cloudflare's addresses: trust Cloudflare's ranges there, or the log shows Cloudflare's.
+
 ### What reaches what
 
 - **Servers through your relay.** These are at `https://RELAY:7000/s/ID`, and are reached exactly as from your PC. If the relay runs on the same machine and cannot reach its own public address, give the relay's name the machine's address in the compose file: `extra_hosts: ["relay.example.com:host-gateway"]`.
@@ -95,11 +107,12 @@ Several people can look at the same job at once, and you and a client can contro
 - **Locked page.** The page loads only its own scripts (CSP `'self'`, no CDN), and is never framed.
 - **Screens on a name of their own.** noVNC's page and scripts come from the job's container. On the panel's name they could call the panel with the visitor's cookie, so they are served only on the screens' name, by a second listener that answers nothing else. The panel answers 404 to the screens' name, and the screens' listener 404 to any other name, even if the proxy points the wrong way. Its cookie is `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax` (the tab arrives from the panel's page), and binds each screen to the browser that opened it: a copied address of a screen opens nothing elsewhere. Its WebSocket answers only its own `Origin`.
 - **Watching is enforced by the panel.** noVNC's `view_only=1` is the page's word. On a link that may only watch, the panel reads the browser's half of the connection (RFB 3.7 or 3.8, security None or VNC authentication) and passes only what asks for pictures. Key presses, the mouse, the clipboard, a desktop resize and xvp's power actions are dropped; a message it does not know ends the connection.
-- **Wrong attempts.** After 10 wrong credentials or links from one address in 15 minutes, that address waits out the rest of the window (`429` with `Retry-After`).
+- **Wrong attempts.** After 10 wrong credentials, links or screen tickets from one address in 15 minutes, the wrong ones from that address get `429` with `Retry-After` for the rest of the window, and are logged (`login_blocked`, `link_blocked`). The right credential and a valid link always open: each is 256 random bits, which no wait protects better, and a wait that held them would let anyone lock you out by guessing wrong from your address (or from your proxy's, when the visitor's address is lost). Nothing is banned: you read the access log and decide.
 - **The visitor's address.** It is the socket's address. When the socket comes from a trusted proxy, it is the last address in `X-Forwarded-For` that is not a trusted proxy.
   - `--trust private`, the default, trusts loopback and the private networks, where Caddy, cloudflared and Docker's gateway are.
-  - You can give a comma list of addresses and networks instead, or `none`.
+  - You can give a comma list of addresses and networks instead, or `none`. On a private network that other machines reach, trust only your proxy's address (`MONITOR_TRUST=172.17.0.1`, Docker's gateway, or the proxy container's), since any trusted peer can write the address that is logged.
   - A visitor from the Internet cannot choose the address that is logged.
+- **A job's log is whole.** A link that shows logs shows everything its server's running jobs print, and their `job_key` and image. Give a client a link to a server whose jobs are theirs only, until links can be narrowed to some `job_key`s.
 - **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.
 
 ## How big

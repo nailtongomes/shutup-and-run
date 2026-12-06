@@ -2,6 +2,15 @@
 # Caddy gets the certificates and passes Host and X-Forwarded-For on.
 # Replace the names with yours; their DNS records point at this machine
 # (on Cloudflare, "DNS only" or proxied both work).
+#
+# Behind cloudflared (tunnel -> Caddy -> panel), let Caddy pass on the
+# visitor's address: put this at the top of the Caddyfile, or the access log
+# shows cloudflared's address for everyone.
+# {
+# 	servers {
+# 		trusted_proxies static private_ranges
+# 	}
+# }
 monitor.example.com {
 	reverse_proxy 127.0.0.1:8789
 }

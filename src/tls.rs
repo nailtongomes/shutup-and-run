@@ -52,17 +52,24 @@ fn now_unix() -> i64 {
 /// What identifies the files' contents without reading them: the real path
 /// (certbot's `live/` names are links into `archive/`, and a renewal points
 /// them at new files), the time of the last change and the size.
-type Stamp = Vec<(Option<PathBuf>, Option<SystemTime>, u64)>;
+type Stamp = Vec<(Option<PathBuf>, Option<SystemTime>, u64, Option<Vec<u8>>)>;
 
 fn stamp(paths: &[&Path]) -> Stamp {
     paths
         .iter()
         .map(|path| {
             let meta = std::fs::metadata(path).ok();
+            // The content's hash too: two writes within one tick of the
+            // clock, of the same length, are not the same pair.
+            let digest = std::fs::read(path).ok().map(|bytes| {
+                use sha2::{Digest, Sha256};
+                Sha256::digest(&bytes).to_vec()
+            });
             (
                 std::fs::canonicalize(path).ok(),
                 meta.as_ref().and_then(|m| m.modified().ok()),
                 meta.map(|m| m.len()).unwrap_or(0),
+                digest,
             )
         })
         .collect()
