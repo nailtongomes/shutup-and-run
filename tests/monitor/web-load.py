@@ -215,10 +215,18 @@ def main():
             assert status == 200, body
             links.append(json.loads(body)["path"])
 
+        # A log or a screen is served only for a job the panel's last reading lists as running:
+        # wait for every server's first reading, or a viewer that is quick gets a 404.
+        if args.jobs:
+            for link in links:
+                _, cookie, _, _ = request(args.port, "GET", link)
+                for _ in range(150):
+                    _, _, _, body = request(args.port, "GET", "/view/api/state", cookie.split(";")[0])
+                    if json.loads(body).get("jobs"):
+                        break
+                    time.sleep(0.1)
         stop = time.time() + args.secs
         counts = {"requests": 0, "errors": 0, "slowest": 0.0, "screens": 0, "screen_bytes": 0}
-        if args.screens:
-            time.sleep(3)  # the panel's first reading lists the jobs
         lock = threading.Lock()
 
         def timed(*a):
