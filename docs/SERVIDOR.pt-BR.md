@@ -213,9 +213,9 @@ Cada sinal também vira uma linha `relay: flag: ...` no log do relay, na primeir
 - **Cópia do monitor:** em **Salvar snapshot**, com uma senha, sai um arquivo com relays, tokens e valores; guarde-o fora do notebook. É a única coisa a guardar: o relay não guarda nada.
 - **Remover:** `docker compose down` na pasta do relay (ou `docker rm -f relay`); sem Docker, `curl -fsSL .../install.sh | sudo bash -s -- --uninstall` tira o worker e o relay (com `--purge`, também a configuração e o token).
 
-## O monitor no mesmo servidor, como painel web (0.2.56)
+## O monitor no mesmo servidor, como painel web (0.2.56; telas e permissões 0.2.57)
 
-O monitor também roda nesta VPS, atrás do seu Caddy, para você abrir de qualquer lugar e dar a um cliente um link que mostra as tarefas em execução de um servidor, com o log delas, só leitura. Tudo está em [MONITOR-WEB.md](MONITOR-WEB.md); o essencial:
+O monitor também roda nesta VPS, atrás do seu Caddy, para você abrir de qualquer lugar e dar a um cliente um link que mostra as tarefas em execução de um servidor, com o que você marcar: o log, ver a tela, controlar a tela, cancelar. Tudo está em [MONITOR-WEB.md](MONITOR-WEB.md); o essencial:
 
 ```bash
 mkdir monitor && cd monitor
@@ -230,11 +230,22 @@ A última linha mostra a credencial de administrador uma vez só: guarde-a no ge
 monitor.seudominio {
 	reverse_proxy 127.0.0.1:8789
 }
+
+screen.seudominio {
+	reverse_proxy 127.0.0.1:8790
+}
 ```
 
-Entre em `https://monitor.seudominio/`, **Restaurar snapshot** com o arquivo salvo no monitor do notebook, e pronto. Os links de clientes ficam em **Links de clientes e acessos** no topo: escolha o servidor, o nome do cliente e quantos dias vale (0 = até girar), copie o link na hora (ele não aparece de novo) e mande. **Girar** faz um link novo e o antigo para na próxima vez que o cliente atualizar; **Revogar** encerra. Cada acesso (entradas, links abertos, visitas e ações) fica 30 dias na lista **Acessos**, com hora, endereço e navegador.
+O segundo bloco é para a tela das tarefas, num nome só dela (nunca o do painel: a página do noVNC vem do contêiner da tarefa). Diga esse nome ao compose e suba de novo:
 
-Os servidores pelo relay (`https://RELAY:7000/s/ID`) funcionam igual; um servidor que você alcança por um IP da sua rede não responde daqui, e precisa de um reach antes (**+ Novo servidor**). Se o container não alcançar o endereço público do próprio relay, descomente o `extra_hosts` do compose com o nome do relay. A tela de uma tarefa ainda não está no painel: assumir o controle continua no monitor do notebook. Tamanho: cerca de 15 a 30 MiB e poucos por cento de um núcleo para 32 servidores e 200 clientes olhando ([SIZING.md](SIZING.md#the-web-panel)); o compose reserva 256 MiB.
+```bash
+echo 'MONITOR_SCREEN_URL=https://screen.seudominio' > .env
+docker compose up -d
+```
+
+Entre em `https://monitor.seudominio/`, **Restaurar snapshot** com o arquivo salvo no monitor do notebook, e pronto. Os links de clientes ficam em **Links de clientes e acessos** no topo: escolha o servidor, o nome do cliente, quantos dias vale (0 = até girar) e o que ele permite (ver o log, ver a tela, controlar a tela, cancelar), copie o link na hora (ele não aparece de novo) e mande. As permissões ficam no painel, não no link: mudar as marcações vale no próximo pedido do cliente, sem link novo, e uma tela aberta que perdeu a permissão fecha em segundos. Com só "ver a tela", o painel descarta mouse, teclado e área de transferência antes de chegar à tarefa; não depende do navegador do cliente. **Girar** faz um link novo e o antigo para na próxima vez que o cliente atualizar; **Revogar** encerra. Cada acesso (entradas, links abertos, visitas e ações) fica 30 dias na lista **Acessos**, com hora, endereço e navegador.
+
+Os servidores pelo relay (`https://RELAY:7000/s/ID`) funcionam igual; um servidor que você alcança por um IP da sua rede não responde daqui, e precisa de um reach antes (**+ Novo servidor**). Se o container não alcançar o endereço público do próprio relay, descomente o `extra_hosts` do compose com o nome do relay. Você também assume o controle de uma tarefa pelo painel (**Assumir controle**), na mesma tela, ao mesmo tempo que o cliente se ele puder. Tamanho: cerca de 15 a 30 MiB e poucos por cento de um núcleo para 32 servidores e 200 clientes olhando ([SIZING.md](SIZING.md#the-web-panel)); o compose reserva 256 MiB.
 
 ## Tarefas em outro servidor
 

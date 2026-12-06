@@ -2,8 +2,8 @@
 """A made-up scene for the monitor's pictures (scripts/monitor-screenshots.sh).
 
 Two servers and one relay that answer what the monitor reads, on 127.0.0.1
-only: /health, /v1/jobs?state=running and ended, /metrics, and the relay's
-GET /pcs. Every name, address and token here is invented: the addresses are
+only: /health, /v1/jobs?state=running and ended, /metrics, a job's screen
+(a page in place of noVNC's), and the relay's GET /pcs. Every name, address and token here is invented: the addresses are
 the documentation ranges (203.0.113.0/24, 198.51.100.0/24).
 
     python3 -I scripts/monitor-scene.py BASE_PORT TOKEN
@@ -172,6 +172,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/v1/jobs?state=ended"):
             limit = int(path.rsplit("limit=", 1)[-1]) if "limit=" in path else 50
             return self.send({"state": "ended", "jobs": ended(limit) if n == 0 else ended(limit)[:6]})
+        # A job's screen (the web panel's pictures): a page in place of
+        # noVNC's, no WebSocket.
+        if path.startswith("/v1/jobs/") and "/screen" in path:
+            job = path.split("/")[3]
+            if path.endswith("/screen"):
+                return self.send({"id": job, "screen": "ready"})
+            page = ("<!doctype html><title>noVNC</title><body style='margin:0;background:#1d2733;"
+                    "color:#cfe3ff;font:20px sans-serif;display:grid;place-items:center;height:100vh'>"
+                    f"<p>screen of job {job} (made up)</p>")
+            return self.send(page.encode(), "text/html")
         if path == "/metrics":
             now = int(time.time())
             return self.send((METRICS % (now - 86400, now - 3 * 86400)).encode(), "text/plain")

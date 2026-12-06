@@ -84,3 +84,17 @@ The slowest answer was 19 ms, and no request failed.
 These stand-in servers answer plain HTTP on the same machine. Real servers reached through the relay add a TLS handshake per request: with 32 servers, about 9 handshakes a second at roughly half a millisecond each, which is well under 1% of a core more. That cost is on the relay too.
 
 32 is the monitor's limit of servers. Reserve **256 MiB and one CPU** (`examples/monitor/compose.yml`). That is several times the peak above, and leaves room for a large snapshot restore (up to 24 MiB) and for the access log, which is read whole when `/web` opens. A kvm8 with the relay, Caddy and cloudflared on it has room for this many times over. What grows with clients is the number of requests and the bandwidth: a client with a log open receives about 20 KB every 5 seconds.
+
+### Screens through the panel (0.2.57)
+
+A job's screen goes through the panel, from the server to the browser, and on a link that may only watch, the browser's half goes through the view-only filter (`src/viewonly.rs`). `tests/monitor/web-load.py --screens N --kbps K` opens N screens the way a browser does (ticket, screens' name, cookie, WebSocket), each fed K KB/s by its stand-in server and asking for a picture, with a mouse move the filter drops, every second. Every screen was a watch-only one, the filter's worst case. Measured for 60 seconds each (0.2.57, the release binary, a 4-core machine), with the administrator and the clients of the table above still at work:
+
+| Servers × running jobs | Clients | Screens open × stream each | Through the panel | Memory, end (peak) | CPU, average |
+| --- | --- | --- | --- | --- | --- |
+| 5 × 20 | 20 | 5 × 200 KB/s | 0.9 MB/s | 16 MiB (16) | 0.9% of one core |
+| 10 × 20 | 50 | 20 × 500 KB/s | 8.7 MB/s | 17 MiB (19) | 2.4% |
+| 32 × 20 | 200 | 50 × 500 KB/s | 22 MB/s | 26 MiB (32) | 6.7% |
+
+The slowest answer was 16 ms, and nothing failed. The stand-ins sent a little under their nominal rate. A noVNC screen of a browser automation is about 50 to 500 KB/s while the page changes, and close to nothing while it waits. With real servers over TLS, the panel decrypts what it receives (AES with the CPU's instructions): at 22 MB/s that is about 1 to 2% of a core more, and the relay pays the same.
+
+What grows is bandwidth, not CPU or memory: every screen crosses the machine twice, in from the server and out to the browser (twice again for the relay when the server comes through it on the same machine). 50 screens at 500 KB/s are about 180 Mbit/s each way. The 256 MiB and one CPU of the compose file are enough for that, and the kvm8's link is the thing to watch.

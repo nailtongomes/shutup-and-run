@@ -12,6 +12,14 @@
     <label class="small"><span id="l-days"></span> <input id="days" type="number" min="0" max="3650" value="0"></label>
     <button id="create" type="button" class="primary"></button>
   </div>
+  <div class="row small" id="new-can">
+    <span id="l-can" class="muted"></span>
+    <label><input type="checkbox" data-new="logs" checked> <span data-t="p_logs"></span></label>
+    <label><input type="checkbox" data-new="screen"> <span data-t="p_screen"></span></label>
+    <label><input type="checkbox" data-new="control"> <span data-t="p_control"></span></label>
+    <label><input type="checkbox" data-new="cancel"> <span data-t="p_cancel"></span></label>
+  </div>
+  <p id="no-screen" class="small warn" hidden></p>
   <div id="made" class="flash ok" hidden>
     <p id="made-lead" class="small"></p>
     <p><input id="made-link" class="mono wide" readonly></p>

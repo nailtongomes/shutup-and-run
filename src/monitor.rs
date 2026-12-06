@@ -988,9 +988,11 @@ pub struct Monitor {
     /// The port of the screen's own listener on 127.0.0.1 (`serve_screen`).
     screen_port: std::sync::OnceLock<u16>,
     /// Served as the web panel (`monitor web`, `src/webpanel.rs`): no
-    /// screen and no tasks of this machine, which a browser elsewhere
-    /// cannot reach.
+    /// tasks of this machine, which a browser elsewhere cannot reach, and a
+    /// screen only on the panel's second name (`web_screen`).
     pub(crate) web: std::sync::atomic::AtomicBool,
+    /// The web panel has a name for screens (`--screen-url`, 0.2.57).
+    pub(crate) web_screen: std::sync::atomic::AtomicBool,
 }
 
 /// What a relay last said: its PCs, or why not.
@@ -1136,6 +1138,7 @@ impl Monitor {
             screen_turn: tokio::sync::watch::channel(0).0,
             screen_port: std::sync::OnceLock::new(),
             web: std::sync::atomic::AtomicBool::new(false),
+            web_screen: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -1329,6 +1332,7 @@ impl Monitor {
             "relays": relays,
             "screen": self.screen.lock().expect("screen").as_ref().map(|(name, id)| json!({"name": name, "id": id})),
             "web": self.is_web(),
+            "web_screen": self.web_screen.load(std::sync::atomic::Ordering::Relaxed),
         })
     }
 
@@ -1755,14 +1759,23 @@ struct CancelForm {
 
 /// The one change the monitor asks of a server: `DELETE /v1/jobs/{id}`.
 async fn cancel(State(monitor): State<Arc<Monitor>>, Json(form): Json<CancelForm>) -> Response {
-    if !job_id_ok(&form.id) {
+    monitor.cancel_job(&form.name, &form.id).await
+}
+
+impl Monitor {
+    /// `DELETE /v1/jobs/{id}` on the server named `name`: the page's
+    /// Cancel, and a web panel's link allowed to cancel.
+    pub(crate) async fn cancel_job(&self, name: &str, id: &str) -> Response {
+        cancel_on(self, name, id).await
+    }
+}
+
+async fn cancel_on(monitor: &Monitor, name: &str, id: &str) -> Response {
+    if !job_id_ok(id) {
         return refused(StatusCode::BAD_REQUEST, "not a job id");
     }
-    let Some(server) = monitor.server(&form.name) else {
-        return refused(
-            StatusCode::NOT_FOUND,
-            format!("no server named {:?}", form.name),
-        );
+    let Some(server) = monitor.server(name) else {
+        return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
     };
     if let Some(answer) = monitor.stopped(&server.name) {
         return answer;
@@ -1772,7 +1785,7 @@ async fn cancel(State(monitor): State<Arc<Monitor>>, Json(form): Json<CancelForm
         Ok(client) => client,
         Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
     };
-    let path = format!("/v1/jobs/{}", form.id);
+    let path = format!("/v1/jobs/{id}");
     let answer = call(&client, &server, reqwest::Method::DELETE, &path, &seen).await;
     monitor.wake.notify_one();
     match answer {
@@ -1802,6 +1815,160 @@ async fn cancel(State(monitor): State<Arc<Monitor>>, Json(form): Json<CancelForm
 // ---------------------------------------------------------------------------
 // A job's screen, one at a time, with the mouse and the keyboard
 
+impl Monitor {
+    /// Whether the job's screen answers now (`GET /v1/jobs/{id}/screen`,
+    /// 0.2.49), or the answer for the page: the server's code and its hint.
+    pub(crate) async fn probe_screen(&self, name: &str, id: &str) -> Result<(), Response> {
+        if !job_id_ok(id) {
+            return Err(refused(StatusCode::BAD_REQUEST, "not a job id"));
+        }
+        let Some(server) = self.server(name) else {
+            return Err(refused(
+                StatusCode::NOT_FOUND,
+                format!("no server named {name:?}"),
+            ));
+        };
+        if let Some(answer) = self.stopped(&server.name) {
+            return Err(answer);
+        }
+        let seen = Arc::new(Mutex::new(None));
+        let client = match client(&server.url, &server.fingerprint, seen.clone()) {
+            Ok(client) => client,
+            Err(e) => return Err(refused(StatusCode::BAD_GATEWAY, e)),
+        };
+        let path = format!("/v1/jobs/{id}/screen");
+        let failed = |code: &'static str, detail: String| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "ok": false,
+                    "code": code,
+                    "hint": crate::hints::hint(code),
+                    "error": detail,
+                })),
+            )
+                .into_response()
+        };
+        let (status, _, body) =
+            match send(&client, &server, reqwest::Method::GET, &path, None, &seen).await {
+                Ok(answer) => answer,
+                Err(Fail::Stop(code, detail)) | Err(Fail::Keep(code, detail)) => {
+                    return Err(failed(code, detail))
+                }
+            };
+        match status {
+            200 => Ok(()),
+            401 | 403 => {
+                let code = if status == 401 {
+                    TOKEN_REJECTED
+                } else {
+                    BANNED
+                };
+                self.mark(&server.name, code, format!("{path}: {status}"));
+                Err(failed(code, format!("{path}: {status}")))
+            }
+            _ => {
+                let answer = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+                let code = match answer["code"].as_str() {
+                    Some(c) if c == crate::screen::VIEW_OFF => crate::screen::VIEW_OFF,
+                    _ => crate::screen::NOT_AVAILABLE,
+                };
+                let detail = match answer["error"].as_str() {
+                    Some(error) => error.to_string(),
+                    // No code: a server before 0.2.49, without the route.
+                    None => format!("{path}: {status}"),
+                };
+                Err(failed(code, detail))
+            }
+        }
+    }
+
+    /// One request of a job's screen, `path` and its query being that path
+    /// of `/v1/jobs/{id}/screen` on the server named `name`, with the token,
+    /// over the pinned certificate: a file of noVNC, or its WebSocket
+    /// joined until `until` ends, through `view_only` when given. Whoever
+    /// calls has checked who may, and the WebSocket's `Origin`.
+    pub(crate) async fn screen_request(
+        &self,
+        name: &str,
+        id: &str,
+        path: &str,
+        request: Request,
+        until: Option<crate::screen::Until>,
+        view_only: Option<crate::viewonly::ViewOnly>,
+    ) -> Response {
+        let Some(server) = self.server(name) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if self.stopped(&server.name).is_some() || !job_id_ok(id) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        // The URL library resolves `..` and `%2e%2e`: a script of the job's
+        // own page could climb out of `/v1/jobs/{id}/screen` to the
+        // server's other routes, with this monitor's token.
+        let lower = path.to_ascii_lowercase();
+        if ["..", "%2e", "\\", "%5c"]
+            .iter()
+            .any(|bad| lower.contains(bad))
+            || !path.starts_with('/')
+        {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        let target = match request.uri().query() {
+            Some(query) => format!("/v1/jobs/{id}/screen{path}?{query}"),
+            None => format!("/v1/jobs/{id}/screen{path}"),
+        };
+        if crate::screen::is_websocket(request.headers()) {
+            let address = address_of(&server.url).to_string();
+            // Through a relay, the server's route comes first.
+            let target = format!("{}{target}", route_of(&server.url).unwrap_or_default());
+            let pin = (!server.fingerprint.is_empty()).then_some(server.fingerprint.as_str());
+            let Ok(Ok(tcp)) =
+                tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&address))
+                    .await
+            else {
+                return StatusCode::BAD_GATEWAY.into_response();
+            };
+            let stream: crate::tls::Stream = if server.url.starts_with("https://") {
+                match crate::tls::connect(tcp, &address, pin).await {
+                    Ok(stream) => stream,
+                    Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+                }
+            } else {
+                Box::new(tcp)
+            };
+            let token = format!("Authorization: Bearer {}\r\n", server.token);
+            return crate::screen::join(
+                stream, &address, &target, &token, request, until, view_only,
+            )
+            .await;
+        }
+        let seen = Arc::new(Mutex::new(None));
+        let Ok(client) = client(&server.url, &server.fingerprint, seen) else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+        let answer = client
+            .get(format!("{}{target}", server.url))
+            .bearer_auth(&server.token)
+            .send()
+            .await;
+        match answer {
+            Ok(answer) if matches!(answer.status().as_u16(), 401 | 403) => {
+                let status = answer.status().as_u16();
+                let code = if status == 401 {
+                    TOKEN_REJECTED
+                } else {
+                    BANNED
+                };
+                self.mark(&server.name, code, format!("{target}: {status}"));
+                StatusCode::FORBIDDEN.into_response()
+            }
+            Ok(answer) => crate::screen::passed_on(answer).await,
+            Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+        }
+    }
+}
+
 /// `POST /api/screen`: asks the server whether the job's screen answers
 /// (`GET /v1/jobs/{id}/screen`, 0.2.49) and, when it does, makes it the
 /// one the screen's listener shows. The page opens the address it answers.
@@ -1809,24 +1976,13 @@ async fn take_screen(
     State(monitor): State<Arc<Monitor>>,
     Json(form): Json<CancelForm>,
 ) -> Response {
-    if !job_id_ok(&form.id) {
-        return refused(StatusCode::BAD_REQUEST, "not a job id");
-    }
-    let Some(server) = monitor.server(&form.name) else {
-        return refused(
-            StatusCode::NOT_FOUND,
-            format!("no server named {:?}", form.name),
-        );
-    };
-    if let Some(answer) = monitor.stopped(&server.name) {
-        return answer;
-    }
     if monitor.is_web() {
-        // shortcut: no screen on the web panel yet; it needs an origin of
-        // its own behind the proxy, the next step of docs/MONITOR-WEB.md.
+        // The web panel answers `/api/screen` itself, with a screen on a
+        // name of its own (`webpanel::admin_screen`); this is never reached
+        // there.
         return refused(
             StatusCode::NOT_FOUND,
-            "the web panel shows no screen yet: take control from the monitor on your PC",
+            "the web panel shows a screen on its own name",
         );
     }
     let Some(port) = monitor.screen_port.get().copied() else {
@@ -1835,56 +1991,12 @@ async fn take_screen(
             "the screen's listener of this monitor is not up",
         );
     };
-    let seen = Arc::new(Mutex::new(None));
-    let client = match client(&server.url, &server.fingerprint, seen.clone()) {
-        Ok(client) => client,
-        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
-    };
-    let path = format!("/v1/jobs/{}/screen", form.id);
-    let failed = |code: &'static str, detail: String| {
-        (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "ok": false,
-                "code": code,
-                "hint": crate::hints::hint(code),
-                "error": detail,
-            })),
-        )
-            .into_response()
-    };
-    let (status, _, body) =
-        match send(&client, &server, reqwest::Method::GET, &path, None, &seen).await {
-            Ok(answer) => answer,
-            Err(Fail::Stop(code, detail)) | Err(Fail::Keep(code, detail)) => {
-                return failed(code, detail)
-            }
-        };
-    match status {
-        200 => {}
-        401 | 403 => {
-            let code = if status == 401 {
-                TOKEN_REJECTED
-            } else {
-                BANNED
-            };
-            monitor.mark(&server.name, code, format!("{path}: {status}"));
-            return failed(code, format!("{path}: {status}"));
-        }
-        _ => {
-            let answer = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
-            let code = match answer["code"].as_str() {
-                Some(c) if c == crate::screen::VIEW_OFF => crate::screen::VIEW_OFF,
-                _ => crate::screen::NOT_AVAILABLE,
-            };
-            let detail = match answer["error"].as_str() {
-                Some(error) => error.to_string(),
-                // No code: a server before 0.2.49, without the route.
-                None => format!("{path}: {status}"),
-            };
-            return failed(code, detail);
-        }
+    if let Err(answer) = monitor.probe_screen(&form.name, &form.id).await {
+        return answer;
     }
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(StatusCode::NOT_FOUND, "no such server");
+    };
     *monitor.screen.lock().expect("screen") = Some((server.name.clone(), form.id.clone()));
     monitor.screen_turn.send_modify(|turn| *turn += 1);
     if let Some(log) = &monitor.log {
@@ -1957,75 +2069,22 @@ async fn screen_proxy(State(monitor): State<Arc<Monitor>>, request: Request) -> 
     let Some((name, id)) = monitor.screen.lock().expect("screen").clone() else {
         return nothing();
     };
-    let Some(server) = monitor.server(&name) else {
+    if monitor.server(&name).is_none() {
         return nothing();
-    };
-    if monitor.stopped(&server.name).is_some() {
+    }
+    if crate::screen::is_websocket(request.headers())
+        && !crate::status::same_origin(request.headers())
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let uri = request.uri();
-    // The URL library resolves `..` and `%2e%2e`: a script of the job's own
-    // page could climb out of `/v1/jobs/{id}/screen` to the server's other
-    // routes, with this monitor's token.
-    let lower = uri.path().to_ascii_lowercase();
-    if ["..", "%2e", "\\", "%5c"]
-        .iter()
-        .any(|bad| lower.contains(bad))
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let target = match uri.query() {
-        Some(query) => format!("/v1/jobs/{id}/screen{}?{query}", uri.path()),
-        None => format!("/v1/jobs/{id}/screen{}", uri.path()),
-    };
-    if crate::screen::is_websocket(request.headers()) {
-        if !crate::status::same_origin(request.headers()) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        let address = address_of(&server.url).to_string();
-        // Through a relay, the server's route comes first.
-        let target = format!("{}{target}", route_of(&server.url).unwrap_or_default());
-        let pin = (!server.fingerprint.is_empty()).then_some(server.fingerprint.as_str());
-        let Ok(Ok(tcp)) =
-            tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&address)).await
-        else {
-            return StatusCode::BAD_GATEWAY.into_response();
-        };
-        let stream: crate::tls::Stream = if server.url.starts_with("https://") {
-            match crate::tls::connect(tcp, &address, pin).await {
-                Ok(stream) => stream,
-                Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
-            }
-        } else {
-            Box::new(tcp)
-        };
-        let token = format!("Authorization: Bearer {}\r\n", server.token);
-        let until = monitor.screen_turn.subscribe();
-        return crate::screen::join(stream, &address, &target, &token, request, Some(until)).await;
-    }
-    let seen = Arc::new(Mutex::new(None));
-    let Ok(client) = client(&server.url, &server.fingerprint, seen) else {
-        return StatusCode::BAD_GATEWAY.into_response();
-    };
-    let answer = client
-        .get(format!("{}{target}", server.url))
-        .bearer_auth(&server.token)
-        .send()
-        .await;
-    match answer {
-        Ok(answer) if matches!(answer.status().as_u16(), 401 | 403) => {
-            let status = answer.status().as_u16();
-            let code = if status == 401 {
-                TOKEN_REJECTED
-            } else {
-                BANNED
-            };
-            monitor.mark(&server.name, code, format!("{target}: {status}"));
-            StatusCode::FORBIDDEN.into_response()
-        }
-        Ok(answer) => crate::screen::passed_on(answer).await,
-        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
-    }
+    let path = request.uri().path().to_string();
+    let mut turn = monitor.screen_turn.subscribe();
+    let until: crate::screen::Until = Box::pin(async move {
+        let _ = turn.changed().await;
+    });
+    monitor
+        .screen_request(&name, &id, &path, request, Some(until), None)
+        .await
 }
 
 // ---------------------------------------------------------------------------
@@ -3916,7 +3975,7 @@ fn off() -> Result<ExitCode, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::launcher::Launcher;
     use crate::mock::MockRuntime;
@@ -3926,7 +3985,7 @@ mod tests {
     use tower::ServiceExt;
 
     const FP: &str = "ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89";
-    const TOKEN: &str = "test-token-value-ok";
+    pub(crate) const TOKEN: &str = "test-token-value-ok";
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -4845,7 +4904,7 @@ mod tests {
         worker_with(auth_failures, "").await
     }
 
-    async fn worker_with(
+    pub(crate) async fn worker_with(
         auth_failures: u32,
         extra: &str,
     ) -> (String, Arc<Launcher>, Arc<MockRuntime>) {

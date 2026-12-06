@@ -1,12 +1,18 @@
-# The monitor as a web panel (0.2.56)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57)
 
-The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server.
+The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
-- **You** sign in with one administrator's credential. You then get the whole monitor page: servers, relays, values, templates, push, cancel, and snapshot and restore. Two things are left out because a browser elsewhere cannot reach them: a job's screen, and the managed containers of your PC.
-- **A client** opens a link that you make on `/web`. It shows one server's running jobs (job, key, image, phase, how long it has run, CPU, memory) and the log of each, refreshed every few seconds. It is read only. The link never shows the server's address or token, its metrics, the ended jobs, other servers, or anything else of the monitor. **Rotate** makes a new link, and the old one stops at the client's next request. **Revoke** ends the link.
+- **You** sign in with one administrator's credential. You then get the whole monitor page: servers, relays, values, templates, push, cancel, snapshot and restore, and **Take control** of a job's screen (on the screens' name, below). The managed containers of your PC are left out, because a browser elsewhere cannot reach them.
+- **A client** opens a link that you make on `/web`. It shows one server's running jobs (job, key, image, phase, how long it has run, CPU, memory), refreshed every few seconds, and what you ticked for that link:
+  - **see the log** (on by default): what a running job prints;
+  - **watch the screen**: the job's screen, pictures only. The panel drops the mouse, the keyboard and the clipboard before they reach the job, whatever the browser sends;
+  - **control the screen**: the same screen with the mouse and the keyboard (it includes watching);
+  - **cancel**: stops a running job, after a confirmation.
+
+  The link never shows the server's address or token, its metrics, the ended jobs, other servers, or anything else of the monitor. **Rotate** makes a new link, and the old one stops at the client's next request. **Revoke** ends the link.
 - **Every visit is kept for 30 days** in `web-access.jsonl`, and listed under **Access** on `/web`. A visit is a sign-in (right or wrong), a sign-out, the page opened, every action you take, and a link opened, refused or rotated. Each line has the time, the address, the browser, who it was (`admin` or `link:ID`) and what was done. Nothing in that file is a credential, a cookie or a link's secret.
 
-The screen is not in this release. You still take control of a job from the monitor on your PC. On the panel, the screen is planned behind a second name of its own, because noVNC's page comes from the job's container and must never share the panel's origin.
+A link's permissions live on the panel, never in the link: the link is a random secret that names its record. Nothing in it can be edited to get more. Change the ticks on `/web` and they hold from the client's next request; a screen open on a link that lost the permission closes within seconds.
 
 ## Start it
 
@@ -29,9 +35,24 @@ monitor.example.com {
 }
 ```
 
+For jobs' screens, add a second name of yours, used for nothing else, and tell the compose file (an `.env` file beside it, or the environment):
+
+```
+screen.example.com {
+	reverse_proxy 127.0.0.1:8790
+}
+```
+
+```bash
+echo 'MONITOR_SCREEN_URL=https://screen.example.com' > .env
+docker compose up -d
+```
+
+Without `MONITOR_SCREEN_URL` the panel has no screen: watching and controlling can be ticked on a link, but do not open until it has one.
+
 Open `https://monitor.example.com/`, sign in, and choose **Restore snapshot** with the snapshot saved on your PC's monitor (**Save snapshot**, sealed with a password). Your servers, relays, values and templates come with it.
 
-Through cloudflared, the tunnel's service is `http://localhost:8789` (or the container's name on a shared Docker network). Keep the original `Host`, which is cloudflared's default.
+Through cloudflared, the tunnel's service is `http://localhost:8789` (or the container's name on a shared Docker network), and the screens' name goes to `http://localhost:8790`. Keep the original `Host`, which is cloudflared's default.
 
 ### What reaches what
 
@@ -42,7 +63,7 @@ Through cloudflared, the tunnel's service is `http://localhost:8789` (or the con
 
 On `/web` (the **Client links and access** link at the top of the page):
 
-1. Choose the server, write the client's name, and set how many days the link lasts (`0` lasts until you rotate or revoke it).
+1. Choose the server, write the client's name, set how many days the link lasts (`0` lasts until you rotate or revoke it), and tick what it allows.
 2. Press **Make link**. Copy the link right away, because it is shown once: only its SHA-256 is kept, in `web-shares.json`.
 3. Send it to the client.
 
@@ -54,6 +75,16 @@ When the client opens `https://monitor.example.com/v/SECRET`:
 
 If a server's jobs should be seen by only one client, that server gets one link. Showing only some `job_key`s is a later step.
 
+### A job's screen
+
+The job needs noVNC on its port 6080 and the server `screen_view` on (a server's default, 0.2.49), as for the monitor on your PC. When the client presses **Watch screen** (or **Open screen**, with control), or you press **Take control**:
+
+1. The panel asks the server whether the job's screen answers, and makes a ticket used once within a minute.
+2. A new tab opens `https://screen.example.com/t/TICKET`. The ticket becomes a screen of that browser (a cookie of the screens' name), and the tab goes to noVNC's page at `/x/ID/vnc.html`, view only unless the link controls.
+3. Every request of that screen asks again whether the link (or your session) still allows it and whether the job still runs. The open connection asks on every change of links and every five seconds, and ends when the answer is no: rotated, revoked, a tick taken away, signed out, or the job ended.
+
+Several people can look at the same job at once, and you and a client can control the same screen at once, as two people at one VNC. Each screen opened is in the access log (`screen_opened:SERVER/JOB:watch` or `:control`), and so is every cancel (`cancel:JOB`).
+
 ## Security
 
 - **Plain HTTP, never public.** The panel listens on plain HTTP and the compose file publishes it on `127.0.0.1` only. TLS is your proxy's job. Never publish the port on a public address.
@@ -62,21 +93,24 @@ If a server's jobs should be seen by only one client, that server gets one link.
   - A client's cookie is the link itself. Rotating or revoking the link ends it at the next request.
 - **Writes come from the panel's own page only.** A POST is refused unless the browser says so with `Sec-Fetch-Site`, and its `Origin` names the host.
 - **Locked page.** The page loads only its own scripts (CSP `'self'`, no CDN), and is never framed.
+- **Screens on a name of their own.** noVNC's page and scripts come from the job's container. On the panel's name they could call the panel with the visitor's cookie, so they are served only on the screens' name, by a second listener that answers nothing else. The panel answers 404 to the screens' name, and the screens' listener 404 to any other name, even if the proxy points the wrong way. Its cookie is `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax` (the tab arrives from the panel's page), and binds each screen to the browser that opened it: a copied address of a screen opens nothing elsewhere. Its WebSocket answers only its own `Origin`.
+- **Watching is enforced by the panel.** noVNC's `view_only=1` is the page's word. On a link that may only watch, the panel reads the browser's half of the connection (RFB 3.7 or 3.8, security None or VNC authentication) and passes only what asks for pictures. Key presses, the mouse, the clipboard, a desktop resize and xvp's power actions are dropped; a message it does not know ends the connection.
 - **Wrong attempts.** After 10 wrong credentials or links from one address in 15 minutes, that address waits out the rest of the window (`429` with `Retry-After`).
 - **The visitor's address.** It is the socket's address. When the socket comes from a trusted proxy, it is the last address in `X-Forwarded-For` that is not a trusted proxy.
   - `--trust private`, the default, trusts loopback and the private networks, where Caddy, cloudflared and Docker's gateway are.
   - You can give a comma list of addresses and networks instead, or `none`.
   - A visitor from the Internet cannot choose the address that is logged.
-- **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. Keep the credential in a password manager, and make a new one if you suspect it leaked.
+- **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.
 
 ## How big
 
-Sized with [`tests/monitor/web-load.py`](../tests/monitor/web-load.py), in [SIZING.md, "The web panel"](SIZING.md#the-web-panel). The compose file reserves 256 MiB and one CPU.
+Sized with [`tests/monitor/web-load.py`](../tests/monitor/web-load.py), in [SIZING.md, "The web panel"](SIZING.md#the-web-panel), screens included. The compose file reserves 256 MiB and one CPU. Every byte of a screen crosses the panel's machine twice, from the server and to the browser: the bandwidth is what grows.
 
 ## Commands
 
 ```
 shutup-and-run monitor web [--listen ADDRESS:PORT] [--dir DIR] [--trust LIST]
+                           [--screen-url https://NAME] [--screen-listen ADDRESS:PORT]
 shutup-and-run monitor web-credential [--dir DIR]
 ```
 

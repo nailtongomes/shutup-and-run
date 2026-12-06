@@ -3,7 +3,8 @@
 # a volume on /data, loopback only), with a static binary: no credential
 # yet, the credential made in the container, a wrong one refused, a server
 # added, a client link made and opened, the client's view (and nothing of
-# the administrator's), the link rotated, and the access log. In CI (the
+# the administrator's), its permissions changed, the screens' name kept
+# apart from the panel's, the link rotated, and the access log. In CI (the
 # musl job) and by hand:
 #
 #   bash tests/monitor/web-image.sh target/x86_64-unknown-linux-musl/release/shutup-and-run
@@ -30,8 +31,11 @@ cp "$bin" "$work/shutup-and-run"
 docker build -q -t shutup-and-run-monitor:ci "$work" >/dev/null
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker volume rm "$volume" >/dev/null 2>&1 || true
+sport=$((port + 1))
+screens="http://127.0.0.1:${sport}"
 docker run -d --name "$name" --read-only --init -p "127.0.0.1:${port}:8789" \
-  -v "${volume}:/data" shutup-and-run-monitor:ci >/dev/null
+  -p "127.0.0.1:${sport}:8790" -v "${volume}:/data" shutup-and-run-monitor:ci \
+  --listen=0.0.0.0:8789 --dir=/data --screen-listen=0.0.0.0:8790 "--screen-url=${screens}" >/dev/null
 for _ in $(seq 1 50); do curl -fsS -o /dev/null "$base/login" 2>/dev/null && break; sleep 0.2; done
 
 # A request the way the panel's page sends it, with its cookie: prints the
@@ -81,6 +85,20 @@ for path in /api/state /api/web/shares /api/web/access; do
   [[ $(call GET "$path" "$view") == 401 ]] || fail "the client's cookie opened $path"
 done
 
+# Permissions: the default link shows logs only; the screen is the screens' name's.
+[[ $(call POST /view/api/cancel "$view" '{"id":"job-1"}') == 403 ]] || fail "a default link may cancel"
+[[ $(call POST /api/web/shares/permissions "$admin" "{\"id\":\"$id\",\"can\":{\"control\":true}}") == 200 ]] || fail "changing permissions: $(cat "$work/body")"
+grep -q '"screen":true' "$work/body" || fail "control does not imply watching: $(cat "$work/body")"
+[[ $(call POST /view/api/screen "$view" '{"id":"job-1"}') == 404 ]] || fail "a screen of a job not running"
+[[ $(call GET /api/state "$admin") == 200 ]] || fail "the administrator's state"
+grep -q '"web_screen":true' "$work/body" || fail "the panel does not say it has screens"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$screens/t/0000")
+[[ $code == 404 ]] || fail "a made-up ticket was $code"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: 127.0.0.1:${port}" "$screens/t/0000")
+[[ $code == 404 ]] || fail "the screens' listener answered the panel's name: $code"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: 127.0.0.1:${sport}" -H "cookie: $admin" "$base/api/state")
+[[ $code == 404 ]] || fail "the panel answered the screens' name: $code"
+
 [[ $(call POST /api/web/shares/rotate "$admin" "{\"id\":\"$id\"}") == 200 ]] || fail "rotating"
 [[ $(call GET /view/api/state "$view") == 401 ]] || fail "the rotated link still opens the view"
 
@@ -89,9 +107,9 @@ python3 - "$work/body" "$credential" "${link#/v/}" <<'PY'
 import json, sys
 log = json.load(open(sys.argv[1]))
 whats = [e["what"] for e in log["entries"]]
-for want in ("login", "login_refused", "link_opened", "view"):
+for want in ("login", "login_refused", "link_opened", "view", "screen_refused"):
     assert want in whats, (want, whats)
 text = json.dumps(log)
 assert sys.argv[2] not in text and sys.argv[3] not in text, "a secret in the access log"
 PY
-echo "ok: the web panel's image (credential, link, client view, rotation, access log)"
+echo "ok: the web panel's image (credential, link, client view, permissions, screens' name, rotation, access log)"
