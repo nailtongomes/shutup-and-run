@@ -9,23 +9,31 @@ administrator's credential; starts the panel; makes one client link per
 server; and then, for SECS seconds, plays one administrator on the whole
 page (/api/state every 5 s, as the page does) and VIEWERS clients spread
 over the links (the client page: its state every 15 s, and a job's log
-every 5 s for LOGS of them). It prints the panel's memory (resident now and
-its peak) and its CPU, every 10 seconds and at the end.
+every 5 s for LOGS of them). With --screens N, N of those clients also
+watch a job's screen the whole time, the way a browser does (a ticket, the
+screens' name, the cookie, the WebSocket through the view-only filter),
+each fed KBPS kilobytes a second by its stand-in server and asking for a
+picture every second. It prints the panel's memory (resident now and its
+peak) and its CPU, every 10 seconds and at the end.
 
     cargo build --release --locked
     python3 tests/monitor/web-load.py target/release/shutup-and-run \
         --servers 32 --jobs 20 --viewers 200 --logs 0.5 --secs 120
+    python3 tests/monitor/web-load.py target/release/shutup-and-run \
+        --servers 5 --viewers 20 --screens 20 --kbps 200 --secs 90
 
 Nothing here is a secret: the tokens are made up and the folder is
 temporary.
 """
 import argparse
+import base64
 import http.client
 import http.server
 import json
 import os
 import random
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -35,7 +43,7 @@ import time
 TOKEN = "load-test-token-not-a-secret"
 
 
-def stand_in(jobs, lines):
+def stand_in(jobs, lines, kbps=0):
     """A handler class answering what the monitor reads of a server."""
     started = int(time.time()) - 600
     running = [
@@ -84,18 +92,54 @@ def stand_in(jobs, lines):
                 return self.answer(json.dumps({"state": "running", "slots_total": 75, "slots_used": jobs, "slots_free": 75 - jobs, "jobs": running}).encode())
             if path.startswith("/v1/jobs?state=ended"):
                 return self.answer(json.dumps({"state": "ended", "limit": 20, "jobs": ended}).encode())
+            if path.startswith("/v1/jobs/") and path.endswith("/screen"):
+                return self.answer(json.dumps({"id": path.split("/")[3], "screen": "ready"}).encode())
+            if path.startswith("/v1/jobs/") and path.endswith("/screen/websockify"):
+                return self.screen()
             if path.startswith("/v1/jobs/") and path.endswith("?logs=true"):
                 job = path[len("/v1/jobs/"):-len("?logs=true")]
                 return self.answer(json.dumps({"id": job, "state": "running", "logs": log}).encode())
             return self.answer(b'{"error":"not found"}', status=404)
 
+        def screen(self):
+            """A noVNC that sends KBPS of pictures, in ten pieces a second,
+            and reads what the browser sends (the proxy's filtered frames)."""
+            self.close_connection = True
+            self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                             b"Sec-WebSocket-Accept: fake\r\nSec-WebSocket-Protocol: binary\r\n\r\nRFB 003.008\n")
+            self.wfile.flush()
+            sock = self.connection
+            threading.Thread(target=lambda: drain(sock), daemon=True).start()
+            piece = b"\x00" * max(1, kbps * 1024 // 10)
+            try:
+                while True:
+                    sock.sendall(piece)
+                    time.sleep(0.1)
+            except OSError:
+                return
+
     return Handler
 
 
-def start_servers(count, jobs, lines):
+def drain(sock):
+    try:
+        while sock.recv(65536):
+            pass
+    except OSError:
+        pass
+
+
+def masked(payload):
+    """One binary WebSocket frame as a browser sends it."""
+    key = os.urandom(4)
+    head = bytes([0x82, 0x80 | len(payload)]) if len(payload) < 126 else bytes([0x82, 0x80 | 126]) + len(payload).to_bytes(2, "big")
+    return head + key + bytes(b ^ key[i % 4] for i, b in enumerate(payload))
+
+
+def start_servers(count, jobs, lines, kbps):
     out = []
     for _ in range(count):
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), stand_in(jobs, lines))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), stand_in(jobs, lines, kbps))
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         out.append(server.server_address[1])
@@ -139,15 +183,19 @@ def main():
     ap.add_argument("--logs", type=float, default=0.5, help="share of viewers with a log open")
     ap.add_argument("--secs", type=int, default=60)
     ap.add_argument("--port", type=int, default=18789)
+    ap.add_argument("--screens", type=int, default=0, help="viewers that also watch a screen")
+    ap.add_argument("--kbps", type=int, default=200, help="kilobytes a second of each screen")
     args = ap.parse_args()
+    sport = args.port + 1
 
-    ports = start_servers(args.servers, args.jobs, args.lines)
+    ports = start_servers(args.servers, args.jobs, args.lines, args.kbps)
     folder = tempfile.mkdtemp(prefix="sar-web-load-")
     servers = [{"name": f"s{i:02d}", "url": f"http://127.0.0.1:{p}", "token": TOKEN} for i, p in enumerate(ports)]
     with open(os.path.join(folder, "monitor.json"), "w") as f:
         json.dump({"servers": servers}, f)
     credential = subprocess.run([args.binary, "monitor", "web-credential", "--dir", folder], capture_output=True, text=True, check=True).stdout.strip()
-    panel = subprocess.Popen([args.binary, "monitor", "web", "--listen", f"127.0.0.1:{args.port}", "--dir", folder],
+    panel = subprocess.Popen([args.binary, "monitor", "web", "--listen", f"127.0.0.1:{args.port}", "--dir", folder,
+                              "--screen-url", f"http://127.0.0.1:{sport}", "--screen-listen", f"127.0.0.1:{sport}"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(50):
@@ -162,12 +210,15 @@ def main():
         admin = cookie.split(";")[0]
         links = []
         for s in servers:
-            status, _, _, body = request(args.port, "POST", "/api/web/shares", admin, {"server": s["name"], "label": "client " + s["name"]})
+            status, _, _, body = request(args.port, "POST", "/api/web/shares", admin,
+                                         {"server": s["name"], "label": "client " + s["name"], "can": {"logs": True, "screen": True}})
             assert status == 200, body
             links.append(json.loads(body)["path"])
 
         stop = time.time() + args.secs
-        counts = {"requests": 0, "errors": 0, "slowest": 0.0}
+        counts = {"requests": 0, "errors": 0, "slowest": 0.0, "screens": 0, "screen_bytes": 0}
+        if args.screens:
+            time.sleep(3)  # the panel's first reading lists the jobs
         lock = threading.Lock()
 
         def timed(*a):
@@ -195,6 +246,8 @@ def main():
             mine = cookie.split(";")[0]
             with_log = random.random() < args.logs
             job = f"job-{random.randrange(max(args.jobs, 1)):04d}"
+            if n < args.screens:
+                threading.Thread(target=watch, args=(mine, job), daemon=True).start()
             next_state = 0.0
             while time.time() < stop:
                 if time.time() >= next_state:
@@ -204,6 +257,54 @@ def main():
                     timed(args.port, "GET", f"/view/api/log/{job}", mine)
                 time.sleep(5)
 
+        def watch(mine, job):
+            status, _, _, body = request(args.port, "POST", "/view/api/screen", mine, {"id": job})
+            if status != 200:
+                with lock:
+                    counts["errors"] += 1
+                return
+            ticket = json.loads(body)["url"].split(f":{sport}", 1)[1]
+            status, cookie, location, _ = request(sport, "GET", ticket)
+            if status != 303:
+                with lock:
+                    counts["errors"] += 1
+                return
+            screen_id = location.split("/")[2]
+            sock = socket.create_connection(("127.0.0.1", sport), timeout=30)
+            sock.sendall((f"GET /x/{screen_id}/websockify HTTP/1.1\r\nHost: 127.0.0.1:{sport}\r\n"
+                          f"Origin: http://127.0.0.1:{sport}\r\nCookie: {cookie.split(';')[0]}\r\n"
+                          "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                          f"Sec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}\r\n"
+                          "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n").encode())
+            head = sock.recv(4096)
+            if b" 101 " not in head.split(b"\r\n", 1)[0]:
+                with lock:
+                    counts["errors"] += 1
+                return
+            with lock:
+                counts["screens"] += 1
+            sock.sendall(masked(b"RFB 003.008\n\x01\x01"))
+            update = bytes([3, 1, 0, 0, 0, 0, 5, 0, 3, 32])
+            pointer = bytes([5, 0, 0, 10, 0, 20])
+            sock.settimeout(1)
+            last = 0.0
+            while time.time() < stop:
+                if time.time() - last >= 1:
+                    # A picture asked for, and a mouse move the filter drops.
+                    sock.sendall(masked(update + pointer))
+                    last = time.time()
+                try:
+                    got = sock.recv(65536)
+                except socket.timeout:
+                    continue
+                if not got:
+                    with lock:
+                        counts["errors"] += 1
+                    return
+                with lock:
+                    counts["screen_bytes"] += len(got)
+            sock.close()
+
         threads = [threading.Thread(target=administrator, daemon=True)]
         threads += [threading.Thread(target=viewer, args=(n,), daemon=True) for n in range(args.viewers)]
         cpu0 = usage_of(panel.pid)[2]
@@ -211,7 +312,8 @@ def main():
         for t in threads:
             t.start()
         print(f"panel idle: {idle[0] / 1024:.1f} MiB resident, {idle[3]} threads")
-        print(f"{args.servers} servers x {args.jobs} jobs, {args.viewers} viewers ({args.logs:.0%} with a log open), {args.secs} s")
+        print(f"{args.servers} servers x {args.jobs} jobs, {args.viewers} viewers ({args.logs:.0%} with a log open), "
+              f"{args.screens} screens of {args.kbps} KB/s, {args.secs} s")
         while time.time() < stop:
             time.sleep(10)
             rss, hwm, cpu, threads_now = usage_of(panel.pid)
@@ -222,6 +324,8 @@ def main():
         elapsed = time.time() - t0
         print(f"end: resident {rss / 1024:.1f} MiB, peak {hwm / 1024:.1f} MiB, cpu {100 * (cpu - cpu0) / elapsed:.1f}% of one core on average, "
               f"{counts['requests']} requests ({counts['requests'] / elapsed:.1f}/s), {counts['errors']} errors, slowest {counts['slowest'] * 1000:.0f} ms")
+        if args.screens:
+            print(f"screens: {counts['screens']} open, {counts['screen_bytes'] / elapsed / 1024:.0f} KB/s through the panel in all")
         return 1 if counts["errors"] else 0
     finally:
         panel.terminate()

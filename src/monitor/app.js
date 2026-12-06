@@ -566,7 +566,7 @@ function jobsCard(s) {
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td>
       <td>${esc(bytes(j.memory_peak_bytes))}</td>
       <td><button type="button" class="small" data-log="${esc(j.id)}">${esc(T.log)}</button>
-        ${state.web ? "" : `<button type="button" class="small" data-screen="${esc(j.id)}">${esc(T.take_control)}</button>`}
+        ${state.web && !state.web_screen ? "" : `<button type="button" class="small" data-screen="${esc(j.id)}">${esc(T.take_control)}</button>`}
         <button type="button" class="small danger" data-cancel="${esc(j.id)}" data-key="${esc(j.job_key ?? "")}">${esc(T.cancel_job)}</button></td></tr>`;
   }
   return out + `</tbody></table></div></div>`;

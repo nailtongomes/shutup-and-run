@@ -1070,3 +1070,21 @@ Cost:
 - **Plain HTTP.** The panel trusts the proxy for TLS and for `X-Forwarded-For`. A port published on a public address would expose it in the clear, and the compose file publishes it on loopback only.
 - **Sessions and limits.** A restart signs the administrator out, and the wait after wrong attempts restarts with it.
 - **What a link cannot do.** A link cannot yet watch or take a screen: the screen needs an origin of its own behind the proxy. A link cannot narrow to some `job_key`s. A client who keeps the link can read until it is rotated.
+
+## A client's link with permissions, and screens on a name of their own (0.2.57)
+
+Context: a client wants to see the automation itself, not only its log, and sometimes to stop it or take over. The owner wants to choose that per link. The screen cannot be served on the panel's origin: noVNC's page comes from the job's container, and there its script would call the panel with the visitor's cookie (0.2.49 kept the monitor's screen on a listener of its own for the same reason). noVNC's `view_only=1` is a word of the page, which the client controls.
+
+Decision:
+- **Permissions on the panel, not in the link.** Each link has four ticks: logs (the default, as in 0.2.56), watch the screen, control it (which includes watching), cancel. They are kept with the link's record in `web-shares.json`; the link stays a random secret. That is a signed link without the signature: nothing the client holds can be edited into more, and a change, a rotation or a revocation holds at the next request without sending a new link. A link of 0.2.56 reads as logs only.
+- **A second name for screens.** `--screen-url` (`MONITOR_SCREEN_URL`) names it, and a second listener serves it, answering nothing but screens and only to that name; the panel answers nothing to it. The panel's page gets a ticket (random, used once, a minute), the new tab opens it on the screens' name, and it becomes a screen of that browser: an id in the path and a `__Host-` cookie that must match. `SameSite=Lax`, since the tab arrives from the panel's page on another name.
+- **Asked again, always.** Every request of a screen checks the link or the administrator's session, the tick, and that the job still runs in the last reading. The open WebSocket checks on every change of links and sessions and every five seconds, and closes.
+- **Watching enforced by the proxy.** A screen opened to watch passes the browser's half through `src/viewonly.rs`: it reads the WebSocket frames and the RFB messages and forwards only SetPixelFormat, SetEncodings, FramebufferUpdateRequest, EnableContinuousUpdates and ClientFence. Keys, pointer, clipboard, SetDesktopSize and xvp are dropped. RFB 3.3, another security type, a text or compressed frame, or an unknown message end the connection.
+- **The wait never holds a right secret** (issue #100). Ten wrong credentials, links or tickets from one address in 15 minutes still get `429` and a line in the access log, but the right credential and a valid link open during the wait. Each is 256 random bits, so the wait protects nothing a guess could reach, and holding the right one let anyone lock the owner out from a shared address (behind a proxy that loses the visitor's, every visitor shares one). Nothing is banned by itself: the owner reads the log and decides, as with the relay.
+- **Cancel** for a link is the monitor's own `DELETE /v1/jobs/{id}`, after a confirmation on the page, for a job its server's last reading lists as running. The server's answer stays the administrator's; the client gets ok or a status.
+
+Cost:
+- **Screens share one origin with each other.** A job's page could read another screen open in the same browser. For a client that is their own server's jobs. For the administrator it is any server's: a job's page sees the other screens the administrator has open at that moment.
+- **The filter knows noVNC's protocol as noVNC speaks it.** A VNC client that negotiates RFB 3.3 or VeNCrypt cannot watch through a view-only link, only through one that controls. A new client message in noVNC would close a view-only screen until the filter learns it.
+- **Bandwidth.** Every screen crosses the panel's machine twice. The CPU is small (SIZING.md); the link of the machine is what grows.
+- **No `job_key` filter yet.** A link still shows every running job of its server.

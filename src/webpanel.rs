@@ -8,14 +8,18 @@
 //!   and printed once at that terminal; only its SHA-256 is kept
 //!   (`web-admin.json`). It opens a session (a cookie, memory only, 12
 //!   hours) on the whole monitor page, the same routes as on the PC
-//!   (`monitor::routes`) less the screen and this machine's tasks. A new
-//!   credential ends every session.
+//!   (`monitor::routes`) less this machine's tasks. A new credential ends
+//!   every session.
 //! - A client: a link `/v/SECRET`, one per client and server, made on
-//!   `/web`; only its SHA-256 is kept (`web-shares.json`). It sees the
-//!   running jobs of that one server and what they print, read only; never
-//!   the server's address, token, metrics, other servers or anything of
-//!   the monitor. Rotating the link or revoking it ends its access at the
-//!   next request.
+//!   `/web`; only its SHA-256 is kept (`web-shares.json`), with what it
+//!   allows (`Can`, 0.2.57): the running jobs of that one server and, as
+//!   ticked, what they print, their screens to watch or to control, and
+//!   their cancel; never the server's address, token, metrics, other
+//!   servers or anything of the monitor. Rotating the link, revoking it or
+//!   taking a tick away holds at the next request.
+//!
+//! A job's screen is served only on a second name (`--screen-url`), by a
+//! listener of its own (`screen_router`), never on the panel's origin.
 //!
 //! Every visit is written to `web-access.jsonl` (time, address, browser,
 //! who, what; never a credential or a link's secret) and kept 30 days.
@@ -45,6 +49,8 @@ use std::time::{Duration, Instant};
 
 /// Where the image listens; the compose file publishes it on loopback only.
 pub const LISTEN: &str = "127.0.0.1:8789";
+/// Where the screens' name is served unless `--screen-listen` says.
+pub const SCREEN_LISTEN: &str = "127.0.0.1:8790";
 const ADMIN_FILE: &str = "web-admin.json";
 const SHARES_FILE: &str = "web-shares.json";
 const ACCESS_FILE: &str = "web-access.jsonl";
@@ -62,6 +68,19 @@ const MAX_SESSIONS: usize = 64;
 /// A job's output read for clients is kept this long, so ten clients
 /// looking at one job ask its server once.
 const LOG_CACHE: Duration = Duration::from_secs(5);
+/// The screens' cookie, on the screens' own name.
+const SCREEN_COOKIE: &str = "__Host-sar_screen";
+/// A ticket from the panel's page to the screens' name is used once,
+/// within this.
+const TICKET_SECS: i64 = 60;
+/// A screen opened lasts at most this, and always less than the link or
+/// the session that opened it.
+const SCREEN_SECS: i64 = 12 * 3600;
+/// Screens and tickets held at once.
+const MAX_SCREENS: usize = 256;
+/// How often an open screen's right to stay open is asked again, besides
+/// every change of links and sessions.
+const SCREEN_CHECK: Duration = Duration::from_secs(5);
 /// The longest line of the access log read back for the page.
 const ACCESS_PAGE: usize = 1000;
 
@@ -90,6 +109,45 @@ pub struct Share {
     /// Unix seconds; `None` until it is revoked or rotated.
     #[serde(default)]
     pub expires: Option<i64>,
+    /// What it allows besides the list of running jobs (0.2.57; a link of
+    /// 0.2.56 shows the logs only).
+    #[serde(default)]
+    pub can: Can,
+}
+
+/// What a client's link allows, besides its server's running jobs. Kept
+/// on the panel, never in the link: the link names its record, and a
+/// change here holds from the client's next request.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields, default)]
+pub struct Can {
+    /// What a running job prints.
+    pub logs: bool,
+    /// Watch a running job's screen: pictures only, the proxy drops the
+    /// mouse and the keyboard (`crate::viewonly`).
+    pub screen: bool,
+    /// The screen with the mouse and the keyboard; implies `screen`.
+    pub control: bool,
+    /// Cancel a running job (`DELETE /v1/jobs/{id}`).
+    pub cancel: bool,
+}
+
+impl Default for Can {
+    fn default() -> Self {
+        Can {
+            logs: true,
+            screen: false,
+            control: false,
+            cancel: false,
+        }
+    }
+}
+
+impl Can {
+    fn normal(mut self) -> Self {
+        self.screen |= self.control;
+        self
+    }
 }
 
 fn sha256_hex(text: &str) -> String {
@@ -173,10 +231,89 @@ struct Session {
     until: i64,
 }
 
+/// The panel's second name, for screens only (`--screen-url`): noVNC's page
+/// comes from the job's container and must never share the panel's origin.
+pub struct ScreenName {
+    /// `https://screen.example.com`, as the browser's `Origin` says it.
+    origin: String,
+    /// `screen.example.com`, as its `Host` says it.
+    host: String,
+}
+
+/// `https://NAME[:PORT]`, nothing after it; empty is no screen.
+pub fn parse_screen_url(text: &str) -> Result<Option<ScreenName>, String> {
+    let text = text.trim().trim_end_matches('/');
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let host = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+        .unwrap_or("");
+    let ok = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
+    if !ok {
+        return Err(format!(
+            "--screen-url: {text:?} is not https://NAME, such as https://screen.example.com"
+        ));
+    }
+    Ok(Some(ScreenName {
+        origin: text.to_ascii_lowercase(),
+        host: host.to_ascii_lowercase(),
+    }))
+}
+
+/// Who opened a screen, and so whose right it lasts on.
+#[derive(Clone)]
+enum Who {
+    /// The SHA-256 of the administrator's session cookie.
+    Admin(String),
+    /// A link's id.
+    Link(String),
+}
+
+#[derive(Clone)]
+struct Grant {
+    who: Who,
+    server: String,
+    job: String,
+    control: bool,
+}
+
+impl Grant {
+    fn label(&self) -> String {
+        match &self.who {
+            Who::Admin(_) => "admin".to_string(),
+            Who::Link(id) => format!("link:{id}"),
+        }
+    }
+}
+
+struct ScreenSession {
+    grant: Grant,
+    /// The SHA-256 of the screens' cookie of the browser that opened it.
+    browser: String,
+    until: i64,
+}
+
+struct Screens {
+    name: ScreenName,
+    /// By the SHA-256 of the ticket.
+    tickets: Mutex<HashMap<String, (Grant, i64)>>,
+    /// By the screen's id, the second part of its path.
+    sessions: Mutex<HashMap<String, ScreenSession>>,
+    /// Moved on every change of links and sessions: each open screen asks
+    /// again whether it may stay.
+    turn: tokio::sync::watch::Sender<u64>,
+}
+
 pub struct Web {
     monitor: Arc<Monitor>,
     dir: PathBuf,
     trusted: Vec<(IpAddr, u8)>,
+    screens: Option<Screens>,
     /// By the SHA-256 of the cookie.
     sessions: Mutex<HashMap<String, Session>>,
     failures: Mutex<HashMap<IpAddr, (u32, i64)>>,
@@ -188,7 +325,8 @@ pub struct Web {
 /// Who a request is, once the gate let it through.
 #[derive(Clone)]
 enum Visitor {
-    Admin,
+    /// The SHA-256 of the session's cookie.
+    Admin(String),
     Client(Share),
 }
 
@@ -197,14 +335,24 @@ impl Web {
         monitor: Arc<Monitor>,
         dir: &Path,
         trusted: Vec<(IpAddr, u8)>,
+        screen: Option<ScreenName>,
     ) -> Result<Arc<Web>, String> {
         monitor
             .web
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        monitor
+            .web_screen
+            .store(screen.is_some(), std::sync::atomic::Ordering::Relaxed);
         Ok(Arc::new(Web {
             monitor,
             dir: dir.to_path_buf(),
             trusted,
+            screens: screen.map(|name| Screens {
+                name,
+                tickets: Mutex::new(HashMap::new()),
+                sessions: Mutex::new(HashMap::new()),
+                turn: tokio::sync::watch::channel(0).0,
+            }),
             sessions: Mutex::new(HashMap::new()),
             failures: Mutex::new(HashMap::new()),
             shares: Mutex::new(read_shares(dir)?),
@@ -334,23 +482,89 @@ impl Web {
             .collect()
     }
 
-    fn admin_session(&self, headers: &HeaderMap, now: i64) -> bool {
-        let Some(cookie) = cookie(headers, ADMIN_COOKIE) else {
-            return false;
-        };
+    /// The SHA-256 of the administrator's session cookie, while it is valid.
+    fn admin_session(&self, headers: &HeaderMap, now: i64) -> Option<String> {
+        let key = sha256_hex(cookie(headers, ADMIN_COOKIE)?);
+        self.admin_key_ok(&key, now).then_some(key)
+    }
+
+    fn admin_key_ok(&self, key: &str, now: i64) -> bool {
         let Some(current) = read_admin(&self.dir) else {
             return false;
         };
-        let key = sha256_hex(cookie);
         let mut sessions = self.sessions.lock().expect("sessions");
-        match sessions.get(&key) {
+        match sessions.get(key) {
             Some(s) if s.until > now && same_hash(&s.credential, &current) => true,
             Some(_) => {
-                sessions.remove(&key);
+                sessions.remove(key);
                 false
             }
             None => false,
         }
+    }
+
+    /// Whether the last reading of `server` lists `job` as running.
+    fn running(&self, server: &str, job: &str) -> bool {
+        self.monitor
+            .last_reading(server)
+            .and_then(|r| r.jobs)
+            .and_then(|j| j["jobs"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .any(|j| j["id"].as_str() == Some(job))
+    }
+
+    /// Whether a screen may still be open: its session or its link, with
+    /// the right to it, and its job still running.
+    fn grant_ok(&self, grant: &Grant, now: i64) -> bool {
+        let who = match &grant.who {
+            Who::Admin(key) => self.admin_key_ok(key, now),
+            Who::Link(id) => self
+                .shares
+                .lock()
+                .expect("shares")
+                .iter()
+                .find(|s| &s.id == id)
+                .is_some_and(|s| {
+                    s.server == grant.server
+                        && s.expires.is_none_or(|at| at > now)
+                        && s.can.screen
+                        && (s.can.control || !grant.control)
+                }),
+        };
+        who && self.running(&grant.server, &grant.job)
+    }
+
+    /// Every open screen asks again whether it may stay.
+    fn screens_moved(&self) {
+        if let Some(screens) = &self.screens {
+            screens.turn.send_modify(|turn| *turn += 1);
+        }
+    }
+
+    /// A ticket for the screens' name, used once within `TICKET_SECS`: the
+    /// address the page opens.
+    fn ticket(&self, grant: Grant) -> Result<String, Box<Response>> {
+        let Some(screens) = &self.screens else {
+            return Err(Box::new(no_screens()));
+        };
+        let Ok(ticket) = random_hex(32) else {
+            return Err(Box::new(refused(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "no random source",
+            )));
+        };
+        let now = crate::status::now_unix();
+        let mut tickets = screens.tickets.lock().expect("tickets");
+        tickets.retain(|_, (_, until)| *until > now);
+        if tickets.len() >= MAX_SCREENS {
+            return Err(Box::new(refused(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "too many screens being opened at once: try again in a minute",
+            )));
+        }
+        tickets.insert(sha256_hex(&ticket), (grant, now + TICKET_SECS));
+        Ok(format!("{}/t/{ticket}", screens.name.origin))
     }
 
     /// The link a secret opens, while it is valid.
@@ -377,7 +591,7 @@ impl Web {
     fn client_state(&self, share: &Share) -> Value {
         let now = crate::status::now_unix();
         let Some(reading) = self.monitor.last_reading(&share.server) else {
-            return json!({"now": now, "server": share.label_or_server(), "known": false, "jobs": []});
+            return json!({"now": now, "server": share.label_or_server(), "known": false, "can": share.can, "jobs": []});
         };
         let jobs: Vec<Value> = reading
             .jobs
@@ -396,6 +610,8 @@ impl Web {
             "ok_at": reading.ok_at,
             "poll_secs": monitor::POLL_SECS,
             "expires": share.expires,
+            "can": share.can,
+            "screen": self.screens.is_some(),
             "jobs": jobs,
         })
     }
@@ -403,15 +619,7 @@ impl Web {
     /// What one running job printed, for a client of its server: only a job
     /// the last reading lists as running there, and only its lines.
     async fn client_log(&self, share: &Share, id: &str) -> Result<Value, (StatusCode, String)> {
-        let running = self
-            .monitor
-            .last_reading(&share.server)
-            .and_then(|r| r.jobs)
-            .and_then(|j| j["jobs"].as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .any(|j| j["id"].as_str() == Some(id));
-        if !running {
+        if !self.running(&share.server, id) {
             return Err((
                 StatusCode::NOT_FOUND,
                 "this job is not running on this server".into(),
@@ -469,6 +677,7 @@ impl Share {
             "rotated": self.rotated,
             "expires": self.expires,
             "valid": self.expires.is_none_or(|at| at > now),
+            "can": self.can,
         })
     }
 }
@@ -616,6 +825,21 @@ fn refused(status: StatusCode, error: impl Into<String>) -> Response {
     (status, Json(json!({"ok": false, "error": error.into()}))).into_response()
 }
 
+fn no_screens() -> Response {
+    refused(
+        StatusCode::NOT_FOUND,
+        "this panel has no name for screens: start it with --screen-url (MONITOR_SCREEN_URL in the compose file)",
+    )
+}
+
+/// The name a request asked for: `Host`, or the proxy's `X-Forwarded-Host`.
+fn hosts(headers: &HeaderMap) -> impl Iterator<Item = String> + '_ {
+    [header::HOST.as_str(), "x-forwarded-host"]
+        .into_iter()
+        .filter_map(|name| headers.get(name).and_then(|v| v.to_str().ok()))
+        .map(|v| v.trim().to_ascii_lowercase())
+}
+
 fn peer(request: &Request) -> IpAddr {
     request
         .extensions()
@@ -654,10 +878,14 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/view", get(view_page))
         .route("/view/api/state", get(view_state))
         .route("/view/api/log/{id}", get(view_log))
+        .route("/view/api/screen", post(view_screen))
+        .route("/view/api/cancel", post(view_cancel))
+        .route("/api/screen", post(admin_screen))
         .route("/web", get(web_page))
         .route("/api/web/shares", get(list_shares).post(new_share))
         .route("/api/web/shares/rotate", post(rotate_share))
         .route("/api/web/shares/revoke", post(revoke_share))
+        .route("/api/web/shares/permissions", post(share_permissions))
         .route("/api/web/access", get(access_log))
         .with_state(web.clone());
     panel
@@ -672,6 +900,13 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
     let ip = web.client_ip(peer(&request), request.headers());
     let path = request.uri().path().to_string();
     let method = request.method().clone();
+    if let Some(screens) = &web.screens {
+        // The screens' name never reaches the panel, even when the proxy is
+        // pointed at the wrong port: a job's page would share its origin.
+        if hosts(request.headers()).any(|h| h == screens.name.host) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+    }
     if method == Method::POST && !own_origin(request.headers()) {
         return refused(StatusCode::FORBIDDEN, "not from this panel's page");
     }
@@ -702,7 +937,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         request.extensions_mut().insert(Visitor::Client(share));
         return next.run(request).await;
     }
-    if !web.admin_session(request.headers(), now) {
+    let Some(key) = web.admin_session(request.headers(), now) else {
         if method == Method::GET && (path == "/" || path == "/web") {
             return Redirect::to("/login").into_response();
         }
@@ -710,7 +945,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             StatusCode::UNAUTHORIZED,
             "sign in with the credential at /login",
         );
-    }
+    };
     if (method == Method::GET && (path == "/" || path == "/web")) || method == Method::POST {
         let what = if method == Method::POST {
             format!("POST {path}")
@@ -719,7 +954,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         };
         web.note(ip, request.headers(), "admin", &what);
     }
-    request.extensions_mut().insert(Visitor::Admin);
+    request.extensions_mut().insert(Visitor::Admin(key));
     next.run(request).await
 }
 
@@ -802,22 +1037,25 @@ async fn login(
     Json(form): Json<LoginForm>,
 ) -> Response {
     let now = crate::status::now_unix();
-    if let Some(left) = web.waiting(ip, now) {
-        web.note(ip, &headers, "admin", "login_blocked");
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, left.to_string())],
-            Json(json!({"ok": false, "error": "too many wrong attempts from this address: wait"})),
-        )
-            .into_response();
-    }
     let Some(current) = read_admin(&web.dir) else {
         return refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "no credential yet: run `shutup-and-run monitor web-credential` where the panel runs",
         );
     };
+    // The credential is 256 random bits: the wait slows nobody's guess
+    // that matters, so it never holds the right one (issue #100). It only
+    // answers the wrong ones with 429 and keeps them out of the count.
     if !same_hash(&sha256_hex(form.credential.trim()), &current) {
+        if let Some(left) = web.waiting(ip, now) {
+            web.note(ip, &headers, "admin", "login_blocked");
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, left.to_string())],
+                Json(json!({"ok": false, "error": "too many wrong attempts from this address: wait"})),
+            )
+                .into_response();
+        }
         web.failed(ip, now);
         web.note(ip, &headers, "admin", "login_refused");
         return refused(StatusCode::UNAUTHORIZED, "wrong credential");
@@ -866,6 +1104,7 @@ async fn logout(
             .lock()
             .expect("sessions")
             .remove(&sha256_hex(value));
+        web.screens_moved();
     }
     web.note(ip, &headers, "admin", "logout");
     (
@@ -883,18 +1122,20 @@ async fn open_link(
     UrlPath(secret): UrlPath<String>,
 ) -> Response {
     let now = crate::status::now_unix();
-    if web.waiting(ip, now).is_some() {
-        web.note(ip, &headers, "link", "link_blocked");
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Html(message_page(
-                "Too many wrong links from this address. Try again later.",
-                "Muitos links errados deste endereço. Tente mais tarde.",
-            )),
-        )
-            .into_response();
-    }
     let Some(share) = web.share_of(&secret, now) else {
+        // A valid link opens even while its address waits, as the
+        // credential does: only the wrong ones wait.
+        if web.waiting(ip, now).is_some() {
+            web.note(ip, &headers, "link", "link_blocked");
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Html(message_page(
+                    "Too many wrong links from this address. Try again later.",
+                    "Muitos links errados deste endereço. Tente mais tarde.",
+                )),
+            )
+                .into_response();
+        }
         web.failed(ip, now);
         web.note(ip, &headers, "link", "link_refused");
         return (
@@ -927,7 +1168,7 @@ async fn view_state(
 ) -> Response {
     match visitor {
         Visitor::Client(share) => Json(web.client_state(&share)).into_response(),
-        Visitor::Admin => refused(StatusCode::UNAUTHORIZED, "a client's link only"),
+        Visitor::Admin(_) => refused(StatusCode::UNAUTHORIZED, "a client's link only"),
     }
 }
 
@@ -939,16 +1180,164 @@ async fn view_log(
     let Visitor::Client(share) = visitor else {
         return refused(StatusCode::UNAUTHORIZED, "a client's link only");
     };
-    let id_ok = (1..=80).contains(&id.len())
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if !id_ok {
+    if !share.can.logs {
+        return refused(StatusCode::FORBIDDEN, "this link does not show logs");
+    }
+    if !job_id_ok(&id) {
         return refused(StatusCode::BAD_REQUEST, "not a job id");
     }
     match web.client_log(&share, &id).await {
         Ok(value) => Json(value).into_response(),
         Err((status, error)) => refused(status, error),
+    }
+}
+
+fn job_id_ok(id: &str) -> bool {
+    (1..=80).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobId {
+    id: String,
+}
+
+/// A client's job of its own server, running now, that its link may
+/// `act` on; or the refusal.
+fn client_job_of(
+    web: &Web,
+    visitor: Visitor,
+    id: &str,
+    allowed: impl Fn(&Can) -> bool,
+    act: &str,
+) -> Result<Share, Box<Response>> {
+    let Visitor::Client(share) = visitor else {
+        return Err(Box::new(refused(
+            StatusCode::UNAUTHORIZED,
+            "a client's link only",
+        )));
+    };
+    if !allowed(&share.can) {
+        return Err(Box::new(refused(
+            StatusCode::FORBIDDEN,
+            format!("this link does not allow {act}"),
+        )));
+    }
+    if !job_id_ok(id) {
+        return Err(Box::new(refused(StatusCode::BAD_REQUEST, "not a job id")));
+    }
+    if !web.running(&share.server, id) {
+        return Err(Box::new(refused(
+            StatusCode::NOT_FOUND,
+            "this job is not running on this server",
+        )));
+    }
+    Ok(share)
+}
+
+/// `POST /view/api/screen`: a ticket to the job's screen, watched or with
+/// control as the link allows.
+async fn view_screen(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    axum::Extension(visitor): axum::Extension<Visitor>,
+    headers: HeaderMap,
+    Json(form): Json<JobId>,
+) -> Response {
+    let share = match client_job_of(&web, visitor, &form.id, |c| c.screen, "the screen") {
+        Ok(share) => share,
+        Err(answer) => return *answer,
+    };
+    if web.screens.is_none() {
+        return no_screens();
+    }
+    if let Err(answer) = web.monitor.probe_screen(&share.server, &form.id).await {
+        return *answer;
+    }
+    let grant = Grant {
+        who: Who::Link(share.id.clone()),
+        server: share.server.clone(),
+        job: form.id.clone(),
+        control: share.can.control,
+    };
+    match web.ticket(grant) {
+        Ok(url) => {
+            web.note(
+                ip,
+                &headers,
+                &format!("link:{}", share.id),
+                &format!("screen:{}", form.id),
+            );
+            Json(json!({"ok": true, "url": url, "control": share.can.control})).into_response()
+        }
+        Err(answer) => *answer,
+    }
+}
+
+/// `POST /view/api/cancel`: `DELETE /v1/jobs/{id}` on the link's server,
+/// when the link allows it.
+async fn view_cancel(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    axum::Extension(visitor): axum::Extension<Visitor>,
+    headers: HeaderMap,
+    Json(form): Json<JobId>,
+) -> Response {
+    let share = match client_job_of(&web, visitor, &form.id, |c| c.cancel, "cancelling") {
+        Ok(share) => share,
+        Err(answer) => return *answer,
+    };
+    web.note(
+        ip,
+        &headers,
+        &format!("link:{}", share.id),
+        &format!("cancel:{}", form.id),
+    );
+    let answer = web.monitor.cancel_job(&share.server, &form.id).await;
+    if answer.status().is_success() {
+        Json(json!({"ok": true})).into_response()
+    } else {
+        // The server's words are the administrator's: the client gets the
+        // status only.
+        refused(answer.status(), "the server did not cancel the job")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenForm {
+    name: String,
+    id: String,
+}
+
+/// `POST /api/screen` on the panel: the administrator's Take control, on
+/// the screens' name, with the mouse and the keyboard.
+async fn admin_screen(
+    State(web): State<Arc<Web>>,
+    axum::Extension(visitor): axum::Extension<Visitor>,
+    Json(form): Json<ScreenForm>,
+) -> Response {
+    let Visitor::Admin(key) = visitor else {
+        return refused(StatusCode::UNAUTHORIZED, "the administrator only");
+    };
+    if web.screens.is_none() {
+        return no_screens();
+    }
+    if let Err(answer) = web.monitor.probe_screen(&form.name, &form.id).await {
+        return *answer;
+    }
+    let grant = Grant {
+        who: Who::Admin(key),
+        server: form.name,
+        job: form.id,
+        control: true,
+    };
+    match web.ticket(grant) {
+        Ok(url) => Json(json!({"ok": true, "url": url})).into_response(),
+        Err(answer) => *answer,
     }
 }
 
@@ -961,7 +1350,7 @@ async fn list_shares(State(web): State<Arc<Web>>) -> Response {
         .iter()
         .map(|s| s.public(now))
         .collect();
-    Json(json!({"ok": true, "shares": shares, "servers": web.monitor.server_names(), "access_days": ACCESS_DAYS}))
+    Json(json!({"ok": true, "shares": shares, "servers": web.monitor.server_names(), "access_days": ACCESS_DAYS, "screen": web.screens.is_some()}))
         .into_response()
 }
 
@@ -974,6 +1363,8 @@ struct NewShare {
     /// 0: until rotated or revoked.
     #[serde(default)]
     days: u32,
+    #[serde(default)]
+    can: Can,
 }
 
 fn label_ok(label: &str) -> bool {
@@ -1011,6 +1402,7 @@ async fn new_share(
         created: now,
         rotated: None,
         expires: (form.days > 0).then(|| now + i64::from(form.days) * 86_400),
+        can: form.can.normal(),
     };
     let mut shares = web.shares.lock().expect("shares");
     if shares.len() >= MAX_SHARES {
@@ -1060,6 +1452,7 @@ async fn rotate_share(
     }
     *shares = next;
     drop(shares);
+    web.screens_moved();
     web.note(ip, &headers, "admin", &format!("link_rotated:{}", form.id));
     Json(json!({"ok": true, "share": public, "path": format!("/v/{secret}")})).into_response()
 }
@@ -1080,12 +1473,295 @@ async fn revoke_share(
     }
     *shares = next;
     drop(shares);
+    web.screens_moved();
     web.note(ip, &headers, "admin", &format!("link_revoked:{}", form.id));
     Json(json!({"ok": true})).into_response()
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Permissions {
+    id: String,
+    can: Can,
+}
+
+/// `POST /api/web/shares/permissions`: what a link allows, from the
+/// client's next request; a screen it no longer allows closes.
+async fn share_permissions(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    Json(form): Json<Permissions>,
+) -> Response {
+    let now = crate::status::now_unix();
+    let mut shares = web.shares.lock().expect("shares");
+    let mut next = shares.clone();
+    let Some(share) = next.iter_mut().find(|s| s.id == form.id) else {
+        return refused(StatusCode::NOT_FOUND, "no such link");
+    };
+    share.can = form.can.normal();
+    let public = share.public(now);
+    let can = share.can;
+    if let Err(e) = web.save_shares(&next) {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    *shares = next;
+    drop(shares);
+    web.screens_moved();
+    let flags: Vec<&str> = [
+        ("logs", can.logs),
+        ("screen", can.screen),
+        ("control", can.control),
+        ("cancel", can.cancel),
+    ]
+    .iter()
+    .filter(|(_, on)| *on)
+    .map(|(name, _)| *name)
+    .collect();
+    web.note(
+        ip,
+        &headers,
+        "admin",
+        &format!("link_permissions:{}:{}", form.id, flags.join("+")),
+    );
+    Json(json!({"ok": true, "share": public})).into_response()
+}
+
 async fn access_log(State(web): State<Arc<Web>>) -> Response {
     Json(json!({"ok": true, "days": ACCESS_DAYS, "entries": web.access_page()})).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// The screens' name (0.2.57)
+//
+// A second listener, behind a second name of the proxy (`--screen-url`):
+// noVNC's page comes from the job's container, so it never shares the
+// panel's origin, where its script could call the panel's routes with the
+// visitor's cookie. The panel's page asks for a ticket (`/api/screen`,
+// `/view/api/screen`) and opens `SCREEN_URL/t/TICKET`; the ticket, used
+// once within a minute, becomes a screen of its own (`/x/ID/...`) bound to
+// that browser by the screens' cookie. Every request of a screen asks
+// again whether its session or its link still allows it and its job still
+// runs; an open WebSocket asks on every change of links and sessions and
+// every five seconds, and ends when not. A screen opened to watch goes
+// through `crate::viewonly`: the job never gets its mouse or keyboard.
+
+pub fn screen_router(web: Arc<Web>) -> Router {
+    use axum::routing::get;
+    Router::new()
+        .route("/t/{ticket}", get(redeem))
+        .route("/x/{id}/{*rest}", get(screen_pass))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_fn_with_state(
+            web.clone(),
+            screen_gate,
+        ))
+        .with_state(web)
+}
+
+async fn screen_gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> Response {
+    let Some(screens) = &web.screens else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !hosts(request.headers()).any(|h| h == screens.name.host) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if request.method() != Method::GET {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let ip = web.client_ip(peer(&request), request.headers());
+    request.extensions_mut().insert(ip);
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("referrer-policy", "no-referrer"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// noVNC's page for screen `id`, connected, scaled to the window; view
+/// only unless it may control (the page's word; the proxy's is
+/// `crate::viewonly`). The WebSocket's path lands on `/x/ID/websockify`
+/// whether noVNC resolves it against the page or the root.
+fn screen_viewer(id: &str, control: bool) -> String {
+    let view_only = if control { "" } else { "&view_only=1" };
+    format!("/x/{id}/vnc.html?path=../../x/{id}/websockify&autoconnect=1&reconnect=1&resize=scale{view_only}")
+}
+
+/// `/t/TICKET`: the ticket, once, becomes a screen of this browser.
+async fn redeem(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    UrlPath(ticket): UrlPath<String>,
+) -> Response {
+    let Some(screens) = &web.screens else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let now = crate::status::now_unix();
+    let grant = (ticket.len() <= 128)
+        .then(|| {
+            screens
+                .tickets
+                .lock()
+                .expect("tickets")
+                .remove(&sha256_hex(&ticket))
+        })
+        .flatten()
+        .filter(|(_, until)| *until > now)
+        .map(|(grant, _)| grant)
+        .filter(|grant| web.grant_ok(grant, now));
+    let Some(grant) = grant else {
+        if web.waiting(ip, now).is_some() {
+            web.note(ip, &headers, "screen", "screen_blocked");
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+        web.failed(ip, now);
+        web.note(ip, &headers, "screen", "screen_refused");
+        return (
+            StatusCode::NOT_FOUND,
+            Html(message_page(
+                "This screen's address was used already or is no longer valid. Open the screen again from the page.",
+                "Este endereço de tela já foi usado ou não vale mais. Abra a tela de novo pela página.",
+            )),
+        )
+            .into_response();
+    };
+    // The browser's screens' cookie, kept when it has one: `__Host-` means
+    // only this name set it.
+    let browser = match cookie(&headers, SCREEN_COOKIE)
+        .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        Some(value) => value.to_string(),
+        None => match random_hex(32) {
+            Ok(value) => value,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+    };
+    let Ok(id) = random_hex(16) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    {
+        let mut sessions = screens.sessions.lock().expect("screens");
+        sessions.retain(|_, s| s.until > now);
+        if sessions.len() >= MAX_SCREENS {
+            if let Some(oldest) = sessions
+                .iter()
+                .min_by_key(|(_, s)| s.until)
+                .map(|(k, _)| k.clone())
+            {
+                sessions.remove(&oldest);
+            }
+        }
+        sessions.insert(
+            id.clone(),
+            ScreenSession {
+                grant: grant.clone(),
+                browser: sha256_hex(&browser),
+                until: now + SCREEN_SECS,
+            },
+        );
+    }
+    let how = if grant.control { "control" } else { "watch" };
+    web.note(
+        ip,
+        &headers,
+        &grant.label(),
+        &format!("screen_opened:{}/{}:{how}", grant.server, grant.job),
+    );
+    let cookie = HeaderValue::from_str(&format!(
+        "{SCREEN_COOKIE}={browser}; Path=/; Max-Age={SCREEN_SECS}; HttpOnly; Secure; SameSite=Lax"
+    ))
+    .expect("cookie");
+    let Ok(location) = HeaderValue::from_str(&screen_viewer(&id, grant.control)) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (header::SET_COOKIE, cookie),
+            (header::LOCATION, location),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+    )
+        .into_response()
+}
+
+/// `/x/ID/...`: that path of the job's screen, while it may stay open.
+async fn screen_pass(
+    State(web): State<Arc<Web>>,
+    UrlPath((id, _rest)): UrlPath<(String, String)>,
+    request: Request,
+) -> Response {
+    let Some(screens) = &web.screens else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let now = crate::status::now_unix();
+    let browser = cookie(request.headers(), SCREEN_COOKIE).map(sha256_hex);
+    let grant = screens
+        .sessions
+        .lock()
+        .expect("screens")
+        .get(&id)
+        .filter(|s| s.until > now && browser.as_deref().is_some_and(|b| same_hash(b, &s.browser)))
+        .map(|s| (s.grant.clone(), s.until));
+    let Some((grant, until)) = grant.filter(|(g, _)| web.grant_ok(g, now)) else {
+        return (
+            StatusCode::NOT_FOUND,
+            "This screen is closed: open it again from the page.",
+        )
+            .into_response();
+    };
+    let websocket = crate::screen::is_websocket(request.headers());
+    if websocket {
+        let origin = request
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_ascii_lowercase);
+        if origin.as_deref() != Some(screens.name.origin.as_str()) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    // The raw path, still percent-encoded, less `/x/ID`.
+    let prefix = format!("/x/{id}");
+    let path = request
+        .uri()
+        .path()
+        .strip_prefix(&prefix)
+        .unwrap_or("/")
+        .to_string();
+    let close: Option<crate::screen::Until> = websocket.then(|| {
+        let web = web.clone();
+        let grant = grant.clone();
+        let mut turn = web.screens.as_ref().map(|s| s.turn.subscribe());
+        let stop: crate::screen::Until = Box::pin(async move {
+            loop {
+                match turn.as_mut() {
+                    Some(turn) => {
+                        tokio::select! {
+                            _ = turn.changed() => {}
+                            _ = tokio::time::sleep(SCREEN_CHECK) => {}
+                        }
+                    }
+                    None => tokio::time::sleep(SCREEN_CHECK).await,
+                }
+                let now = crate::status::now_unix();
+                if now >= until || !web.grant_ok(&grant, now) {
+                    return;
+                }
+            }
+        });
+        stop
+    });
+    let view_only = (!grant.control).then(crate::viewonly::ViewOnly::new);
+    web.monitor
+        .screen_request(&grant.server, &grant.job, &path, request, close, view_only)
+        .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1094,14 +1770,18 @@ async fn access_log(State(web): State<Arc<Web>>) -> Response {
 pub fn usage() -> &'static str {
     "\
 shutup-and-run monitor web [--listen ADDRESS:PORT] [--dir DIR] [--trust LIST]
+                           [--screen-url https://NAME] [--screen-listen ADDRESS:PORT]
     the monitor as a web panel, behind your reverse proxy (it speaks plain
     HTTP; TLS is the proxy's). The administrator signs in with the
     credential below; a client opens a link made on /web and sees the
-    running jobs of one server, read only. Every visit is kept 30 days in
+    running jobs of one server, with what the link allows: logs, watching
+    a screen, controlling it, cancelling. Every visit is kept 30 days in
     DIR/web-access.jsonl. --listen is 127.0.0.1:8789 unless given; --dir is
     the folder of monitor.json; --trust is who may set X-Forwarded-For:
     `private` (loopback and private networks, the default), `none`, or
-    addresses and networks, comma-separated.
+    addresses and networks, comma-separated. --screen-url is the second
+    name of your proxy for jobs' screens, never the panel's; its proxy goes
+    to --screen-listen (127.0.0.1:8790 unless given). Without it, no screen.
 
 shutup-and-run monitor web-credential [--dir DIR]
     a new administrator's credential, printed once here. Only its hash is
@@ -1109,11 +1789,24 @@ shutup-and-run monitor web-credential [--dir DIR]
 }
 
 pub async fn cli(args: &[String], credential: bool) -> Result<ExitCode, String> {
-    let flags =
-        crate::wsl::parse_flags(args, &["--listen", "--dir", "--trust"], &[]).map_err(|e| e.0)?;
+    let flags = crate::wsl::parse_flags(
+        args,
+        &[
+            "--listen",
+            "--dir",
+            "--trust",
+            "--screen-url",
+            "--screen-listen",
+        ],
+        &[],
+    )
+    .map_err(|e| e.0)?;
     let dir = flags.get("--dir").map_or_else(monitor::dir, PathBuf::from);
     if credential {
-        if flags.get("--listen").is_some() || flags.get("--trust").is_some() {
+        if ["--listen", "--trust", "--screen-url", "--screen-listen"]
+            .iter()
+            .any(|f| flags.get(f).is_some())
+        {
             return Err("web-credential takes --dir only".to_string());
         }
         let value = new_credential(&dir)?;
@@ -1130,13 +1823,29 @@ pub async fn cli(args: &[String], credential: bool) -> Result<ExitCode, String> 
         .parse()
         .map_err(|_| "--listen is ADDRESS:PORT, such as 0.0.0.0:8789".to_string())?;
     let trusted = parse_trust(flags.get("--trust").unwrap_or("private"))?;
-    serve(&dir, listen, trusted).await
+    let screen = parse_screen_url(flags.get("--screen-url").unwrap_or(""))?;
+    let screen_listen: SocketAddr = flags
+        .get("--screen-listen")
+        .unwrap_or(SCREEN_LISTEN)
+        .parse()
+        .map_err(|_| "--screen-listen is ADDRESS:PORT, such as 0.0.0.0:8790".to_string())?;
+    if screen.is_some() && screen_listen.port() == listen.port() {
+        return Err("--screen-listen needs a port of its own, not --listen's".to_string());
+    }
+    serve(
+        &dir,
+        listen,
+        trusted,
+        screen.map(|name| (name, screen_listen)),
+    )
+    .await
 }
 
 pub async fn serve(
     dir: &Path,
     listen: SocketAddr,
     trusted: Vec<(IpAddr, u8)>,
+    screen: Option<(ScreenName, SocketAddr)>,
 ) -> Result<ExitCode, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     #[cfg(unix)]
@@ -1145,7 +1854,11 @@ pub async fn serve(
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
     let (monitor, log) = monitor::open_for_web(dir)?;
-    let web = Web::open(monitor.clone(), dir, trusted)?;
+    let (screen, screen_listen) = match screen {
+        Some((name, listen)) => (Some(name), Some(listen)),
+        None => (None, None),
+    };
+    let web = Web::open(monitor.clone(), dir, trusted, screen)?;
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|e| format!("{listen}: {e}"))?;
@@ -1156,6 +1869,27 @@ pub async fn serve(
         web.shares.lock().expect("shares").len(),
         dir.display()
     ));
+    match (screen_listen, &web.screens) {
+        (Some(address), Some(screens)) => {
+            let listener = tokio::net::TcpListener::bind(address)
+                .await
+                .map_err(|e| format!("{address}: {e}"))?;
+            log.raw(&format!(
+                "monitor web: jobs' screens for {} on http://{address}/",
+                screens.name.origin
+            ));
+            let app =
+                screen_router(web.clone()).into_make_service_with_connect_info::<SocketAddr>();
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, app).await {
+                    tracing::warn!("web panel: the screens' listener stopped: {e}");
+                }
+            });
+        }
+        _ => {
+            log.raw("monitor web: no name for jobs' screens (--screen-url): no screen on the panel")
+        }
+    }
     if read_admin(dir).is_none() {
         log.raw("monitor web: no administrator's credential yet: run `shutup-and-run monitor web-credential` (in the image: docker compose exec monitor /shutup-and-run monitor web-credential --dir /data)");
     }
@@ -1209,7 +1943,7 @@ mod tests {
         )
         .unwrap();
         let monitor = Monitor::open(&dir, None).unwrap();
-        let web = Web::open(monitor, &dir, parse_trust("private").unwrap()).unwrap();
+        let web = Web::open(monitor, &dir, parse_trust("private").unwrap(), None).unwrap();
         (web, dir)
     }
 
@@ -1358,6 +2092,15 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        // This machine's tasks are not the owner's PC's.
+        for path in ["/api/local/tasks", "/api/local/task"] {
+            let (status, ..) = call(
+                &web,
+                Call::post(path, json!({"name": "x"})).cookie(&session),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        }
         // A POST from elsewhere is refused, session or not.
         let mut foreign =
             Call::post("/api/drain", json!({"name": "s1", "draining": true})).cookie(&session);
@@ -1371,7 +2114,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ten_wrong_attempts_make_the_address_wait() {
+    async fn ten_wrong_attempts_make_the_wrong_ones_wait_never_the_right_one() {
         let (web, dir) = panel("wait");
         let credential = new_credential(&dir).unwrap();
         for _ in 0..MAX_FAILURES {
@@ -1384,11 +2127,19 @@ mod tests {
         }
         let (status, headers, _, _) = call(
             &web,
-            Call::post("/api/web/login", json!({"credential": credential})),
+            Call::post("/api/web/login", json!({"credential": "sarw_wrong"})),
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert!(headers.contains_key(header::RETRY_AFTER));
+        // The right credential is never held: nobody can lock the
+        // administrator out by guessing wrong from the same address.
+        let (status, ..) = call(
+            &web,
+            Call::post("/api/web/login", json!({"credential": credential})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         // Another address is not held.
         let mut other = Call::post("/api/web/login", json!({"credential": credential}));
         other.peer = "198.51.100.8";
@@ -1461,6 +2212,7 @@ mod tests {
             keys,
             [
                 "answers",
+                "can",
                 "checked_at",
                 "expires",
                 "jobs",
@@ -1468,6 +2220,7 @@ mod tests {
                 "now",
                 "ok_at",
                 "poll_secs",
+                "screen",
                 "server"
             ]
         );
@@ -1571,6 +2324,337 @@ mod tests {
         assert!(!text.contains(&secret));
     }
 
+    /// A raw request to the screens' listener: the head and body read so
+    /// far, and the socket, still open after a 101.
+    async fn raw(host: &str, text: &str) -> (String, tokio::net::TcpStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(host).await.unwrap();
+        socket.write_all(text.as_bytes()).await.unwrap();
+        let mut seen = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            let read = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            seen.extend_from_slice(&buffer[..read]);
+            let text = String::from_utf8_lossy(&seen).to_string();
+            if read == 0
+                || text.contains("RFB 003.008\n")
+                || (!text.contains(" 101 ") && text.contains("\r\n\r\n") && read < buffer.len())
+            {
+                return (text, socket);
+            }
+        }
+    }
+
+    fn header_of<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.split("\r\n").find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+    }
+
+    /// What the job got through the proxy: the fake noVNC sends back every
+    /// byte it is given.
+    async fn echoed(socket: &mut tokio::net::TcpStream, want: usize) -> Vec<u8> {
+        use tokio::io::AsyncReadExt;
+        let mut got = Vec::new();
+        let mut buffer = [0u8; 256];
+        while got.len() < want {
+            let read = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(read > 0, "closed after {got:?}");
+            got.extend_from_slice(&buffer[..read]);
+        }
+        got
+    }
+
+    #[tokio::test]
+    async fn a_link_watches_a_screen_on_its_own_name_and_never_drives_it() {
+        use crate::viewonly::tests::{browser, payloads, HANDSHAKE, KEY, POINTER, UPDATE};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (url, launcher, mock) =
+            crate::monitor::tests::worker_with(30, "screen_view = true").await;
+        let novnc = crate::api::tests::fake_novnc().await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let job: Value = http
+            .post(format!("{url}/v1/jobs"))
+            .bearer_auth(crate::monitor::tests::TOKEN)
+            .json(&json!({"image": "alpine", "command": ["sleep", "30"]}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let job = job["id"].as_str().unwrap().to_string();
+        launcher.settled().await;
+        mock.set_screen(&job, novnc).await;
+
+        let dir = temp_dir("screen");
+        std::fs::write(
+            dir.join("monitor.json"),
+            json!({"servers": [{"name": "s1", "url": url, "token": crate::monitor::tests::TOKEN}]})
+                .to_string(),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shost = listener.local_addr().unwrap().to_string();
+        let name = parse_screen_url(&format!("http://{shost}/")).unwrap();
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let web = Web::open(monitor, &dir, parse_trust("private").unwrap(), name).unwrap();
+        let app = screen_router(web.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        web.monitor
+            .set_reading("s1", json!({"jobs": [{"id": job, "image": "alpine"}]}));
+
+        let session = admin(&web).await;
+        let (status, _, state, _) = call(&web, Call::get("/api/state").cookie(&session)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state["web_screen"], true);
+        let (status, _, made, _) = call(
+            &web,
+            Call::post(
+                "/api/web/shares",
+                json!({"server": "s1", "label": "Client A", "can": {"logs": true, "screen": true}}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        assert_eq!(
+            made["share"]["can"],
+            json!({"logs": true, "screen": true, "control": false, "cancel": false})
+        );
+        let share = made["share"]["id"].as_str().unwrap().to_string();
+        let (_, headers, ..) = call(&web, Call::get(made["path"].as_str().unwrap())).await;
+        let view = cookie_from(&headers);
+        let (_, _, state, _) = call(&web, Call::get("/view/api/state").cookie(&view)).await;
+        assert_eq!(state["screen"], true);
+        assert_eq!(state["can"]["control"], false);
+
+        // Not allowed: cancelling, and a job that is not running there.
+        let (status, ..) = call(
+            &web,
+            Call::post("/view/api/cancel", json!({"id": job})).cookie(&view),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, ..) = call(
+            &web,
+            Call::post("/view/api/screen", json!({"id": "other"})).cookie(&view),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let ticket = |view: String| {
+            let web = web.clone();
+            let job = job.clone();
+            async move {
+                let (status, _, made, _) = call(
+                    &web,
+                    Call::post("/view/api/screen", json!({"id": job})).cookie(&view),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{made}");
+                made["url"].as_str().unwrap().to_string()
+            }
+        };
+        let url_of = ticket(view.clone()).await;
+        let path = url_of
+            .strip_prefix(&format!("http://{shost}"))
+            .unwrap()
+            .to_string();
+        assert!(path.starts_with("/t/"), "{url_of}");
+        let get = |path: &str, cookie: &str| {
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {shost}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            )
+        };
+        // Only on the screens' name.
+        let (head, _) = raw(
+            &shost,
+            &format!("GET {path} HTTP/1.1\r\nHost: panel.example.com\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        let request = Request::builder()
+            .uri("/api/state")
+            .header(header::HOST, &shost)
+            .header(header::COOKIE, &session)
+            .body(Body::empty())
+            .unwrap();
+        let response = router(web.clone()).oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "the panel is never on the screens' name"
+        );
+
+        // The ticket, once.
+        let (head, _) = raw(&shost, &get(&path, "")).await;
+        assert!(head.starts_with("HTTP/1.1 303"), "{head}");
+        let set = header_of(&head, "set-cookie").unwrap().to_string();
+        assert!(
+            set.starts_with("__Host-sar_screen=")
+                && set.contains("HttpOnly")
+                && set.contains("Secure"),
+            "{set}"
+        );
+        let screen_cookie = set.split(';').next().unwrap().to_string();
+        let location = header_of(&head, "location").unwrap().to_string();
+        assert!(location.contains("view_only=1"), "{location}");
+        let id = location.split('/').nth(2).unwrap().to_string();
+        let (head, _) = raw(&shost, &get(&path, "")).await;
+        assert!(head.starts_with("HTTP/1.1 404"), "used once: {head}");
+
+        // noVNC's files, for this browser only, never out of the job's screen.
+        let file = format!("/x/{id}/app/ui.js");
+        let (head, _) = raw(&shost, &get(&file, "")).await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        let (head, _) = raw(&shost, &get(&file, "__Host-sar_screen=00")).await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        let (head, _) = raw(&shost, &get(&file, &screen_cookie)).await;
+        assert!(
+            head.starts_with("HTTP/1.1 200") && head.ends_with("novnc /app/ui.js"),
+            "{head}"
+        );
+        let (head, _) = raw(
+            &shost,
+            &get(&format!("/x/{id}/%2e%2e/%2e%2e/health"), &screen_cookie),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+
+        let upgrade = |id: &str, origin: &str| {
+            format!(
+                "GET /x/{id}/websockify HTTP/1.1\r\nHost: {shost}\r\nOrigin: {origin}\r\n\
+                 Cookie: {screen_cookie}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                 Sec-WebSocket-Key: a2V5\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Protocol: binary\r\n\r\n"
+            )
+        };
+        let (head, _) = raw(&shost, &upgrade(&id, "https://panel.example.com")).await;
+        assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+        let (head, mut socket) = raw(&shost, &upgrade(&id, &format!("http://{shost}"))).await;
+        assert!(
+            head.starts_with("HTTP/1.1 101") && head.ends_with("RFB 003.008\n"),
+            "{head}"
+        );
+        // The mouse and the keyboard never reach the job.
+        let mut sent = HANDSHAKE.to_vec();
+        sent.extend(KEY);
+        sent.extend(UPDATE);
+        sent.extend(POINTER);
+        socket.write_all(&browser(0x2, &sent)).await.unwrap();
+        let mut want = HANDSHAKE.to_vec();
+        want.extend(UPDATE);
+        let got = echoed(&mut socket, 6 + want.len()).await;
+        assert_eq!(payloads(&got), vec![(0x2, want)]);
+
+        // The link no longer allows the screen: the connection ends.
+        let (status, ..) = call(
+            &web,
+            Call::post(
+                "/api/web/shares/permissions",
+                json!({"id": share, "can": {"logs": true, "cancel": true}}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let mut buffer = [0u8; 16];
+        let read = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap_or(0);
+        assert_eq!(read, 0, "the screen closes");
+        let (head, _) = raw(&shost, &get(&file, &screen_cookie)).await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        let (status, ..) = call(
+            &web,
+            Call::post("/view/api/screen", json!({"id": job})).cookie(&view),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // With control: what the browser sends reaches the job as it is.
+        let (status, ..) = call(
+            &web,
+            Call::post(
+                "/api/web/shares/permissions",
+                json!({"id": share, "can": {"control": true, "cancel": true}}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let path = ticket(view.clone())
+            .await
+            .strip_prefix(&format!("http://{shost}"))
+            .unwrap()
+            .to_string();
+        let (head, _) = raw(&shost, &get(&path, &screen_cookie)).await;
+        assert!(
+            header_of(&head, "set-cookie")
+                .unwrap()
+                .starts_with(&screen_cookie),
+            "{head}"
+        );
+        let location = header_of(&head, "location").unwrap().to_string();
+        assert!(!location.contains("view_only"), "{location}");
+        let id = location.split('/').nth(2).unwrap().to_string();
+        let (head, mut socket) = raw(&shost, &upgrade(&id, &format!("http://{shost}"))).await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        let frame = browser(0x2, &sent);
+        socket.write_all(&frame).await.unwrap();
+        assert_eq!(echoed(&mut socket, frame.len()).await, frame);
+
+        // The administrator takes control too, on the same name.
+        let (status, _, made, _) = call(
+            &web,
+            Call::post("/api/screen", json!({"name": "s1", "id": job})).cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        assert!(made["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("http://{shost}/t/")));
+
+        // Cancel, now allowed; the administrator's words stay theirs.
+        let (status, _, answer, _) = call(
+            &web,
+            Call::post("/view/api/cancel", json!({"id": job})).cookie(&view),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (_, _, log, _) = call(&web, Call::get("/api/web/access").cookie(&session)).await;
+        let whats: Vec<String> = log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["what"].as_str().map(str::to_string))
+            .collect();
+        for want in [
+            format!("screen:{job}"),
+            format!("screen_opened:s1/{job}:watch"),
+            format!("screen_opened:s1/{job}:control"),
+            format!("cancel:{job}"),
+            format!("link_permissions:{share}:logs+cancel"),
+            "screen_refused".to_string(),
+        ] {
+            assert!(whats.contains(&want), "{want} not in {whats:?}");
+        }
+        let file = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert!(!file.contains(screen_cookie.split('=').nth(1).unwrap()));
+        assert!(!file.contains(path.trim_start_matches("/t/")));
+        assert!(!file.contains(crate::monitor::tests::TOKEN));
+    }
+
     #[tokio::test]
     async fn an_expired_link_opens_nothing() {
         let (web, _dir) = panel("expired");
@@ -1595,7 +2679,13 @@ mod tests {
     #[test]
     fn the_address_is_the_proxys_word_only_from_a_trusted_proxy() {
         let monitor = Monitor::open(&temp_dir("ip"), None).unwrap();
-        let web = Web::open(monitor, &temp_dir("ip2"), parse_trust("private").unwrap()).unwrap();
+        let web = Web::open(
+            monitor,
+            &temp_dir("ip2"),
+            parse_trust("private").unwrap(),
+            None,
+        )
+        .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", "203.0.113.5, 10.0.0.2".parse().unwrap());
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();

@@ -221,7 +221,16 @@ async fn forward(
         else {
             return StatusCode::BAD_GATEWAY.into_response();
         };
-        let response = join(upstream, &address.to_string(), &target, "", request, None).await;
+        let response = join(
+            upstream,
+            &address.to_string(),
+            &target,
+            "",
+            request,
+            None,
+            None,
+        )
+        .await;
         if response.status() == StatusCode::SWITCHING_PROTOCOLS {
             tracing::info!(job = %id, via, "a job's screen was opened");
         }
@@ -280,18 +289,23 @@ pub(crate) async fn passed_on(mut answer: reqwest::Response) -> Response {
     response
 }
 
+/// What ends a joined screen early: the monitor took another job's, or a
+/// web panel's link lost the right to it.
+pub(crate) type Until = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
 /// The upgrade is asked of `upstream` first, as `GET target` to `host`
 /// with `extra` header lines (the monitor's token). When it agrees, the
 /// browser gets the same 101 and the two streams are joined, byte for
-/// byte, until either side closes, or `until` changes (the monitor took
-/// another job's screen).
+/// byte, until either side closes, or `until` ends. With `view_only`, the
+/// browser's half goes through it (`crate::viewonly`): pictures only.
 pub(crate) async fn join<S>(
     mut upstream: S,
     host: &str,
     target: &str,
     extra: &str,
     request: Request<Body>,
-    until: Option<tokio::sync::watch::Receiver<u64>>,
+    until: Option<Until>,
+    view_only: Option<crate::viewonly::ViewOnly>,
 ) -> Response
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -350,17 +364,42 @@ where
         if !early.is_empty() && browser.write_all(&early).await.is_err() {
             return;
         }
-        let joined = tokio::io::copy_bidirectional(&mut browser, &mut upstream);
+        let joined = async move {
+            let Some(mut filter) = view_only else {
+                let _ = tokio::io::copy_bidirectional(&mut browser, &mut upstream).await;
+                return;
+            };
+            let (mut from_browser, mut to_browser) = tokio::io::split(browser);
+            let (mut from_upstream, mut to_upstream) = tokio::io::split(upstream);
+            let down = tokio::io::copy(&mut from_upstream, &mut to_browser);
+            let up = async {
+                let mut chunk = [0u8; 16 * 1024];
+                loop {
+                    let read = from_browser.read(&mut chunk).await?;
+                    if read == 0 {
+                        return Ok::<(), std::io::Error>(());
+                    }
+                    let Ok(pass) = filter.feed(&chunk[..read]) else {
+                        return Ok(());
+                    };
+                    if !pass.is_empty() {
+                        to_upstream.write_all(&pass).await?;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = down => {}
+                _ = up => {}
+            }
+        };
         match until {
-            Some(mut until) => {
+            Some(until) => {
                 tokio::select! {
                     _ = joined => {}
-                    _ = until.changed() => {}
+                    _ = until => {}
                 }
             }
-            None => {
-                let _ = joined.await;
-            }
+            None => joined.await,
         }
     });
     response
