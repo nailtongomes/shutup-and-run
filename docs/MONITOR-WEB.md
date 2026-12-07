@@ -1,16 +1,19 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server 0.2.58)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
 - **You** sign in with one administrator's credential. You then get the whole monitor page: servers, relays, values, templates, push, cancel, snapshot and restore, and **Take control** of a job's screen (on the screens' name, below). The managed containers of your PC are left out, because a browser elsewhere cannot reach them.
 - **A client** opens a link that you make on `/web`. It shows one server's running jobs (job, key, image, phase, how long it has run, CPU, memory), refreshed every few seconds, and what you ticked for that link:
-  - **see the log** (on by default): what a running job prints;
+  - **see the log** (on by default): what a running job prints, whole. A job that prints a token or a password shows it to the client: make that link without the log;
   - **watch the screen**: the job's screen, pictures only. The panel drops the mouse, the keyboard and the clipboard before they reach the job, whatever the browser sends;
   - **control the screen**: the same screen with the mouse and the keyboard (it includes watching);
   - **cancel**: stops a running job, after a confirmation.
 
   The link never shows the server's address or token, its metrics, the ended jobs, other servers, or anything else of the monitor. **Rotate** makes a new link, and the old one stops at the client's next request. **Revoke** ends the link.
 - **Every visit is kept for 30 days** in `web-access.jsonl`, and listed under **Access** on `/web`. A visit is a sign-in (right or wrong), a sign-out, the page opened, every action you take, and a link opened, refused or rotated. Each line has the time, the address, the browser, who it was (`admin` or `link:ID`) and what was done. Nothing in that file is a credential, a cookie or a link's secret.
+  - Tries answered `429` (an address that got 10 wrong ones in 15 minutes) are written once, then at the 10th, the 100th and so on, as `link_blocked x100`: a flood cannot fill the disk.
+  - Past 32 MiB the file keeps its newest half, whatever the days.
+  - **Wrong tries, last 24 hours, by address** on `/web` sums them. Nothing is banned: you decide, and block an address at your proxy if you want.
 
 A link's permissions live on the panel, never in the link: the link is a random secret that names its record. Nothing in it can be edited to get more. Change the ticks on `/web` and they hold from the client's next request; a screen open on a link that lost the permission closes within seconds.
 
@@ -75,7 +78,7 @@ Or point the tunnel straight at `:8789` and `:8790`. With Cloudflare's proxy on 
 
 On `/web` (the **Client links and access** link at the top of the page):
 
-1. Choose the server, write the client's name, set how many days the link lasts (`0` lasts until you rotate or revoke it), and tick what it allows.
+1. Choose the server, write the client's name (required: it is the title the client sees, instead of your name for the server), set how many days the link lasts (`0` lasts until you rotate or revoke it), and tick what it allows.
 2. Press **Make link**. Copy the link right away, because it is shown once: only its SHA-256 is kept, in `web-shares.json`.
 3. Send it to the client.
 
@@ -86,6 +89,16 @@ When the client opens `https://monitor.example.com/v/SECRET`:
 - After a rotation, the client's open page says that the link is no longer valid.
 
 If a server's jobs should be seen by only one client, that server gets one link. Showing only some `job_key`s is a later step.
+
+### A link is bound to its server, not to its name (0.2.58)
+
+A link remembers the server's address and token as they were when it was made (their SHA-256, `bound` in `web-shares.json`). When they change under the same name, the link **pauses**: the client's page says so and shows nothing, and the log, the screen and cancel answer `409`, until you press **Confirm** on `/web`. It covers:
+
+- a server saved with another address or token (a new machine, a rotated token);
+- a restore that points a name at another machine (the restore's preview names the addresses that change and the links that would pause, and asks before it does);
+- a server removed and added again under the same name (the link shows **server removed** meanwhile, and stays paused after).
+
+Confirm only when the client of the link is the client of that machine. When a machine is replaced for another client, use **Revoke every link of** that server instead. A link of 0.2.57 is bound, at the panel's first start on 0.2.58, to the server its name names then.
 
 ### A job's screen
 

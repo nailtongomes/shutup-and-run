@@ -95,6 +95,24 @@ pub struct Server {
     pub fingerprint: String,
 }
 
+impl Server {
+    /// What a web panel's client link is bound to (0.2.58): the address
+    /// and the token, hashed. The same name on another machine, or with
+    /// another token, is another server, and a link of the old one pauses.
+    pub(crate) fn identity(&self) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(format!("{}\n{}", self.url, self.token).as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+}
+
+/// The web panel's client links of one server, for the monitor to say
+/// which would pause: each one's label (or id) and the identity it is
+/// bound to. Set by the web panel; the PC's monitor has none.
+pub(crate) type LinksOf = Box<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>;
+
 impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Server")
@@ -993,6 +1011,11 @@ pub struct Monitor {
     pub(crate) web: std::sync::atomic::AtomicBool,
     /// The web panel has a name for screens (`--screen-url`, 0.2.57).
     pub(crate) web_screen: std::sync::atomic::AtomicBool,
+    /// The web panel's links of a server (0.2.58).
+    pub(crate) links: std::sync::OnceLock<LinksOf>,
+    /// Where this page itself listens: a server at that address would be
+    /// the monitor reading itself.
+    pub(crate) own: std::sync::OnceLock<SocketAddr>,
 }
 
 /// What a relay last said: its PCs, or why not.
@@ -1139,6 +1162,8 @@ impl Monitor {
             screen_port: std::sync::OnceLock::new(),
             web: std::sync::atomic::AtomicBool::new(false),
             web_screen: std::sync::atomic::AtomicBool::new(false),
+            links: std::sync::OnceLock::new(),
+            own: std::sync::OnceLock::new(),
         }))
     }
 
@@ -1406,6 +1431,48 @@ impl Monitor {
     fn server(&self, name: &str) -> Option<Server> {
         let book = self.book.lock().expect("book");
         book.servers.iter().find(|s| s.name == name).cloned()
+    }
+
+    /// The identity of the server of that name now (`Server::identity`).
+    pub(crate) fn server_identity(&self, name: &str) -> Option<String> {
+        self.server(name).map(|s| s.identity())
+    }
+
+    /// The client links of `name` that work now and would pause if its
+    /// identity became `next` (`None`: the server is removed).
+    fn pausing(&self, name: &str, now: Option<&str>, next: Option<&str>) -> Vec<String> {
+        let (Some(links), Some(now)) = (self.links.get(), now) else {
+            return Vec::new();
+        };
+        if next == Some(now) {
+            return Vec::new();
+        }
+        links(name)
+            .into_iter()
+            .filter(|(_, bound)| bound == now)
+            .map(|(label, _)| label)
+            .collect()
+    }
+
+    /// Whether `url` is this page's own address.
+    fn is_own(&self, url: &str) -> bool {
+        let Some(own) = self.own.get() else {
+            return false;
+        };
+        let rest = url
+            .strip_prefix("http://")
+            .or_else(|| url.strip_prefix("https://"))
+            .unwrap_or(url);
+        let host_port = rest.split('/').next().unwrap_or("");
+        let Some((host, port)) = host_port.rsplit_once(':') else {
+            return false;
+        };
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let local = matches!(host, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "::")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip == own.ip());
+        local && port.parse::<u16>() == Ok(own.port())
     }
 
     /// Writes the list with `change` applied, or leaves both as they were.
@@ -1693,6 +1760,13 @@ async fn save_server(
     Json(form): Json<ServerForm>,
 ) -> Response {
     let name = form.name.trim().to_string();
+    if monitor.is_own(form.url.trim()) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "that is this monitor's own address: give a server's",
+        );
+    }
+    let before = monitor.server_identity(&name);
     let result = monitor.change(|book| {
         let old = book.servers.iter().position(|s| s.name == name);
         let token = match (form.token.trim(), old) {
@@ -1723,7 +1797,9 @@ async fn save_server(
     match result {
         Ok(moved) => {
             monitor.forget(&name, moved);
-            Json(json!({"ok": true})).into_response()
+            let after = monitor.server_identity(&name);
+            let paused = monitor.pausing(&name, before.as_deref(), after.as_deref());
+            Json(json!({"ok": true, "links_paused": paused})).into_response()
         }
         Err(e) => refused(StatusCode::BAD_REQUEST, e),
     }
@@ -1736,6 +1812,7 @@ struct Named {
 }
 
 async fn remove_server(State(monitor): State<Arc<Monitor>>, Json(form): Json<Named>) -> Response {
+    let before = monitor.server_identity(&form.name);
     let result = monitor.change(|book| {
         let before = book.servers.len();
         book.servers.retain(|s| s.name != form.name);
@@ -1747,7 +1824,8 @@ async fn remove_server(State(monitor): State<Arc<Monitor>>, Json(form): Json<Nam
     match result {
         Ok(()) => {
             monitor.forget(&form.name, true);
-            Json(json!({"ok": true})).into_response()
+            let paused = monitor.pausing(&form.name, before.as_deref(), None);
+            Json(json!({"ok": true, "links_paused": paused})).into_response()
         }
         Err(e) => refused(StatusCode::NOT_FOUND, e),
     }
@@ -2774,6 +2852,22 @@ fn open_snapshot(file: Value, password: &str) -> Result<Opened, NotOpened> {
     })
 }
 
+/// Whether a snapshot's `version` is of a release after this binary's.
+fn newer_than_this(version: &str) -> bool {
+    let parse = |v: &str| -> Option<Vec<u64>> {
+        v.trim()
+            .trim_start_matches('v')
+            .split(['.', '-'])
+            .take(3)
+            .map(|p| p.parse().ok())
+            .collect()
+    };
+    match (parse(version), parse(env!("CARGO_PKG_VERSION"))) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
 /// What a restore does to one list: by name, never a value.
 fn changes<'a>(
     now: impl Iterator<Item = &'a String> + Clone,
@@ -2940,6 +3034,38 @@ async fn import(State(monitor): State<Arc<Monitor>>, Json(form): Json<ImportForm
         saved_at,
         version,
     } = opened;
+    if let Some(own) = incoming.servers.iter().find(|s| monitor.is_own(&s.url)) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "{:?} is this monitor's own address: give a server's",
+                own.name
+            ),
+        );
+    }
+    // What changes under each name a client link may be bound to: an
+    // address that moves, and the links that would pause.
+    let (moved, paused) = {
+        let book = monitor.book.lock().expect("book");
+        let mut moved = Vec::new();
+        let mut paused = Vec::new();
+        for old in &book.servers {
+            let next = incoming.servers.iter().find(|s| s.name == old.name);
+            if next.is_some_and(|n| n.url != old.url) {
+                moved.push(old.name.clone());
+            }
+            let next = match next {
+                Some(n) => Some(n.identity()),
+                None if replace => None,
+                None => Some(old.identity()),
+            };
+            for label in monitor.pausing(&old.name, Some(&old.identity()), next.as_deref()) {
+                paused.push(format!("{} ({})", label, old.name));
+            }
+        }
+        (moved, paused)
+    };
+    let newer = version.as_deref().is_some_and(newer_than_this);
     let plan = {
         let book = monitor.book.lock().expect("book");
         json!({
@@ -2968,6 +3094,9 @@ async fn import(State(monitor): State<Arc<Monitor>>, Json(form): Json<ImportForm
         "sealed": sealed,
         "saved_at": saved_at,
         "version": version,
+        "newer": newer,
+        "moved": moved,
+        "links_paused": paused,
         "page": page,
         "changes": plan,
     });
@@ -3906,6 +4035,7 @@ pub async fn serve(dir: &Path, port: u16, background: bool) -> Result<ExitCode, 
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|e| format!("{listen}: {e} (is a monitor already running?)"))?;
+    let _ = monitor.own.set(listen);
     log.raw(&format!(
         "monitor: {} on http://{listen}/, {} servers, list in {}",
         env!("CARGO_PKG_VERSION"),
@@ -5851,6 +5981,34 @@ pub(crate) mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_snapshot_of_a_later_release_is_said_to_be_newer() {
+        assert!(newer_than_this("9.9.9"));
+        assert!(newer_than_this("v99.0.0"));
+        assert!(!newer_than_this(env!("CARGO_PKG_VERSION")));
+        assert!(!newer_than_this("0.2.0"));
+        assert!(!newer_than_this("not a version"));
+    }
+
+    #[tokio::test]
+    async fn the_monitor_is_not_a_server_of_its_own() {
+        let monitor = Monitor::open(&temp_dir("own"), None).unwrap();
+        monitor.own.set("127.0.0.1:18889".parse().unwrap()).unwrap();
+        assert!(monitor.is_own("http://127.0.0.1:18889"));
+        assert!(monitor.is_own("http://localhost:18889/"));
+        assert!(monitor.is_own("http://[::1]:18889"));
+        assert!(!monitor.is_own("http://127.0.0.1:8787"));
+        assert!(!monitor.is_own("https://203.0.113.10:18889"));
+        let app = router(monitor.clone());
+        let form = json!({"name": "self", "url": "http://127.0.0.1:18889", "token": TOKEN});
+        let (status, refusal) = answer(&app, local("POST", "/api/servers", Some(form))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+        assert!(refusal["error"].as_str().unwrap().contains("own address"));
+        let file = json!({"file": {"servers": [{"name": "self", "url": "http://127.0.0.1:18889", "token": TOKEN}]}, "preview": true});
+        let (status, _) = answer(&app, local("POST", "/api/import", Some(file))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     /// The words that follow `marker` in `text`, each made of `[a-z0-9_]`.

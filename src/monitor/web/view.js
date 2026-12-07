@@ -20,6 +20,14 @@ function lost() {
 async function state() {
   const r = await request("/view/api/state");
   if (r.status === 401) { lost(); return false; }
+  // Its server changed: nothing shows until the owner confirms the link.
+  if (r.status === 409) {
+    $("status").textContent = "";
+    $("jobs").innerHTML = `<p class="warn">${esc(T.paused)}</p>`;
+    $("log-card").hidden = true;
+    open = null;
+    return true;
+  }
   if (!r.ok) return true;
   const s = r.data;
   document.title = s.server;
@@ -56,7 +64,7 @@ async function log() {
   if (!open || gone) return;
   const r = await request("/view/api/log/" + encodeURIComponent(open));
   if (r.status === 401) { lost(); return; }
-  if (r.status === 404) { $("log").textContent = T.ended; open = null; return; }
+  if (r.status === 404 || r.status === 409) { $("log").textContent = r.status === 409 ? T.paused : T.ended; open = null; return; }
   if (!r.ok) return;
   const d = r.data;
   const lines = Array.isArray(d.logs) ? d.logs.join("\n") : d.logs || T.nolog;
@@ -69,6 +77,7 @@ async function log() {
 async function post(path, body) {
   const r = await request(path, { body });
   if (r.status === 401) { notify(T.gone, "bad"); lost(); return null; }
+  if (r.status === 409) { notify(T.paused, "warn"); state(); return null; }
   if (!r.ok) { notify(r.data.error, "bad"); return null; }
   return r.data;
 }
