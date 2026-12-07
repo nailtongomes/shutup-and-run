@@ -53,8 +53,25 @@ impl std::fmt::Debug for LaunchRequest {
 pub struct Slots {
     pub total: usize,
     pub used: usize,
+    /// What a push may take: the slots not used, less one per repeat that
+    /// waits for one.
     pub free: usize,
+    /// Repeats due to start again with no slot yet (`src/repeat.rs`).
+    pub waiting: usize,
     pub draining: bool,
+}
+
+/// What a start is to a repeat (`src/repeat.rs`): its first run, which
+/// writes the repeat with the job, or a later one.
+#[derive(Debug, Clone, Copy)]
+pub enum Repeating<'a> {
+    New {
+        id: &'a str,
+        job_key: Option<&'a str>,
+        request: &'a str,
+        plan: &'a str,
+    },
+    Run(&'a str),
 }
 
 /// Where a task came from. Only a `Poll` task may skip the allowlist, and
@@ -81,7 +98,15 @@ pub enum LaunchError {
     #[error("image is not allowlisted")]
     Forbidden,
     #[error("no free slots")]
-    NoSlots { total: usize, used: usize },
+    NoSlots {
+        total: usize,
+        used: usize,
+        /// Repeats owed the next free slots before any push.
+        waiting: usize,
+    },
+    /// A server keeps at most `max_slots` repeats.
+    #[error("this server already has {limit} repeats, one per slot: stop one first")]
+    RepeatsFull { limit: usize },
     #[error("draining")]
     Draining,
     /// The machine is short of memory or disk right now. Nothing was stored.
@@ -530,10 +555,12 @@ impl Launcher {
         let used = self.used_slots().await?;
         let total = self.settings.max_slots;
         let draining = self.draining()?;
+        let waiting = self.repeats_waiting()?;
         Ok(Slots {
             total,
             used,
-            free: total.saturating_sub(used),
+            free: total.saturating_sub(used + waiting),
+            waiting,
             draining,
         })
     }
@@ -1278,7 +1305,7 @@ impl Launcher {
                 "a managed run names its definition".into(),
             ));
         }
-        let outcome = self.admit(req, source, None).await;
+        let outcome = self.admit(req, source, None, None).await;
         if let Err(err) = &outcome {
             self.count_refusal(err);
         }
@@ -1445,9 +1472,37 @@ impl Launcher {
         name: &str,
         req: LaunchRequest,
     ) -> Result<JobRecord, LaunchError> {
-        match self.admit(req, JobSource::Managed, Some(name)).await? {
+        match self
+            .admit(req, JobSource::Managed, Some(name), None)
+            .await?
+        {
             LaunchOutcome::Created(job) | LaunchOutcome::Existing(job) => Ok(job),
         }
+    }
+
+    /// A push with `repeat`, on a server: its first run, admitted like any
+    /// push, and the repeat written with it. `req` has no `job_key`: the
+    /// key, if any, is the repeat's.
+    pub async fn launch_repeating(
+        self: &Arc<Self>,
+        req: LaunchRequest,
+        repeat: Repeating<'_>,
+    ) -> Result<JobRecord, LaunchError> {
+        let outcome = self.admit(req, JobSource::Push, None, Some(repeat)).await;
+        if let Err(err) = &outcome {
+            if matches!(repeat, Repeating::New { .. }) {
+                self.count_refusal(err);
+            }
+        }
+        match outcome? {
+            LaunchOutcome::Created(job) | LaunchOutcome::Existing(job) => Ok(job),
+        }
+    }
+
+    /// Repeats owed a slot now. 0 on a history that cannot be read: the
+    /// admission that follows reads it again and says so.
+    fn repeats_waiting(&self) -> Result<usize, LaunchError> {
+        self.store.repeats_waiting(self.now()).map_err(store_err)
     }
 
     async fn admit(
@@ -1455,6 +1510,7 @@ impl Launcher {
         req: LaunchRequest,
         source: JobSource,
         managed: Option<&str>,
+        repeat: Option<Repeating<'_>>,
     ) -> Result<LaunchOutcome, LaunchError> {
         let Checked {
             spec,
@@ -1490,16 +1546,49 @@ impl Launcher {
         if self.draining()? {
             return Err(LaunchError::Draining);
         }
+        match repeat {
+            // A repeat stopped since the pass read it, or with a run that
+            // has not ended: nothing to start.
+            Some(Repeating::Run(id)) => match self.store.repeat(id).map_err(store_err)? {
+                None => return Err(LaunchError::AlreadyRunning),
+                Some(row) => {
+                    if let Some(last) = &row.last_job {
+                        if self
+                            .store
+                            .get(last)
+                            .map_err(store_err)?
+                            .is_some_and(|job| !job.is_finished())
+                        {
+                            return Err(LaunchError::AlreadyRunning);
+                        }
+                    }
+                }
+            },
+            Some(Repeating::New { .. }) => {
+                let limit = self.settings.max_slots;
+                if self.store.repeat_count().map_err(store_err)? >= limit {
+                    return Err(LaunchError::RepeatsFull { limit });
+                }
+            }
+            None => {}
+        }
         if let Some(key) = &job_key {
             if let Some(existing) = self.store.get_by_key(key).map_err(store_err)? {
                 return Ok(LaunchOutcome::Existing(existing));
             }
         }
         let used = self.used_slots().await?;
-        if used >= self.settings.max_slots {
+        // A repeat due again has the next free slot: a push, or a new
+        // repeat, waits behind it. A run of a repeat takes any free slot.
+        let waiting = match repeat {
+            Some(Repeating::Run(_)) => 0,
+            _ => self.repeats_waiting()?,
+        };
+        if used + waiting >= self.settings.max_slots {
             return Err(LaunchError::NoSlots {
                 total: self.settings.max_slots,
                 used,
+                waiting,
             });
         }
         // Inside the slot lock, like the slots: two requests of one key
@@ -1555,18 +1644,68 @@ impl Launcher {
             return Err(LaunchError::NotLending(hold));
         }
         let id = random_id();
+        let started_at = self.clock.now_unix() as i64;
         let record = NewJob {
             id: id.clone(),
             image: spec.image.clone(),
             job_key: job_key.clone(),
-            started_at: self.clock.now_unix() as i64,
+            started_at,
             callback_url,
             managed: managed.map(str::to_string),
             memory_limit: spec.memory_bytes,
             concurrency_key,
+            repeat: match repeat {
+                Some(Repeating::New { id, .. } | Repeating::Run(id)) => Some(id.to_string()),
+                None => None,
+            },
         };
-        match self.store.insert_running(&record) {
-            Ok(()) => {}
+        // The repeat first, so its job is never without it; taken back if
+        // the job cannot be written.
+        if let Some(Repeating::New {
+            id: repeat_id,
+            job_key: repeat_key,
+            request,
+            plan,
+        }) = repeat
+        {
+            let row = crate::store::RepeatRow {
+                id: repeat_id.to_string(),
+                job_key: repeat_key.map(str::to_string),
+                request: request.to_string(),
+                plan: plan.to_string(),
+                created_at: started_at,
+                runs: 1,
+                failures: 0,
+                last_job: Some(id.clone()),
+                accounted_job: None,
+                next_at: crate::repeat::NOT_DUE,
+                note: None,
+            };
+            match self.store.insert_repeat(&row) {
+                Ok(()) => {}
+                Err(StoreError::Conflict) => {
+                    return Err(LaunchError::Unavailable(
+                        "a repeat with this job_key was created at the same moment: send it again"
+                            .into(),
+                    ))
+                }
+                Err(err) => return Err(store_err(err)),
+            }
+        }
+        let inserted = self.store.insert_running(&record);
+        if inserted.is_err() {
+            if let Some(Repeating::New { id: repeat_id, .. }) = repeat {
+                let _ = self.store.delete_repeat(repeat_id);
+            }
+        }
+        match inserted {
+            Ok(()) => {
+                if let Some(Repeating::Run(repeat_id)) = repeat {
+                    self.store
+                        .repeat_started(repeat_id, &id, crate::repeat::NOT_DUE)
+                        .map_err(store_err)?;
+                }
+            }
             // Another process changed the mode since the check above.
             Err(StoreError::Mode) if managed.is_some() => return Err(LaunchError::JobsMode),
             Err(StoreError::Mode) => return Err(LaunchError::ManagedMode),
@@ -2375,7 +2514,7 @@ fn validate_command(command: Option<Vec<String>>) -> Result<Option<Vec<String>>,
     Ok(Some(command))
 }
 
-fn validate_job_key(job_key: Option<String>) -> Result<Option<String>, LaunchError> {
+pub(crate) fn validate_job_key(job_key: Option<String>) -> Result<Option<String>, LaunchError> {
     let Some(key) = job_key else {
         return Ok(None);
     };
@@ -2419,6 +2558,7 @@ fn validate_concurrency_key(key: Option<String>) -> Result<Option<String>, Launc
 pub fn retry_after_secs(err: &LaunchError) -> Option<u64> {
     match err {
         LaunchError::NoSlots { .. } | LaunchError::KeyBusy(_) => Some(15),
+        LaunchError::RepeatsFull { .. } => None,
         LaunchError::Committed(_) => Some(30),
         LaunchError::LowResources(short) if short.resource == "disk" => Some(600),
         LaunchError::LowResources(_) => Some(60),
@@ -2443,6 +2583,7 @@ pub fn refusal_reason(err: &LaunchError) -> &'static str {
         LaunchError::BadRequest(_) => "bad_request",
         LaunchError::Forbidden => "not_allowlisted",
         LaunchError::NoSlots { .. } => "no_slots",
+        LaunchError::RepeatsFull { .. } => "repeats_full",
         LaunchError::Draining => "draining",
         LaunchError::LowResources(short) if short.resource == "disk" => "low_disk",
         LaunchError::LowResources(_) => "low_memory",
@@ -3266,7 +3407,14 @@ mod tests {
         mock.seed_running("aa11", 1_700_000_100).await;
         mock.seed_running("bb22", 1_700_000_100).await;
         let err = launcher.launch(job("alpine", None)).await.unwrap_err();
-        assert!(matches!(err, LaunchError::NoSlots { used: 2, total: 2 }));
+        assert!(matches!(
+            err,
+            LaunchError::NoSlots {
+                used: 2,
+                total: 2,
+                ..
+            }
+        ));
         assert_eq!(mock.start_count().await, 0);
     }
 
@@ -3383,7 +3531,14 @@ mod tests {
         assert_eq!(mock.start_count().await, 0);
         assert_eq!(launcher.slots().await.unwrap().used, 1);
         let err = launcher.launch(job("alpine", None)).await.unwrap_err();
-        assert!(matches!(err, LaunchError::NoSlots { used: 1, total: 1 }));
+        assert!(matches!(
+            err,
+            LaunchError::NoSlots {
+                used: 1,
+                total: 1,
+                ..
+            }
+        ));
         let view = launcher.job(&created.id, true).await.unwrap().unwrap();
         assert_eq!(view.status(), "running");
         launcher.settled().await;

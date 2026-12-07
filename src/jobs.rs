@@ -902,6 +902,7 @@ mod tests {
                     managed: None,
                     memory_limit: None,
                     concurrency_key: None,
+                    repeat: None,
                 })
                 .unwrap();
             store
@@ -1010,6 +1011,7 @@ mod tests {
                     managed: None,
                     memory_limit: None,
                     concurrency_key: None,
+                    repeat: None,
                 })
                 .unwrap();
         };

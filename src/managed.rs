@@ -605,7 +605,9 @@ fn next_due(row: &ManagedRow, definition: &Definition, last: Option<&JobRecord>)
 fn deferral(err: &LaunchError) -> String {
     match err {
         LaunchError::Draining => "the worker is paused".to_string(),
-        LaunchError::NoSlots { total, used } => format!("no free slot ({used} of {total} in use)"),
+        LaunchError::NoSlots { total, used, .. } => {
+            format!("no free slot ({used} of {total} in use)")
+        }
         LaunchError::Forbidden => "image is not allowlisted".to_string(),
         other => other.to_string(),
     }
@@ -754,6 +756,7 @@ pub fn spawn(launcher: Arc<Launcher>) {
     tokio::spawn(async move {
         loop {
             pass(&launcher).await;
+            crate::repeat::pass(&launcher).await;
             tokio::select! {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(PASS_SECS)) => {}
                 _ = launcher.managed_changed.notified() => {
@@ -1434,6 +1437,7 @@ mod tests {
             managed: None,
             memory_limit: None,
             concurrency_key: None,
+            repeat: None,
         };
         assert!(matches!(
             m.store().insert_running(&outside),
@@ -1548,6 +1552,7 @@ mod tests {
                 managed: Some("rpa".into()),
                 memory_limit: None,
                 concurrency_key: None,
+                repeat: None,
             })
             .unwrap();
         m.mock.seed_running("feed01", T0 + 3600).await;

@@ -105,6 +105,9 @@ pub struct NewJob {
     /// The caller's `concurrency_key`: at most `max_jobs_per_key` unfinished
     /// rows carry the same one.
     pub concurrency_key: Option<String>,
+    /// The repeat this run belongs to (`src/repeat.rs`). None for any
+    /// other job.
+    pub repeat: Option<String>,
 }
 
 /// A job that has not ended, for `GET /v1/jobs?state=running`: its row and
@@ -113,6 +116,48 @@ pub struct NewJob {
 pub struct Unfinished {
     pub job: JobRecord,
     pub concurrency_key: Option<String>,
+    /// The repeat it is a run of, if any.
+    pub repeat: Option<String>,
+}
+
+/// A repeat (`src/repeat.rs`): a pushed request a server starts again
+/// after each run ends. `request` holds the env: it never leaves the
+/// history, and goes when the repeat is stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepeatRow {
+    pub id: String,
+    pub job_key: Option<String>,
+    pub request: String,
+    pub plan: String,
+    pub created_at: i64,
+    pub runs: i64,
+    /// Runs in a row whose container could not even be created.
+    pub failures: i64,
+    pub last_job: Option<String>,
+    /// The last run whose end was counted.
+    pub accounted_job: Option<String>,
+    /// The next start is due at this time.
+    pub next_at: i64,
+    /// Why the last start did not happen. Words of this program only.
+    pub note: Option<String>,
+}
+
+const REPEAT_COLUMNS: &str = "id, job_key, request, plan, created_at, runs, failures, last_job, accounted_job, next_at, note";
+
+fn map_repeat(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepeatRow> {
+    Ok(RepeatRow {
+        id: row.get(0)?,
+        job_key: row.get(1)?,
+        request: row.get(2)?,
+        plan: row.get(3)?,
+        created_at: row.get(4)?,
+        runs: row.get(5)?,
+        failures: row.get(6)?,
+        last_job: row.get(7)?,
+        accounted_job: row.get(8)?,
+        next_at: row.get(9)?,
+        note: row.get(10)?,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -230,6 +275,19 @@ impl Store {
                 image TEXT PRIMARY KEY,
                 last_used INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS repeats (
+                id TEXT PRIMARY KEY,
+                job_key TEXT UNIQUE,
+                request TEXT NOT NULL,
+                plan TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                runs INTEGER NOT NULL DEFAULT 0,
+                failures INTEGER NOT NULL DEFAULT 0,
+                last_job TEXT,
+                accounted_job TEXT,
+                next_at INTEGER NOT NULL,
+                note TEXT
+            );
             ",
         )
         .map_err(sql)?;
@@ -250,6 +308,7 @@ impl Store {
         // 0.2.25, are NULL but while an image downloads. `memory_limit`,
         // 0.2.33: NULL is no limit, or a row older than the column.
         // `concurrency_key`, 0.2.34: NULL is a job that named none.
+        // `repeat`, 0.2.60: NULL is a job that is no run of a repeat.
         for column in [
             "callback_state TEXT",
             "oom_killed INTEGER",
@@ -262,6 +321,7 @@ impl Store {
             "pull_total INTEGER",
             "memory_limit INTEGER",
             "concurrency_key TEXT",
+            "repeat TEXT",
         ] {
             match conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {column}"), []) {
                 Ok(_) => {}
@@ -320,8 +380,8 @@ impl Store {
             "jobs"
         };
         let result = conn.execute(
-            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9
+            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key, repeat)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10
              WHERE COALESCE((SELECT value FROM meta WHERE key = 'mode'), 'jobs') = ?7",
             params![
                 job.id,
@@ -332,7 +392,8 @@ impl Store {
                 job.managed,
                 mode,
                 job.memory_limit,
-                job.concurrency_key
+                job.concurrency_key,
+                job.repeat
             ],
         );
         match result {
@@ -375,7 +436,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat
                  FROM jobs WHERE ended_at IS NULL ORDER BY started_at, rowid",
             )
             .map_err(sql)?;
@@ -384,6 +445,7 @@ impl Store {
                 Ok(Unfinished {
                     job: map_job(row)?,
                     concurrency_key: row.get(16)?,
+                    repeat: row.get(17)?,
                 })
             })
             .map_err(sql)?
@@ -398,7 +460,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat
                  FROM jobs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(sql)?;
@@ -407,6 +469,7 @@ impl Store {
                 Ok(Unfinished {
                     job: map_job(row)?,
                     concurrency_key: row.get(16)?,
+                    repeat: row.get(17)?,
                 })
             })
             .map_err(sql)?
@@ -936,6 +999,152 @@ impl Store {
         Ok(changed > 0)
     }
 
+    // -- repeats (`src/repeat.rs`)
+
+    pub fn insert_repeat(&self, row: &RepeatRow) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            &format!("INSERT INTO repeats ({REPEAT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+            params![
+                row.id,
+                row.job_key,
+                row.request,
+                row.plan,
+                row.created_at,
+                row.runs,
+                row.failures,
+                row.last_job,
+                row.accounted_job,
+                row.next_at,
+                row.note
+            ],
+        )
+        .map(|_| ())
+        .map_err(|err| {
+            if is_constraint(&err) {
+                StoreError::Conflict
+            } else {
+                sql(err)
+            }
+        })
+    }
+
+    pub fn repeats(&self) -> Result<Vec<RepeatRow>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {REPEAT_COLUMNS} FROM repeats ORDER BY created_at, rowid"
+            ))
+            .map_err(sql)?;
+        let rows = stmt.query_map([], map_repeat).map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    pub fn repeat(&self, id: &str) -> Result<Option<RepeatRow>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row(
+            &format!("SELECT {REPEAT_COLUMNS} FROM repeats WHERE id = ?1"),
+            [id],
+            map_repeat,
+        )
+        .optional()
+        .map_err(sql)
+    }
+
+    pub fn repeat_by_key(&self, key: &str) -> Result<Option<RepeatRow>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row(
+            &format!("SELECT {REPEAT_COLUMNS} FROM repeats WHERE job_key = ?1"),
+            [key],
+            map_repeat,
+        )
+        .optional()
+        .map_err(sql)
+    }
+
+    pub fn repeat_count(&self) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row("SELECT COUNT(*) FROM repeats", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|n| n.max(0) as usize)
+        .map_err(sql)
+    }
+
+    /// The repeats whose next start is due and that have no run: each is
+    /// owed the next free slot, before any push.
+    pub fn repeats_waiting(&self, now: i64) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row(
+            "SELECT COUNT(*) FROM repeats r WHERE r.next_at <= ?1 AND NOT EXISTS
+               (SELECT 1 FROM jobs j WHERE j.id = r.last_job AND j.ended_at IS NULL)",
+            [now],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n.max(0) as usize)
+        .map_err(sql)
+    }
+
+    /// A run of the repeat started: counted, and not due again before its
+    /// end is.
+    pub fn repeat_started(&self, id: &str, job: &str, next_at: i64) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "UPDATE repeats SET last_job = ?2, runs = runs + 1, next_at = ?3, note = NULL WHERE id = ?1",
+            params![id, job, next_at],
+        )
+        .map(|_| ())
+        .map_err(sql)
+    }
+
+    /// The end of `job` counted: the failures in a row and the next start.
+    pub fn repeat_accounted(
+        &self,
+        id: &str,
+        job: &str,
+        failures: i64,
+        next_at: i64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "UPDATE repeats SET accounted_job = ?2, failures = ?3, next_at = ?4 WHERE id = ?1",
+            params![id, job, failures, next_at],
+        )
+        .map(|_| ())
+        .map_err(sql)
+    }
+
+    /// A start that did not happen: why, and, for one that cannot happen
+    /// soon, the failures in a row and when to try again.
+    pub fn repeat_deferred(
+        &self,
+        id: &str,
+        note: &str,
+        retry: Option<(i64, i64)>,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        match retry {
+            None => conn.execute(
+                "UPDATE repeats SET note = ?2 WHERE id = ?1",
+                params![id, note],
+            ),
+            Some((failures, next_at)) => conn.execute(
+                "UPDATE repeats SET note = ?2, failures = ?3, next_at = ?4 WHERE id = ?1",
+                params![id, note, failures, next_at],
+            ),
+        }
+        .map(|_| ())
+        .map_err(sql)
+    }
+
+    /// Stops a repeat: its row, and with it the request it kept, go.
+    pub fn delete_repeat(&self, id: &str) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute("DELETE FROM repeats WHERE id = ?1", [id])
+            .map(|n| n > 0)
+            .map_err(sql)
+    }
+
     pub fn managed_rows(&self) -> Result<Vec<ManagedRow>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
@@ -1397,6 +1606,7 @@ mod tests {
             managed: None,
             memory_limit: None,
             concurrency_key: None,
+            repeat: None,
         }
     }
 
