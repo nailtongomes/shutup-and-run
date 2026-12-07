@@ -13,16 +13,37 @@ pub const GIB: u64 = 1024 * 1024 * 1024;
 /// The shared-PC defaults. Memory figures shrink on a small machine, see
 /// `shared_pc_memory`.
 pub const SHARED_PC_CPUS: f64 = 1.0;
-pub const SHARED_PC_MEMORY: u64 = 2 * GIB;
+/// 1.5 GiB, the server's per-job figure too: a browser job of the usual
+/// image runs in 1 GiB and peaks near 1.3 GiB (it was 2 GiB).
+pub const SHARED_PC_MEMORY: u64 = 3 * GIB / 2;
 pub const SHARED_PC_MIN_DISK: u64 = 5 * GIB;
 
 /// Per-job memory, and the free memory a new job needs, on a shared PC:
-/// 2 GiB, or half of what the machine (the WSL2 VM) has when that is less.
-/// A machine that reports nothing gets the 2 GiB.
+/// 1.5 GiB, or half of what the machine (the WSL2 VM) has when that is
+/// less, under 3 GiB. A machine that reports nothing gets the 1.5 GiB.
 pub fn shared_pc_memory(total: Option<u64>) -> u64 {
     match total {
         Some(total) => SHARED_PC_MEMORY.min(total / 2),
         None => SHARED_PC_MEMORY,
+    }
+}
+
+/// Where a memory figure in force came from when the config does not set
+/// it: the profile's own default, or half of a machine too small for it.
+/// Shown beside the figure by the doctor, `status`, `config show` and the
+/// local page, so the number is never a mystery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryDefault {
+    Profile,
+    HalfOfMachine,
+}
+
+/// Which of the two `shared_pc_memory` gives for this machine.
+pub fn shared_pc_memory_default(total: Option<u64>) -> MemoryDefault {
+    match total {
+        Some(total) if total / 2 < SHARED_PC_MEMORY => MemoryDefault::HalfOfMachine,
+        _ => MemoryDefault::Profile,
     }
 }
 
@@ -281,11 +302,21 @@ mod tests {
 
     #[test]
     fn a_small_machine_gets_a_smaller_job() {
-        assert_eq!(shared_pc_memory(None), 2 * GIB);
-        assert_eq!(shared_pc_memory(Some(16 * GIB)), 2 * GIB);
-        assert_eq!(shared_pc_memory(Some(4 * GIB)), 2 * GIB);
-        // The VM of an 8 GiB PC at 40%.
-        assert_eq!(shared_pc_memory(Some(3 * GIB)), 3 * GIB / 2);
+        let job = 3 * GIB / 2;
+        assert_eq!(shared_pc_memory(None), job);
+        assert_eq!(shared_pc_memory(Some(16 * GIB)), job);
+        // The VM of an 8 GiB PC at 40%: 3276 MiB, room for the full figure.
+        assert_eq!(shared_pc_memory(Some(3276 * 1024 * 1024)), job);
+        assert_eq!(shared_pc_memory(Some(3 * GIB)), job);
+        // Under 3 GiB, half of it: the VM of a 4 GiB PC.
+        assert_eq!(shared_pc_memory(Some(2 * GIB)), GIB);
+        for total in [None, Some(16 * GIB), Some(3 * GIB)] {
+            assert_eq!(shared_pc_memory_default(total), MemoryDefault::Profile);
+        }
+        assert_eq!(
+            shared_pc_memory_default(Some(3 * GIB - 1)),
+            MemoryDefault::HalfOfMachine
+        );
     }
 
     #[test]

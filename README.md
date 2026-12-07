@@ -158,9 +158,9 @@ The customer's interactive work has priority over job throughput. On a shared PC
 | Layer | `shared-pc` default | Set with |
 | --- | --- | --- |
 | The WSL2 VM (Windows only) | about 40% of the RAM, half the logical processors | `%UserProfile%\.wslconfig`, through `shutup-and-run wsl limits` |
-| Each job | 1 CPU, 2 GiB of memory, no swap beyond it | `max_job_cpus`, `max_job_memory` |
+| Each job | 1 CPU, 1.5 GiB of memory, no swap beyond it | `max_job_cpus`, `max_job_memory` |
 | Jobs at once | 1 | `max_slots` |
-| Starting a job | only with 2 GiB of memory and 5 GiB of disk free | `min_free_memory`, `min_free_disk` |
+| Starting a job | only with 1.5 GiB of memory and 5 GiB of disk free | `min_free_memory`, `min_free_disk` |
 | Jobs at once, by memory | the memory limits of the jobs running, plus the new one's, within the machine's memory less `min_free_memory` (`JOBS_MEMORY_COMMITTED`) | `max_job_memory`, `min_free_memory` |
 | Starting a job (Windows, optional) | only after the PC was not used for N seconds; off by default | `min_idle_secs` |
 | Starting a job, when (optional) | only inside the hours the machine lends itself, like `mon-fri 19-07; sat,sun`; any time by default | `lend_hours` |
@@ -172,8 +172,8 @@ The customer's interactive work has priority over job throughput. On a shared PC
 - The limits are enforced by Docker (`NanoCpus`, `Memory`, `MemorySwap`), on a pushed job and on a pulled one. A task that names no `cpu` or `memory` gets the machine's limit; one that names less gets what it asked; one that names more is refused with the limit in the answer.
 - Outside `lend_hours`, on the battery below 60%, while the person presents or has a program in full screen, or on a metered network, a push is answered `503` `not lending now` and a pull worker does not ask for work. A job already running goes on in every case.
 - While memory or disk is short, a push is answered `503` `insufficient resources` and a pull worker simply does not ask for work, so no task is claimed and then dropped. It resumes by itself. `status` shows `waiting_for`.
-- Before every job the worker also judges the computer itself, on Windows the PC and not only the WSL2 VM: **healthy**, **warning** or **blocked**. Blocked (under 10% of memory or 2 GiB of disk, processors saturated, a reading that could not be taken, three jobs killed for memory in half an hour) starts nothing, answers a push with `503` `blocked for safety`, and clears by itself. A warning (under 8 GiB of memory or 2 processors or fewer, memory under 20%, processors busy) starts a job only after the owner of the computer read the risks and said yes, once, on the local page or with `shutup-and-run safety authorize` at a terminal; until then a push gets `503` `authorization required`. When the owner already agreed in the contract, whoever installs records that consent at the machine with `shutup-and-run wsl install --owner-consent` (or `shutup-and-run safety authorize --owner-consent`), and the PC is ready at once. No config key or API field says yes, and the yes never lifts a block. `shutup-and-run safety` shows the state; a job killed for memory is reported as such (`oom_killed`). The thresholds and what is not covered are in [docs/WINDOWS.md](docs/WINDOWS.md#sharing-the-pc).
-- Where the service sees under 4 GiB (an 8 GiB PC gives WSL2 about 3.2 GiB), the two memory figures are half of what it sees. Not every PC can run a 2 GiB job.
+- Before every job the worker also judges the computer itself, on Windows the PC and not only the WSL2 VM: **healthy**, **warning** or **blocked**. Blocked (under 10% of memory or 2 GiB of disk, processors saturated, a reading that could not be taken, three jobs killed for memory in half an hour) starts nothing, answers a push with `503` `blocked for safety`, and clears by itself. A warning (under 7 GiB of memory, so a PC sold with 8 GB is not small, or 2 processors or fewer, memory under 20%, processors busy) starts a job only after the owner of the computer read the risks and said yes, once, on the local page or with `shutup-and-run safety authorize` at a terminal; until then a push gets `503` `authorization required`. When the owner already agreed in the contract, whoever installs records that consent at the machine with `shutup-and-run wsl install --owner-consent` (or `shutup-and-run safety authorize --owner-consent`), and the PC is ready at once. No config key or API field says yes, and the yes never lifts a block. `shutup-and-run safety` shows the state; a job killed for memory is reported as such (`oom_killed`). The thresholds and what is not covered are in [docs/WINDOWS.md](docs/WINDOWS.md#sharing-the-pc).
+- Where the service sees under 3 GiB, the two memory figures are half of what it sees, so a small PC is not asked for a job it cannot hold. An 8 GiB PC gives WSL2 about 3.2 GiB, which holds the full 1.5 GiB. The doctor, `status`, `config show` and the local page say where each figure came from: `(default of the profile shared-pc)`, or `(half of this machine's memory: it has less than 3.0 GiB)`; a figure the config sets has no note.
 - The `shared-pc` profile is the default on Windows, also for a worker installed before 0.2.6. On a Linux desktop: `shutup-and-run config set resource_profile shared-pc --apply`. A Linux server is unchanged unless you set it.
 - `.wslconfig` belongs to the user and covers every WSL2 distribution. The install writes it only when it does not exist and the PC has no other distribution. An existing file is changed only by `shutup-and-run wsl limits --apply`, which keeps every other line and a backup. A change takes effect when WSL restarts; this program never runs `wsl --shutdown`.
 
@@ -360,7 +360,7 @@ The keys are the same in both. An unknown key is refused.
 | `allowlist` | `SHUTUP_AND_RUN_ALLOWLIST` | Images that may run. Required unless `poll_any_image`. Comma-separated in the environment. |
 | `resource_profile` | `SHUTUP_AND_RUN_RESOURCE_PROFILE` | `shared-pc` or `none`. Default `shared-pc` when `worker_os` is `windows`, otherwise `none`. See [Protecting the PC](#protecting-the-pc). |
 | `max_job_cpus` | `SHUTUP_AND_RUN_MAX_JOB_CPUS` | Most CPU per job, and the default: `"1"`, `"0.5"`. Unset under `none`: no limit. |
-| `max_job_memory` | `SHUTUP_AND_RUN_MAX_JOB_MEMORY` | The same for memory: `"2g"`, `"512m"`. |
+| `max_job_memory` | `SHUTUP_AND_RUN_MAX_JOB_MEMORY` | The same for memory: `"1.5g"`, `"512m"`. |
 | `min_free_memory` | `SHUTUP_AND_RUN_MIN_FREE_MEMORY` | No new job below this much available memory. `"0"`: not checked. |
 | `min_free_disk` | `SHUTUP_AND_RUN_MIN_FREE_DISK` | The same for the disk Docker writes to: its `data-root` in `/etc/docker/daemon.json`, else `/var/lib/docker`. |
 | `min_idle_secs` | `SHUTUP_AND_RUN_MIN_IDLE_SECS` | Windows only: a new job waits until the PC was not used for this many seconds. `0` (the default): off. |
@@ -403,7 +403,7 @@ $ shutup-and-run doctor
 ok   config                 /etc/shutup-and-run/config.json
 ok   docker                 answers
 ok   service                running (active), listening on 127.0.0.1:8787
-ok   resources              profile shared-pc; per job: cpu 1, memory 2.0 GiB; a new job needs free memory 2.0 GiB, free disk 5.0 GiB; free now: memory 15.1 GiB, disk 5.2 GiB
+ok   resources              profile shared-pc; per job: cpu 1, memory 1.5 GiB (default of the profile shared-pc); a new job needs free memory 1.5 GiB (default of the profile shared-pc), free disk 5.0 GiB; free now: memory 15.1 GiB, disk 5.2 GiB
 ok   safety                 healthy: nothing in the way of a new job
 --   last-job               job c914c6e4bfec26c1e58959f054a3d01c (alpine): the container exited with code 3
                             hint: Read what it printed: `shutup-and-run jobs logs c914c6e4bfec26c1e58959f054a3d01c`.
@@ -470,13 +470,13 @@ A task, the same JSON on a push, in a poll answer, and in a manifest:
   "command": ["python", "main.py"],
   "timeout_secs": 3600,
   "cpu": 1,
-  "memory": "2g",
+  "memory": "1.2g",
   "shm": "1g",
   "callback_url": "https://n8n.example/webhook/done"
 }
 ```
 
-Only `image` is required. Unknown fields are refused. `job_key` makes a retry safe on that one machine: the same key returns the same job and starts nothing. `reason` in the result is `exited`, `timeout_kill`, `start_failed`, `interrupted` (the machine, WSL, Docker or the worker stopped under the job; it is not run again) or `launcher_kill` (canceled). `DELETE /v1/jobs/{id}` cancels a job, `GET /v1/jobs?state=running` lists the ones running and `GET /v1/jobs?state=ended` the ones that ended last.
+Only `image` is required. A job may ask for less than the machine's `max_job_memory` (here `1.2g` under a shared PC's 1.5 GiB) and gets what it asked; one that asks for more is refused, never cut down. Unknown fields are refused. `job_key` makes a retry safe on that one machine: the same key returns the same job and starts nothing. `reason` in the result is `exited`, `timeout_kill`, `start_failed`, `interrupted` (the machine, WSL, Docker or the worker stopped under the job; it is not run again) or `launcher_kill` (canceled). `DELETE /v1/jobs/{id}` cancels a job, `GET /v1/jobs?state=running` lists the ones running and `GET /v1/jobs?state=ended` the ones that ended last.
 
 **Pull.** With `poll_url` set, the machine POSTs to it every `poll_interval_secs` (30 seconds, and never less), only when it has a free slot, is not paused and is not short of memory or disk:
 

@@ -4444,8 +4444,9 @@ mod tests {
         // What the service then gives one job inside such a VM.
         let job =
             |ram| crate::resources::shared_pc_memory(Some(wsl_budget(ram, 4).0 * 1024 * 1024));
-        assert_eq!(job(16 * GIB), 2 * GIB);
-        assert_eq!(job(8 * GIB), 3276 * 1024 * 1024 / 2);
+        assert_eq!(job(16 * GIB), 3 * GIB / 2);
+        // An 8 GiB PC's VM (3276 MB) holds the full 1.5 GiB.
+        assert_eq!(job(8 * GIB), 3 * GIB / 2);
         assert_eq!(job(4 * GIB), GIB);
     }
 

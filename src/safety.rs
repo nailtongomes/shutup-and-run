@@ -30,8 +30,12 @@ const MIB: u64 = 1024 * 1024;
 pub const NOTICE_VERSION: u32 = 1;
 
 /// A PC with less memory than this, or this many processors or fewer, is
-/// small: a job is a visible share of it.
-pub const SMALL_MEMORY: u64 = 8 * GIB;
+/// small: a job is a visible share of it. 7 GiB, not 8: a PC sold with
+/// 8 GB tells Windows 7.6 to 7.9 GiB (the firmware and the graphics keep
+/// the rest), and `< 8 GiB` made every one of them small. A 1.5 GiB job is
+/// 21% of 7 GiB, less than the 25% a 2 GiB job was of the 8 GiB that
+/// passed before. The memory checks below still warn and block on a PC in use.
+pub const SMALL_MEMORY: u64 = 7 * GIB;
 pub const SMALL_CPUS: u64 = 2;
 
 /// Available memory, as a share of the total: below the first a warning,
@@ -845,6 +849,21 @@ mod tests {
         // Between 10% and 20% of the PC: a warning.
         let found = run(&windows_pc(8, 16 * GIB, 3 * GIB));
         assert_eq!(codes(&found), vec![(MEMORY_LOW, Level::Warning)]);
+    }
+
+    #[test]
+    fn a_pc_sold_with_8_gb_is_not_small_and_one_under_7_gib_is() {
+        // What Windows reports for 8 GB with a share kept by the graphics.
+        let found = run(&windows_pc(4, 7 * GIB + 800 * MIB, 4 * GIB));
+        assert_eq!(codes(&found), vec![]);
+        assert_eq!(admission(&found, None), Admission::Open);
+        let found = run(&windows_pc(4, 7 * GIB, 4 * GIB));
+        assert_eq!(codes(&found), vec![]);
+        let found = run(&windows_pc(4, 7 * GIB - MIB, 4 * GIB));
+        assert_eq!(codes(&found), vec![(SMALL_MACHINE, Level::Warning)]);
+        // Two processors stay small, whatever the memory.
+        let found = run(&windows_pc(2, 16 * GIB, 9 * GIB));
+        assert_eq!(codes(&found), vec![(SMALL_MACHINE, Level::Warning)]);
     }
 
     #[test]

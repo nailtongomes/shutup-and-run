@@ -16,8 +16,8 @@
     "CERTIFICATE_ID": null
   },
   "cpu": 1,
-  "memory": "2g",
-  "shm": "2g",
+  "memory": "1.5g",
+  "shm": "1g",
   "timeout_secs": 1800,
   "policy": "interval",
   "interval_secs": 900,

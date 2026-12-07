@@ -167,8 +167,8 @@
     <h2>Emprestar o PC não pode parecer perder o PC.</h2>
     <p class="intro">Clientes emprestam as máquinas porque nada disso atrapalha o dia deles. Essas regras são fixas no programa, e nada as desliga de longe.</p>
     <ul class="trust">
-      <li>Todo contêiner tem limite de CPU e de memória. Uma tarefa que pede mais do que o PC pode dar é recusada, nunca espremida.</li>
-      <li>Nenhuma tarefa nova começa com pouca memória ou pouco disco. Num PC pequeno, nada começa até o dono autorizar.</li>
+      <li>Todo contêiner tem limite de CPU e de memória, no PC de um cliente 1 CPU e 1,5 GiB. Uma tarefa que pede mais do que o PC pode dar é recusada, nunca espremida.</li>
+      <li>Nenhuma tarefa nova começa com pouca memória ou pouco disco. Num PC pequeno (menos de 7 GiB, então não um vendido com 8 GB), nada começa até o dono autorizar.</li>
       <li>Uma tarefa em andamento nunca é derrubada porque a pessoa voltou. O trabalho novo apenas espera.</li>
       <li>Só rodam as imagens que você permite. Ninguém pede portas, montagens ou contêineres privilegiados.</li>
       <li>O PC nunca abre uma porta para a internet, e a página local só responde à própria máquina.</li>
@@ -185,6 +185,7 @@
       <div class="fact"><b>1 binário</b><span>estático, cerca de 15 MB, com o SQLite dentro</span></div>
       <div class="fact"><b>&lt; 10 MiB</b><span>de RAM para o programa enquanto as tarefas rodam</span></div>
       <div class="fact"><b>0 portas</b><span>para abrir no PC de um cliente</span></div>
+      <div class="fact"><b>1,5 GiB</b><span>por tarefa no PC de um cliente: um de 8 GB já recebe trabalho</span></div>
       <div class="fact"><b>33 MiB</b><span>para um relay com 500 conexões sobre TLS</span></div>
     </div>
   </div>

@@ -1501,7 +1501,7 @@ fn computer_section(view: &View) -> String {
     rows.push((
         lang.t("Limit of each job", "Limite de cada tarefa"),
         format!(
-            "CPU: {}, {}: {}",
+            "CPU: {}, {}: {}{}",
             limits
                 .max_job_cpus
                 .map(|c| c.to_string())
@@ -1511,6 +1511,23 @@ fn computer_section(view: &View) -> String {
                 .max_job_memory_bytes
                 .map(human)
                 .unwrap_or_else(|| no_limit.to_string()),
+            limits.memory_note(limits.max_job_memory_default, lang),
+        ),
+    ));
+    let not_checked = lang.t("not checked", "não verificado");
+    let at_least = |bytes: u64| match bytes {
+        0 => not_checked.to_string(),
+        bytes => human(bytes),
+    };
+    rows.push((
+        lang.t("A new job needs free", "Uma tarefa nova precisa de livre"),
+        format!(
+            "{}: {}{}, {}: {}",
+            lang.t("memory", "memória"),
+            at_least(limits.min_free_memory_bytes),
+            limits.memory_note(limits.min_free_memory_default, lang),
+            lang.t("disk", "disco"),
+            at_least(limits.min_free_disk_bytes),
         ),
     ));
     rows.push((
@@ -3364,6 +3381,13 @@ pub struct Limits {
     /// Below these a new job waits. Zero: not checked.
     pub min_free_memory_bytes: u64,
     pub min_free_disk_bytes: u64,
+    /// Where each memory figure came from when the config does not set it:
+    /// `profile` (the profile's default) or `half_of_machine` (a machine
+    /// too small for it gets half of its memory). Absent: the config set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_job_memory_default: Option<crate::resources::MemoryDefault>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_free_memory_default: Option<crate::resources::MemoryDefault>,
 }
 
 impl Limits {
@@ -3381,6 +3405,34 @@ impl Limits {
             max_job_memory_bytes: settings.max_job_memory,
             min_free_memory_bytes: settings.min_free_memory,
             min_free_disk_bytes: settings.min_free_disk,
+            max_job_memory_default: settings.max_job_memory_default,
+            min_free_memory_default: settings.min_free_memory_default,
+        }
+    }
+
+    /// Why a memory figure is what it is, after the figure, in English or
+    /// Portuguese: empty when the config set it.
+    pub(crate) fn memory_note(
+        &self,
+        default: Option<crate::resources::MemoryDefault>,
+        lang: Lang,
+    ) -> String {
+        use crate::resources::{human, MemoryDefault, SHARED_PC_MEMORY};
+        match default {
+            None => String::new(),
+            Some(MemoryDefault::Profile) => format!(
+                " ({} {})",
+                lang.t("default of the profile", "padrão do perfil"),
+                self.profile
+            ),
+            Some(MemoryDefault::HalfOfMachine) => format!(
+                " ({} {})",
+                lang.t(
+                    "half of this machine's memory: it has less than",
+                    "metade da memória desta máquina: ela tem menos de"
+                ),
+                human(2 * SHARED_PC_MEMORY)
+            ),
         }
     }
 
@@ -3393,11 +3445,13 @@ impl Limits {
             bytes => human(bytes),
         };
         format!(
-            "profile {}; per job: cpu {}, memory {}; a new job needs free memory {}, free disk {}",
+            "profile {}; per job: cpu {}, memory {}{}; a new job needs free memory {}{}, free disk {}",
             self.profile,
             or_none(self.max_job_cpus.map(|c| c.to_string())),
             or_none(self.max_job_memory_bytes.map(human)),
+            self.memory_note(self.max_job_memory_default, Lang::En),
             or_off(self.min_free_memory_bytes),
+            self.memory_note(self.min_free_memory_default, Lang::En),
             or_off(self.min_free_disk_bytes),
         )
     }
@@ -4032,9 +4086,11 @@ mod tests {
         let limits = Limits {
             profile: "shared-pc".into(),
             max_job_cpus: Some(1.0),
-            max_job_memory_bytes: Some(2 * GIB),
-            min_free_memory_bytes: 2 * GIB,
-            min_free_disk_bytes: 0,
+            max_job_memory_bytes: Some(3 * GIB / 2),
+            min_free_memory_bytes: GIB,
+            min_free_disk_bytes: 5 * GIB,
+            max_job_memory_default: Some(crate::resources::MemoryDefault::Profile),
+            min_free_memory_default: None,
         };
         let mut computer = Computer {
             host: Some(Feed {
@@ -4077,7 +4133,8 @@ mod tests {
             // The PC and the VM are two lines with their own numbers.
             "<td>Este PC (Windows)</td><td>8 processadores, 12.0 GiB de memória, 5.0 GiB disponível</td>",
             "<td>WSL2 (o limite dele, e o que está livre)</td><td>4 processadores, 4.0 GiB de memória, 3.0 GiB disponível</td>",
-            "<td>Limite de cada tarefa</td><td>CPU: 1, memória: 2.0 GiB</td>",
+            "<td>Limite de cada tarefa</td><td>CPU: 1, memória: 1.5 GiB (padrão do perfil shared-pc)</td>",
+            "<td>Uma tarefa nova precisa de livre</td><td>memória: 1.0 GiB, disco: 5.0 GiB</td>",
             "<td>Tarefas rodando / máximo</td><td>0 / 1</td>",
             "<td>PC sem uso há</td><td>90 s (uma tarefa começa depois de 5 min)</td>",
             "<td>Energia</td><td>não informado</td>",
@@ -4370,9 +4427,11 @@ mod tests {
             limits: Limits {
                 profile: "shared-pc".into(),
                 max_job_cpus: Some(1.0),
-                max_job_memory_bytes: Some(2 << 30),
-                min_free_memory_bytes: 2 << 30,
+                max_job_memory_bytes: Some(3 << 29),
+                min_free_memory_bytes: 3 << 29,
                 min_free_disk_bytes: 0,
+                max_job_memory_default: Some(crate::resources::MemoryDefault::Profile),
+                min_free_memory_default: Some(crate::resources::MemoryDefault::Profile),
             },
             config_warning: None,
             computer: Computer::default(),
@@ -4391,15 +4450,37 @@ mod tests {
             serde_json::json!({
                 "profile": "shared-pc",
                 "max_job_cpus": 1.0,
-                "max_job_memory_bytes": 2147483648u64,
-                "min_free_memory_bytes": 2147483648u64,
+                "max_job_memory_bytes": 1610612736u64,
+                "min_free_memory_bytes": 1610612736u64,
                 "min_free_disk_bytes": 0,
+                "max_job_memory_default": "profile",
+                "min_free_memory_default": "profile",
             })
         );
         assert_eq!(
             live.limits.line(),
-            "profile shared-pc; per job: cpu 1, memory 2.0 GiB; a new job needs free memory 2.0 GiB, free disk not checked"
+            "profile shared-pc; per job: cpu 1, memory 1.5 GiB (default of the profile shared-pc); a new job needs free memory 1.5 GiB (default of the profile shared-pc), free disk not checked"
         );
+        // A machine too small for the profile's figure says so; a figure the
+        // config set says nothing, and status.json leaves the field out.
+        let mut small = live.limits.clone();
+        small.max_job_memory_bytes = Some(1 << 30);
+        small.max_job_memory_default = Some(crate::resources::MemoryDefault::HalfOfMachine);
+        small.min_free_memory_default = None;
+        assert_eq!(
+            small.line(),
+            "profile shared-pc; per job: cpu 1, memory 1.0 GiB (half of this machine's memory: it has less than 3.0 GiB); a new job needs free memory 1.5 GiB, free disk not checked"
+        );
+        let written = serde_json::to_value(&small).unwrap();
+        assert_eq!(written["max_job_memory_default"], "half_of_machine");
+        assert!(written.get("min_free_memory_default").is_none());
+        // A status.json of a release before these fields still reads.
+        let old: Limits = serde_json::from_value(serde_json::json!({
+            "profile": "shared-pc", "max_job_cpus": 1.0, "max_job_memory_bytes": 1,
+            "min_free_memory_bytes": 1, "min_free_disk_bytes": 0,
+        }))
+        .unwrap();
+        assert_eq!(old.max_job_memory_default, None);
         assert_eq!(value["state"], "active");
         assert_eq!(value["slots_total"], 2);
         assert_eq!(value["slots_used"], 1);

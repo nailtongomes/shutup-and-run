@@ -1850,6 +1850,13 @@ mod tests {
             )
         };
         let file = include_str!("../examples/managed/rpa-selenium.json");
+        // It fits a shared PC's job as it comes: 1.5 GiB at most.
+        let example: Value = serde_json::from_str(file).unwrap();
+        let memory = crate::bytesize::parse_qty(example["memory"].as_str().unwrap()).unwrap();
+        assert!(
+            memory as u64 <= crate::resources::SHARED_PC_MEMORY,
+            "{memory}"
+        );
         let out = go(&["apply", "-"], file);
         assert_eq!(out.code, 0, "{}", out.text);
         assert_eq!(out.json["name"], "rpa-selenium");

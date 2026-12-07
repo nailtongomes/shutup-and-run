@@ -143,6 +143,11 @@ pub struct Settings {
     pub max_job_memory: Option<u64>,
     /// No new job starts with less memory available than this. Zero: off.
     pub min_free_memory: u64,
+    /// Where the two memory figures came from when the config does not set
+    /// them: the profile's default, or half of a machine too small for it.
+    /// None: the config set it, or no profile gives one.
+    pub max_job_memory_default: Option<crate::resources::MemoryDefault>,
+    pub min_free_memory_default: Option<crate::resources::MemoryDefault>,
     /// The same for the disk Docker writes to.
     pub min_free_disk: u64,
     /// The `server` profile: a Linux machine that only runs jobs, many at
@@ -638,37 +643,45 @@ impl Settings {
                 "poll_url is not for resource_profile server: a server takes pushes only (POST /v1/jobs)".into(),
             ));
         }
-        let shared_memory = || crate::resources::shared_pc_memory(crate::resources::memory_total());
+        let machine_memory = crate::resources::memory_total();
+        let shared_memory = || crate::resources::shared_pc_memory(machine_memory);
+        let shared_default = crate::resources::shared_pc_memory_default(machine_memory);
+        let profile_default = |set: bool| match () {
+            _ if set => None,
+            _ if server => Some(crate::resources::MemoryDefault::Profile),
+            _ if shared_pc => Some(shared_default),
+            _ => None,
+        };
         let max_job_cpus = match take_string(env, "SHUTUP_AND_RUN_MAX_JOB_CPUS", file.max_job_cpus)
         {
             Some(raw) => Some(parse_cpus(&raw)?),
             None if server => Some(crate::resources::SERVER_CPUS),
             None => shared_pc.then_some(crate::resources::SHARED_PC_CPUS),
         };
-        let max_job_memory =
-            match take_string(env, "SHUTUP_AND_RUN_MAX_JOB_MEMORY", file.max_job_memory) {
-                Some(raw) => {
-                    let bytes = parse_size("max_job_memory", &raw)?;
-                    if bytes < MIN_JOB_MEMORY {
-                        return Err(ConfigError(
-                            "max_job_memory must be at least 6m, the least Docker gives a container"
-                                .into(),
-                        ));
-                    }
-                    Some(bytes)
+        let job_memory = take_string(env, "SHUTUP_AND_RUN_MAX_JOB_MEMORY", file.max_job_memory);
+        let max_job_memory_default = profile_default(job_memory.is_some());
+        let max_job_memory = match job_memory {
+            Some(raw) => {
+                let bytes = parse_size("max_job_memory", &raw)?;
+                if bytes < MIN_JOB_MEMORY {
+                    return Err(ConfigError(
+                        "max_job_memory must be at least 6m, the least Docker gives a container"
+                            .into(),
+                    ));
                 }
-                None if server => Some(crate::resources::SERVER_JOB_MEMORY),
-                None => shared_pc.then(shared_memory),
-            };
-        let min_free_memory =
-            match take_string(env, "SHUTUP_AND_RUN_MIN_FREE_MEMORY", file.min_free_memory) {
-                Some(raw) => parse_size("min_free_memory", &raw)?,
-                None if server => {
-                    crate::resources::server_min_free_memory(crate::resources::memory_total())
-                }
-                None if shared_pc => shared_memory(),
-                None => 0,
-            };
+                Some(bytes)
+            }
+            None if server => Some(crate::resources::SERVER_JOB_MEMORY),
+            None => shared_pc.then(shared_memory),
+        };
+        let free_memory = take_string(env, "SHUTUP_AND_RUN_MIN_FREE_MEMORY", file.min_free_memory);
+        let min_free_memory_default = profile_default(free_memory.is_some());
+        let min_free_memory = match free_memory {
+            Some(raw) => parse_size("min_free_memory", &raw)?,
+            None if server => crate::resources::server_min_free_memory(machine_memory),
+            None if shared_pc => shared_memory(),
+            None => 0,
+        };
         let min_free_disk =
             match take_string(env, "SHUTUP_AND_RUN_MIN_FREE_DISK", file.min_free_disk) {
                 Some(raw) => parse_size("min_free_disk", &raw)?,
@@ -880,6 +893,8 @@ impl Settings {
             max_job_cpus,
             max_job_memory,
             min_free_memory,
+            max_job_memory_default,
+            min_free_memory_default,
             min_free_disk,
             server,
             max_starting,
@@ -1817,6 +1832,10 @@ mod tests {
         assert!(server.server && !server.shared_pc && server.commits_memory());
         assert_eq!(server.max_job_cpus, Some(1.0));
         assert_eq!(server.max_job_memory, Some(3 * GIB / 2));
+        assert_eq!(
+            server.max_job_memory_default,
+            Some(crate::resources::MemoryDefault::Profile)
+        );
         assert_eq!(server.default_job_shm, Some(GIB));
         assert_eq!(
             server.min_free_memory,
@@ -1950,7 +1969,11 @@ mod tests {
             assert_eq!(shared.max_job_memory, Some(memory));
             assert_eq!(shared.min_free_memory, memory);
             assert_eq!(shared.min_free_disk, 5 * GIB);
+            let from = Some(crate::resources::shared_pc_memory_default(memory_total()));
+            assert_eq!(shared.max_job_memory_default, from);
+            assert_eq!(shared.min_free_memory_default, from);
         }
+        assert!(memory <= 3 * GIB / 2, "1.5 GiB at most: {memory}");
         let opted_out = load("worker_os = \"windows\"\nresource_profile = \"none\"").unwrap();
         assert!(!opted_out.shared_pc);
         assert_eq!(opted_out.max_job_memory, None);
@@ -1962,6 +1985,11 @@ mod tests {
         .unwrap();
         assert_eq!(set.max_job_cpus, Some(0.5));
         assert_eq!(set.max_job_memory, Some(512 * 1024 * 1024));
+        // A figure the config sets has no default to explain.
+        assert_eq!(
+            (set.max_job_memory_default, set.min_free_memory_default),
+            (None, None)
+        );
         assert_eq!((set.min_free_memory, set.min_free_disk), (0, GIB));
         let only_one = load("worker_os = \"linux\"\nmax_job_memory = \"4g\"").unwrap();
         assert_eq!(only_one.max_job_memory, Some(4 * GIB));

@@ -15,15 +15,15 @@ What to expect from a worker on a customer's PC, in short answers. Each one says
 
 ### Will the PC get slow?
 
-It can, a little; the worker is built so the person's work comes first. On Windows the jobs run inside WSL2, which may take at most about 40% of the RAM and half of the processors. Each job is held to 1 CPU and 2 GiB (less on a small PC), one job at a time. No job starts while memory, disk or processor are short, and none starts on a small or busy PC unless its owner agreed. This reduces the risk; it does not remove it: a job that is already running keeps its share until it ends.
+It can, a little; the worker is built so the person's work comes first. On Windows the jobs run inside WSL2, which may take at most about 40% of the RAM and half of the processors. Each job is held to 1 CPU and 1.5 GiB (less on a small PC), one job at a time. No job starts while memory, disk or processor are short, and none starts on a small or busy PC unless its owner agreed. This reduces the risk; it does not remove it: a job that is already running keeps its share until it ends.
 
 Check: the local page `http://127.0.0.1:8787/`, **Computer resources**.
 
 ### How much of the PC does a job take?
 
-At most its limits: by default 1 CPU and 2 GiB of memory, with no swap beyond that. A job that asks for more is refused, never cut down. What a finished job really used is recorded too: see [How much did a job use?](#how-much-did-a-job-use).
+At most its limits: by default 1 CPU and 1.5 GiB of memory, with no swap beyond that, or half of what WSL2 has when that is under 3 GiB. A job may ask for less (`"memory": "1.2g"`) and gets what it asked; one that asks for more is refused, never cut down. What a finished job really used is recorded too: see [How much did a job use?](#how-much-did-a-job-use).
 
-Check: `shutup-and-run config show` (the limits in force), `shutup-and-run jobs`.
+Check: `shutup-and-run config show` (the limits in force, and where each memory figure came from: the profile's default, or half of a small machine), `shutup-and-run jobs`.
 
 ### What happens on a laptop on its battery?
 
@@ -146,7 +146,7 @@ While it waits, the worker does not ask for work, so no task is taken and then d
 
 ### What does "waiting for your authorization" mean?
 
-The PC is small (under 8 GiB of memory or 2 processors or fewer), or busy, or Windows is not reporting it, so running a job is a real risk for whoever uses it. The owner reads the risks once on the page (**Safety**) and decides; `shutup-and-run safety authorize` in a terminal does the same. The yes is kept, and asked again only for a new risk or a new version of the notice. It never lifts a block.
+The PC is small (under 7 GiB of memory, so a PC sold with 8 GB is not small, or 2 processors or fewer), or busy, or Windows is not reporting it, so running a job is a real risk for whoever uses it. The owner reads the risks once on the page (**Safety**) and decides; `shutup-and-run safety authorize` in a terminal does the same. The yes is kept, and asked again only for a new risk or a new version of the notice. It never lifts a block.
 
 When the owner already agreed in the contract, whoever installs records that at the machine, and the PC never asks:
 
