@@ -858,19 +858,15 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/login", get(login_page))
         .route(
             "/login.js",
-            get(|| async { asset("text/javascript", include_str!("monitor/web/login.js")) }),
+            get(|| async { asset(JS, include_str!("monitor/web/login.js")) }),
         )
         .route(
             "/web.js",
-            get(|| async { asset("text/javascript", include_str!("monitor/web/web.js")) }),
+            get(|| async { asset(JS, include_str!("monitor/web/web.js")) }),
         )
         .route(
             "/view.js",
-            get(|| async { asset("text/javascript", include_str!("monitor/web/view.js")) }),
-        )
-        .route(
-            "/style.css",
-            get(|| async { asset("text/css", include_str!("monitor/style.css")) }),
+            get(|| async { asset(JS, include_str!("monitor/web/view.js")) }),
         )
         .route("/api/web/login", post(login))
         .route("/api/web/logout", post(logout))
@@ -913,8 +909,9 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
     request.extensions_mut().insert(ip);
     let public = matches!(
         path.as_str(),
-        "/login" | "/login.js" | "/view.js" | "/style.css" | "/api/web/login"
-    ) || path.starts_with("/v/");
+        "/login" | "/login.js" | "/view.js" | "/api/web/login"
+    ) || monitor::ASSETS.contains(&path.as_str())
+        || path.starts_with("/v/");
     if public {
         return next.run(request).await;
     }
@@ -958,6 +955,8 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
     next.run(request).await
 }
 
+const JS: &str = "text/javascript; charset=utf-8";
+
 fn asset(kind: &'static str, body: &'static str) -> Response {
     ([(header::CONTENT_TYPE, kind)], body).into_response()
 }
@@ -974,38 +973,29 @@ fn lang_of(headers: &HeaderMap) -> &'static str {
     }
 }
 
-fn shell(lang: &str, title: &str, script: &str, body: &str) -> String {
-    format!(
-        "<!doctype html>\n<html lang=\"{}\" data-lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n\
-         <link rel=\"stylesheet\" href=\"/style.css\">\n{script}</head>\n<body>\n{body}\n</body>\n</html>\n",
-        if lang == "pt" { "pt-BR" } else { "en" },
-    )
-}
-
 fn message_page(en: &str, pt: &str) -> String {
-    shell(
+    monitor::shell(
         "en",
         "shutup-and-run",
         "",
-        &format!("<main class=\"card\"><p>{en}</p><p lang=\"pt-BR\">{pt}</p></main>"),
+        &format!("<main class=\"card narrow\"><p>{en}</p><p lang=\"pt-BR\">{pt}</p></main>"),
     )
 }
 
 async fn login_page(headers: HeaderMap) -> Html<String> {
-    Html(shell(
+    Html(monitor::shell(
         lang_of(&headers),
         "shutup-and-run monitor",
-        "<script src=\"/login.js\" defer></script>\n",
+        "/login.js",
         include_str!("monitor/web/login.html"),
     ))
 }
 
 async fn view_page(headers: HeaderMap) -> Html<String> {
-    Html(shell(
+    Html(monitor::shell(
         lang_of(&headers),
         "shutup-and-run",
-        "<script src=\"/view.js\" defer></script>\n",
+        "/view.js",
         include_str!("monitor/web/view.html"),
     ))
 }
@@ -1016,10 +1006,10 @@ async fn web_page(headers: HeaderMap) -> Html<String> {
     } else {
         lang_of(&headers)
     };
-    Html(shell(
+    Html(monitor::shell(
         lang,
         "shutup-and-run monitor: links",
-        "<script src=\"/web.js\" defer></script>\n",
+        "/web.js",
         include_str!("monitor/web/web.html"),
     ))
 }
@@ -2061,6 +2051,19 @@ mod tests {
         assert_eq!(headers[header::LOCATION], "/login");
         let (status, _, _, _) = call(&web, Call::get("/api/state")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // What the sign-in and a client's page load is open; the monitor's
+        // own script is not.
+        for path in monitor::ASSETS
+            .into_iter()
+            .chain(["/login", "/login.js", "/view.js"])
+        {
+            let (status, _, _, _) = call(&web, Call::get(path)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+        }
+        for path in ["/app.js", "/web.js", "/docs"] {
+            let (status, _, _, _) = call(&web, Call::get(path)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        }
 
         let credential = new_credential(&dir).unwrap();
         let kept = std::fs::read_to_string(dir.join(ADMIN_FILE)).unwrap();

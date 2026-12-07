@@ -1,15 +1,14 @@
-<header>
+<header class="top">
   <h1 id="server">shutup-and-run</h1>
-  <span id="status" class="small muted"></span>
+  <nav><span id="status" class="small muted"></span> <span class="prefs" data-prefs></span></nav>
 </header>
 <main>
-  <p id="flash" class="flash" hidden></p>
   <section class="card">
-    <h2 id="jobs-title"></h2>
+    <h2 data-t="jobs"></h2>
     <div id="jobs"></div>
   </section>
   <section id="log-card" class="card" hidden>
-    <div class="row"><h2 id="log-title" class="grow"></h2> <button id="log-close" type="button" class="small"></button></div>
+    <div class="row"><h2 id="log-title" class="grow"></h2> <button id="log-close" type="button" class="small" data-t="close"></button></div>
     <pre id="log" class="log"></pre>
   </section>
   <p class="small muted" id="foot"></p>

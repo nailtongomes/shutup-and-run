@@ -1,10 +1,13 @@
-<header>
+<header class="top">
   <h1>shutup-and-run <span class="muted">monitor</span></h1>
+  <nav><span class="prefs" data-prefs></span> <span class="version">v{{VERSION}}</span></nav>
 </header>
 <main class="card narrow">
-  <h2 id="title"></h2>
-  <p id="lead" class="muted small"></p>
-  <p><input id="credential" class="mono wide" type="password" autocomplete="current-password" spellcheck="false"></p>
-  <p><button id="enter" type="button" class="primary"></button></p>
-  <p id="flash" class="flash" hidden></p>
+  <form id="login">
+    <h2 data-t="title"></h2>
+    <p class="muted small" data-t="lead"></p>
+    <p><input id="credential" name="credential" class="mono wide" type="password" autocomplete="current-password" spellcheck="false" required></p>
+    <p><button id="enter" type="submit" class="primary" data-t="enter"></button></p>
+    <p id="flash" class="flash" role="alert" hidden></p>
+  </form>
 </main>

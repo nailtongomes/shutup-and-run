@@ -1,34 +1,35 @@
-<header>
+<header class="top">
   <h1>shutup-and-run <span class="muted">monitor</span></h1>
-  <nav><a id="back" href="/"></a> <button id="logout" type="button" class="small"></button></nav>
+  <nav><a href="/" data-t="back"></a> <button id="logout" type="button" class="small" data-t="logout"></button> <span class="prefs" data-prefs></span> <span class="version">v{{VERSION}}</span></nav>
 </header>
-<p id="flash" class="flash" hidden></p>
+<main>
 <section class="card">
-  <h2 id="links-title"></h2>
-  <p id="links-lead" class="small muted"></p>
+  <h2 data-t="links"></h2>
+  <p class="small muted" data-t="links_lead"></p>
   <div class="row">
-    <label class="small"><span id="l-server"></span> <select id="server"></select></label>
-    <label class="small"><span id="l-label"></span> <input id="label" maxlength="60"></label>
-    <label class="small"><span id="l-days"></span> <input id="days" type="number" min="0" max="3650" value="0"></label>
-    <button id="create" type="button" class="primary"></button>
+    <label class="small"><span data-t="server"></span> <select id="server"></select></label>
+    <label class="small"><span data-t="label"></span> <input id="label" maxlength="60"></label>
+    <label class="small"><span data-t="days"></span> <input id="days" type="number" min="0" max="3650" value="0"></label>
+    <button id="create" type="button" class="primary" data-t="create"></button>
   </div>
   <div class="row small" id="new-can">
-    <span id="l-can" class="muted"></span>
+    <span class="muted" data-t="can"></span>
     <label><input type="checkbox" data-new="logs" checked> <span data-t="p_logs"></span></label>
     <label><input type="checkbox" data-new="screen"> <span data-t="p_screen"></span></label>
     <label><input type="checkbox" data-new="control"> <span data-t="p_control"></span></label>
     <label><input type="checkbox" data-new="cancel"> <span data-t="p_cancel"></span></label>
   </div>
-  <p id="no-screen" class="small warn" hidden></p>
+  <p id="no-screen" class="small warn" data-t="no_screen" hidden></p>
   <div id="made" class="flash ok" hidden>
-    <p id="made-lead" class="small"></p>
+    <p class="small" data-t="made"></p>
     <p><input id="made-link" class="mono wide" readonly></p>
-    <p><button id="copy" type="button" class="small"></button></p>
+    <p><button id="copy" type="button" class="small" data-t="copy"></button></p>
   </div>
   <div id="links"></div>
 </section>
 <section class="card">
-  <h2 id="access-title"></h2>
+  <h2 data-t="access"></h2>
   <p id="access-lead" class="small muted"></p>
   <div id="access"></div>
 </section>
+</main>
