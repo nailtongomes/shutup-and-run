@@ -1492,7 +1492,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/", get(page))
         .route("/docs", get(docs))
         .route("/app.js", get(app_js))
-        .route("/style.css", get(style_css))
+        .merge(assets())
         .route("/api/state", get(state))
         .route("/api/servers", post(save_server))
         .route("/api/servers/remove", post(remove_server))
@@ -1559,20 +1559,73 @@ fn pt() -> bool {
     crate::hints::lang() == crate::hints::Lang::Pt
 }
 
+/// The one document every page is, the monitor's and the web panel's: the
+/// stylesheet, the theme set before the page paints, then the page's own
+/// module. `body` is the page's markup, its header included.
+pub(crate) fn shell(lang: &str, title: &str, script: &str, body: &str) -> String {
+    let html_lang = if lang == "pt" { "pt-BR" } else { "en" };
+    let script = if script.is_empty() {
+        String::new()
+    } else {
+        format!("<script type=\"module\" src=\"{script}\"></script>\n")
+    };
+    format!(
+        "<!doctype html>\n<html lang=\"{html_lang}\" data-lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <meta name=\"color-scheme\" content=\"light dark\">\n<title>{title}</title>\n\
+         <link rel=\"stylesheet\" href=\"/style.css\">\n<script src=\"/ui/theme.js\"></script>\n{script}\
+         </head>\n<body>\n{}\n</body>\n</html>\n",
+        body.replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
+    )
+}
+
+/// What every page loads besides its own script: one stylesheet, the
+/// shared module, its texts (`ui/i18n.json`, the one source of them) and the
+/// theme. No secret in any of them, so the web panel serves them to anyone.
+pub(crate) fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
+    use axum::routing::get;
+    const JS: &str = "text/javascript; charset=utf-8";
+    static I18N_JS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "export default {};\n",
+            include_str!("monitor/ui/i18n.json").trim_end()
+        )
+    });
+    let asset = |kind: &'static str, body: &'static str| {
+        get(move || async move { ([(header::CONTENT_TYPE, kind)], body).into_response() })
+    };
+    Router::new()
+        .route(
+            "/style.css",
+            asset(
+                "text/css; charset=utf-8",
+                include_str!("monitor/ui/style.css"),
+            ),
+        )
+        .route("/ui/core.js", asset(JS, include_str!("monitor/ui/core.js")))
+        .route(
+            "/ui/theme.js",
+            asset(JS, include_str!("monitor/ui/theme.js")),
+        )
+        .route("/ui/i18n.js", asset(JS, I18N_JS.as_str()))
+}
+
+/// Every asset `assets` serves: the web panel lets them through its gate.
+pub(crate) const ASSETS: [&str; 4] = ["/style.css", "/ui/core.js", "/ui/theme.js", "/ui/i18n.js"];
+
 async fn page(State(monitor): State<Arc<Monitor>>) -> Html<String> {
-    let (lang, html) = if pt() { ("pt", "pt-BR") } else { ("en", "en") };
+    let lang = if pt() { "pt" } else { "en" };
     let web = if monitor.is_web() {
         r#"<a id="web-link" href="/web"></a>"#
     } else {
         ""
     };
-    Html(
-        include_str!("monitor/page.html")
-            .replace("{{WEB_NAV}}", web)
-            .replace("{{HTML_LANG}}", html)
-            .replace("{{LANG}}", lang)
-            .replace("{{VERSION}}", env!("CARGO_PKG_VERSION")),
-    )
+    Html(shell(
+        lang,
+        "shutup-and-run monitor",
+        "/app.js",
+        &include_str!("monitor/page.html").replace("{{WEB_NAV}}", web),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1588,25 +1641,20 @@ async fn docs(axum::extract::Query(query): axum::extract::Query<LangQuery>) -> H
     } else {
         include_str!("monitor/docs.en.html")
     };
-    Html(
-        body.replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
+    Html(shell(
+        if pt { "pt" } else { "en" },
+        "shutup-and-run monitor: docs",
+        "/ui/core.js",
+        &body
             .replace("{{SOURCE}}", SOURCE_URL)
             .replace("{{PORT}}", &PORT.to_string()),
-    )
+    ))
 }
 
 async fn app_js() -> Response {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("monitor/app.js"),
-    )
-        .into_response()
-}
-
-async fn style_css() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("monitor/style.css"),
     )
         .into_response()
 }
@@ -2552,8 +2600,9 @@ const SNAPSHOT_MIN_PASSWORD: usize = 8;
 /// A snapshot is the list plus a little: 200 values of 64 KiB is 13 MiB.
 const SNAPSHOT_MAX_BYTES: usize = 24 * 1024 * 1024;
 /// The page's own preferences, kept in the browser, that a snapshot carries.
-const PAGE_KEYS: [&str; 6] = [
+const PAGE_KEYS: [&str; 7] = [
     "monitor.lang",
+    "monitor.theme",
     "monitor.selected",
     "monitor.ended.failed",
     "monitor.ended.limit",
@@ -5795,7 +5844,7 @@ pub(crate) mod tests {
             app.clone().oneshot(foreign).await.unwrap().status(),
             StatusCode::FORBIDDEN
         );
-        for path in ["/docs", "/app.js", "/style.css"] {
+        for path in ["/docs", "/app.js"].into_iter().chain(ASSETS) {
             assert_eq!(
                 answer(&app, local("GET", path, None)).await.0,
                 StatusCode::OK,

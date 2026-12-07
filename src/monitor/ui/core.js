@@ -1,0 +1,213 @@
+// shutup-and-run monitor: what every page shares (the monitor, the web
+// panel's sign-in, links and client view). The texts, a few formats, the
+// requests, the notices, the confirmations, the language and the theme.
+// No library, nothing from outside: the pages' CSP is 'self'.
+import I18N from "/ui/i18n.js";
+
+/** localStorage that a private window or a blocked one does not break. */
+export const store = {
+  get(key) { try { return localStorage.getItem(key); } catch { return null; } },
+  set(key, value) { try { if (value == null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch { /* not kept */ } },
+};
+
+/** The person's choice on this browser, else the page's (the server's language). */
+export const LANG = (store.get("monitor.lang") || document.documentElement.dataset.lang) === "pt" ? "pt" : "en";
+const LOCALE = LANG === "pt" ? "pt-BR" : "en";
+const C = I18N[LANG].common;
+
+/** One page's texts: the shared ones, then its own section of i18n.json. */
+export function texts(page) {
+  document.documentElement.lang = LOCALE;
+  return { ...C, ...I18N[LANG][page] };
+}
+
+export const $ = (id) => document.getElementById(id);
+export const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+/** Each {} in turn takes the next argument. */
+export const fmt = (text, ...args) => { let i = 0; return String(text).replace(/\{\}/g, () => String(args[i++] ?? "")); };
+
+export function bytes(n) {
+  if (n == null || isNaN(n)) return "–";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0; let v = Number(n);
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (i >= 3 ? v.toFixed(1) : Math.round(v)) + " " + units[i];
+}
+export function span(secs) {
+  secs = Math.max(0, Math.round(secs));
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
+  if (h) return `${h}h ${String(m).padStart(2, "0")}m`;
+  if (m) return `${m}m ${String(s).padStart(2, "0")}s`;
+  return `${s}s`;
+}
+export const clock = (unix) => new Date(unix * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+export const when = (unix) => (unix ? new Date(unix * 1000).toLocaleString(LOCALE) : "–");
+export const iso = (unix) => (unix ? new Date(unix * 1000).toISOString() : null);
+
+let unauthorized = null;
+/** What a 401 does on this page: the administrator's pages go to /login. */
+export const onUnauthorized = (fn) => { unauthorized = fn; };
+
+/**
+ * One request to this page's own server. Never throws: `ok` is false on a
+ * network error (status 0), an error status, or a body with `ok: false`.
+ */
+export async function request(path, { method, body } = {}) {
+  const options = { method: method ?? (body === undefined ? "GET" : "POST"), cache: "no-store" };
+  if (body !== undefined) {
+    options.headers = { "content-type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  let response;
+  try { response = await fetch(path, options); } catch { return { ok: false, status: 0, data: { error: C.offline }, text: "" }; }
+  const text = await response.text();
+  let data;
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
+  if (!response.ok && !data.error) data.error = `${response.status} ${response.statusText}`.trim();
+  if (response.status === 401 && unauthorized) unauthorized();
+  return { ok: response.ok && data.ok !== false, status: response.status, data, response, text };
+}
+
+let tray = null;
+/**
+ * A notice in the corner that never moves the page. An answer that went
+ * well goes by itself; a warning or an error stays until it is closed. A
+ * `key` replaces the notice of that key, and `notify("", …, { key })` takes
+ * it away.
+ */
+export function notify(text, kind = "ok", { key, sticky } = {}) {
+  if (key) dismiss(key);
+  if (!text) return null;
+  if (!tray) {
+    tray = document.createElement("div");
+    tray.className = "toasts";
+    tray.setAttribute("aria-live", "polite");
+    document.body.append(tray);
+  }
+  const box = document.createElement("div");
+  box.className = "toast " + (kind || "ok");
+  box.setAttribute("role", kind === "bad" ? "alert" : "status");
+  if (key) box.dataset.key = key;
+  const p = document.createElement("p");
+  p.textContent = text;
+  const x = document.createElement("button");
+  x.type = "button";
+  x.textContent = "×";
+  x.title = C.close;
+  x.setAttribute("aria-label", C.close);
+  x.addEventListener("click", () => box.remove());
+  box.append(p, x);
+  tray.append(box);
+  while (tray.children.length > 5) tray.firstElementChild.remove();
+  if (!(sticky ?? (kind === "bad" || kind === "warn"))) setTimeout(() => box.remove(), 6000);
+  return box;
+}
+export function dismiss(key) {
+  for (const box of tray?.querySelectorAll(".toast") ?? []) if (box.dataset.key === key) box.remove();
+}
+
+/**
+ * A confirmation that does not block the page. `text` up to its first blank
+ * line is the title, the rest the explanation; `details` is shown as it is
+ * (ids, a summary). With `input`, it asks for one value and answers it.
+ * Answers false when cancelled (the button, Esc or a click outside).
+ * `danger` paints the action red and starts on Cancel.
+ */
+export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, danger = false, input } = {}) {
+  // The title ends at the first blank line, else after the first question.
+  text = String(text);
+  let cut = text.indexOf("\n\n"), skip = 2;
+  if (cut < 0) { cut = text.indexOf("? "); skip = 1; if (cut >= 0) cut += 1; }
+  const head = title ?? (cut < 0 ? text : text.slice(0, cut));
+  const rest = title != null ? text : cut < 0 ? "" : text.slice(cut + skip).trim();
+  const dialog = document.createElement("dialog");
+  dialog.className = "ask" + (danger ? " danger" : "");
+  const form = document.createElement("form");
+  form.method = "dialog";
+  const h = document.createElement("h2");
+  h.textContent = head;
+  form.append(h);
+  if (rest) { const p = document.createElement("p"); p.textContent = rest; form.append(p); }
+  if (details) { const pre = document.createElement("pre"); pre.textContent = details; form.append(pre); }
+  let field = null;
+  if (input) {
+    const label = document.createElement("label");
+    const name = document.createElement("span");
+    name.textContent = input.label ?? "";
+    field = document.createElement("input");
+    field.value = input.value ?? "";
+    field.required = true;
+    field.autocomplete = "off";
+    field.spellcheck = false;
+    label.append(name, field);
+    form.append(label);
+  }
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const no = document.createElement("button");
+  no.type = "button";
+  no.textContent = cancel;
+  const yes = document.createElement("button");
+  yes.type = "submit";
+  yes.value = "yes";
+  yes.textContent = ok;
+  yes.className = danger ? "danger solid" : "primary";
+  actions.append(no, yes);
+  form.append(actions);
+  dialog.append(form);
+  document.body.append(dialog);
+  return new Promise((resolve) => {
+    no.addEventListener("click", () => dialog.close(""));
+    // A click on the backdrop lands on the dialog itself, outside the form.
+    dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(""); });
+    dialog.addEventListener("close", () => {
+      const yesSaid = dialog.returnValue === "yes";
+      dialog.remove();
+      resolve(yesSaid ? (field ? field.value.trim() : true) : false);
+    });
+    dialog.showModal();
+    (field ?? (danger ? no : yes)).focus();
+  });
+}
+
+const THEMES = ["system", "light", "dark"];
+/**
+ * The header's theme and language buttons, in `[data-prefs]` (`theme`: the
+ * theme only, for the docs, whose language is their address's). The theme is
+ * set before the page paints by /ui/theme.js; this only changes it.
+ */
+function prefs() {
+  const slot = document.querySelector("[data-prefs]");
+  if (!slot) return;
+  const themeOnly = slot.dataset.prefs === "theme";
+  const lang = document.createElement("button");
+  lang.type = "button";
+  lang.className = "small";
+  lang.textContent = C.lang_other;
+  lang.title = C.lang_title;
+  lang.addEventListener("click", () => { store.set("monitor.lang", LANG === "pt" ? "en" : "pt"); location.reload(); });
+  const theme = document.createElement("button");
+  theme.type = "button";
+  theme.className = "small";
+  const show = () => {
+    const now = store.get("monitor.theme") || "system";
+    theme.textContent = C["theme_" + now];
+    theme.title = fmt(C.theme_title, C["theme_" + now].replace(/^\S+\s/, ""));
+  };
+  theme.addEventListener("click", () => {
+    const now = store.get("monitor.theme") || "system";
+    const next = THEMES[(THEMES.indexOf(now) + 1) % THEMES.length];
+    store.set("monitor.theme", next === "system" ? null : next);
+    if (next === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = next;
+    show();
+  });
+  show();
+  slot.append(...(themeOnly ? [theme] : [theme, lang]));
+}
+prefs();
+
+/** Fills `data-t` elements with the page's texts. */
+export function fill(T, root = document) {
+  for (const el of root.querySelectorAll("[data-t]")) el.textContent = T[el.dataset.t] ?? el.dataset.t;
+}

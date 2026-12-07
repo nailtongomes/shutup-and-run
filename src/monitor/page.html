@@ -1,14 +1,4 @@
-<!doctype html>
-<html lang="{{HTML_LANG}}" data-lang="{{LANG}}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>shutup-and-run monitor</title>
-<link rel="stylesheet" href="/style.css">
-<script src="/app.js" defer></script>
-</head>
-<body>
-<header>
+<header class="top">
   <h1>shutup-and-run <span class="muted">monitor</span></h1>
   <nav>
     <button id="add" type="button"></button>
@@ -18,11 +8,10 @@
     {{WEB_NAV}}
     <a id="source-link" href="https://github.com/nailtongomes/shutup-and-run" rel="noreferrer" target="_blank">GitHub</a>
     <button id="notify" type="button" class="small"></button>
-    <button id="lang" type="button" class="small"></button>
-    <span class="muted">v{{VERSION}}</span>
+    <span class="prefs" data-prefs></span>
+    <span class="version">v{{VERSION}}</span>
   </nav>
 </header>
-<p id="flash" class="flash" hidden></p>
 <p id="screen-bar" class="flash warn" hidden></p>
 <section id="servers" class="servers"></section>
 <section id="overview" class="card" hidden></section>
@@ -206,7 +195,7 @@
   </form>
 </dialog>
 
-<dialog id="log-dialog">
+<dialog id="log-dialog" class="wide">
   <h2 id="log-title" class="mono"></h2>
   <p id="log-meta" class="muted small"></p>
   <div class="row">
@@ -255,5 +244,3 @@
     </div>
   </form>
 </dialog>
-</body>
-</html>

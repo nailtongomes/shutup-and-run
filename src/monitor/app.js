@@ -1,314 +1,9 @@
 // shutup-and-run monitor: the page. It talks only to this process
 // (/api/...), which talks to the servers. No library, nothing from outside.
-"use strict";
+import { $, LANG, ask, bytes, clock, dismiss, esc, fmt, iso, notify, onUnauthorized, request, span, store, texts, when } from "/ui/core.js";
 
-const store = {
-  get(key) { try { return localStorage.getItem(key); } catch (_) { return null; } },
-  set(key, value) { try { localStorage.setItem(key, value); } catch (_) { /* a private window */ } },
-};
-// The worker's `language` on this PC, until the person presses EN/PT.
-const LANG = (store.get("monitor.lang") || document.documentElement.dataset.lang) === "pt" ? "pt" : "en";
-const T = {
-  en: {
-    add: "+ Add server", export: "Save snapshot", import: "Restore snapshot", docs: "Docs", web_link: "Client links and access",
-    add_title: "Add a server", edit_title: "Edit {}", save: "Save", cancel: "Cancel",
-    f_name: "Name", f_url: "Address (https://IP:8787)", f_token: "Token (SHUTUP_AND_RUN_TOKEN of the server)",
-    f_fp: "Certificate fingerprint (SHA-256)", read_fp: "Read from the server",
-    fp_note: "then compare it with the one the install printed.",
-    token_keep: "Leave it empty to keep the saved token.", token_new: "Saved on this PC only, in monitor.json (mode 600). Never shown again.",
-    fp_read: "Read: {}. Compare it with what the server's install printed before saving.",
-    none: "No server yet. Add one with its address, its token and its certificate's fingerprint.",
-    first: "Reading…", slots: "Slots", free: "free: {}", state: "State", accepting: "Accepting",
-    draining: "Paused (draining)", load: "Load (1 min)", cpus: "{} CPUs", memory: "Memory available",
-    disk: "Disk free", min_total: "minimum {} · total {}", min: "minimum {}", cleanup: "Last cleanup",
-    never: "never", cleaned: "{} images, {} freed", shortage: "Short of {}: {} free, {} needed. New jobs are refused until it clears.",
-    chart_slots: "Slots used, last 30 min", chart_mem: "Memory available, last 30 min",
-    used: "used", total: "total", available: "available", minimum: "minimum", ago_30: "-30 min", now: "now",
-    jobs: "Running jobs", no_jobs: "No job running.", id: "id", job_key: "job_key", ckey: "concurrency_key",
-    image: "image", phase: "phase", running_for: "running for", cpu: "CPU", mem_peak: "memory peak",
-    cancel_job: "Cancel", confirm_cancel: "Cancel job {} ({}) on {}?\n\nIts container is stopped now; its callback says launcher_kill.",
-    take_control: "Take control", confirm_screen: "Take control of job {} on {}?\n\nIts screen opens in a tab of its own, with your mouse and keyboard. One job at a time: another job's screen closes this one.",
-    screen_taken: "The screen of job {} is open in its tab.", screen_bar: "Controlling the screen of job {} on {}.", screen_open: "Open again", screen_close: "Close",
-    screen_closed: "Screen closed.", screen_popup: "The browser blocked the tab: open {}",
-    relay_new_server: "+ New server", relay_servers: "Servers through it: {}", srv_up: "{} (connected)", srv_down: "{} (not connected)",
-    ns_title: "New server through relay {}", ns_id: "Name (its id on the relay)", ns_allow: "Images it may run (optional, comma separated)",
-    ns_note: "Run this line on the Linux server, as root. It needs no public address, domain or open port: it dials this relay, and this monitor reaches it at {}. It is on your list already, and its token is kept here.",
-    ns_once: "Shown once: it carries the server's token and its password on the relay.", ns_make: "Make the line",
-    cancelled: "Job {} cancelled.", images: "Images prepared", no_images: "None since the service started. Prepare one with POST /v1/images/pull (see Docs).",
-    prepare_failures: "Preparations that failed: {}", refusals: "Refused since the service started", no_refusals: "None.",
-    ended: "Ended jobs in the history", averages: "Pulls: {} (average {} s) · starts: {} (average {} s)",
-    server: "Server", url: "Address", fingerprint: "Fingerprint", checked: "Last read", ok_at: "Last answer",
-    edit: "Edit", remove: "Remove", confirm_remove: "Remove {} from this monitor? Its token is deleted from this PC.",
-    retry: "Try again", retry_warn: "Each wrong try counts toward the server's ban (auth_failures).",
-    since: "since {}", data_from: "Showing what it answered at {}.", stopped: "Not reading this server until you change the token or try again.",
-    footer: "Each server is read every {} s. Charts: 30 minutes, in this process's memory only. List: {}",
-    local_down: "The monitor process does not answer. Is `shutup-and-run monitor` running?",
-    bad_file: "That file is not a monitor snapshot: {}",
-    mode: "mode {}", profile: "profile {}", starting: "starting", running: "running", pull: "pull {}",
-    log: "Log", ended_title: "Ended lately", no_ended: "No job ended yet.", old_server: "This server is older than 0.2.38: it does not list ended jobs.",
-    ended_at: "ended", duration: "took", exit: "exit", reason: "reason",
-    log_refresh: "Refresh", log_download: "Download", log_close: "Close", log_empty: "(nothing printed)", log_meta: "{} · {} · the last 200 lines the container printed",
-    token_placeholder: "YOUR_TOKEN", tpl_pick: "templates…", tpl_load: "Load", tpl_save: "Save as…", tpl_delete: "Delete", tpl_name: "Template name:",
-    tpl_saved: "Template {} saved.", tpl_loaded: "Loaded {}.", tpl_loaded_server: "Loaded {} (made for {}).", tpl_confirm_delete: "Delete template {}?",
-    local_missing: "Not in Values yet: {}. Add them before pushing.",
-    copy_curl: "Copy as curl", copy_n8n: "Copy as n8n node",
-    copy_curl_note: "Copied. In n8n: HTTP Request → Import cURL. The token is YOUR_TOKEN: use a Header Auth credential (Authorization: Bearer …). {i} is 1, {run} the time now; Values show as REPLACE_ME_NAME.",
-    copy_n8n_note: "Copied. Paste it on the n8n canvas (Ctrl+V), then pick a Header Auth credential (Authorization: Bearer …). {i} is {{ $json.i }}, {run} is {{ $execution.id }}; Values show as REPLACE_ME_NAME; the certificate check is off, as for a self-signed one.",
-    copy_manual: "Copy it from the box below.",
-    tools_title: "Server actions:", image_intro: "Prepare an image (POST /v1/images/pull): on the server profile a job runs only an image prepared before. The server pulls it in the background.",
-    image_pull: "Prepare image", image_check: "Check", confirm_image: "Prepare {} on {}?", image_state: "{}: {}",
-    pause: "Pause server", resume: "Resume server", confirm_pause: "Pause {}? New jobs are refused with 503 draining; the running ones finish.", confirm_resume: "Resume {}? It takes new jobs again.",
-    paused_ok: "{} is paused.", resumed_ok: "{} takes jobs again.",
-    kv_title: "Values", kv_intro: "Named values for requests and templates: write {{kv.NAME}} and the monitor puts the value in when it pushes. Kept on this PC in monitor.json (mode 600), in the export, never shown again here.",
-    kv_save: "Save value", kv_saved: "{} saved.", kv_none: "No value yet.", kv_confirm_remove: "Remove the value {}?",
-    notify_on: "Alerts: on", notify_off: "Alerts: off", notify_denied: "The browser blocked notifications for this page.",
-    alert_disk: "Disk near its minimum", push_title: "Push jobs to", push_intro: "The same request as POST /v1/jobs, sent count times, each once. Every {i} becomes 1, 2, 3…, and {run} a new value on every push (its UTC time). A job_key runs once on a server: sent again, it answers 200 with the job it already ran. So a job_key with {i} alone makes sending the same burst again safe, and one with {run} too is a new run every time. Nothing is kept or retried: a refused job is listed with its reason.",
-    push_request: "Request (JSON)", push_count: "Count", push_send: "Push", push_docs: "curl and Python",
-    local_load: "From a task of this PC", local_pick: "choose a managed container…", local_none: "This PC has no managed container.",
-    local_loaded: "Loaded {}. Its policy stays here; fill in: {}.", local_loaded_plain: "Loaded {}. Its policy stays here.",
-    confirm_push: "Push {} job(s) to {}?", pushing: "Pushing…", bad_json: "The request is not JSON: {}",
-    push_done: "Sent {} of {}: {} accepted (202), {} already there (200).", push_stopped: "Stopped at the first: every copy would get the same answer.",
-    push_retry: "The refused ones may be pushed again in {} s; the same burst is safe.", answers: "Answers",
-    push_retry_run: "The refused ones may be pushed again in {} s. The job_key has {run}: pushing again is a new run, and the accepted ones run again too.",
-    run_label: "Run {} ({run} in this push).",
-    already_ended: "{} of them already ran and ended: a job_key runs once on a server, while its row is in the history (history_days). To run again, put {run} in the job_key.",
-    already_ran: "already ran: {}", new_run: "Push as a new run", new_run_note: "job_key is now {}: every push is a new run.",
-    track_title: "This burst, as it goes", track_summary: "{} running · {} ok · {} failed · {} not seen yet",
-    track_running: "running", track_ok: "ok", track_failed: "failed", track_waiting: "not seen yet",
-    f_failed: "only failures", f_limit: "show", f_search: "search job_key, concurrency_key, image, id", ended_shown: "{} of {}", ended_sum: "{} lately · {} failed", ended_sum_ok: "{} lately, none failed",
-    alert_failed: "job {} failed: {}", alert_more: "and {} more",
-    log_live: "Live (5 s)", log_copy: "Copy", log_copied: "Copied.", log_ended_now: "The job ended: live view off.",
-    fix_image: "Prepare {} on this server", fix_resume: "Resume this server",
-    snap_title: "Save a snapshot of this monitor",
-    snap_intro: "Everything this monitor has, in one file: the servers and their tokens, the Values, the templates and this page's preferences. On another PC: install, run shutup-and-run monitor on, and press Restore snapshot.",
-    snap_password: "Password (recommended)", snap_again: "The password again",
-    snap_password_note: "At least 8 characters. With it the file is sealed (AES-256-GCM): nobody opens it without the password, and there is no way to recover it. Without one, the tokens and Values are readable in the file.",
-    snap_mismatch: "The two passwords differ.", snap_saved: "Snapshot saved: {}. Keep it somewhere safe, off this PC too.",
-    share: "Share with its client", share_title: "Share {} with its client",
-    share_intro: "One file with this server, its token and the templates bound to it, for the client's own monitor: no other server, no Values, no relays. The client can see, push and cancel there; you keep watching here. To take it back, change the server's token. On the client's PC: shutup-and-run monitor on, Restore snapshot, Merge.",
-    share_needs_password: "A file that goes to someone else is sealed: give a password, and send it by another channel than the file.",
-    share_saved: "Saved {}. Send the password by another channel than the file.",
-    snap_clear_warn: "No password: the file carries the servers' tokens and the Values readable. Save it anyway?",
-    restore_title: "Restore a snapshot", restore_meta: "Saved {} by version {}, {}.", restore_sealed: "sealed with a password", restore_plain: "in the clear",
-    restore_old: "An export of an older version: servers, Values and templates.", restore_password: "The snapshot's password", restore_open: "Open",
-    restore_mirror: "Mirror: this monitor becomes the snapshot; what is not in it goes", restore_merge: "Merge: add, and replace by name; the rest stays",
-    restore_servers: "Servers", restore_values: "Values", restore_templates: "Templates", restore_page: "Page preferences: {}.",
-    restore_legend: "+ add · ~ replace · − remove", restore_nothing: "nothing", restore_go: "Restore",
-    restore_failed: "Could not open it: {}", restore_done: "Restored {}: {} server(s), {} value(s), {} template(s).", restore_confirm_remove: "This removes from this monitor: {}.\n\nRestore?",
-    none_restore: "Coming from another PC? Restore the snapshot you saved there.",
-    check: "Check first", check_title: "Before pushing to {}",
-    check_kv: "Missing in Values: {}. The monitor refuses the burst until they are there.",
-    check_down: "The server is not answering ({}): nothing would arrive.", check_paused: "Paused: every job would be refused (503 draining).",
-    check_short: "Short of {}: every job would be refused until it clears.",
-    check_fit: "All {} fit now: {} free slot(s) of {}.",
-    check_partial: "{} of {} fit now ({} free slot(s) of {}); the other {} are refused with 429 and may be pushed again later.",
-    check_none: "No free slot now ({} of {} in use): every job is refused with 429.",
-    check_key: "concurrency_key {}: {} running now. The server runs max_jobs_per_key of them at once (2 unless changed); the others are refused with 429 concurrency_key_busy.",
-    check_image_ready: "Image {} is ready on the server.", check_image_pulling: "Image {} is still being prepared: {}.",
-    check_image_absent: "Image {} is not on the server: under pull_policy never (the server profile's default) every job is refused.",
-    check_image_failed: "Preparing {} failed: {}.", check_image_unknown: "Could not ask the server about {}: {}",
-    cancel_burst: "Cancel the {} not ended", cancel_key: "Cancel {}", slots_by_key: "Who holds the slots", no_key: "(no key)",
-    confirm_cancel_many: "Cancel {} job(s) ({}) on {}?\n\nEach container is stopped now; each callback says launcher_kill.",
-    cancelled_many: "Cancelled {} of {}.", cancel_stopped: "Stopped: {}",
-    log_filter: "filter lines", log_first_error: "First error", log_errors: "{} line(s) look like errors", log_shown: "{} of {} lines",
-    overview: "All servers", ov_running: "Running", ov_failed: "Failed, last ended", ov_total: "Total",
-    track_done: "Done: {} ok, {} failed.", track_stats: "Took: median {}, longest {}.", track_reasons: "Why they failed: {}",
-    csv: "CSV", alert_burst: "burst done: {} ok, {} failed",
-    relays_title: "Internet relays", relays_intro: "The relays of internet sharing: which PCs and phones are connected now, a one-line install for a new one, and the env that sends a container's traffic out through them. Read every 15 s on the relay's port for PCs (7000), with its token.",
-    relay_add: "+ Add relay", relays_docs: "How it works", relay_add_title: "Add a relay", relay_edit_title: "Edit relay {}",
-    r_name: "Name", r_address: "Address for PCs (HOST:7000; with TLS, the certificate's name)", r_token: "Operator token (RELAY_ADMIN_TOKEN, or /etc/shutup-and-run/relay_admin_token; a relay without TLS may have only its one token)",
-    r_tls: "TLS: the relay has a certificate (0.2.46)", r_join: "PCs' token (RELAY_TOKEN, or /etc/shutup-and-run/relay_token): goes in the private invitations; required with TLS",
-    r_fp: "Certificate fingerprint, only for one Let's Encrypt did not sign (self-signed or your own authority)",
-    r_proxy: "Proxy as your containers reach it", r_proxy_note: "With TLS: the certificate's name, relay.example.com:8080 (empty fills it in). Without: 172.17.0.1:8080 on the relay's own server (Docker's bridge), a VPN address elsewhere. Only used to write the env.",
-    relay_cert: "certificate expires in {} day(s): is its renewal running?",
-    relay_none: "No relay yet.", relay_new_pc: "+ New PC", relay_env: "Env for containers", relay_confirm_remove: "Remove relay {} from this monitor? Its token leaves this PC; the values of its PCs stay.",
-    pc: "PC", pc_from: "From", pc_state: "State", pc_up: "connected {}", pc_down: "down for {}", pc_users: "containers", pc_streams: "streams", pc_busy: "refused at 140", pc_bytes: "received / sent", pc_value: "password in", pc_never: "not connected yet", pc_forget: "Forget",
-    relay_sum: "{} of {} connected · {} streams · {} containers", relay_down: "Down: {}", relays_alert: "{} PC(s) down: {}",
-    relay_waiting: "Waiting: {}", relay_pending: "Waiting for approval: {}", relay_flagged: "Flags: {}", relays_flag_alert: "To look at: {}", relay_suspended: "Suspended: {}", relay_suspects: "Wrong proxy logins in the last hour: {}",
-    relay_public: "Public invitation", i_public_title: "Public invitation for {}", i_public_note: "Anyone who runs this line lends their internet to this relay: the PC makes its own password and shows here as waiting for approval. No container uses it until you approve it. The relay needs RELAY_PUBLIC=1. You can publish this line.",
-    pc_pending: "waiting for approval", pc_approve: "Approve", pc_suspend: "Suspend", pc_resume: "Release", pc_suspended: "suspended",
-    pc_confirm_approve: "Approve {}? Its password is kept in Values as {}, and containers can use it from now on.", pc_confirm_suspend: "Suspend {}? No new connection goes out through it until you release it; it stays connected, for you to look at.",
-    pc_not_applied: "Kept on this monitor; the relay did not answer ({}). It is sent again when the relay answers.",
-    flags: { mail_ports: "mail ports", unusual_ports: "unusual ports", many_users: "{} addresses in the last hour" }, pc_version: "version", pc_old: "before 0.2.43", pc_wait: "waiting: {}", pc_wait_until: "waiting until {}: {}",
-    waits: { INTERNET_PAUSED: "paused at the PC", WORKER_PAUSED: "its worker is paused", OUTSIDE_LEND_HOURS: "outside its hours", BATTERY_LOW: "battery low", ON_BATTERY: "on battery", USER_PRESENTING: "someone presents or plays full screen", METERED_NETWORK: "metered network", INTERNET_DAILY_LIMIT: "the day's data is used", INTERNET_NOT_ON_WIFI: "not on Wi-Fi" },
-    pc_confirm_forget: "Forget {} in this relay's list? Its value stays in Values.", pick_note: "Tick PCs in the order to use them: the first connected one takes each new connection.",
-    i_title: "New PC for {}", i_id: "PC id (vm-1, phone-home)", i_group: "Group (PCs of one group share a password, so one login names them all)", i_group_note: "Empty: a group of its own. The password is kept in Values as INTERNET_<GROUP>.",
-    i_kind: "Install on", k_windows: "Windows PC (starts at logon)", k_windows_boot: "Windows VM or a machine only for this (starts at boot, does not wait for a full screen; PowerShell as administrator)", k_android: "Android phone (Termux)", k_linux: "Linux (as root)", k_container: "A container elsewhere (AWS): proxy URL",
-    i_make: "Make the line", i_copy: "Copy", i_message: "Copy a message for the client", i_once: "Shown only now: it carries the PC's password and the relay's token. Paste it on that machine (or send the message to its owner) and close this.",
-    i_where: { windows: "in PowerShell, as the person who uses this PC", windows_boot: "in PowerShell as administrator", android: "in Termux (install Termux from F-Droid first)", linux: "in a terminal (it asks for sudo)" },
-    i_msg: "Hello! To lend this machine's internet connection, run the line below {}. It installs shutup-and-run for internet sharing only: no task or container runs on your machine, it never reaches your own network (printers, router, other PCs), and it starts again after a restart. To see it or pause it for an hour: http://127.0.0.1:8788 on that machine; `shutup-and-run internet status` says whether it is connected. Step by step, for you or your AI assistant: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENT.md\n\n{}\n\nThis line carries a password: do not share it.", i_reused: "Same password as the other PCs of {}, kept in {}.", i_new: "New password, kept in {}.",
-    env_title: "Env for containers", env_note: "Through {} in this order. {{kv.{}}} is the password's name: the monitor puts it in when it pushes; an outside orchestrator puts its own secret there. EGRESS_PROXY_URL is read by images with a forwarder of their own, such as rpa-worker-selenium, which sends Chrome, Firefox and Java through it too.",
-    env_mixed: "These PCs have different passwords ({}): a login of several needs one. Invite them in the same group.", env_unknown: "{} was not invited here: add its password to Values as {}.",
-    env_copy: "Copy as JSON", env_use: "Put in the push", env_real_env: "Copy ENV with the password", env_real_json: "Copy JSON with the password", env_real_confirm: "Copy the env with the real password of {}? It is for an orchestrator of yours (Kestra, n8n, your own API): keep it there as a secret. Whoever has it sends traffic through these PCs.", env_real_copied: "Copied with the real password: keep it as your orchestrator's secret.", env_copied: "Copied.", env_used: "Put in the push's env.", env_pick: "Tick at least one PC.",
-    restore_relays: "Relays",
-    codes: {
-      MONITOR_UNREACHABLE: "Server not answering", MONITOR_TOKEN_REJECTED: "Wrong token",
-      MONITOR_BANNED: "This PC is banned on the server", MONITOR_CERT_CHANGED: "The certificate changed",
-      MONITOR_SERVER_ERROR: "The server answered with an error",
-      MONITOR_RELAY_UNREACHABLE: "Relay not answering", MONITOR_RELAY_REFUSED: "The relay gives no list",
-    },
-  },
-  pt: {
-    add: "+ Adicionar servidor", export: "Salvar snapshot", import: "Restaurar snapshot", docs: "Docs", web_link: "Links de clientes e acessos",
-    add_title: "Adicionar servidor", edit_title: "Editar {}", save: "Salvar", cancel: "Cancelar",
-    f_name: "Nome", f_url: "Endereço (https://IP:8787)", f_token: "Token (SHUTUP_AND_RUN_TOKEN do servidor)",
-    f_fp: "Impressão digital do certificado (SHA-256)", read_fp: "Ler do servidor",
-    fp_note: "e conferir com a que a instalação imprimiu.",
-    token_keep: "Deixe vazio para manter o token salvo.", token_new: "Fica só neste PC, em monitor.json (modo 600). Não é mostrado de novo.",
-    fp_read: "Lida: {}. Confira com o que a instalação do servidor imprimiu antes de salvar.",
-    none: "Nenhum servidor ainda. Adicione um com endereço, token e a impressão digital do certificado.",
-    first: "Lendo…", slots: "Vagas", free: "livres: {}", state: "Estado", accepting: "Aceitando",
-    draining: "Pausado (draining)", load: "Carga (1 min)", cpus: "{} CPUs", memory: "Memória disponível",
-    disk: "Disco livre", min_total: "mínimo {} · total {}", min: "mínimo {}", cleanup: "Última limpeza",
-    never: "nunca", cleaned: "{} imagens, {} liberados", shortage: "Falta {}: {} livre, precisa de {}. Novas tarefas são recusadas até passar.",
-    chart_slots: "Vagas usadas, últimos 30 min", chart_mem: "Memória disponível, últimos 30 min",
-    used: "usadas", total: "total", available: "disponível", minimum: "mínimo", ago_30: "-30 min", now: "agora",
-    jobs: "Tarefas rodando", no_jobs: "Nenhuma tarefa rodando.", id: "id", job_key: "job_key", ckey: "concurrency_key",
-    image: "imagem", phase: "fase", running_for: "rodando há", cpu: "CPU", mem_peak: "pico de memória",
-    cancel_job: "Cancelar", confirm_cancel: "Cancelar a tarefa {} ({}) em {}?\n\nO contêiner é parado agora; o callback diz launcher_kill.",
-    take_control: "Assumir controle", confirm_screen: "Assumir o controle da tarefa {} em {}?\n\nA tela dela abre numa aba própria, com o seu mouse e teclado. Uma tarefa por vez: a tela de outra tarefa fecha esta.",
-    screen_taken: "A tela da tarefa {} está aberta na aba dela.", screen_bar: "Controlando a tela da tarefa {} em {}.", screen_open: "Abrir de novo", screen_close: "Fechar",
-    screen_closed: "Tela fechada.", screen_popup: "O navegador bloqueou a aba: abra {}",
-    relay_new_server: "+ Novo servidor", relay_servers: "Servidores por ele: {}", srv_up: "{} (conectado)", srv_down: "{} (desconectado)",
-    ns_title: "Novo servidor pelo relay {}", ns_id: "Nome (o id dele no relay)", ns_allow: "Imagens que pode rodar (opcional, separadas por vírgula)",
-    ns_note: "Rode esta linha no servidor Linux, como root. Ele não precisa de endereço público, domínio nem porta aberta: disca para este relay, e este monitor o alcança em {}. Ele já está na sua lista, e o token dele fica guardado aqui.",
-    ns_once: "Mostrada uma vez: leva o token do servidor e a senha dele no relay.", ns_make: "Gerar a linha",
-    cancelled: "Tarefa {} cancelada.", images: "Imagens preparadas", no_images: "Nenhuma desde que o serviço iniciou. Prepare com POST /v1/images/pull (veja Docs).",
-    prepare_failures: "Preparos que falharam: {}", refusals: "Recusas desde que o serviço iniciou", no_refusals: "Nenhuma.",
-    ended: "Tarefas encerradas no histórico", averages: "Pulls: {} (média {} s) · inícios: {} (média {} s)",
-    server: "Servidor", url: "Endereço", fingerprint: "Impressão digital", checked: "Última leitura", ok_at: "Última resposta",
-    edit: "Editar", remove: "Remover", confirm_remove: "Remover {} deste monitor? O token sai deste PC.",
-    retry: "Tentar de novo", retry_warn: "Cada tentativa errada conta para o banimento do servidor (auth_failures).",
-    since: "desde {}", data_from: "Mostrando o que ele respondeu às {}.", stopped: "Este servidor não é mais lido até você trocar o token ou tentar de novo.",
-    footer: "Cada servidor é lido a cada {} s. Gráficos: 30 minutos, só na memória deste processo. Lista: {}",
-    local_down: "O processo do monitor não responde. O `shutup-and-run monitor` está rodando?",
-    bad_file: "Esse arquivo não é um snapshot do monitor: {}",
-    mode: "modo {}", profile: "perfil {}", starting: "iniciando", running: "rodando", pull: "pull {}",
-    log: "Log", ended_title: "Encerradas recentes", no_ended: "Nenhuma tarefa encerrou ainda.", old_server: "Este servidor é anterior à 0.2.38: não lista as encerradas.",
-    ended_at: "encerrou", duration: "durou", exit: "saída", reason: "motivo",
-    log_refresh: "Atualizar", log_download: "Baixar", log_close: "Fechar", log_empty: "(nada impresso)", log_meta: "{} · {} · as últimas 200 linhas que o contêiner imprimiu",
-    token_placeholder: "SEU_TOKEN", tpl_pick: "templates…", tpl_load: "Carregar", tpl_save: "Salvar como…", tpl_delete: "Excluir", tpl_name: "Nome do template:",
-    tpl_saved: "Template {} salvo.", tpl_loaded: "Carregado {}.", tpl_loaded_server: "Carregado {} (feito para {}).", tpl_confirm_delete: "Excluir o template {}?",
-    local_missing: "Ainda não estão em Valores: {}. Adicione antes de empurrar.",
-    copy_curl: "Copiar como curl", copy_n8n: "Copiar como nó do n8n",
-    copy_curl_note: "Copiado. No n8n: HTTP Request → Import cURL. O token é SEU_TOKEN: use uma credencial Header Auth (Authorization: Bearer …). {i} vira 1, {run} a hora de agora; os Valores aparecem como REPLACE_ME_NOME.",
-    copy_n8n_note: "Copiado. Cole no canvas do n8n (Ctrl+V) e escolha uma credencial Header Auth (Authorization: Bearer …). {i} vira {{ $json.i }}, {run} vira {{ $execution.id }}; os Valores aparecem como REPLACE_ME_NOME; a verificação do certificado fica desligada, como para um autoassinado.",
-    copy_manual: "Copie da caixa abaixo.",
-    tools_title: "Ações no servidor:", image_intro: "Preparar uma imagem (POST /v1/images/pull): no perfil server uma tarefa só roda imagem preparada antes. O servidor baixa em segundo plano.",
-    image_pull: "Preparar imagem", image_check: "Conferir", confirm_image: "Preparar {} em {}?", image_state: "{}: {}",
-    pause: "Pausar servidor", resume: "Retomar servidor", confirm_pause: "Pausar {}? Tarefas novas são recusadas com 503 draining; as que rodam terminam.", confirm_resume: "Retomar {}? Ele volta a aceitar tarefas.",
-    paused_ok: "{} está pausado.", resumed_ok: "{} voltou a aceitar tarefas.",
-    kv_title: "Valores", kv_intro: "Valores com nome para pedidos e templates: escreva {{kv.NOME}} e o monitor põe o valor na hora de empurrar. Ficam neste PC, no monitor.json (modo 600), entram na exportação e não são mostrados de novo aqui.",
-    kv_save: "Salvar valor", kv_saved: "{} salvo.", kv_none: "Nenhum valor ainda.", kv_confirm_remove: "Remover o valor {}?",
-    notify_on: "Avisos: ligados", notify_off: "Avisos: desligados", notify_denied: "O navegador bloqueou avisos para esta página.",
-    alert_disk: "Disco perto do mínimo", push_title: "Empurrar tarefas para", push_intro: "O mesmo pedido de POST /v1/jobs, enviado na quantidade escolhida, cada um uma vez. Cada {i} vira 1, 2, 3…, e {run} um valor novo a cada envio (a hora UTC). Uma job_key roda uma vez só em um servidor: enviada de novo, responde 200 com a tarefa que já rodou. Então uma job_key só com {i} torna seguro enviar a mesma rajada de novo, e uma com {run} também é uma rodada nova a cada vez. Nada fica guardado nem é reenviado sozinho: uma tarefa recusada aparece com o motivo.",
-    push_request: "Pedido (JSON)", push_count: "Quantidade", push_send: "Empurrar", push_docs: "curl e Python",
-    local_load: "De uma tarefa deste PC", local_pick: "escolha um contêiner gerenciado…", local_none: "Este PC não tem contêiner gerenciado.",
-    local_loaded: "Carregada {}. A política fica aqui; preencha: {}.", local_loaded_plain: "Carregada {}. A política fica aqui.",
-    confirm_push: "Empurrar {} tarefa(s) para {}?", pushing: "Empurrando…", bad_json: "O pedido não é JSON: {}",
-    push_done: "Enviadas {} de {}: {} aceitas (202), {} já existiam (200).", push_stopped: "Parou na primeira: todas teriam a mesma resposta.",
-    push_retry: "As recusadas podem ser empurradas de novo em {} s; a mesma rajada é segura.", answers: "Respostas",
-    push_retry_run: "As recusadas podem ser empurradas de novo em {} s. A job_key tem {run}: empurrar de novo é uma rodada nova, e as aceitas rodam de novo também.",
-    run_label: "Rodada {} ({run} neste envio).",
-    already_ended: "{} delas já rodaram e terminaram: uma job_key roda uma vez só em um servidor, enquanto a linha dela está no histórico (history_days). Para rodar de novo, ponha {run} na job_key.",
-    already_ran: "já rodou: {}", new_run: "Enviar como nova rodada", new_run_note: "A job_key agora é {}: cada envio é uma rodada nova.",
-    track_title: "Esta rajada, acompanhando", track_summary: "{} rodando · {} ok · {} falharam · {} ainda não vistas",
-    track_running: "rodando", track_ok: "ok", track_failed: "falhou", track_waiting: "ainda não vista",
-    f_failed: "só falhas", f_limit: "mostrar", f_search: "buscar job_key, concurrency_key, imagem, id", ended_shown: "{} de {}", ended_sum: "{} recentes · {} com falha", ended_sum_ok: "{} recentes, nenhuma falhou",
-    alert_failed: "tarefa {} falhou: {}", alert_more: "e mais {}",
-    log_live: "Ao vivo (5 s)", log_copy: "Copiar", log_copied: "Copiado.", log_ended_now: "A tarefa terminou: ao vivo desligado.",
-    fix_image: "Preparar {} neste servidor", fix_resume: "Retomar este servidor",
-    snap_title: "Salvar um snapshot deste monitor",
-    snap_intro: "Tudo o que este monitor tem, em um arquivo: os servidores e seus tokens, os Valores, os templates e as preferências desta página. Noutro PC: instale, rode shutup-and-run monitor on e clique em Restaurar snapshot.",
-    snap_password: "Senha (recomendada)", snap_again: "A senha de novo",
-    snap_password_note: "No mínimo 8 caracteres. Com ela o arquivo fica selado (AES-256-GCM): ninguém abre sem a senha, e não há como recuperá-la. Sem senha, os tokens e os Valores ficam legíveis no arquivo.",
-    snap_mismatch: "As duas senhas são diferentes.", snap_saved: "Snapshot salvo: {}. Guarde num lugar seguro, fora deste PC também.",
-    share: "Compartilhar com o cliente", share_title: "Compartilhar {} com o cliente",
-    share_intro: "Um arquivo com este servidor, o token dele e os templates ligados a ele, para o monitor do próprio cliente: nenhum outro servidor, nenhum Valor, nenhum relay. O cliente acompanha, envia e cancela por lá; você continua vendo aqui. Para tirar o acesso, troque o token do servidor. No PC do cliente: shutup-and-run monitor on, Restaurar snapshot, Mesclar.",
-    share_needs_password: "Um arquivo que vai para outra pessoa é selado: dê uma senha e mande-a por outro canal que não o do arquivo.",
-    share_saved: "Salvo {}. Mande a senha por outro canal que não o do arquivo.",
-    snap_clear_warn: "Sem senha: o arquivo traz os tokens dos servidores e os Valores legíveis. Salvar assim mesmo?",
-    restore_title: "Restaurar um snapshot", restore_meta: "Salvo em {} pela versão {}, {}.", restore_sealed: "selado com senha", restore_plain: "sem senha",
-    restore_old: "Uma exportação de versão anterior: servidores, Valores e templates.", restore_password: "A senha do snapshot", restore_open: "Abrir",
-    restore_mirror: "Espelho: este monitor fica igual ao snapshot; o que não está nele sai", restore_merge: "Mesclar: adiciona e substitui pelo nome; o resto fica",
-    restore_servers: "Servidores", restore_values: "Valores", restore_templates: "Templates", restore_page: "Preferências da página: {}.",
-    restore_legend: "+ adiciona · ~ substitui · − remove", restore_nothing: "nada", restore_go: "Restaurar",
-    restore_failed: "Não deu para abrir: {}", restore_done: "Restaurado {}: {} servidor(es), {} valor(es), {} template(s).", restore_confirm_remove: "Isto remove deste monitor: {}.\n\nRestaurar?",
-    none_restore: "Vindo de outro PC? Restaure o snapshot que você salvou lá.",
-    check: "Conferir antes", check_title: "Antes de empurrar para {}",
-    check_kv: "Faltam em Valores: {}. O monitor recusa a rajada até estarem lá.",
-    check_down: "O servidor não responde ({}): nada chegaria.", check_paused: "Pausado: todas as tarefas seriam recusadas (503 draining).",
-    check_short: "Falta {}: todas as tarefas seriam recusadas até passar.",
-    check_fit: "Cabem as {} agora: {} vaga(s) livre(s) de {}.",
-    check_partial: "Cabem {} de {} agora ({} vaga(s) livre(s) de {}); as outras {} são recusadas com 429 e podem ser empurradas de novo depois.",
-    check_none: "Nenhuma vaga livre agora ({} de {} em uso): todas são recusadas com 429.",
-    check_key: "concurrency_key {}: {} rodando agora. O servidor roda max_jobs_per_key delas ao mesmo tempo (2, se não foi mudado); as outras são recusadas com 429 concurrency_key_busy.",
-    check_image_ready: "A imagem {} está pronta no servidor.", check_image_pulling: "A imagem {} ainda está sendo preparada: {}.",
-    check_image_absent: "A imagem {} não está no servidor: com pull_policy never (o padrão do perfil server) todas as tarefas são recusadas.",
-    check_image_failed: "O preparo de {} falhou: {}.", check_image_unknown: "Não deu para perguntar ao servidor sobre {}: {}",
-    cancel_burst: "Cancelar as {} não encerradas", cancel_key: "Cancelar {}", slots_by_key: "Quem ocupa as vagas", no_key: "(sem chave)",
-    confirm_cancel_many: "Cancelar {} tarefa(s) ({}) em {}?\n\nCada contêiner é parado agora; cada callback diz launcher_kill.",
-    cancelled_many: "Canceladas {} de {}.", cancel_stopped: "Parou: {}",
-    log_filter: "filtrar linhas", log_first_error: "Primeiro erro", log_errors: "{} linha(s) parecem erro", log_shown: "{} de {} linhas",
-    overview: "Todos os servidores", ov_running: "Rodando", ov_failed: "Falhas, últimas encerradas", ov_total: "Total",
-    track_done: "Terminou: {} ok, {} falharam.", track_stats: "Duração: mediana {}, a mais longa {}.", track_reasons: "Por que falharam: {}",
-    csv: "CSV", alert_burst: "rajada terminou: {} ok, {} falharam",
-    relays_title: "Relays de internet", relays_intro: "Os relays do empréstimo de internet: quais PCs e celulares estão conectados agora, a instalação de um novo em uma linha e o env que faz o tráfego de um contêiner sair por eles. Lido a cada 15 s na porta dos PCs do relay (7000), com o token dele.",
-    relay_add: "+ Adicionar relay", relays_docs: "Como funciona", relay_add_title: "Adicionar relay", relay_edit_title: "Editar relay {}",
-    r_name: "Nome", r_address: "Endereço para os PCs (HOST:7000; com TLS, o nome do certificado)", r_token: "Token do operador (RELAY_ADMIN_TOKEN, ou /etc/shutup-and-run/relay_admin_token; um relay sem TLS pode ter só o seu token único)",
-    r_tls: "TLS: o relay tem certificado (0.2.46)", r_join: "Token dos PCs (RELAY_TOKEN, ou /etc/shutup-and-run/relay_token): vai nos convites privados; obrigatório com TLS",
-    r_fp: "Impressão digital do certificado, só para um que o Let's Encrypt não assinou (autoassinado ou de uma autoridade sua)",
-    r_proxy: "Proxy como seus contêineres o alcançam", r_proxy_note: "Com TLS: o nome do certificado, relay.example.com:8080 (vazio preenche). Sem: 172.17.0.1:8080 no próprio servidor do relay (bridge do Docker), um endereço de VPN em outro lugar. Só serve para escrever o env.",
-    relay_cert: "o certificado vence em {} dia(s): a renovação está rodando?",
-    relay_none: "Nenhum relay ainda.", relay_new_pc: "+ Novo PC", relay_env: "Env para contêineres", relay_confirm_remove: "Remover o relay {} deste monitor? O token sai deste PC; os valores dos PCs ficam.",
-    pc: "PC", pc_from: "Origem", pc_state: "Situação", pc_up: "conectado há {}", pc_down: "fora há {}", pc_users: "contêineres", pc_streams: "conexões", pc_busy: "recusadas em 140", pc_bytes: "recebidos / enviados", pc_value: "senha em", pc_never: "ainda não conectou", pc_forget: "Esquecer",
-    relay_sum: "{} de {} conectados · {} conexões · {} contêineres", relay_down: "Fora: {}", relays_alert: "{} PC(s) fora: {}",
-    relay_waiting: "Em espera: {}", relay_pending: "Aguardando aprovação: {}", relay_flagged: "Alertas: {}", relays_flag_alert: "Para analisar: {}", relay_suspended: "Suspensos: {}", relay_suspects: "Logins errados no proxy na última hora: {}",
-    relay_public: "Convite público", i_public_title: "Convite público de {}", i_public_note: "Quem rodar esta linha empresta a internet a este relay: o PC cria a própria senha e aparece aqui aguardando aprovação. Nenhum contêiner o usa até você aprovar. O relay precisa de RELAY_PUBLIC=1. Esta linha pode ser publicada.",
-    pc_pending: "aguardando aprovação", pc_approve: "Aprovar", pc_suspend: "Suspender", pc_resume: "Liberar", pc_suspended: "suspenso",
-    pc_confirm_approve: "Aprovar {}? A senha dele fica em Valores como {}, e os contêineres podem usá-lo a partir de agora.", pc_confirm_suspend: "Suspender {}? Nenhuma conexão nova sai por ele até você liberar; ele continua conectado, para você analisar.",
-    pc_not_applied: "Guardado neste monitor; o relay não respondeu ({}). Ele é enviado de novo quando o relay responder.",
-    flags: { mail_ports: "portas de e-mail", unusual_ports: "portas incomuns", many_users: "{} endereços na última hora" }, pc_version: "versão", pc_old: "anterior à 0.2.43", pc_wait: "em espera: {}", pc_wait_until: "em espera até {}: {}",
-    waits: { INTERNET_PAUSED: "pausado no PC", WORKER_PAUSED: "o worker dele está pausado", OUTSIDE_LEND_HOURS: "fora do horário", BATTERY_LOW: "bateria baixa", ON_BATTERY: "na bateria", USER_PRESENTING: "alguém apresentando ou em tela cheia", METERED_NETWORK: "rede limitada", INTERNET_DAILY_LIMIT: "dados do dia usados", INTERNET_NOT_ON_WIFI: "fora do Wi-Fi" },
-    pc_confirm_forget: "Esquecer {} na lista deste relay? O valor continua em Valores.", pick_note: "Marque os PCs na ordem de uso: o primeiro conectado leva cada conexão nova.",
-    i_title: "Novo PC para {}", i_id: "Id do PC (vm-1, celular-casa)", i_group: "Grupo (PCs de um grupo têm a mesma senha, então um login nomeia todos)", i_group_note: "Vazio: um grupo só dele. A senha fica em Valores como INTERNET_<GRUPO>.",
-    i_kind: "Instalar em", k_windows: "PC Windows (inicia no logon)", k_windows_boot: "VM Windows ou máquina só para isso (inicia no boot, não espera tela cheia; PowerShell como administrador)", k_android: "Celular Android (Termux)", k_linux: "Linux (como root)", k_container: "Um contêiner em outro lugar (AWS): URL do proxy",
-    i_make: "Gerar a linha", i_copy: "Copiar", i_message: "Copiar mensagem para o cliente", i_once: "Mostrada só agora: leva a senha do PC e o token do relay. Cole nessa máquina (ou mande a mensagem ao dono dela) e feche isto.",
-    i_where: { windows: "no PowerShell, com o usuário que usa este PC", windows_boot: "no PowerShell como administrador", android: "no Termux (instale o Termux pelo F-Droid antes)", linux: "num terminal (ele pede sudo)" },
-    i_msg: "Olá! Para emprestar a internet desta máquina, rode a linha abaixo {}. Ela instala o shutup-and-run só para compartilhar a internet: nenhuma tarefa ou contêiner roda na sua máquina, ele nunca acessa a sua rede (impressoras, roteador, outros PCs) e volta sozinho depois de reiniciar. Para ver ou pausar por 1 hora: http://127.0.0.1:8788 nessa máquina; `shutup-and-run internet status` diz se está conectado. Passo a passo, para você ou o seu assistente de IA: https://github.com/nailtongomes/shutup-and-run/blob/main/docs/INTERNET-CLIENTE.pt-BR.md\n\n{}\n\nEssa linha leva uma senha: não a compartilhe.", i_reused: "Mesma senha dos outros PCs de {}, guardada em {}.", i_new: "Senha nova, guardada em {}.",
-    env_title: "Env para contêineres", env_note: "Por {} nesta ordem. {{kv.{}}} é o nome da senha: o monitor põe o valor ao empurrar; um orquestrador de fora põe o próprio segredo ali. EGRESS_PROXY_URL é lida por imagens com um repassador próprio, como a rpa-worker-selenium, que faz o Chrome, o Firefox e o Java saírem por ela também.",
-    env_mixed: "Estes PCs têm senhas diferentes ({}): um login de vários precisa de uma só. Convide-os no mesmo grupo.", env_unknown: "{} não foi convidado aqui: adicione a senha dele em Valores como {}.",
-    env_copy: "Copiar como JSON", env_use: "Pôr no envio", env_real_env: "Copiar ENV com a senha", env_real_json: "Copiar JSON com a senha", env_real_confirm: "Copiar o env com a senha real de {}? É para um orquestrador seu (Kestra, n8n, sua própria API): guarde-o lá como segredo. Quem tiver o env manda tráfego por estes PCs.", env_real_copied: "Copiado com a senha real: guarde-o como segredo do orquestrador.", env_copied: "Copiado.", env_used: "Posto no env do envio.", env_pick: "Marque pelo menos um PC.",
-    restore_relays: "Relays",
-    codes: {
-      MONITOR_UNREACHABLE: "Servidor sem resposta", MONITOR_TOKEN_REJECTED: "Token errado",
-      MONITOR_BANNED: "Este PC está banido no servidor", MONITOR_CERT_CHANGED: "O certificado mudou",
-      MONITOR_SERVER_ERROR: "O servidor respondeu com erro",
-      MONITOR_RELAY_UNREACHABLE: "Relay não responde", MONITOR_RELAY_REFUSED: "O relay não dá a lista",
-    },
-  },
-}[LANG];
-
-const $ = (id) => document.getElementById(id);
+const T = texts("monitor");
 const field = (name) => $("server-form").elements.namedItem(name);
-const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fmt = (text, ...args) => { let i = 0; return text.replace(/\{\}/g, () => String(args[i++] ?? "")); };
-function bytes(n) {
-  if (n == null || isNaN(n)) return "–";
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let i = 0; let v = Number(n);
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return (i >= 3 ? v.toFixed(1) : Math.round(v)) + " " + units[i];
-}
-function span(secs) {
-  secs = Math.max(0, Math.round(secs));
-  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
-  if (h) return `${h}h ${String(m).padStart(2, "0")}m`;
-  if (m) return `${m}m ${String(s).padStart(2, "0")}s`;
-  return `${s}s`;
-}
-const clock = (unix) => new Date(unix * 1000).toLocaleTimeString(LANG === "pt" ? "pt-BR" : "en", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-const when = (unix) => new Date(unix * 1000).toLocaleString(LANG === "pt" ? "pt-BR" : "en");
 function download(blob, name) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -327,20 +22,17 @@ function csv(rows, cols) {
   };
   return [cols.join(","), ...rows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\r\n") + "\r\n";
 }
-const iso = (unix) => (unix ? new Date(unix * 1000).toISOString() : null);
-
 let state = null;
 let selected = store.get("monitor.selected");
 let editing = null;
 
+// Every action is a POST to this process. On the web panel a session that
+// ended sends the page to the sign-in.
+if (document.querySelector("#web-link")) onUnauthorized(() => location.assign("/login"));
 async function call(path, body) {
-  const options = body === undefined ? { method: "POST" } : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
-  let response;
-  try { response = await fetch(path, options); } catch (_) { return { ok: false, data: { error: T.local_down } }; }
-  const text = await response.text();
-  let data;
-  try { data = JSON.parse(text); } catch (_) { data = { error: text || String(response.status) }; }
-  return { ok: response.ok && data.ok !== false, data, response, text };
+  const r = await request(path, { method: "POST", body });
+  if (r.status === 0) r.data.error = T.local_down;
+  return r;
 }
 
 // One job's screen at a time, in one tab of its own: taking another job's
@@ -361,21 +53,13 @@ async function takeScreen(server, id, el) {
   refresh();
 }
 
-function flash(text, cls) {
-  const el = $("flash");
-  el.textContent = text;
-  el.className = "flash " + (cls || "");
-  el.hidden = !text;
-}
+// An answer to what the person did: a notice in the corner (ui/core.js).
+const flash = (text, cls) => notify(text, cls || "ok");
 
 async function refresh() {
-  try {
-    const response = await fetch("/api/state?lang=" + LANG, { cache: "no-store" });
-    state = await response.json();
-    if ($("flash").textContent === T.local_down) flash("");
-  } catch (_) {
-    flash(T.local_down, "bad");
-  }
+  const r = await request("/api/state?lang=" + LANG);
+  if (r.ok) { state = r.data; dismiss("local_down"); }
+  else if (r.status === 0) notify(T.local_down, "bad", { key: "local_down" });
   render();
   if (state) fetchExtra();
 }
@@ -660,7 +344,7 @@ function imagesCard(s) {
   const images = Object.entries(m.images || {}).sort((a, b) => b[1] - a[1]);
   let out = `<div class="card"><h2>${esc(T.images)}</h2>`;
   if (!images.length) out += `<p class="muted small">${esc(T.no_images)}</p>`;
-  else out += `<table><tbody>${images.map(([image, at]) => `<tr><td class="mono">${esc(image)}</td><td class="muted">${esc(when(at))}</td></tr>`).join("")}</tbody></table>`;
+  else out += `<div class="table-wrap"><table><tbody>${images.map(([image, at]) => `<tr><td class="mono">${esc(image)}</td><td class="muted">${esc(when(at))}</td></tr>`).join("")}</tbody></table></div>`;
   if (m.prepare_failures) out += `<p class="bad small">${esc(fmt(T.prepare_failures, m.prepare_failures))}</p>`;
   return out + `</div>`;
 }
@@ -698,13 +382,13 @@ document.addEventListener("click", async (event) => {
   if (d.select) {
     selected = d.select; store.set("monitor.selected", selected); render();
   } else if (d.cancel) {
-    if (!confirm(fmt(T.confirm_cancel, d.cancel, d.key || "–", selected))) return;
+    if (!(await ask({ text: fmt(T.confirm_cancel, d.cancel, d.key || "–", selected), ok: T.do_cancel, cancel: T.keep, danger: true }))) return;
     el.disabled = true;
     const r = await call("/api/cancel", { name: selected, id: d.cancel });
     flash(r.ok ? fmt(T.cancelled, d.cancel) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 1500);
   } else if (d.screen) {
-    if (!confirm(fmt(T.confirm_screen, String(d.screen).slice(0, 12), selected))) return;
+    if (!(await ask({ text: fmt(T.confirm_screen, String(d.screen).slice(0, 12), selected), ok: T.take_control }))) return;
     takeScreen(selected, d.screen, el);
   } else if (d.screenOpen && state && state.screen) {
     takeScreen(state.screen.name, state.screen.id, el);
@@ -717,7 +401,7 @@ document.addEventListener("click", async (event) => {
     if (!r.ok) flash(r.data.error, "bad");
     setTimeout(refresh, 1500);
   } else if (d.remove) {
-    if (!confirm(fmt(T.confirm_remove, d.remove))) return;
+    if (!(await ask({ text: fmt(T.confirm_remove, d.remove), ok: T.do_remove, danger: true }))) return;
     const r = await call("/api/servers/remove", { name: d.remove });
     flash(r.ok ? "" : r.data.error, "bad");
     refresh();
@@ -744,12 +428,12 @@ document.addEventListener("click", async (event) => {
     $("image-pull").click();
   } else if (d.drain) {
     const draining = d.drain === "true";
-    if (!confirm(fmt(draining ? T.confirm_pause : T.confirm_resume, selected))) return;
+    if (!(await ask({ text: fmt(draining ? T.confirm_pause : T.confirm_resume, selected), ok: draining ? T.pause : T.resume }))) return;
     const r = await call("/api/drain", { name: selected, draining });
     flash(r.ok ? fmt(draining ? T.paused_ok : T.resumed_ok, selected) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 800);
   } else if (d.kvRemove) {
-    if (!confirm(fmt(T.kv_confirm_remove, d.kvRemove))) return;
+    if (!(await ask({ text: fmt(T.kv_confirm_remove, d.kvRemove), ok: T.do_remove, danger: true }))) return;
     const r = await call("/api/kv/remove", { name: d.kvRemove });
     if (!r.ok) flash(r.data.error, "bad");
     refresh();
@@ -804,7 +488,7 @@ $("add").addEventListener("click", () => openForm(null));
 
 // ---- the snapshot: this monitor whole, to restore on another PC
 
-const PAGE_KEYS = ["monitor.lang", "monitor.selected", "monitor.ended.failed", "monitor.ended.limit", "monitor.notify"];
+const PAGE_KEYS = ["monitor.lang", "monitor.theme", "monitor.selected", "monitor.ended.failed", "monitor.ended.limit", "monitor.notify"];
 function pagePrefs() {
   const out = {};
   for (const key of PAGE_KEYS) { const v = store.get(key); if (v != null) out[key] = v; }
@@ -828,7 +512,7 @@ $("snap-form").addEventListener("submit", async (event) => {
   const password = f.elements.password.value;
   if (password !== f.elements.again.value) { snapError(T.snap_mismatch); return; }
   if (!password && sharing) { snapError(T.share_needs_password); return; }
-  if (!password && !confirm(T.snap_clear_warn)) return;
+  if (!password && !(await ask({ text: T.snap_clear_warn, ok: T.do_save_plain }))) return;
   const body = sharing ? { password, server: sharing } : { password, page: pagePrefs() };
   let response;
   try {
@@ -895,7 +579,7 @@ restoreForm().addEventListener("submit", async (event) => {
   if (!restoring || !restoring.plan) return;
   const c = restoring.plan.changes;
   const removed = [...c.servers.remove, ...c.values.remove, ...c.templates.remove, ...((c.relays && c.relays.remove) || [])];
-  if (removed.length && !confirm(fmt(T.restore_confirm_remove, removed.join(", ")))) return;
+  if (removed.length && !(await ask({ text: fmt(T.restore_confirm_remove, removed.join(", ")), ok: T.do_restore, danger: true }))) return;
   const r = await call("/api/import", restoreBody(false));
   if (!r.ok) { $("restore-plan").innerHTML = `<p class="bad">${esc(fmt(T.restore_failed, r.data.error))}</p>`; return; }
   const name = restoring.name;
@@ -904,7 +588,8 @@ restoreForm().addEventListener("submit", async (event) => {
   $("restore-dialog").close();
   const page = r.data.page || {};
   for (const [key, value] of Object.entries(page)) store.set(key, value);
-  if (page["monitor.lang"] && page["monitor.lang"] !== LANG) { location.reload(); return; }
+  const themeNow = document.documentElement.dataset.theme;
+  if ((page["monitor.lang"] && page["monitor.lang"] !== LANG) || (page["monitor.theme"] && page["monitor.theme"] !== themeNow)) { location.reload(); return; }
   const n = (x) => x.add.length + x.replace.length;
   const done = r.data.changes;
   selected = store.get("monitor.selected") || selected;
@@ -982,7 +667,7 @@ $("push-check").addEventListener("click", async () => {
 // after another, stopping where the rest would get the same answer.
 const STOPS = ["MONITOR_TOKEN_REJECTED", "MONITOR_BANNED", "MONITOR_CERT_CHANGED", "MONITOR_UNREACHABLE"];
 async function cancelMany(server, ids, label) {
-  if (!ids.length || !confirm(fmt(T.confirm_cancel_many, ids.length, label, server))) return;
+  if (!ids.length || !(await ask({ text: fmt(T.confirm_cancel_many, ids.length, label, server), ok: T.do_cancel_many, cancel: T.keep, danger: true }))) return;
   let done = 0, problem = null;
   for (const id of ids) {
     const r = await call("/api/cancel", { name: server, id });
@@ -1005,7 +690,7 @@ async function sendBurst() {
   $("push-send").disabled = false;
   renderChecks(checks, selected);
   const lines = checks.map((c) => `${MARK[c.cls]} ${c.text}`).join("\n");
-  if (!confirm(fmt(T.confirm_push, count, selected) + (lines ? "\n\n" + lines : ""))) return;
+  if (!(await ask({ text: fmt(T.confirm_push, count, selected), details: lines, ok: T.push_send }))) return;
   const server = selected;
   $("push-send").disabled = true;
   out.innerHTML = `<p class="muted">${esc(T.pushing)}</p>`;
@@ -1193,7 +878,7 @@ $("tpl-load").addEventListener("click", () => {
 $("tpl-save").addEventListener("click", async () => {
   let request;
   try { request = JSON.parse($("push-request").value); } catch (e) { note("tpl-note", fmt(T.bad_json, e.message), "bad"); return; }
-  const name = prompt(T.tpl_name, $("tpl-list").value || "");
+  const name = await ask({ title: T.tpl_name.replace(/:\s*$/, ""), input: { value: $("tpl-list").value || "" }, ok: T.save });
   if (!name) return;
   const r = await call("/api/templates", { name, request, count: Number($("push-count").value) || 1, server: selected || null });
   note("tpl-note", r.ok ? fmt(T.tpl_saved, r.data.name) : r.data.error, r.ok ? "ok" : "bad");
@@ -1203,7 +888,7 @@ $("tpl-save").addEventListener("click", async () => {
 
 $("tpl-delete").addEventListener("click", async () => {
   const name = $("tpl-list").value;
-  if (!name || !confirm(fmt(T.tpl_confirm_delete, name))) return;
+  if (!name || !(await ask({ text: fmt(T.tpl_confirm_delete, name), ok: T.do_delete, danger: true }))) return;
   const r = await call("/api/templates/remove", { name });
   note("tpl-note", r.ok ? "" : r.data.error, r.ok ? "muted" : "bad");
   refresh();
@@ -1310,7 +995,7 @@ async function checkImage() {
 $("image-check").addEventListener("click", checkImage);
 $("image-pull").addEventListener("click", async () => {
   const image = $("image-name").value.trim();
-  if (!image || !confirm(fmt(T.confirm_image, image, selected))) return;
+  if (!image || !(await ask({ text: fmt(T.confirm_image, image, selected), ok: T.image_pull }))) return;
   const r = await call("/api/images/pull", { name: selected, image });
   if (!r.ok) { note("image-state", [r.data.status, r.data.error, r.data.hint].filter(Boolean).join(" — "), "bad"); return; }
   clearInterval(imageTimer);
@@ -1464,8 +1149,6 @@ document.querySelector("#import-label span").textContent = T.import;
 $("docs-link").textContent = T.docs;
 $("docs-link").href = "/docs?lang=" + LANG;
 if ($("web-link")) $("web-link").textContent = T.web_link;
-document.documentElement.lang = LANG === "pt" ? "pt-BR" : "en";
-$("lang").textContent = LANG === "pt" ? "EN" : "PT";
 // ---- relays of internet sharing: their PCs, a new PC, the env for containers
 
 const pick = { relay: null, ids: [] };
@@ -1639,7 +1322,7 @@ $("env-copy").addEventListener("click", async () => {
 // page copies it and keeps nothing (envNow keeps {{kv.NAME}}).
 for (const [id, json] of [["env-real-env", false], ["env-real-json", true]]) {
   $(id).addEventListener("click", async () => {
-    if (!envNow || !confirm(fmt(T.env_real_confirm, pick.ids.join(" → ")))) return;
+    if (!envNow || !(await ask({ text: fmt(T.env_real_confirm, pick.ids.join(" → ")), ok: T.do_copy_real, danger: true }))) return;
     const r = await call("/api/relays/env", { relay: pick.relay, ids: pick.ids });
     if (!r.ok) { $("env-msg").className = "small bad"; $("env-msg").textContent = r.data.error; return; }
     const env = Object.fromEntries(Object.keys(envNow).map((k) => [k, r.data.env[k]]));
@@ -1677,19 +1360,19 @@ document.addEventListener("click", async (event) => {
   } else if (d.relayEdit) {
     openRelay((state.relays || []).find((r) => r.name === d.relayEdit));
   } else if (d.relayRemove) {
-    if (!confirm(fmt(T.relay_confirm_remove, d.relayRemove))) return;
+    if (!(await ask({ text: fmt(T.relay_confirm_remove, d.relayRemove), ok: T.do_remove, danger: true }))) return;
     const r = await call("/api/relays/remove", { name: d.relayRemove });
     flash(r.ok ? "" : r.data.error, "bad");
     refresh();
   } else if (d.approve) {
     const value = "INTERNET_" + d.approve.toUpperCase().replace(/[-.]/g, "_");
-    if (!confirm(fmt(T.pc_confirm_approve, d.approve, value))) return;
+    if (!(await ask({ text: fmt(T.pc_confirm_approve, d.approve, value), ok: T.pc_approve }))) return;
     const r = await call("/api/relays/approve", { relay: d.relay, id: d.approve });
     flash(r.ok ? "" : r.data.error, "bad");
     refresh();
   } else if (d.suspend || d.resume) {
     const id = d.suspend || d.resume;
-    if (d.suspend && !confirm(fmt(T.pc_confirm_suspend, id))) return;
+    if (d.suspend && !(await ask({ text: fmt(T.pc_confirm_suspend, id), ok: T.do_suspend, danger: true }))) return;
     const r = await call(d.suspend ? "/api/relays/suspend" : "/api/relays/resume", { relay: d.relay, id });
     if (!r.ok) flash(r.data.error, "bad");
     else if (!r.data.applied) flash(fmt(T.pc_not_applied, r.data.error || ""), "warn");
@@ -1697,7 +1380,7 @@ document.addEventListener("click", async (event) => {
   } else if (d.public) {
     openPublic(d.public);
   } else if (d.forget) {
-    if (!confirm(fmt(T.pc_confirm_forget, d.forget))) return;
+    if (!(await ask({ text: fmt(T.pc_confirm_forget, d.forget), ok: T.do_remove, danger: true }))) return;
     const r = await call("/api/relays/forget", { relay: d.relay, id: d.forget });
     if (!r.ok) flash(r.data.error, "bad");
     pick.ids = pick.ids.filter((id) => id !== d.forget);
@@ -1811,7 +1494,6 @@ $("invite-message").addEventListener("click", async () => {
 $("invite-close").addEventListener("click", () => $("invite-dialog").close());
 $("invite-dialog").addEventListener("close", () => { invited = null; $("invite-line").value = ""; $("invite-copy").textContent = T.i_copy; $("invite-message").textContent = T.i_message; $("invite-close").textContent = T.cancel; });
 
-$("lang").addEventListener("click", () => { store.set("monitor.lang", LANG === "pt" ? "en" : "pt"); location.reload(); });
 $("read-fp").textContent = T.read_fp;
 $("form-save").textContent = T.save;
 $("form-cancel").textContent = T.cancel;
