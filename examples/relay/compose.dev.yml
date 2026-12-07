@@ -8,7 +8,7 @@
 # (a VPN address, or 172.17.0.1 for this server's containers).
 services:
   relay:
-    image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.59
+    image: ghcr.io/nailtongomes/shutup-and-run-relay:0.2.60
     environment:
       SHUTUP_AND_RUN_RELAY_PLAIN: "1"
       SHUTUP_AND_RUN_RELAY_TOKEN: ${RELAY_TOKEN:?put RELAY_TOKEN in .env}

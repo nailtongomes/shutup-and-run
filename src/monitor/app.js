@@ -180,9 +180,9 @@ function detail(s) {
 
 function repeatWait(p) {
   if (!p) return "–";
-  let out = fmt(T.repeat_every, span(p.after_secs));
-  if (p.night_hours) out += " · " + fmt(T.repeat_night, span(p.night_after_secs), p.night_hours);
-  return out;
+  const day = esc(fmt(T.repeat_every, span(p.after_secs)));
+  if (!p.night_hours) return day;
+  return `${day}<div class="muted">${esc(fmt(T.repeat_night, span(p.night_after_secs), p.night_hours))}</div>`;
 }
 function repeatsCard(s) {
   const list = (s.repeats && s.repeats.repeats) || [];
@@ -194,14 +194,14 @@ function repeatsCard(s) {
   for (const r of list) {
     const st = (T.repeat_states && T.repeat_states[r.state]) || r.state;
     const cls = r.state === "backoff" ? "bad" : r.state === "waiting" ? "warn" : r.state === "running" ? "ok" : "";
-    const last = r.last_ended_at ? `${clock(r.last_ended_at)} · ${outcome({ reason: r.last_reason, exit_code: r.last_exit_code })}` : "–";
+    const last = r.last_ended_at ? `${esc(clock(r.last_ended_at))}<div class="muted">${esc(outcome({ reason: r.last_reason, exit_code: r.last_exit_code }))}</div>` : "–";
     const next = r.next_at ? (r.next_at <= state.now ? T.repeat_states.waiting : `${clock(r.next_at)} (${span(r.next_at - state.now)})`) : "–";
     out += `<tr><td class="mono" title="${esc(r.id)}">${esc(String(r.id).slice(0, 12))}</td>
       <td class="mono">${esc(r.job_key ?? "–")}</td><td class="mono">${esc(r.image ?? "–")}</td>
-      <td class="small">${esc(repeatWait(r.repeat))}</td>
+      <td class="small">${repeatWait(r.repeat)}</td>
       <td class="${cls}">${esc(st)}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
-      <td>${esc(r.state === "running" ? "–" : next)}</td><td>${esc(r.runs)}</td><td class="small">${esc(last)}</td>
-      <td><button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
+      <td>${esc(r.state === "running" ? "–" : next)}</td><td>${esc(r.runs)}</td><td class="small">${last}</td>
+      <td class="actions"><button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
         <button type="button" class="small danger" data-stop-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.stop_repeat)}</button></td></tr>`;
   }
   return out + `</tbody></table></div></div>`;
