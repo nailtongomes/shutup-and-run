@@ -88,6 +88,11 @@ const ACCESS_TAIL_BYTES: u64 = 256 * 1024;
 /// The access log keeps its newest half past this (0.2.58): 30 days, or
 /// less when wrong tries from many addresses fill it.
 pub const ACCESS_MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// The analysis link's key, and whether it is off (0.2.58).
+const ANALYSIS_FILE: &str = "web-analysis.json";
+/// One answer of the analysis link serves the next ones this long: the
+/// servers are asked their ended jobs at most once a minute through it.
+const ANALYSIS_CACHE: Duration = Duration::from_secs(60);
 
 // ---------------------------------------------------------------------------
 // Files
@@ -97,6 +102,45 @@ pub const ACCESS_MAX_BYTES: u64 = 32 * 1024 * 1024;
 struct AdminFile {
     sha256: String,
     created: i64,
+}
+
+/// The daily analysis link (`crate::analysis`, 0.2.58): on unless the
+/// administrator turned it off on `/web`. The key makes each day's secret
+/// and the pseudonyms; a new key ends both.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnalysisFile {
+    key: String,
+    #[serde(default)]
+    off: bool,
+    #[serde(default)]
+    since: i64,
+}
+
+impl AnalysisFile {
+    fn new(now: i64) -> Result<Self, String> {
+        Ok(AnalysisFile {
+            key: random_hex(32)?,
+            off: false,
+            since: now,
+        })
+    }
+}
+
+/// The analysis link's file, made with a new key when it is missing or
+/// unreadable: a new key only means a new link and new pseudonyms.
+fn read_analysis(dir: &Path, now: i64) -> Result<AnalysisFile, String> {
+    let path = dir.join(ANALYSIS_FILE);
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        match serde_json::from_str::<AnalysisFile>(&text) {
+            Ok(file) if file.key.len() == 64 => return Ok(file),
+            _ => tracing::warn!("web panel: {} unreadable: a new key", path.display()),
+        }
+    }
+    let file = AnalysisFile::new(now)?;
+    let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
+    write_private(dir, ANALYSIS_FILE, &text)?;
+    Ok(file)
 }
 
 /// One client's link: the server it shows, and the SHA-256 of its secret.
@@ -352,6 +396,11 @@ pub struct Web {
     shares: Mutex<Vec<Share>>,
     access: Mutex<()>,
     logs: Mutex<HashMap<(String, String), (Instant, Value)>>,
+    analysis: Mutex<AnalysisFile>,
+    /// The last answer of the analysis link: for which key, day and number
+    /// of ended jobs, when, and its body.
+    analysis_cache: Mutex<Option<(String, Instant, String)>>,
+    started: i64,
 }
 
 /// Who a request is, once the gate let it through.
@@ -384,6 +433,8 @@ impl Web {
                 bound = true;
             }
         }
+        let now = crate::status::now_unix();
+        let analysis = read_analysis(dir, now)?;
         let web = Arc::new(Web {
             monitor: monitor.clone(),
             dir: dir.to_path_buf(),
@@ -399,6 +450,9 @@ impl Web {
             shares: Mutex::new(shares),
             access: Mutex::new(()),
             logs: Mutex::new(HashMap::new()),
+            analysis: Mutex::new(analysis),
+            analysis_cache: Mutex::new(None),
+            started: now,
         });
         if bound {
             let shares = web.shares.lock().expect("shares").clone();
@@ -592,6 +646,15 @@ impl Web {
             }
         }
         kept.len()
+    }
+
+    /// Every visit in the end of the file the page reads, oldest first.
+    fn access_tail(&self) -> Vec<Value> {
+        let _guard = self.access.lock().expect("access");
+        let text = read_tail(&self.dir.join(ACCESS_FILE), ACCESS_TAIL_BYTES);
+        text.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
     }
 
     /// The newest visits, newest first: only the end of the file is read.
@@ -1042,6 +1105,12 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/web/shares/confirm", post(confirm_share))
         .route("/api/web/shares/permissions", post(share_permissions))
         .route("/api/web/access", get(access_log))
+        .route("/a/{secret}", get(open_analysis))
+        .route(
+            "/api/web/analysis",
+            get(analysis_info).post(analysis_switch),
+        )
+        .route("/api/web/analysis/rotate", post(analysis_rotate))
         .with_state(web.clone());
     panel
         .fallback_service(admin_monitor)
@@ -1070,7 +1139,8 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         path.as_str(),
         "/login" | "/login.js" | "/view.js" | "/api/web/login"
     ) || monitor::ASSETS.contains(&path.as_str())
-        || path.starts_with("/v/");
+        || path.starts_with("/v/")
+        || path.starts_with("/a/");
     if public {
         return next.run(request).await;
     }
@@ -1308,7 +1378,13 @@ async fn open_link(
         )
             .into_response();
     };
-    web.note(ip, &headers, &format!("link:{}", share.id), "link_opened");
+    // A paused link still opens its page, which says so: the log says it
+    // too, so the owner knows the client came (0.2.58).
+    let what = match web.state_of(&share, now) {
+        "paused" => "link_opened_paused",
+        _ => "link_opened",
+    };
+    web.note(ip, &headers, &format!("link:{}", share.id), what);
     let max_age = share.expires.map_or(400 * 86_400, |at| (at - now).max(0));
     (
         StatusCode::SEE_OTHER,
@@ -1824,6 +1900,259 @@ fn wrong_by_address(entries: &[Value], since: i64) -> Vec<Value> {
         .take(10)
         .map(|(ip, refused, blocked, last)| json!({"ip": ip, "refused": refused, "blocked": blocked, "last": last}))
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// The daily analysis link (0.2.58)
+//
+// `GET /a/SECRET`: a JSON for a diagnosis, made by `crate::analysis` from
+// what the panel already reads. Public, like a client's link: the secret
+// changes every day, and every try, right or wrong, is in the access log.
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnalysisQuery {
+    /// Ended jobs per server, read for this answer: 0 takes the page's
+    /// last reading only.
+    ended: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnalysisSwitch {
+    on: bool,
+}
+
+impl Web {
+    /// The key, unless the link is off.
+    fn analysis_key(&self) -> Option<String> {
+        let file = self.analysis.lock().expect("analysis");
+        (!file.off).then(|| file.key.clone())
+    }
+
+    /// What `/web` shows of the link: today's path while it is on.
+    fn analysis_public(&self, now: i64) -> Value {
+        let file = self.analysis.lock().expect("analysis").clone();
+        let day = crate::analysis::day_of(now);
+        json!({
+            "ok": true,
+            "on": !file.off,
+            "path": (!file.off).then(|| format!("/a/{}", crate::analysis::secret_of(file.key.as_bytes(), day))),
+            "date": crate::analysis::date_of(day),
+            "rotates_at": (day + 1) * 86_400,
+            "grace_secs": crate::analysis::GRACE_SECS,
+            "since": file.since,
+            "ended_default": crate::analysis::ENDED_DEFAULT,
+            "ended_max": crate::analysis::ENDED_MAX,
+        })
+    }
+
+    fn save_analysis(&self, file: AnalysisFile) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
+        write_private(&self.dir, ANALYSIS_FILE, &text)?;
+        *self.analysis.lock().expect("analysis") = file;
+        *self.analysis_cache.lock().expect("analysis cache") = None;
+        Ok(())
+    }
+
+    /// The answer, from the cache while it is fresh.
+    async fn analysis_body(&self, key: &str, ended: usize, now: i64) -> String {
+        let cached = format!(
+            "{}|{}|{ended}",
+            sha256_hex(key),
+            crate::analysis::day_of(now)
+        );
+        if let Some((k, at, body)) = &*self.analysis_cache.lock().expect("analysis cache") {
+            if *k == cached && at.elapsed() < ANALYSIS_CACHE {
+                return body.clone();
+            }
+        }
+        let body = self.analysis(key, ended, now).await.to_string();
+        *self.analysis_cache.lock().expect("analysis cache") =
+            Some((cached, Instant::now(), body.clone()));
+        body
+    }
+
+    async fn analysis(&self, key: &str, ended: usize, now: i64) -> Value {
+        use crate::analysis;
+        let p = analysis::Pseudo::new(key.as_bytes());
+        let state = self.monitor.analysis_state();
+        let servers: Vec<Value> = state["servers"].as_array().cloned().unwrap_or_default();
+        let path = format!("/v1/jobs?state=ended&limit={ended}");
+        let reads = futures_util::future::join_all(servers.iter().map(|s| {
+            let name = s["name"].as_str().unwrap_or("").to_string();
+            let skip = ended == 0 || s["stopped"] == true;
+            let path = path.clone();
+            async move {
+                if skip {
+                    return None;
+                }
+                match self.monitor.get_json(&name, &path).await {
+                    Ok((200, body)) if body["jobs"].is_array() => Some(body),
+                    _ => None,
+                }
+            }
+        }))
+        .await;
+        let servers: Vec<Value> = servers
+            .iter()
+            .zip(&reads)
+            .map(|(s, read)| analysis::server(&p, s, read.as_ref()))
+            .collect();
+        let relays: Vec<Value> = state["relays"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| analysis::relay(&p, r))
+            .collect();
+
+        // Links: counted by where they stand and what they allow.
+        let shares = self.shares.lock().expect("shares").clone();
+        let mut states = std::collections::BTreeMap::<&str, u64>::new();
+        let mut can = std::collections::BTreeMap::<&str, u64>::new();
+        for share in &shares {
+            *states.entry(self.state_of(share, now)).or_default() += 1;
+            for (name, on) in [
+                ("logs", share.can.logs),
+                ("screen", share.can.screen),
+                ("control", share.can.control),
+                ("cancel", share.can.cancel),
+            ] {
+                if on {
+                    *can.entry(name).or_default() += 1;
+                }
+            }
+        }
+        let expiring = shares
+            .iter()
+            .filter(|s| {
+                s.expires
+                    .is_some_and(|at| at > now && at <= now + 7 * 86_400)
+            })
+            .count();
+        let since = now - 86_400;
+        let entries = self.access_tail();
+        let wrong: std::collections::HashSet<&str> = entries
+            .iter()
+            .filter(|e| e["at"].as_i64() >= Some(since))
+            .filter(|e| {
+                let what = e["what"].as_str().unwrap_or("");
+                let what = what.split(' ').next().unwrap_or(what);
+                what.ends_with("_refused") || what.ends_with("_blocked")
+            })
+            .filter_map(|e| e["ip"].as_str())
+            .collect();
+        json!({
+            "about": analysis::ABOUT,
+            "generated_at": now,
+            "date": analysis::date_of(analysis::day_of(now)),
+            "version": env!("CARGO_PKG_VERSION"),
+            "panel": {
+                "started_at": self.started,
+                "poll_secs": state["poll_secs"],
+                "history_secs": state["history_secs"],
+                "screens": self.screens.is_some(),
+                "values": state["kv"].as_array().map_or(0, Vec::len),
+                "templates": state["templates"].as_array().map_or(0, Vec::len),
+                "links": {
+                    "total": shares.len(),
+                    "by_state": states,
+                    "allowing": can,
+                    "expiring_in_7_days": expiring,
+                },
+                "access_24h": analysis::access_counts(&entries, since),
+                "wrong_addresses_24h": wrong.len(),
+            },
+            "servers": servers,
+            "relays": relays,
+        })
+    }
+}
+
+/// `/a/SECRET`: today's analysis (or the day before's, for its first hour).
+async fn open_analysis(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    UrlPath(secret): UrlPath<String>,
+    axum::extract::Query(query): axum::extract::Query<AnalysisQuery>,
+) -> Response {
+    let now = crate::status::now_unix();
+    let key = web.analysis_key().filter(|key| {
+        secret.len() == 64
+            && crate::analysis::secrets_at(key.as_bytes(), now)
+                .iter()
+                .any(|s| same_hash(s, &secret))
+    });
+    let Some(key) = key else {
+        // As a client's link: a right one opens even while its address
+        // waits; only the wrong ones wait.
+        if web.waiting(ip, now).is_some() {
+            if let Some(what) = web.blocked_line(ip, "analysis_blocked") {
+                web.note(ip, &headers, "analysis", &what);
+            }
+            return refused(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many wrong links from this address: try again later",
+            );
+        }
+        web.failed(ip, now);
+        web.note(ip, &headers, "analysis", "analysis_refused");
+        return refused(
+            StatusCode::NOT_FOUND,
+            "this analysis link is not valid: copy today's from /web",
+        );
+    };
+    let ended = query
+        .ended
+        .unwrap_or(crate::analysis::ENDED_DEFAULT)
+        .min(crate::analysis::ENDED_MAX);
+    web.note(ip, &headers, "analysis", "analysis_opened");
+    let body = web.analysis_body(&key, ended, now).await;
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::HeaderName::from_static("x-robots-tag"),
+                "noindex, nofollow",
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn analysis_info(State(web): State<Arc<Web>>) -> Response {
+    Json(web.analysis_public(crate::status::now_unix())).into_response()
+}
+
+/// On or off. Off, every link of it is refused, today's included.
+async fn analysis_switch(
+    State(web): State<Arc<Web>>,
+    Json(form): Json<AnalysisSwitch>,
+) -> Response {
+    let mut file = web.analysis.lock().expect("analysis").clone();
+    file.off = !form.on;
+    if let Err(e) = web.save_analysis(file) {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(web.analysis_public(crate::status::now_unix())).into_response()
+}
+
+/// A new key: today's link and the day before's stop now, and the
+/// pseudonyms change.
+async fn analysis_rotate(State(web): State<Arc<Web>>) -> Response {
+    let now = crate::status::now_unix();
+    let off = web.analysis.lock().expect("analysis").off;
+    let file = match AnalysisFile::new(now) {
+        Ok(file) => AnalysisFile { off, ..file },
+        Err(e) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if let Err(e) = web.save_analysis(file) {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(web.analysis_public(now)).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -3278,5 +3607,234 @@ mod tests {
         assert_eq!(page[0]["what"], "login");
         assert!(page.len() <= ACCESS_PAGE);
         assert!(read_tail(&dir.join(ACCESS_FILE), 1000).len() <= 1000);
+    }
+
+    /// The compose file names the image of this release, not `latest`, as
+    /// the relay's does (`relay::tests`): an update is the operator's.
+    #[test]
+    fn the_compose_file_names_this_release() {
+        let compose = include_str!("../examples/monitor/compose.yml");
+        let image = format!(
+            "ghcr.io/nailtongomes/shutup-and-run-monitor:{}",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(
+            compose.contains(&image),
+            "examples/monitor/compose.yml: {image}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_analysis_link_is_on_changes_every_day_and_names_nothing() {
+        let (web, dir) = panel("analysis");
+        // On from the first start, with a key of its own, mode 600.
+        let file: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(ANALYSIS_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(file["key"].as_str().unwrap().len(), 64);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(ANALYSIS_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Only the administrator sees today's link.
+        let (status, _, _, _) = call(&web, Call::get("/api/web/analysis")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let session = admin(&web).await;
+        let (_, _, info, _) = call(&web, Call::get("/api/web/analysis").cookie(&session)).await;
+        assert_eq!(info["on"], true);
+        let path = info["path"].as_str().unwrap().to_string();
+        assert_eq!(path.len(), "/a/".len() + 64);
+        let now = crate::status::now_unix();
+        let key = file["key"].as_str().unwrap();
+        assert_eq!(
+            path,
+            format!(
+                "/a/{}",
+                crate::analysis::secret_of(key.as_bytes(), crate::analysis::day_of(now))
+            )
+        );
+
+        web.monitor.set_reading(
+            "s1",
+            json!({"jobs": [{"id": "s1-job", "job_key": "CPF-000.000.000-00", "concurrency_key": "client-a",
+                "image": "ghcr.io/acme/robot:1", "phase": "running", "started_at": now - 60}]}),
+        );
+        let (_, _, made, _) = call(
+            &web,
+            Call::post(
+                "/api/web/shares",
+                json!({"server": "s1", "label": "Cliente Acme", "can": {"logs": true, "cancel": true}}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert!(made["path"].is_string());
+
+        // `?ended=0`: the page's last reading only, no call to a server.
+        let today = format!("{path}?ended=0");
+        let (status, headers, body, text) = call(&web, Call::get(&today)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers["x-robots-tag"], "noindex, nofollow");
+        for secret in [
+            "203.0.113.",
+            "TOKEN-ONE",
+            "TOKEN-TWO",
+            "Cliente Acme",
+            "CPF-",
+            "client-a",
+            "s1-job",
+            "acme",
+            "\"s1\"",
+            "\"s2\"",
+            key,
+            &path[3..],
+            "198.51.100.",
+        ] {
+            assert!(!text.contains(secret), "{secret} in the analysis");
+        }
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        let servers = body["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 2);
+        assert!(servers[0]["id"].as_str().unwrap().starts_with("s-"));
+        assert_ne!(servers[0]["id"], servers[1]["id"]);
+        assert_eq!(servers[0]["running"]["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(body["panel"]["links"]["total"], 1);
+        assert_eq!(body["panel"]["links"]["by_state"]["live"], 1);
+        assert_eq!(body["panel"]["links"]["allowing"]["cancel"], 1);
+        assert!(body["about"].as_array().unwrap().len() > 3);
+        // Every visit is in the access log, as "analysis", never the secret.
+        let log = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert!(log.contains("\"what\":\"analysis_opened\""));
+        assert!(!log.contains(&path[3..]));
+        // The pseudonyms hold while the key does.
+        let (_, _, again, _) = call(&web, Call::get(&today)).await;
+        assert_eq!(again["servers"][0]["id"], servers[0]["id"]);
+
+        // A new key: the old link stops at once, and the pseudonyms change.
+        let (_, _, rotated, _) = call(
+            &web,
+            Call::post("/api/web/analysis/rotate", json!({})).cookie(&session),
+        )
+        .await;
+        let new_path = rotated["path"].as_str().unwrap().to_string();
+        assert_ne!(new_path, path);
+        assert_eq!(call(&web, Call::get(&today)).await.0, StatusCode::NOT_FOUND);
+        let (status, _, fresh, _) = call(&web, Call::get(&format!("{new_path}?ended=0"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(fresh["servers"][0]["id"], servers[0]["id"]);
+
+        // Off: refused, today's included; on again: the same link.
+        let (_, _, off, _) = call(
+            &web,
+            Call::post("/api/web/analysis", json!({"on": false})).cookie(&session),
+        )
+        .await;
+        assert_eq!(off["on"], false);
+        assert!(off["path"].is_null());
+        let fresh_path = format!("{new_path}?ended=0");
+        assert_eq!(
+            call(&web, Call::get(&fresh_path)).await.0,
+            StatusCode::NOT_FOUND
+        );
+        call(
+            &web,
+            Call::post("/api/web/analysis", json!({"on": true})).cookie(&session),
+        )
+        .await;
+        assert_eq!(call(&web, Call::get(&fresh_path)).await.0, StatusCode::OK);
+
+        // Wrong ones count with the links' and the credential's: ten from
+        // one address, and the next wrong one waits; a right one still opens.
+        let mut wrong =
+            Call::get("/a/0000000000000000000000000000000000000000000000000000000000000000");
+        wrong.peer = "198.51.100.99";
+        let wrong_path = wrong.path;
+        for _ in 0..MAX_FAILURES - 1 {
+            let mut c = Call::get(wrong_path);
+            c.peer = "198.51.100.99";
+            assert_eq!(call(&web, c).await.0, StatusCode::NOT_FOUND);
+        }
+        assert_eq!(call(&web, wrong).await.0, StatusCode::NOT_FOUND);
+        let mut c = Call::get(wrong_path);
+        c.peer = "198.51.100.99";
+        assert_eq!(call(&web, c).await.0, StatusCode::TOO_MANY_REQUESTS);
+        let mut right = Call::get(&fresh_path);
+        right.peer = "198.51.100.99";
+        assert_eq!(call(&web, right).await.0, StatusCode::OK);
+        let log = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert!(log.contains("analysis_refused") && log.contains("analysis_blocked"));
+    }
+
+    /// The ended jobs are asked of the server for the answer, at most once
+    /// a minute through the link, with the server's own token.
+    #[tokio::test]
+    async fn the_analysis_reads_ended_jobs_once_a_minute() {
+        use axum::extract::RawQuery;
+        let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let stub = Router::new().route(
+            "/v1/jobs",
+            axum::routing::get(move |headers: HeaderMap, RawQuery(q): RawQuery| {
+                let seen = seen.clone();
+                async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer TOKEN-ONE-0123456789");
+                    seen.lock().unwrap().push(q.unwrap_or_default());
+                    Json(json!({"state": "ended", "jobs": [
+                        {"id": "job-a", "job_key": "CPF-000.000.000-00", "image": "ghcr.io/acme/robot:1",
+                         "started_at": 10, "ended_at": 70, "duration_secs": 60, "exit_code": 1,
+                         "reason": "exited", "oom_killed": false, "cpu_ms": 5, "memory_peak_bytes": 100,
+                         "network_bytes": 1, "disk_bytes": 2}
+                    ]}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, stub).await });
+
+        let dir = temp_dir("analysis-ended");
+        std::fs::write(
+            dir.join("monitor.json"),
+            json!({"servers": [{"name": "s1", "url": format!("http://127.0.0.1:{port}"), "token": "TOKEN-ONE-0123456789", "fingerprint": ""}]})
+                .to_string(),
+        )
+        .unwrap();
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let web = Web::open(monitor, &dir, parse_trust("private").unwrap(), None).unwrap();
+        let path = web.analysis_public(crate::status::now_unix())["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (status, _, body, text) = call(&web, Call::get(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert!(!text.contains("CPF-") && !text.contains("job-a") && !text.contains("127.0.0.1"));
+        let ended = &body["servers"][0]["ended"];
+        assert_eq!(ended["source"], "read now");
+        assert_eq!(ended["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(ended["summary"]["reasons"]["exited"], 1);
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            [format!(
+                "state=ended&limit={}",
+                crate::analysis::ENDED_DEFAULT
+            )]
+        );
+        // Again within the minute: the same answer, nothing asked.
+        let (_, _, again, _) = call(&web, Call::get(&path)).await;
+        assert_eq!(again["generated_at"], body["generated_at"]);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        // More than the most: the most.
+        call(&web, Call::get(&format!("{path}?ended=9999"))).await;
+        assert_eq!(
+            asked.lock().unwrap().last().unwrap(),
+            &format!("state=ended&limit={}", crate::analysis::ENDED_MAX)
+        );
     }
 }

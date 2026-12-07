@@ -30,6 +30,10 @@ async function links() {
   $("no-screen").hidden = d.screen !== false;
   shares = d.shares;
   paintRevokeServer();
+  // After an update or a restore, what waits for Confirm, at a glance.
+  const paused = d.shares.filter((s) => s.state === "paused").length;
+  $("paused-n").hidden = !paused;
+  $("paused-n").textContent = fmt(T.paused_n, paused);
   if (!d.shares.length) { $("links").innerHTML = `<p class="muted">${esc(T.none)}</p>`; return; }
   let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_label)}</th><th>${esc(T.c_server)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_expires)}</th><th>${esc(T.c_can)}</th><th></th></tr></thead><tbody>`;
   for (const s of d.shares) {
@@ -57,7 +61,32 @@ async function access() {
   for (const e of d.entries) out += `<tr><td>${esc(when(e.at))}</td><td class="mono">${esc(e.ip)}</td><td class="mono">${esc(e.who)}</td><td class="mono">${esc(e.what)}</td><td class="small muted">${esc(e.agent)}</td></tr>`;
   $("access").innerHTML = out + "</tbody></table></div>";
 }
-const reload = () => { links(); access(); };
+// The daily analysis link (0.2.58): on by default, a new one every day.
+async function analysis(body, path = "/api/web/analysis") {
+  const d = await call(path, body);
+  if (!d) return;
+  $("analysis-on").hidden = !d.on;
+  $("analysis-off-box").hidden = d.on;
+  if (d.on) {
+    $("analysis-link").value = location.origin + d.path;
+    $("analysis-when").textContent = fmt(T.analysis_when, d.date, when(d.rotates_at), Math.round(d.grace_secs / 60), d.ended_default, d.ended_max);
+  }
+}
+$("analysis-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("analysis-link").value); notify(T.copied); } catch { $("analysis-link").select(); }
+});
+$("analysis-rotate").addEventListener("click", async () => {
+  if (!(await ask({ text: T.confirm_analysis_rotate, ok: T.analysis_rotate, danger: true }))) return;
+  await analysis({}, "/api/web/analysis/rotate");
+  notify(T.analysis_rotated);
+});
+$("analysis-off").addEventListener("click", async () => {
+  if (!(await ask({ text: T.confirm_analysis_off, ok: T.analysis_turn_off, danger: true }))) return;
+  await analysis({ on: false });
+});
+$("analysis-on-btn").addEventListener("click", () => analysis({ on: true }));
+
+const reload = () => { links(); access(); analysis(); };
 
 // Where each link stands (0.2.58): a link whose server's address or token
 // changed shows nothing until it is confirmed.

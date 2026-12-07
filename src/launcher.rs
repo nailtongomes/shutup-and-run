@@ -2265,6 +2265,9 @@ pub fn callback_body(job: &JobRecord) -> Value {
 pub fn metrics_text(slots: Slots, counts: crate::store::JobCounts) -> String {
     format!(
         "\
+# HELP shutup_and_run_build_info The release this process runs (0.2.58).
+# TYPE shutup_and_run_build_info gauge
+shutup_and_run_build_info{{version=\"{version}\"}} 1
 # HELP shutup_and_run_slots_total Configured slot capacity.
 # TYPE shutup_and_run_slots_total gauge
 shutup_and_run_slots_total {total}
@@ -2287,6 +2290,7 @@ shutup_and_run_jobs_finished_total {finished}
 # TYPE shutup_and_run_jobs_timeout_total counter
 shutup_and_run_jobs_timeout_total {timeouts}
 ",
+        version = env!("CARGO_PKG_VERSION"),
         total = slots.total,
         used = slots.used,
         free = slots.free,

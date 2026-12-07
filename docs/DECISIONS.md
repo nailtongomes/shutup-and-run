@@ -1131,3 +1131,21 @@ Cost:
 - **Rotating a server's token pauses its links** until a click per link. That is the point when the machine changed; when it did not, it is a click.
 - **The SHA-256 of address and token is on the panel's disk.** The token is random and long, so the hash does not give it back; `web-shares.json` was already a secret file (mode 600).
 - **A flood loses detail.** Between the 10th and the 100th blocked try of one address, the log has no line, only the count at the next power of ten. Past 32 MiB, the oldest days go before their 30.
+
+## The web panel has a public analysis link, on by default, a new one every day
+
+Context: production data is what tells a regression or a missing slot early, and the owner wants to give it to an AI without signing in to a server and running commands. The panel already reads every server and relay every few seconds.
+
+Decision:
+- **`GET /a/SECRET` answers a JSON for a diagnosis** (`src/analysis.rs`), made from what the panel already holds plus one `GET /v1/jobs?state=ended` per server (200 rows by default, at most 500), cached a minute. It carries counts, codes, times, sizes and versions; ended jobs as rows (columns named once) and summed by reason, with p50/p90/max of duration and memory peak, by image family; an `about` that says how to read it.
+- **Pseudonyms, not names.** Servers, relays and images are the HMAC of their name under the link's key: stable across days, so two analyses compare, and meaningless without the key. An image keeps two pseudonyms, with and without its tag, so a new version of one robot shows as such.
+- **Fields are chosen one by one**, never copied wholesale: a name, an address, a token, a job's id, `job_key`, `concurrency_key`, env, command, callback, log, an image's name, a client's label or a visitor's address never goes in, and the tests look for each.
+- **Public for one day, on by default.** The secret is the HMAC-SHA256 of the date (UTC) under a 256-bit key in `web-analysis.json`; the day before's opens for the first hour, for a link pasted just before midnight. **Rotate now** (a new key) and **Turn off** are on `/web`. Every visit is in the access log, and wrong ones count with the wrong links and credentials.
+- **Not behind the administrator's session**, because an AI cannot sign in; **not a fixed token**, because one that leaks once leaks forever.
+- With it, smaller things: `version` in `/health` and `shutup_and_run_build_info` in `/metrics` (the analysis and the monitor need to know which release each server runs), the monitor marks a server whose release is not its own, `/web` counts the paused links, a paused link's opening is logged (`link_opened_paused`), `scripts/bump.sh`, the advisories checked daily.
+
+Cost:
+- **Whoever holds a day's link reads that day's counts.** They say how many servers and PCs there are, how busy, how jobs end and which releases run: nothing that names a client or reaches a machine. Rotate when in doubt.
+- **The JSON leaves the owner's infrastructure** for wherever it is pasted. That is why it is counts and pseudonyms; a pseudonym can be matched to a name only with the key.
+- **An opening costs one call per server** each minute at most: a flood of right links is the cache's, a flood of wrong ones the `429`'s.
+- **Midnight is UTC**, not the owner's clock: in Brazil the link changes at 21:00, with the hour of grace after it.

@@ -244,7 +244,7 @@ Each job also records what it used: its CPU time, the most memory it held, the b
 
 **Share with its client** (0.2.52), on a server's card, saves one file with that server, its token and the templates bound to it, sealed with a password, for the client's own monitor: they watch, push and cancel on their server, and you keep watching it on yours. Nothing else of your monitor goes with it ([docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor)).
 
-**As a web panel** (0.2.56): the same monitor on a server of yours, behind your Caddy or cloudflared, so you open it from anywhere (`examples/monitor/compose.yml`, the image `ghcr.io/nailtongomes/shutup-and-run-monitor`). You sign in with one administrator's credential; every visit is kept 30 days. For a client, a link shows the running jobs of one server with what you tick for it (0.2.57): their logs, watching their screens (the panel drops the mouse and keyboard), controlling them, cancelling; no install and no token in their hands; rotate it and the old one stops. Screens open on a second name of yours (`MONITOR_SCREEN_URL`), never the panel's. About 15 to 30 MiB and a few percent of one core with 32 servers and 200 clients looking ([docs/MONITOR-WEB.md](docs/MONITOR-WEB.md)).
+**As a web panel** (0.2.56): the same monitor on a server of yours, behind your Caddy or cloudflared, so you open it from anywhere (`examples/monitor/compose.yml`, the image `ghcr.io/nailtongomes/shutup-and-run-monitor`). You sign in with one administrator's credential; every visit is kept 30 days. For a client, a link shows the running jobs of one server with what you tick for it (0.2.57): their logs, watching their screens (the panel drops the mouse and keyboard), controlling them, cancelling; no install and no token in their hands; rotate it and the old one stops. Screens open on a second name of yours (`MONITOR_SCREEN_URL`), never the panel's. A daily analysis link (0.2.58) gives an AI of yours, or a tool, what the panel reads of production, as counts and pseudonyms: versions, slots, refusals, how the newest jobs ended and what they used; a new link every day, every visit logged. About 15 to 30 MiB and a few percent of one core with 32 servers and 200 clients looking ([docs/MONITOR-WEB.md](docs/MONITOR-WEB.md)).
 
 Its **Internet relays** list the PCs that lend their connection: where each connects from, how many containers use it, which waits and which is down, with a one-line install for a new PC.
 
@@ -456,7 +456,7 @@ Every route needs `Authorization: Bearer <token>`. The one exception is the loca
 | --- | --- |
 | `POST /v1/jobs` | Start a job. `202` accepted, `200` this `job_key` is already here, `429` full, `503` draining or short of memory or disk, `400` invalid or above the machine's limits, `403` image not allowed. |
 | `GET /v1/jobs/{id}` | Status, exit code, reason. `?logs=true` adds the last log lines. |
-| `GET /health` | `{"status":"ok","draining":false,"slots_total":2,"slots_used":1,"slots_free":1}` |
+| `GET /health` | `{"status":"ok","version":"0.2.58","draining":false,"slots_total":2,"slots_used":1,"slots_free":1}` |
 | `GET /metrics` | Prometheus text. |
 | `POST /v1/drain` | `{"draining": true}` refuses new jobs and lets running ones finish. |
 

@@ -1,4 +1,4 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server 0.2.58)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
@@ -100,6 +100,19 @@ A link remembers the server's address and token as they were when it was made (t
 
 Confirm only when the client of the link is the client of that machine. When a machine is replaced for another client, use **Revoke every link of** that server instead. A link of 0.2.57 is bound, at the panel's first start on 0.2.58, to the server its name names then.
 
+### The analysis link, for a diagnosis (0.2.58)
+
+At the top of `/web`, **Analysis link (daily)** gives today's link, `https://monitor.example.com/a/SECRET`, with **Copy**. Paste it into an AI, or a tool of yours, with a question ("did anything get worse since the last version?", "is there room for more slots?"): it answers a JSON of what the panel already reads, prepared for that.
+
+- **On by default.** **Turn off** refuses every link of it until **Turn on**.
+- **A new link every day** (midnight UTC). The day before's still opens for the first hour, so a link pasted just before midnight is still read. **Rotate now** makes a new key: today's link stops at once.
+- **What it has:** each server's version, slots, machine readings (memory, disk, load), refusals and endings by reason, the last half hour of readings, its running jobs, and its newest ended jobs (200; `?ended=N` for up to 500, `?ended=0` for none read) with when they ran, how long, how they ended, their CPU, memory peak, network and disk, also summed by reason and as p50/p90/max by image family; each relay's PCs counted by state and version, with streams and bytes; the panel's links counted by state and permission, and its access log of the last 24 hours counted by what was done. An `about` field says how to read it.
+- **What it never has:** a server's or relay's name or address, a token, a job's id, `job_key`, `concurrency_key`, env, command, callback or log, an image's name, a client's name, or a visitor's address. Servers (`s-`), relays (`r-`) and images (`i-` with its tag, `f-` without: one robot across its versions) are pseudonyms, the HMAC of the name under the link's key: the same from day to day, so two days' analyses compare, until you rotate.
+- **Cheap.** It is made from the panel's last reading, plus one `GET /v1/jobs?state=ended` per server, and the answer serves the next ones for a minute.
+- **Logged.** Every visit is in the access log (`analysis_opened`, with the address and the browser), and a wrong link counts with the wrong links and credentials (`analysis_refused`, then `429`).
+
+The JSON leaves your infrastructure for wherever you paste it: that is why it holds counts and pseudonyms only. The key is in `web-analysis.json` (mode 600).
+
 ### A job's screen
 
 The job needs noVNC on its port 6080 and the server `screen_view` on (a server's default, 0.2.49), as for the monitor on your PC. When the client presses **Watch screen** (or **Open screen**, with control), or you press **Take control**:
@@ -126,6 +139,7 @@ Several people can look at the same job at once, and you and a client can contro
   - You can give a comma list of addresses and networks instead, or `none`. On a private network that other machines reach, trust only your proxy's address (`MONITOR_TRUST=172.17.0.1`, Docker's gateway, or the proxy container's), since any trusted peer can write the address that is logged.
   - A visitor from the Internet cannot choose the address that is logged.
 - **A job's log is whole.** A link that shows logs shows everything its server's running jobs print, and their `job_key` and image. Give a client a link to a server whose jobs are theirs only, until links can be narrowed to some `job_key`s.
+- **The analysis link is public for its day.** Whoever has it reads the counts above, and nothing of a name, an address or a client. Today's secret is the HMAC-SHA256 of the date under a 256-bit key, so a link of one day says nothing of the next. **Rotate now** if one went where it should not; every visit is in the access log.
 - **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.
 
 ## How big

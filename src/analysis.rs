@@ -1,0 +1,538 @@
+//! The web panel's daily analysis link (0.2.58): `GET /a/SECRET`, a JSON
+//! of what the panel already reads, prepared for a diagnosis by a person
+//! or an AI the owner gives the link to.
+//!
+//! The secret is the HMAC-SHA256 of the day (UTC) under a key kept in
+//! `web-analysis.json`: a new one every day, the day before's still taken
+//! for `GRACE_SECS` after midnight, and a new key (**Rotate now** on `/web`)
+//! ends both. What goes out is chosen field by field here: counts, codes,
+//! times and sizes. Servers, relays and images are pseudonyms, the HMAC of
+//! their name under the same key, stable from day to day until the key
+//! changes. Never a name, an address, a token, a job's id, `job_key`,
+//! `concurrency_key`, env, command, callback or log, a client's label, or
+//! a visitor's address.
+
+use serde_json::{json, Map, Value};
+
+/// The day before's secret still opens this long into the new day: a link
+/// pasted just before midnight (UTC) is still read just after.
+pub const GRACE_SECS: i64 = 3600;
+/// Ended jobs per server, by default and at most (`?ended=N`).
+pub const ENDED_DEFAULT: usize = 200;
+pub const ENDED_MAX: usize = 500;
+
+/// The day (UTC) of a time, as days since 1970-01-01.
+pub fn day_of(now: i64) -> i64 {
+    now.div_euclid(86_400)
+}
+
+/// `YYYY-MM-DD` of a day.
+pub fn date_of(day: i64) -> String {
+    crate::status::unix_to_iso(day * 86_400)[..10].to_string()
+}
+
+fn hmac_hex(key: &[u8], message: &str) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+    ring::hmac::sign(&key, message.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The secret of a day under `key`: 64 hex characters.
+pub fn secret_of(key: &[u8], day: i64) -> String {
+    hmac_hex(key, &format!("shutup-and-run analysis {}", date_of(day)))
+}
+
+/// The secrets that open at `now`: today's, and the day before's in the
+/// first `GRACE_SECS` of today.
+pub fn secrets_at(key: &[u8], now: i64) -> Vec<String> {
+    let day = day_of(now);
+    let mut out = vec![secret_of(key, day)];
+    if now - day * 86_400 < GRACE_SECS {
+        out.push(secret_of(key, day - 1));
+    }
+    out
+}
+
+/// Names become pseudonyms: `s-` a server, `r-` a relay, `i-` an image
+/// with its tag, `f-` the same image without it (its family).
+pub struct Pseudo<'a> {
+    key: &'a [u8],
+}
+
+impl<'a> Pseudo<'a> {
+    pub fn new(key: &'a [u8]) -> Self {
+        Pseudo { key }
+    }
+
+    pub fn id(&self, kind: &str, text: &str) -> String {
+        let hex = hmac_hex(self.key, &format!("id\n{kind}\n{text}"));
+        format!("{kind}-{}", &hex[..10])
+    }
+}
+
+/// An image without its tag, digest or pin: the same robot across its
+/// versions. A script's address (a Windows server) loses its `#sha256=`.
+pub fn family(image: &str) -> &str {
+    let image = image.split('#').next().unwrap_or(image);
+    let image = image.split('@').next().unwrap_or(image);
+    // A tag is after the last `/`; a `:` before it is a registry's port.
+    match image.rfind(':') {
+        Some(at) if !image[at..].contains('/') && !image.contains("://") => &image[..at],
+        _ => image,
+    }
+}
+
+fn pick(from: &Value, keys: &[&str]) -> Value {
+    let mut out = Map::new();
+    for key in keys {
+        if let Some(v) = from.get(*key) {
+            out.insert((*key).to_string(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+const MACHINE: [&str; 10] = [
+    "profile",
+    "cpus",
+    "load1",
+    "memory_total_bytes",
+    "memory_available_bytes",
+    "min_free_memory_bytes",
+    "disk_free_bytes",
+    "min_free_disk_bytes",
+    "shortage",
+    "last_cleanup",
+];
+
+/// The columns of `running.rows` and `ended.rows`.
+pub const RUNNING_COLUMNS: [&str; 8] = [
+    "phase",
+    "started_at",
+    "cpu_ms",
+    "memory_peak_bytes",
+    "network_bytes",
+    "pull_done_bytes",
+    "image",
+    "family",
+];
+pub const ENDED_COLUMNS: [&str; 12] = [
+    "started_at",
+    "ended_at",
+    "duration_secs",
+    "reason",
+    "exit_code",
+    "oom_killed",
+    "cpu_ms",
+    "memory_peak_bytes",
+    "network_bytes",
+    "disk_bytes",
+    "image",
+    "family",
+];
+
+fn image_ids(p: &Pseudo, job: &Value) -> (Value, Value) {
+    match job["image"].as_str() {
+        Some(image) => (json!(p.id("i", image)), json!(p.id("f", family(image)))),
+        None => (Value::Null, Value::Null),
+    }
+}
+
+fn running_row(p: &Pseudo, job: &Value) -> Value {
+    let (image, family) = image_ids(p, job);
+    json!([
+        job["phase"],
+        job["started_at"],
+        job["cpu_ms"],
+        job["memory_peak_bytes"],
+        job["network_bytes"],
+        job["pull_done_bytes"],
+        image,
+        family
+    ])
+}
+
+fn ended_row(p: &Pseudo, job: &Value) -> Value {
+    let (image, family) = image_ids(p, job);
+    json!([
+        job["started_at"],
+        job["ended_at"],
+        job["duration_secs"],
+        job["reason"],
+        job["exit_code"],
+        job["oom_killed"].as_bool().unwrap_or(false),
+        job["cpu_ms"],
+        job["memory_peak_bytes"],
+        job["network_bytes"],
+        job["disk_bytes"],
+        image,
+        family
+    ])
+}
+
+/// The 50th and 90th percentiles and the most of some numbers.
+fn spread(mut values: Vec<f64>) -> Value {
+    if values.is_empty() {
+        return Value::Null;
+    }
+    values.sort_by(f64::total_cmp);
+    let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
+    json!({"n": values.len(), "p50": at(0.5), "p90": at(0.9), "max": values[values.len() - 1]})
+}
+
+/// What the ended rows say at a glance: how they ended, how long they
+/// took and what memory they reached, all together and by family.
+fn ended_summary(rows: &[Value]) -> Value {
+    let col = |name: &str| ENDED_COLUMNS.iter().position(|c| *c == name).unwrap();
+    let (reason, duration, peak, oom, family, started) = (
+        col("reason"),
+        col("duration_secs"),
+        col("memory_peak_bytes"),
+        col("oom_killed"),
+        col("family"),
+        col("started_at"),
+    );
+    let numbers = |rows: &[&Value], i: usize| -> Vec<f64> {
+        rows.iter().filter_map(|r| r[i].as_f64()).collect()
+    };
+    let reasons = |rows: &[&Value]| -> Value {
+        let mut out = std::collections::BTreeMap::<String, u64>::new();
+        for r in rows {
+            *out.entry(r[reason].as_str().unwrap_or("?").to_string())
+                .or_default() += 1;
+        }
+        json!(out)
+    };
+    let all: Vec<&Value> = rows.iter().collect();
+    let mut families = std::collections::BTreeMap::<String, Vec<&Value>>::new();
+    for r in &all {
+        families
+            .entry(r[family].as_str().unwrap_or("?").to_string())
+            .or_default()
+            .push(r);
+    }
+    let started: Vec<i64> = all.iter().filter_map(|r| r[started].as_i64()).collect();
+    json!({
+        "jobs": all.len(),
+        "from": started.iter().min(),
+        "to": started.iter().max(),
+        "reasons": reasons(&all),
+        "oom_killed": all.iter().filter(|r| r[oom] == true).count(),
+        "duration_secs": spread(numbers(&all, duration)),
+        "memory_peak_bytes": spread(numbers(&all, peak)),
+        "by_family": families.iter().map(|(f, rows)| (f.clone(), json!({
+            "jobs": rows.len(),
+            "reasons": reasons(rows),
+            "duration_secs": spread(numbers(rows, duration)),
+            "memory_peak_bytes": spread(numbers(rows, peak)),
+        }))).collect::<Map<String, Value>>(),
+    })
+}
+
+/// One server of the monitor's state (`Monitor::state`), and the ended
+/// jobs read for this answer (`None`: the ones the page last read).
+pub fn server(p: &Pseudo, s: &Value, ended: Option<&Value>) -> Value {
+    let name = s["name"].as_str().unwrap_or("");
+    let health = &s["health"];
+    let metrics = &s["metrics"];
+    let running: Vec<Value> = s["jobs"]["jobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|j| running_row(p, j))
+        .collect();
+    let (source, ended) = match ended {
+        Some(e) => ("read now", e),
+        None => ("the page's last reading", &s["ended"]),
+    };
+    let ended: Vec<Value> = ended["jobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|j| ended_row(p, j))
+        .collect();
+    let mut metrics_out = pick(
+        metrics,
+        &[
+            "refusals",
+            "ended",
+            "prepare_failures",
+            "pulls",
+            "pull_secs",
+            "starts",
+            "start_secs",
+        ],
+    );
+    if let (Some(out), Some(images)) = (metrics_out.as_object_mut(), metrics["images"].as_object())
+    {
+        out.insert("images_prepared".into(), json!(images.len()));
+    }
+    json!({
+        "id": p.id("s", name),
+        "answers": s["code"].is_null() && !s["ok_at"].is_null(),
+        "code": s["code"],
+        "stopped": s["stopped"],
+        "checked_at": s["checked_at"],
+        "ok_at": s["ok_at"],
+        "failing_since": s["failing_since"],
+        "version": health["version"],
+        "health": health.is_object().then(|| {
+            let mut h = pick(health, &["status", "draining", "mode", "slots_total", "slots_used", "slots_free"]);
+            h["machine"] = pick(&health["machine"], &MACHINE);
+            h
+        }),
+        "metrics": metrics.is_object().then_some(metrics_out),
+        "history": s["history"],
+        "running": {"columns": RUNNING_COLUMNS, "rows": running},
+        "ended": {
+            "source": source,
+            "summary": ended_summary(&ended),
+            "columns": ENDED_COLUMNS,
+            "rows": ended,
+        },
+    })
+}
+
+/// One relay of the monitor's state: its PCs counted, never named.
+pub fn relay(p: &Pseudo, r: &Value) -> Value {
+    let pcs: Vec<&Value> = r["pcs"].as_array().into_iter().flatten().collect();
+    let connected = pcs.iter().filter(|pc| pc["connected"] == true).count();
+    let waiting: Vec<&str> = pcs
+        .iter()
+        .filter_map(|pc| pc["waiting"]["code"].as_str())
+        .collect();
+    let mut waits = std::collections::BTreeMap::<&str, u64>::new();
+    for code in &waiting {
+        *waits.entry(code).or_default() += 1;
+    }
+    let mut versions = std::collections::BTreeMap::<String, u64>::new();
+    for pc in &pcs {
+        let v = pc["version"].as_str().unwrap_or("before 0.2.43");
+        *versions.entry(v.to_string()).or_default() += 1;
+    }
+    let sum = |key: &str| -> u64 { pcs.iter().filter_map(|pc| pc[key].as_u64()).sum() };
+    let seen = r["seen"].as_object().map_or(0, Map::len);
+    json!({
+        "id": p.id("r", r["name"].as_str().unwrap_or("")),
+        "tls": r["tls"],
+        "answers": r["code"].is_null() && !r["ok_at"].is_null(),
+        "code": r["code"],
+        "checked_at": r["checked_at"],
+        "ok_at": r["ok_at"],
+        "certificate_days_left": r["certificate"]["days_left"],
+        "pcs": {
+            "listed": pcs.len(),
+            "connected": connected,
+            "waiting": waits,
+            "seen_before": seen,
+            "down": seen.saturating_sub(connected + waiting.len()),
+            "suspended": pcs.iter().filter(|pc| pc["suspended"] == true).count(),
+            "public": pcs.iter().filter(|pc| pc["public"] == true).count(),
+            "versions": versions,
+            "streams": sum("streams"),
+            "users": sum("users"),
+            "busy": sum("busy"),
+            "sent_bytes": sum("sent_bytes"),
+            "received_bytes": sum("received_bytes"),
+        },
+        "servers_through_it": r["servers"].as_array().map_or(0, Vec::len),
+        "suspect_addresses": r["suspects"].as_array().map_or(0, Vec::len),
+    })
+}
+
+/// The access log's lines since a time, counted by what was done: the
+/// part before the first `:` or space (`cancel:JOB` is `cancel`,
+/// `link_blocked x10` is `link_blocked`). No address, no link's id.
+pub fn access_counts(entries: &[Value], since: i64) -> Value {
+    let mut out = std::collections::BTreeMap::<String, u64>::new();
+    for e in entries.iter().filter(|e| e["at"].as_i64() >= Some(since)) {
+        let what = e["what"].as_str().unwrap_or("?");
+        let what = what.split([':', ' ']).next().unwrap_or(what);
+        let what = what.trim_start_matches("POST").trim_start_matches("GET");
+        let what = if what.is_empty() {
+            // `POST /api/...`: the route, without ids (none are in paths).
+            e["what"].as_str().unwrap_or("?")
+        } else {
+            what
+        };
+        *out.entry(what.to_string()).or_default() += 1;
+    }
+    json!(out)
+}
+
+/// For whoever reads it: what it is and where to look.
+pub const ABOUT: [&str; 9] = [
+    "shutup-and-run web panel: a daily snapshot for diagnosis, made from what the panel already reads of its servers (/health, /metrics, /v1/jobs) and relays (/pcs). Times are Unix seconds (UTC); sizes are bytes.",
+    "Servers, relays and images are pseudonyms (s-, r-, i-, f-), stable from day to day until the owner rotates the key. f- is an image without its tag: one robot across its versions; i- changes with the version.",
+    "servers[].ended.rows are the newest ended jobs (columns in ended.columns); ended.summary has them counted by reason, and duration and memory peak as p50/p90/max, also by family.",
+    "Regressions: compare a family's reasons, durations and memory peaks before and after a version change (servers[].version, ended.rows by started_at); look for more timeout_kill, oom_killed, interrupted or exited with a non-zero exit_code.",
+    "Capacity: health.slots_* and history (one point per reading: slots and memory); metrics.refusals by reason (no_slots, memory_committed, concurrency_key_busy...) say when work was turned away; machine.shortage says what holds a push now.",
+    "Images: metrics.pulls/pull_secs and starts/start_secs are counts and seconds since the server's process started; prepare_failures counts failed image pulls.",
+    "Relays: PCs counted by state, their versions, streams and bytes; down is a PC seen before that is neither connected nor waiting.",
+    "panel: client links counted by state (live, paused, removed, expired) and permission, and the access log's last 24 hours counted by what was done.",
+    "Not in it, by design: names, addresses, tokens, job ids, job_key, concurrency_key, env, command, callback, logs, clients' names and visitors' addresses.",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &[u8] = b"an example key of the tests, not a secret";
+
+    #[test]
+    fn a_secret_lasts_its_day_and_an_hour_of_the_next() {
+        let midnight = 1_767_225_600; // 2026-01-01T00:00:00Z
+        assert_eq!(date_of(day_of(midnight)), "2026-01-01");
+        assert_eq!(date_of(day_of(midnight - 1)), "2025-12-31");
+        let today = secret_of(KEY, day_of(midnight));
+        let yesterday = secret_of(KEY, day_of(midnight) - 1);
+        assert_eq!(today.len(), 64);
+        assert_ne!(today, yesterday);
+        assert_eq!(
+            secrets_at(KEY, midnight + 10),
+            [today.clone(), yesterday.clone()]
+        );
+        assert_eq!(
+            secrets_at(KEY, midnight + GRACE_SECS),
+            std::slice::from_ref(&today)
+        );
+        assert_eq!(secrets_at(KEY, midnight - 1)[0], yesterday);
+        // Another key, other secrets.
+        assert_ne!(secret_of(b"another key", day_of(midnight)), today);
+    }
+
+    #[test]
+    fn an_image_family_drops_tag_digest_and_pin_but_not_a_port() {
+        assert_eq!(family("ghcr.io/acme/robot:1.2"), "ghcr.io/acme/robot");
+        assert_eq!(family("ghcr.io/acme/robot@sha256:ab"), "ghcr.io/acme/robot");
+        assert_eq!(
+            family("registry.example.com:5000/robot"),
+            "registry.example.com:5000/robot"
+        );
+        assert_eq!(
+            family("registry.example.com:5000/robot:2"),
+            "registry.example.com:5000/robot"
+        );
+        assert_eq!(
+            family("https://scripts.example.com/a/run.py#sha256=00"),
+            "https://scripts.example.com/a/run.py"
+        );
+        let p = Pseudo::new(KEY);
+        assert_eq!(p.id("f", family("robot:1")), p.id("f", family("robot:2")));
+        assert_ne!(p.id("i", "robot:1"), p.id("i", "robot:2"));
+        assert!(p.id("s", "Cliente Acme").starts_with("s-"));
+        assert_eq!(p.id("s", "x").len(), 12);
+    }
+
+    /// Everything a server's state carries that is not for the link, in
+    /// fields that do exist: none of it comes out.
+    #[test]
+    fn a_server_comes_out_counted_and_pseudonymous() {
+        let p = Pseudo::new(KEY);
+        let state = json!({
+            "name": "Cliente Acme",
+            "url": "https://203.0.113.10:8787",
+            "fingerprint": "AB".repeat(32),
+            "code": null, "stopped": false, "checked_at": 100, "ok_at": 100, "failing_since": null,
+            "health": {"status": "ok", "version": "0.2.58", "draining": false, "mode": "jobs",
+                "slots_total": 4, "slots_used": 1, "slots_free": 3,
+                "machine": {"profile": "server", "cpus": 8, "hostname": "acme-vm-01"}},
+            "metrics": {"refusals": {"no_slots": 2.0}, "ended": {"exited": 3.0},
+                "images": {"ghcr.io/acme/robot:1": 99.0}, "prepare_failures": 0.0,
+                "pulls": 1.0, "pull_secs": 3.0, "starts": 4.0, "start_secs": 2.0},
+            "history": [{"at": 100, "slots_used": 1, "slots_total": 4, "memory_available": 1, "memory_total": 2, "min_free_memory": 0}],
+            "jobs": {"jobs": [{"id": "job-1", "job_key": "CPF-000.000.000-00", "concurrency_key": "client-a",
+                "image": "ghcr.io/acme/robot:1", "phase": "running", "started_at": 90, "cpu_ms": 5,
+                "memory_peak_bytes": 7, "network_bytes": 8, "pull_done_bytes": null}]},
+            "ended": {"jobs": []},
+        });
+        let ended = json!({"jobs": [
+            {"id": "job-0", "job_key": "CPF-000.000.000-00", "concurrency_key": "client-a",
+             "image": "ghcr.io/acme/robot:1", "started_at": 10, "ended_at": 70, "duration_secs": 60,
+             "exit_code": 0, "reason": "exited", "oom_killed": false, "cpu_ms": 1, "memory_peak_bytes": 100,
+             "network_bytes": 2, "disk_bytes": 3},
+            {"id": "job-9", "job_key": "k2", "image": "ghcr.io/acme/robot:2", "started_at": 20,
+             "ended_at": 920, "duration_secs": 900, "exit_code": null, "reason": "timeout_kill",
+             "oom_killed": true, "cpu_ms": 1, "memory_peak_bytes": 300, "network_bytes": 2, "disk_bytes": 3}
+        ]});
+        let out = server(&p, &state, Some(&ended));
+        let text = out.to_string();
+        for secret in [
+            "Cliente Acme",
+            "203.0.113.10",
+            &"AB".repeat(32),
+            "job-1",
+            "job-0",
+            "CPF-",
+            "client-a",
+            "acme",
+            "robot",
+            "hostname",
+        ] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert_eq!(out["version"], "0.2.58");
+        assert_eq!(out["answers"], true);
+        assert_eq!(out["health"]["machine"]["cpus"], 8);
+        assert_eq!(out["metrics"]["images_prepared"], 1);
+        assert_eq!(out["running"]["rows"].as_array().unwrap().len(), 1);
+        let summary = &out["ended"]["summary"];
+        assert_eq!(summary["jobs"], 2);
+        assert_eq!(summary["reasons"]["timeout_kill"], 1);
+        assert_eq!(summary["oom_killed"], 1);
+        assert_eq!(summary["duration_secs"]["max"], 900.0);
+        // Two versions of one robot: two images, one family.
+        let rows = out["ended"]["rows"].as_array().unwrap();
+        let image = ENDED_COLUMNS.iter().position(|c| *c == "image").unwrap();
+        assert_ne!(rows[0][image], rows[1][image]);
+        assert_eq!(summary["by_family"].as_object().unwrap().len(), 1);
+        assert_eq!(out["ended"]["source"], "read now");
+        // Without a reading of its own, the page's last one.
+        let cached = server(&p, &state, None);
+        assert_eq!(cached["ended"]["source"], "the page's last reading");
+    }
+
+    #[test]
+    fn a_relay_comes_out_counted() {
+        let p = Pseudo::new(KEY);
+        let r = json!({"name": "relay-sp", "address": "relay.example.com:7000", "tls": true,
+            "code": null, "ok_at": 5, "checked_at": 5, "certificate": {"days_left": 40, "sha256": "x"},
+            "seen": {"pc-1": 1, "pc-2": 1, "pc-3": 1},
+            "pcs": [
+                {"id": "pc-1", "connected": true, "version": "0.2.58", "from": "198.51.100.1", "streams": 3, "users": 1, "busy": 0, "sent_bytes": 10, "received_bytes": 20},
+                {"id": "pc-2", "connected": false, "waiting": {"code": "LENDING_BATTERY", "resumes_secs": null}, "version": "0.2.57"}
+            ],
+            "servers": [{"id": "srv"}], "suspects": []});
+        let out = relay(&p, &r);
+        let text = out.to_string();
+        for secret in ["relay-sp", "relay.example.com", "pc-1", "198.51.100.1"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert_eq!(out["pcs"]["connected"], 1);
+        assert_eq!(out["pcs"]["waiting"]["LENDING_BATTERY"], 1);
+        assert_eq!(out["pcs"]["down"], 1);
+        assert_eq!(out["pcs"]["streams"], 3);
+        assert_eq!(out["certificate_days_left"], 40);
+        assert_eq!(out["servers_through_it"], 1);
+    }
+
+    #[test]
+    fn the_access_log_is_counted_by_what_was_done() {
+        let entries = vec![
+            json!({"at": 10, "ip": "198.51.100.1", "who": "link:ab12", "what": "link_opened"}),
+            json!({"at": 11, "ip": "198.51.100.1", "who": "link:ab12", "what": "cancel:job-1"}),
+            json!({"at": 12, "ip": "198.51.100.2", "who": "link", "what": "link_blocked x10"}),
+            json!({"at": 13, "ip": "198.51.100.3", "who": "admin", "what": "POST /api/web/shares"}),
+            json!({"at": 1, "ip": "198.51.100.3", "who": "admin", "what": "login"}),
+        ];
+        let out = access_counts(&entries, 10);
+        assert_eq!(
+            out,
+            json!({"link_opened": 1, "cancel": 1, "link_blocked": 1, "POST /api/web/shares": 1})
+        );
+        assert!(!out.to_string().contains("198.51.100"));
+    }
+}

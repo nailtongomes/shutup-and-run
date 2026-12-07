@@ -115,6 +115,7 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
             StatusCode::OK,
             Json(json!({
                 "status": if slots.draining { "draining" } else { "ok" },
+                "version": env!("CARGO_PKG_VERSION"),
                 "draining": slots.draining,
                 "slots_total": slots.total,
                 "slots_used": slots.used,
@@ -901,6 +902,10 @@ pub(crate) mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         let text = text.as_str().unwrap();
+        assert!(text.contains(&format!(
+            "shutup_and_run_build_info{{version=\"{}\"}} 1",
+            env!("CARGO_PKG_VERSION")
+        )));
         assert!(text.contains("shutup_and_run_slots_total 2"));
         assert!(text.contains("shutup_and_run_slots_used 1"));
         assert!(text.contains("shutup_and_run_draining 0"));

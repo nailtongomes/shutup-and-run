@@ -41,8 +41,9 @@ services:
       - --screen-listen=0.0.0.0:8790
     volumes:
       # monitor.json (the servers' tokens), web-admin.json (the credential's
-      # hash), web-shares.json (the links' hashes), web-access.jsonl (30
-      # days of visits), monitor.log. Mode 600. Back it up like a secret.
+      # hash), web-shares.json (the links' hashes), web-analysis.json (the
+      # daily analysis link's key), web-access.jsonl (30 days of visits),
+      # monitor.log. Mode 600. Back it up like a secret.
       - monitor-data:/data
     ports:
       - "127.0.0.1:${MONITOR_PORT:-8789}:8789"

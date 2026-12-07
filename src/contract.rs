@@ -1143,7 +1143,8 @@ async fn the_existing_surface_did_not_move() {
             "slots_free",
             "slots_total",
             "slots_used",
-            "status"
+            "status",
+            "version"
         ]
     );
     let mut keys: Vec<&str> = job
