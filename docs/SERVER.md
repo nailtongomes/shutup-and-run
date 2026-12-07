@@ -432,6 +432,29 @@ A burst is the same function over the queued tasks, in a thread pool of, say, 20
 
 A push that times out may have been accepted: send the same `job_key` again before you move on. `200` or `202` both mean it is there.
 
+## Jobs that come back by themselves: `repeat` (0.2.60)
+
+Some work is a worker that waits on a queue: it starts, finds nothing to do and ends in 40 seconds, or takes a task and runs for an hour. To keep a few slots always busy with it, push it once with `repeat`, and the server starts it again after each run ends, even when the orchestrator is down:
+
+```bash
+curl -s --cacert sar-cert.pem -H "Authorization: Bearer $SAR_TOKEN" -H 'Content-Type: application/json' \
+  https://SERVER_IP:8787/v1/jobs -d '{
+  "image": "ghcr.io/you/worker:1.4.2",
+  "job_key": "queue-x-copy-1",
+  "env": {"QUEUE_URL": "https://queue.example.com/system-x"},
+  "repeat": {"after_secs": 120, "night_hours": "23-04", "night_after_secs": 900}}'
+```
+
+On a server of 8 slots: two such pushes for system X (`queue-x-copy-1`, `-2`), two for Y and two for Z keep six slots in repetition; the orchestrator fills the other two when it has demand, without `repeat`.
+
+- **The wait.** `after_secs` after a run ends (30 s to a day), whatever its exit code; `night_after_secs` instead when it ended inside `night_hours` (written like `lend_hours`, on this machine's clock). Each wait grows by up to a fifth at random, so copies pushed together stop ending together. A container that could not even be created (`start_failed`: the image is missing, Docker is down) waits 30 s, doubling to 15 min.
+- **Who gets a slot.** A repeat in its wait leaves its slot to anyone: a push takes it. A repeat due again with no slot waits, and the next slot that frees is its: until it starts, every push is `429` `no_slots` (with `repeats_waiting` in the body), and `/health`'s `slots_free` leaves it out. Memory, `concurrency_key`, `max_starting` and a pause hold a repeat as they hold a push; it is tried again every 10 seconds, and `GET /v1/repeats` says why in `note`.
+- **At most `max_slots` repeats.** One more is `409` `REPEATS_FULL`.
+- **`job_key` is the repeat's.** Pushing the same request again (an orchestrator making sure its repeats are there) answers `200` with the repeat and starts nothing. The runs have no `job_key`; each has its own `id`, row and callback.
+- **Stop.** `DELETE /v1/repeats/ID` ends the run and the repeat, and deletes the request it kept (env included: it is in the history, root, mode 600, while the repeat lives, and never shown). `DELETE /v1/jobs/ID` on one run only ends that run: the repeat starts it again after its wait. A restart of the service interrupts the run (`interrupted`, as any job) and the repeat goes on.
+- **See.** `GET /v1/repeats`: each one's state (`running`, `interval`, `waiting` for a slot, `backoff`), runs, last end and next start. The monitor shows them under the server, with **Stop repeating**.
+- **Cleanup.** The automatic cleanup waits for 30 idle minutes inside `cleanup_hours`, which a server that always has repeats running never gets. Run it by hand: pause (`POST /v1/drain`), wait for the runs to end, `POST /v1/maintenance/cleanup`, resume.
+
 ## Cancel, list, metrics
 
 ```bash
@@ -468,7 +491,7 @@ curl -s --cacert sar-cert.pem -H "Authorization: Bearer $SAR_TOKEN" 'https://SER
 | `shutup_and_run_slots_total`, `_slots_used`, `_slots_free`, `_draining` | Slots. |
 | `shutup_and_run_jobs{state="starting"\|"running"}` | Jobs that have not ended. |
 | `shutup_and_run_jobs_ended{reason="..."}` | Ended jobs in the history, by reason. |
-| `shutup_and_run_refusals_total{reason="..."}` | Refusals since the service started, by the `reason` of the answer: `no_slots`, `concurrency_key_busy`, `image_not_present`, `memory_committed`, `low_memory`, `low_disk`, `draining`, `bad_request`, `not_allowlisted`, `unavailable`. |
+| `shutup_and_run_refusals_total{reason="..."}` | Refusals since the service started, by the `reason` of the answer: `no_slots`, `concurrency_key_busy`, `image_not_present`, `memory_committed`, `low_memory`, `low_disk`, `draining`, `bad_request`, `not_allowlisted`, `repeats_full`, `unavailable`. |
 | `shutup_and_run_pull_seconds_sum`, `_count` | Image pulls and their time, the preparations included. |
 | `shutup_and_run_pulls_skipped_total` | Jobs that did not pull: `pull_policy` `never`, or `missing` with the image here. |
 | `shutup_and_run_start_seconds_sum`, `_count` | From acceptance to a running container: the wait for `max_starting`, the pull, the create. |

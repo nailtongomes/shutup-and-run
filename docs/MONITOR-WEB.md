@@ -1,4 +1,4 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
@@ -135,6 +135,12 @@ A server can keep answering while something else eats it: a Selenium Grid left o
 - **What it learns** is in `observe.json` next to `monitor.json` (mode 600): per server one line per hour for 7 days (load, the jobs' CPU, slots, the lowest memory and disk, readings busy with no job) and, per image without its tag, the duration, CPU and network of its last 50 ended jobs. A server's first day is learning: nothing is "new" in it. A server taken off the list takes its lines with it.
 - **In the analysis link** as `observation`: the findings (servers, relays and images as the same pseudonyms, a job by when it started, never its id) and the hourly lines, with a note on how to read them for a threat. Paste the day's link into an AI and ask "is any server doing work that is not mine?".
 - **Its limit:** the monitor sees what the servers' API says, not processes, ports, logins or containers that are not jobs. It tells you that something is not yours, not what it is; an empty list is not proof that a host is clean. Looking into the host itself is the next step (a later release).
+
+### Repeats and Reuse (0.2.60)
+
+A server's jobs pushed with `repeat` come back by themselves after each run ([SERVER.md](SERVER.md#jobs-that-come-back-by-themselves-repeat-0260)). The monitor reads `GET /v1/repeats` of a server whose `/health` says it has some, and shows them under its running jobs: the wait (and the night's), the state, the next start, the runs and the last end. **Stop repeating**, after a confirmation, is `DELETE /v1/repeats/ID`: its run ends and it does not come back. **+ Repeat** in the push form adds a `repeat` to the request, and the checks before a push say whether that server repeats and how many it has.
+
+**Reuse**, on a running or ended job and on a repeat, puts back in the push form the request it was pushed with from this monitor, as written: `{{kv.NAME}}`, `{i}` and `{run}` unfilled. The last 100 bursts are kept in `pushed.json`, next to `monitor.json` (mode 600, never a value of the store); a server removed takes its bursts with it. For a job pushed by another caller it fills what the server's lists show (image, `concurrency_key`, `repeat`) and says that env and command are yours to write. Neither goes in the analysis link, which only counts the repeats (`repeats`, `repeats_waiting` in a server's health).
 
 ### A job's screen
 

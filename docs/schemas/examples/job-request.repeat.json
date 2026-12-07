@@ -1,0 +1,16 @@
+{
+  "image": "ghcr.io/you/worker:1.4.2",
+  "job_key": "queue-x-copy-1",
+  "concurrency_key": "queue-x",
+  "env": {
+    "QUEUE_URL": "https://queue.example.com/system-x",
+    "QUEUE_TOKEN": "REPLACE_WITH_QUEUE_TOKEN"
+  },
+  "timeout_secs": 3600,
+  "memory": "1g",
+  "repeat": {
+    "after_secs": 120,
+    "night_hours": "23-04",
+    "night_after_secs": 900
+  }
+}

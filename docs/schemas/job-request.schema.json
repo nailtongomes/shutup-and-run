@@ -103,6 +103,42 @@
       ],
       "maxLength": 2048,
       "pattern": "^https?://\\S+$"
+    },
+    "repeat": {
+      "description": "0.2.60, POST /v1/jobs on a server (resource_profile \"server\") only; anywhere else, and in a poll task or a manifest, it is refused. The job comes back by itself: when a run ends, for any reason, the server starts this same request again after after_secs (night_after_secs when the run ended inside night_hours, on the server's clock), plus up to a fifth more at random. A run whose container could not be created waits 30 s, doubling to 15 min. A repeat due again has the next free slot: while one waits, a push is refused 429 no_slots. job_key names the repeat, not a run: sent again, it answers 200 with that repeat (GET /v1/repeats/{id}) and starts nothing. At most max_slots repeats per server (409 REPEATS_FULL). The server keeps the request, env included, in its history until DELETE /v1/repeats/{id}; it never shows it.",
+      "type": "object",
+      "required": [
+        "after_secs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "after_secs": {
+          "description": "The wait after a run ends.",
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 86400
+        },
+        "night_hours": {
+          "description": "Windows like lend_hours: \"23-04\", \"mon-fri 22-06\". Goes with night_after_secs.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "night_after_secs": {
+          "description": "The wait after a run that ended inside night_hours.",
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 86400
+        }
+      },
+      "dependentRequired": {
+        "night_hours": [
+          "night_after_secs"
+        ],
+        "night_after_secs": [
+          "night_hours"
+        ]
+      }
     }
   },
   "$defs": {

@@ -83,6 +83,14 @@
     "oom_killed": {
       "description": "Present, and true, only when Docker recorded that the kernel killed a process of the container for memory (State.OOMKilled): the job reached its memory limit. Absent for every other end, a plain SIGKILL with exit_code 137 included. Sending the same work again with the same memory will most likely end the same way.",
       "const": true
+    },
+    "repeat_id": {
+      "description": "0.2.60. The 202 of a push with repeat: the repeat its first run belongs to.",
+      "type": "string"
+    },
+    "repeat": {
+      "description": "0.2.60. The 202 of a push with repeat: the repeat as the server keeps it.",
+      "$ref": "job-request.schema.json#/properties/repeat"
     }
   },
   "$defs": {
@@ -119,6 +127,111 @@
         "required": [
           "logs"
         ]
+      }
+    },
+    "repeat": {
+      "description": "0.2.60. One repeat, as GET /v1/repeats lists it, GET /v1/repeats/{id} answers it and a push of its job_key answers 200 with it. Never its env, command or callback.",
+      "type": "object",
+      "required": [
+        "id",
+        "state",
+        "runs",
+        "failures",
+        "created_at",
+        "repeat"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "job_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "image": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "concurrency_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repeat": {
+          "$ref": "job-request.schema.json#/properties/repeat"
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "state": {
+          "description": "running: a run has not ended. ended: one ended a moment ago and is being counted. interval: in its wait. waiting: due, owed the next free slot. backoff: its container could not be created; waiting longer.",
+          "enum": [
+            "running",
+            "ended",
+            "interval",
+            "waiting",
+            "backoff"
+          ]
+        },
+        "runs": {
+          "description": "Runs started, the first included.",
+          "type": "integer"
+        },
+        "failures": {
+          "description": "Runs in a row whose container could not be created.",
+          "type": "integer"
+        },
+        "job": {
+          "description": "The id of its current or last run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_started_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_ended_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "next_at": {
+          "description": "When the next run is due; null while one runs.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "note": {
+          "description": "Why the last start did not happen, in the server's words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     }
   }
