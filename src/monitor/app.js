@@ -361,12 +361,21 @@ function countsCard(s) {
     <p class="muted small">${esc(fmt(T.averages, m.pulls ?? 0, avg(m.pull_secs, m.pulls), m.starts ?? 0, avg(m.start_secs, m.starts)))}</p></div>`;
 }
 
+// A server's release (`version` of /health, 0.2.58): marked when it is not
+// the monitor's, as a PC's is on the relays' list.
+function serverVersion(version) {
+  if (!version) return `<span class="warn">${esc(T.server_version_old)}</span>`;
+  if (version === state.version) return `<span class="mono">${esc(version)}</span>`;
+  return `<span class="mono warn">${esc(version)}</span> <span class="muted small">${esc(fmt(T.server_version_other, state.version))}</span>`;
+}
+
 function serverCard(s) {
   return `<div class="card"><h2>${esc(T.server)}</h2><dl class="kv">
     <dt>${esc(T.url)}</dt><dd class="mono">${esc(s.url)}</dd>
     ${s.fingerprint ? `<dt>${esc(T.fingerprint)}</dt><dd class="mono">${esc(s.fingerprint)}</dd>` : ""}
     <dt>${esc(T.checked)}</dt><dd>${s.checked_at ? esc(clock(s.checked_at)) : "–"}</dd>
-    <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd></dl>
+    <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd>
+    ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>` : ""}</dl>
     <div class="row"><button type="button" data-edit="${esc(s.name)}">${esc(T.edit)}</button>
     <button type="button" data-share="${esc(s.name)}">${esc(T.share)}</button>
     ${s.health ? `<button type="button" data-drain="${s.health.draining ? "false" : "true"}">${esc(s.health.draining ? T.resume : T.pause)}</button>` : ""}

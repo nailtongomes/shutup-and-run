@@ -1361,6 +1361,12 @@ impl Monitor {
         })
     }
 
+    /// What the page's state holds, for the web panel's analysis link
+    /// (`crate::analysis`, which takes from it field by field).
+    pub(crate) fn analysis_state(&self) -> Value {
+        self.state(crate::hints::Lang::En)
+    }
+
     pub(crate) fn is_web(&self) -> bool {
         self.web.load(std::sync::atomic::Ordering::Relaxed)
     }

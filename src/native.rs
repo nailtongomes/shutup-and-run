@@ -1354,7 +1354,9 @@ mod tests {
         let pid_file =
             local_path(&dir.join("scripts"), &parse(&url).unwrap()).with_file_name("child.pid");
         let mut pid = None;
-        for _ in 0..100 {
+        // 30 s: a Windows runner busy with the rest of the suite has taken
+        // more than 10 to start Python twice.
+        for _ in 0..300 {
             if let Some(read) = std::fs::read_to_string(&pid_file)
                 .ok()
                 .and_then(|text| text.trim().parse::<u32>().ok())

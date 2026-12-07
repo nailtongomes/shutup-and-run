@@ -1,11 +1,12 @@
-# Once a week, the RustSec advisories against Cargo.lock (deny.toml): a
+# Every day, the RustSec advisories against Cargo.lock (deny.toml): a
 # vulnerability published after the last push fails this run, and GitHub
-# tells the owner. CI checks the same on every push.
+# tells the owner before a release is held by it. CI checks the same on
+# every push.
 name: audit
 
 on:
   schedule:
-    - cron: "17 9 * * 1"
+    - cron: "17 9 * * *"
   workflow_dispatch:
 
 permissions:
