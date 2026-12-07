@@ -1116,3 +1116,18 @@ Decision:
 Cost:
 - **An older browser gets a broken page**, not a plainer one: no fallback styles, no transpiling. Safari before 17.5 lacks `light-dark()`.
 - **The sign-in and a client's view load four files instead of two** (the stylesheet, the core, the texts, the theme). They are small and the gate lets them through without a session; none carries anything of a server.
+
+## A client's link is bound to its server's machine, and wrong tries cannot fill the disk (issue #106)
+
+Context: the end-to-end test of 0.2.57 (issue #106) found two holes before links go to different clients. A link named its server by name only, so a name reused for another machine (a new server, a restore from another PC, a name removed and added again) showed that machine's jobs to the old client, and let it cancel them. And every wrong try was a line of `web-access.jsonl`, including those already answered `429`: anyone without a login could write about 1.6 MB a second to the disk, and `/web` read the whole file.
+
+Decision:
+- **A link keeps the SHA-256 of its server's address and token** (`bound`). Every request of the client compares it with the server of that name now. Another address or token, or no server, and the link pauses: `409`, a page that says so, screens closed. Nothing resumes it but **Confirm** on `/web`, which binds it to the server as it is. A save, a removal and a restore's preview name the links they would pause, and the restore asks before. Links of 0.2.57 are bound at the first start to the server their name names then.
+- **Not the URL alone:** the same address may be another machine after a reinstall, and the token is what the server itself trusts. **Not by suspending on every save:** a save that keeps the address and the token keeps the links.
+- **The access log writes an address's `429`s at the 1st, 10th, 100th... of its window**, with the count (`link_blocked x100`), keeps its newest half past 32 MiB, and `/web` reads its last 256 KiB. Still no ban: `/web` sums wrong tries by address for the last 24 hours, and the owner decides.
+- With it, smaller things the test asked for: the client's name is required (the title the client sees, instead of the owner's name for the server); the log tick says the log is whole; a restore from a later release says so; one button revokes every link of a server; the panel says at start whose `X-Forwarded-For` it believes; a server at the monitor's own address is refused.
+
+Cost:
+- **Rotating a server's token pauses its links** until a click per link. That is the point when the machine changed; when it did not, it is a click.
+- **The SHA-256 of address and token is on the panel's disk.** The token is random and long, so the hash does not give it back; `web-shares.json` was already a secret file (mode 600).
+- **A flood loses detail.** Between the 10th and the 100th blocked try of one address, the log has no line, only the count at the next power of ten. Past 32 MiB, the oldest days go before their 30.

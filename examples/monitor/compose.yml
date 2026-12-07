@@ -31,6 +31,9 @@ services:
       # Who may set X-Forwarded-For (the visitor's address in the access
       # log and the wait after wrong attempts): `private` takes loopback and
       # private networks, where Caddy, cloudflared and Docker's gateway are.
+      # When other containers share those networks, give the proxy's own
+      # address instead (MONITOR_TRUST=172.18.0.1): anyone trusted can name
+      # any visitor's address. The panel says which at start.
       - --trust=${MONITOR_TRUST:-private}
       # The second name, for jobs' screens only (https://screen.example.com);
       # empty, no screen.
