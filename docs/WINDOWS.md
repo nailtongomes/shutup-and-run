@@ -74,8 +74,8 @@ The person who owns the PC is working on it. Their work comes first, and three l
 | Layer | Default | Where |
 | --- | --- | --- |
 | The WSL2 VM | 40% of the PC's RAM, half its logical processors | `%UserProfile%\.wslconfig` |
-| Each job | 1 CPU, 2 GiB of memory, no swap beyond it; one job at a time | `config.json`: `max_job_cpus`, `max_job_memory`, `max_slots` |
-| Starting a job | not while the VM has under 2 GiB of memory or 5 GiB of disk free | `config.json`: `min_free_memory`, `min_free_disk` |
+| Each job | 1 CPU, 1.5 GiB of memory, no swap beyond it; one job at a time | `config.json`: `max_job_cpus`, `max_job_memory`, `max_slots` |
+| Starting a job | not while the VM has under 1.5 GiB of memory or 5 GiB of disk free | `config.json`: `min_free_memory`, `min_free_disk` |
 | Jobs at once, by memory | not while the memory limits of the jobs running, plus the new one's, pass the VM's memory less `min_free_memory` | `config.json`: `max_job_memory`, `min_free_memory` |
 | Starting a job, optional | only after the PC was not used for some time (off by default) | `config.json`: `min_idle_secs` |
 | Starting a job, optional | only inside the hours agreed with the owner, like `mon-fri 19-07; sat,sun` (any time by default) | `config.json`: `lend_hours` |
@@ -87,12 +87,12 @@ The figures follow the PC:
 
 | PC | WSL2 VM | One job gets | A job starts with |
 | --- | --- | --- | --- |
-| 32 GiB, 16 processors | 13107 MB, 8 | 1 CPU, 2 GiB | 2 GiB free |
-| 16 GiB, 8 processors | 6553 MB, 4 | 1 CPU, 2 GiB | 2 GiB free |
-| 8 GiB, 4 processors | 3276 MB, 2 | 1 CPU, about 1.5 GiB | about 1.5 GiB free |
+| 32 GiB, 16 processors | 13107 MB, 8 | 1 CPU, 1.5 GiB | 1.5 GiB free |
+| 16 GiB, 8 processors | 6553 MB, 4 | 1 CPU, 1.5 GiB | 1.5 GiB free |
+| 8 GiB, 4 processors | 3276 MB, 2 | 1 CPU, 1.5 GiB | 1.5 GiB free |
 | 4 GiB, 2 processors | 2048 MB, 1 | 1 CPU, about 1 GiB | about 1 GiB free |
 
-Below 4 GiB in the VM, the two memory figures are half of what the VM has, so a small PC is not asked for a 2 GiB job it cannot hold. A browser job on an 8 GiB PC is tight. Send such a machine lighter work.
+Below 3 GiB in the VM, the two memory figures are half of what the VM has, so a small PC is not asked for a 1.5 GiB job it cannot hold. A browser job of the usual image runs in about 1 GiB and peaks near 1.3 GiB, so it fits an 8 GiB PC; a job may ask for less than the limit (`"memory": "1.2g"`) and gets what it asked. The doctor and the page's **Computer resources** say where each figure came from: `(default of the profile shared-pc)`, or `(half of this machine's memory: it has less than 3.0 GiB)`.
 
 **`.wslconfig` belongs to the user and covers every WSL2 distribution**, Docker Desktop and a developer's own Ubuntu included. So the install is careful with it:
 
@@ -132,7 +132,7 @@ A job that asks for more `cpu` or `memory` than the machine's limit is refused, 
 | | When | What the person sees |
 | --- | --- | --- |
 | Blocked | The PC has under 10% of its memory, or under 1 GiB, available; its processors are 95% busy; under 2 GiB of disk is free; the VM is at its own floor; a reading is missing; or three jobs were killed for memory in half an hour. | The page says **NEW JOBS BLOCKED FOR SAFETY** and why. It ends by itself, a little above the line it started at. Nobody can override it, the owner included. |
-| The owner is asked | The PC is small (under 8 GiB, or 2 processors or fewer), has under 20% of memory available, its processors are 75% busy, or Windows is not reporting it. | The page says **WAITING FOR YOUR AUTHORIZATION**. "Safety of this computer" lists the risks with their numbers, explains what can happen and what the worker does about it, and has one box and one button. |
+| The owner is asked | The PC is small (under 7 GiB, so a PC sold with 8 GB, which Windows reports as 7.6 to 7.9 GiB, is not; or 2 processors or fewer), has under 20% of memory available, its processors are 75% busy, or Windows is not reporting it. | The page says **WAITING FOR YOUR AUTHORIZATION**. "Safety of this computer" lists the risks with their numbers, explains what can happen and what the worker does about it, and has one box and one button. |
 | Healthy | Otherwise. | Jobs start; nothing is asked. |
 
 The yes is asked once and kept (in the job history, with the date, the version of the notice and the risks it covered). A risk that was not on the list when the person agreed asks again; so does a new version of the notice. The person can withdraw it on the same page. It is not behind the admin login, because that password is the operator's and the decision is the person's at the PC; and it cannot be given from anywhere else: not by the poll URL, not by a config key, not by an API field.
@@ -325,7 +325,7 @@ If a running job matters, pause the worker on the local page first and wait unti
 | `shutup-and-run-x86_64-pc-windows-msvc.exe.tmp`, `SHA256SUMS`, `shutup-and-run.exe.old` or `shutup-and-run.exe.failed` left in `C:\ProgramData\shutup-and-run` | Run the install line again; it replaces or removes them. To finish by hand instead, see [By hand](#by-hand). |
 | The doctor says `VERSION_MISMATCH`, or `status.json` has an older `version` than `version --json` | `shutup-and-run wsl update` |
 | After the update the worker does not come back: `status.json` says `stopped` or `failed`, or its `updated_at` is more than a minute old | `shutup-and-run wsl logs`, then `shutup-and-run wsl start`. If it still does not answer, `shutup-and-run wsl install` with no options: it keeps the config. Then `shutup-and-run doctor`. |
-| After the update the page says "WAITING FOR YOUR AUTHORIZATION", or `safety` says `AUTHORIZATION_REQUIRED` | From 0.2.13 a PC with under 8 GiB of memory or 2 processors or fewer starts work only after its owner said yes. The person at the PC opens `http://127.0.0.1:8787/`, then "Safety of this computer", reads it and confirms; or types `shutup-and-run safety authorize` in a terminal. An AI agent or a script must not do this for them. See [Sharing the PC](#sharing-the-pc). |
+| After the update the page says "WAITING FOR YOUR AUTHORIZATION", or `safety` says `AUTHORIZATION_REQUIRED` | From 0.2.13 a PC with under 7 GiB of memory (under 8 GiB in earlier releases) or 2 processors or fewer starts work only after its owner said yes. The person at the PC opens `http://127.0.0.1:8787/`, then "Safety of this computer", reads it and confirms; or types `shutup-and-run safety authorize` in a terminal. An AI agent or a script must not do this for them. See [Sharing the PC](#sharing-the-pc). |
 
 ### By hand
 

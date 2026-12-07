@@ -1088,3 +1088,16 @@ Cost:
 - **The filter knows noVNC's protocol as noVNC speaks it.** A VNC client that negotiates RFB 3.3 or VeNCrypt cannot watch through a view-only link, only through one that controls. A new client message in noVNC would close a view-only screen until the filter learns it.
 - **Bandwidth.** Every screen crosses the panel's machine twice. The CPU is small (SIZING.md); the link of the machine is what grows.
 - **No `job_key` filter yet.** A link still shows every running job of its server.
+
+## A shared PC's job is 1.5 GiB, and a PC sold with 8 GB is not small
+
+Context: under `shared-pc` a job got 2 GiB, and a new one needed 2 GiB free (`SHARED_PC_MEMORY`, half of the machine under 4 GiB). The owner's browser image runs in about 1 GiB and peaks near 1.3 GiB (rpa-worker-selenium's own sizing), and the `server` profile already gives 1.5 GiB. Separately, a PC with under 8 GiB was small (`SAFETY_SMALL_MACHINE`), so its owner had to authorize jobs. A PC sold with 8 GB reports 7.6 to 7.9 GiB to Windows, because the firmware and the graphics keep the rest, so every one of them asked.
+
+Decision:
+- **1.5 GiB per job and free for a new one**, the server's figure. The memory is half of the machine under 3 GiB. An 8 GiB PC's VM (3276 MB) gets the full 1.5 GiB, and a 16 GiB PC's VM (6553 MB, less the 1.5 GiB kept) commits three jobs where it committed two of 2 GiB, once `max_slots` allows them (Windows installs 1). A job that asks for more is refused, as before. A config that sets `max_job_memory` or `min_free_memory` keeps its value.
+- **Small is under 7 GiB** (`safety::SMALL_MEMORY`), not 8. A 1.5 GiB job is 21% of 7 GiB, less than the 25% a 2 GiB job was of the 8 GiB that passed before. Two processors or fewer is still small. The memory readings still warn under 20% available and block under 10% (or 1 GiB) on a PC in use. The notice the owner agrees to names no figure, so `NOTICE_VERSION` stays and a consent given stays valid.
+- **The figure says where it came from.** The doctor, `status`, `config show` (`effective.max_job_memory_default`) and the local page put `(default of the profile shared-pc)` or `(half of this machine's memory: it has less than 3.0 GiB)` beside a memory figure the config does not set. `status.json` carries `max_job_memory_default` and `min_free_memory_default` only when set, and an older one still reads.
+
+Cost:
+- **A job that needs 2 GiB on a shared PC now asks for it by config:** `max_job_memory` and `min_free_memory` of `2g`, on that machine. A task that names `memory` of `2g` gets a `400` from a PC left at the defaults.
+- **A PC of 7 to 8 GiB with more than 2 processors starts jobs without its owner's yes.** That is the point. It is also a PC where a job is a fifth of the memory. The memory checks are what protect the person there now, not the consent.

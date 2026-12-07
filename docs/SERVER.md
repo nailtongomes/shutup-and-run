@@ -27,9 +27,9 @@ any time          GET /health                               slots, disk, memory,
 | | `none` (Linux default) | `shared-pc` (Windows default) | `server` |
 | --- | --- | --- | --- |
 | CPU per job (`max_job_cpus`) | no limit | 1 | 1 |
-| Memory per job (`max_job_memory`) | no limit | 2g | 1.5g |
+| Memory per job (`max_job_memory`) | no limit | 1.5g | 1.5g |
 | `/dev/shm` of a job that names none (`default_job_shm`) | Docker's 64m | Docker's 64m | 1g |
-| Memory a new job needs free (`min_free_memory`) | not checked | 2g | a sixteenth of the memory, 2g to 8g (8g of 128) |
+| Memory a new job needs free (`min_free_memory`) | not checked | 1.5g | a sixteenth of the memory, 2g to 8g (8g of 128) |
 | Disk a new job needs free (`min_free_disk`) | not checked | 5g | 10g |
 | Memory limits of the jobs that have not ended add up (`JOBS_MEMORY_COMMITTED`) | no | yes | yes |
 | Jobs starting at once (`max_starting`) | no limit | no limit | 5 |

@@ -15,15 +15,15 @@ O que esperar de um worker no PC de um cliente, em respostas curtas. Cada uma di
 
 ### O PC vai ficar lento?
 
-Pode ficar, um pouco; o worker foi feito para o trabalho da pessoa vir primeiro. No Windows as tarefas rodam dentro do WSL2, que pode usar no máximo cerca de 40% da RAM e metade dos processadores. Cada tarefa fica limitada a 1 CPU e 2 GiB (menos num PC pequeno), uma de cada vez. Nenhuma tarefa começa com memória, disco ou processador em falta, e nenhuma começa num PC pequeno ou ocupado sem o dono concordar. Isso reduz o risco, mas não o elimina: uma tarefa que já está rodando mantém a parte dela até terminar.
+Pode ficar, um pouco; o worker foi feito para o trabalho da pessoa vir primeiro. No Windows as tarefas rodam dentro do WSL2, que pode usar no máximo cerca de 40% da RAM e metade dos processadores. Cada tarefa fica limitada a 1 CPU e 1,5 GiB (menos num PC pequeno), uma de cada vez. Nenhuma tarefa começa com memória, disco ou processador em falta, e nenhuma começa num PC pequeno ou ocupado sem o dono concordar. Isso reduz o risco, mas não o elimina: uma tarefa que já está rodando mantém a parte dela até terminar.
 
 Onde conferir: a página local `http://127.0.0.1:8787/`, **Recursos do computador**.
 
 ### Quanto do PC uma tarefa ocupa?
 
-No máximo os limites dela: por padrão 1 CPU e 2 GiB de memória, sem swap além disso. Uma tarefa que pede mais é recusada, nunca cortada. O que uma tarefa terminada usou de fato também fica registrado: veja [Quanto uma tarefa gastou?](#quanto-uma-tarefa-gastou).
+No máximo os limites dela: por padrão 1 CPU e 1,5 GiB de memória, sem swap além disso, ou a metade do que o WSL2 tem quando isso é menos de 3 GiB. Uma tarefa pode pedir menos (`"memory": "1.2g"`) e recebe o que pediu; uma que pede mais é recusada, nunca cortada. O que uma tarefa terminada usou de fato também fica registrado: veja [Quanto uma tarefa gastou?](#quanto-uma-tarefa-gastou).
 
-Onde conferir: `shutup-and-run config show` (os limites em vigor), `shutup-and-run jobs`.
+Onde conferir: `shutup-and-run config show` (os limites em vigor, e de onde veio cada valor de memória: o padrão do perfil, ou a metade de uma máquina pequena), `shutup-and-run jobs`.
 
 ### O que acontece com um notebook na bateria?
 
@@ -146,7 +146,7 @@ Enquanto espera, o worker não pede trabalho, então nenhuma tarefa é retirada 
 
 ### O que significa "esperando a sua autorização"?
 
-O PC é pequeno (menos de 8 GiB de memória ou no máximo 2 processadores), ou está ocupado, ou o Windows não está informando os dados dele, então rodar uma tarefa é um risco real para quem o usa. O dono lê os riscos uma vez na página (**Segurança**) e decide; `shutup-and-run safety authorize` num terminal faz o mesmo. O sim fica guardado, e só é pedido de novo para um risco novo ou uma versão nova do aviso. Ele nunca libera um bloqueio.
+O PC é pequeno (menos de 7 GiB de memória, então um PC vendido com 8 GB não é pequeno, ou no máximo 2 processadores), ou está ocupado, ou o Windows não está informando os dados dele, então rodar uma tarefa é um risco real para quem o usa. O dono lê os riscos uma vez na página (**Segurança**) e decide; `shutup-and-run safety authorize` num terminal faz o mesmo. O sim fica guardado, e só é pedido de novo para um risco novo ou uma versão nova do aviso. Ele nunca libera um bloqueio.
 
 Quando o dono já concordou no contrato, quem instala registra isso na própria máquina, e o PC nunca pergunta:
 

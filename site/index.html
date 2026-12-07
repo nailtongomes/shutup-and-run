@@ -167,8 +167,8 @@
     <h2>Lending a PC should never feel like losing it.</h2>
     <p class="intro">Clients lend their machines because nothing about it gets in their way. Those rules are fixed in the program, and nothing can turn them off remotely.</p>
     <ul class="trust">
-      <li>Every container gets a CPU and a memory limit. A job that asks for more than the PC can give is refused, never squeezed in.</li>
-      <li>No new job starts while memory or disk is short. On a small PC, nothing starts until its owner says yes.</li>
+      <li>Every container gets a CPU and a memory limit, on a client's PC 1 CPU and 1.5 GiB. A job that asks for more than the PC can give is refused, never squeezed in.</li>
+      <li>No new job starts while memory or disk is short. On a small PC (under 7 GiB, so not one sold with 8 GB), nothing starts until its owner says yes.</li>
       <li>A running job is never killed because the person came back. New work simply waits.</li>
       <li>Only images you allow can run. No ports, mounts or privileged containers can be requested.</li>
       <li>The PC never opens a port to the internet, and its local page answers only that machine.</li>
@@ -185,6 +185,7 @@
       <div class="fact"><b>1 binary</b><span>static, about 15 MB, with SQLite inside</span></div>
       <div class="fact"><b>&lt; 10 MiB</b><span>of RAM for the program while jobs run</span></div>
       <div class="fact"><b>0 ports</b><span>to open on a client's PC</span></div>
+      <div class="fact"><b>1.5 GiB</b><span>per job on a client's PC: one of 8 GB takes work</span></div>
       <div class="fact"><b>33 MiB</b><span>for a relay carrying 500 streams over TLS</span></div>
     </div>
   </div>

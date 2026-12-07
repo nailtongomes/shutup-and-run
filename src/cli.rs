@@ -3007,9 +3007,13 @@ mod tests {
         // The doctor's line: fine, short of memory, short of disk, too many slots.
         const GIB: u64 = 1 << 30;
         let mut settings = settings;
-        settings.max_job_memory = Some(2 * GIB);
-        settings.min_free_memory = 2 * GIB;
+        // The shared-pc defaults, and where they came from.
+        let profile = Some(crate::resources::MemoryDefault::Profile);
+        settings.max_job_memory = Some(3 * GIB / 2);
+        settings.min_free_memory = 3 * GIB / 2;
         settings.min_free_disk = 5 * GIB;
+        settings.max_job_memory_default = profile;
+        settings.min_free_memory_default = profile;
         let free = |memory, disk| crate::resources::Free {
             memory: Some(memory),
             disk: Some(disk),
@@ -3017,13 +3021,13 @@ mod tests {
         let fine = resources_check(&settings, Some(8 * GIB), free(4 * GIB, 50 * GIB));
         assert!(fine.ok, "{}", fine.detail);
         assert!(fine.detail.starts_with(
-            "profile shared-pc; per job: cpu 0.5, memory 2.0 GiB; a new job needs free memory 2.0 GiB, free disk 5.0 GiB; free now: memory 4.0 GiB, disk 50.0 GiB"
+            "profile shared-pc; per job: cpu 0.5, memory 1.5 GiB (default of the profile shared-pc); a new job needs free memory 1.5 GiB (default of the profile shared-pc), free disk 5.0 GiB; free now: memory 4.0 GiB, disk 50.0 GiB"
         ));
         let low = resources_check(&settings, Some(8 * GIB), free(GIB, 50 * GIB));
         assert!(!low.ok && low.soft);
         assert!(low
             .detail
-            .starts_with("low on memory: 1.0 GiB free, 2.0 GiB needed"));
+            .starts_with("low on memory: 1.0 GiB free, 1.5 GiB needed"));
         assert!(low.hint().contains("min_free_memory"));
         let full = resources_check(&settings, Some(8 * GIB), free(4 * GIB, GIB));
         assert!(full.detail.starts_with("low on disk"));
