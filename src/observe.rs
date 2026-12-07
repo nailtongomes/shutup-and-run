@@ -1286,7 +1286,8 @@ mod tests {
     fn a_disk_falling_toward_its_minimum_is_said_before_it_gets_there() {
         let d = dir("disk");
         let mut o = Observer::open(&d);
-        let t0 = 1_800_000_000; // the start of an hour
+        // The start of an hour.
+        let t0 = 1_800_000_000;
         // Half a GB less every hour, from 50 GB with a minimum of 5 GB.
         for h in 0..=4i64 {
             let mut s = server(0.1, json!([]), json!([]));
