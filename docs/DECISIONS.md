@@ -1101,3 +1101,18 @@ Decision:
 Cost:
 - **A job that needs 2 GiB on a shared PC now asks for it by config:** `max_job_memory` and `min_free_memory` of `2g`, on that machine. A task that names `memory` of `2g` gets a `400` from a PC left at the defaults.
 - **A PC of 7 to 8 GiB with more than 2 processors starts jobs without its owner's yes.** That is the point. It is also a PC where a job is a fifth of the memory. The memory checks are what protect the person there now, not the consent.
+
+## The monitor's pages: one source, modern browsers, nothing that blocks
+
+Context: the monitor's page grew one feature at a time, and the web panel added three pages (sign-in, links, a client's view). Each page had its own dictionary of texts in its own script, its own `$`, `esc`, `fmt` and request code, and its own way to show an error. Questions were the browser's `confirm()` and `prompt()`: they stop the page, its refresh and its timers, they cannot say which button does what, and a browser may stop showing them after a few. The people who use these pages are IT technicians, not the public, on browsers they keep up to date.
+
+Decision:
+- **Browsers of 2024 on:** Chrome and Edge 123, Firefox 120, Safari 17.5. The CSS uses cascade layers, nesting, `light-dark()` and `color-mix()`; the scripts are ES modules with `<dialog>`. Nothing is built: the files under `src/monitor/` are what the browser gets, embedded in the binary.
+- **One source for each thing.** The texts of every page are `src/monitor/ui/i18n.json` (`common` and one section per page), served as `/ui/i18n.js`. What the pages share (formats, a request that never throws, notices, the confirmation, the theme and language buttons) is `/ui/core.js`. Every page is made by one `monitor::shell`, the panel's too. A test reads the scripts and pages and fails on a text they name that is not in both languages, or on an English and a Portuguese string with a different number of `{}`. `lint-config.sh` parses every script as a module.
+- **Nothing blocks.** A confirmation is a dialog of the page that names its action (**Cancel the job**, **Keep running**), starts on the safe button when the action cannot be undone, and leaves the refresh running. An answer is a notice in a corner: one that went well goes by itself, a warning or an error stays until closed. What the person must read in place stays in place (the sign-in's error, a link shown once).
+- **The theme** follows the system, with a button that cycles system, light and dark, kept in the browser (`monitor.theme`, carried by the snapshot like the language). It is set before the page paints.
+- **Only the common part was extracted.** `app.js` stays one file; splitting it by area is a later change, if it is needed.
+
+Cost:
+- **An older browser gets a broken page**, not a plainer one: no fallback styles, no transpiling. Safari before 17.5 lacks `light-dark()`.
+- **The sign-in and a client's view load four files instead of two** (the stylesheet, the core, the texts, the theme). They are small and the gate lets them through without a session; none carries anything of a server.
