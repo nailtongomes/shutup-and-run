@@ -470,6 +470,12 @@ impl Web {
                 .map(|s| (s.label_or_id().to_string(), s.bound.clone()))
                 .collect()
         }));
+        let weak = Arc::downgrade(&web);
+        let _ = monitor.panel_findings.set(Box::new(move |now: i64| {
+            weak.upgrade()
+                .map(|web| crate::observe::panel(&web.access_tail(), now))
+                .unwrap_or_default()
+        }));
         Ok(web)
     }
 
@@ -2042,6 +2048,9 @@ impl Web {
             })
             .filter_map(|e| e["ip"].as_str())
             .collect();
+        let (findings, base) = self.monitor.observed();
+        let observation =
+            analysis::observation(&p, &findings, &crate::observe::panel(&entries, now), &base);
         json!({
             "about": analysis::ABOUT,
             "generated_at": now,
@@ -2065,6 +2074,7 @@ impl Web {
             },
             "servers": servers,
             "relays": relays,
+            "observation": observation,
         })
     }
 }
@@ -3709,6 +3719,11 @@ mod tests {
         assert_eq!(body["panel"]["links"]["by_state"]["live"], 1);
         assert_eq!(body["panel"]["links"]["allowing"]["cancel"], 1);
         assert!(body["about"].as_array().unwrap().len() > 3);
+        // What the panel noticed rides along, pseudonymous like the rest.
+        let observation = &body["observation"];
+        assert!(observation["findings"].is_array(), "{observation}");
+        assert_eq!(observation["hour_columns"][0], "hour");
+        assert_eq!(observation["base_days"], crate::observe::BASE_DAYS);
         // Every visit is in the access log, as "analysis", never the secret.
         let log = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
         assert!(log.contains("\"what\":\"analysis_opened\""));

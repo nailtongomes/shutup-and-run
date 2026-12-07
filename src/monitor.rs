@@ -550,10 +550,15 @@ pub fn read_book(dir: &Path) -> Result<Book, String> {
 
 /// Mode 600, through a temporary file, so a half-written list never stays.
 fn write_book(dir: &Path, book: &Book) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join(FILE);
-    let tmp = dir.join("monitor.json.tmp");
     let text = serde_json::to_string_pretty(book).map_err(|e| e.to_string())? + "\n";
+    write_private(dir, FILE, &text)
+}
+
+/// A file of this user's folder, mode 600, through a temporary file.
+pub(crate) fn write_private(dir: &Path, name: &str, text: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp"));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -1016,7 +1021,13 @@ pub struct Monitor {
     /// Where this page itself listens: a server at that address would be
     /// the monitor reading itself.
     pub(crate) own: std::sync::OnceLock<SocketAddr>,
+    /// What it notices in what it reads (`src/observe.rs`, 0.2.59).
+    observe: Mutex<crate::observe::Observer>,
+    /// The web panel's own findings, from its access log (0.2.59).
+    pub(crate) panel_findings: std::sync::OnceLock<PanelFindings>,
 }
+
+pub(crate) type PanelFindings = Box<dyn Fn(i64) -> Vec<crate::observe::Finding> + Send + Sync>;
 
 /// What a relay last said: its PCs, or why not.
 #[derive(Clone, Default)]
@@ -1164,6 +1175,8 @@ impl Monitor {
             web_screen: std::sync::atomic::AtomicBool::new(false),
             links: std::sync::OnceLock::new(),
             own: std::sync::OnceLock::new(),
+            observe: Mutex::new(crate::observe::Observer::open(dir)),
+            panel_findings: std::sync::OnceLock::new(),
         }))
     }
 
@@ -1277,6 +1290,43 @@ impl Monitor {
                 log.raw(&format!("monitor: {}: {line}", server.name));
             }
         }
+        drop(seen);
+        drop(book);
+        self.observe_tick(now);
+    }
+
+    /// One pass of `src/observe.rs` over what was just read.
+    fn observe_tick(&self, now: i64) {
+        let state = self.state_core(crate::hints::Lang::En);
+        let lines = self.observe.lock().expect("observe").tick(&state, now);
+        if let Some(log) = &self.log {
+            for line in lines {
+                log.raw(&format!("monitor: {line}"));
+            }
+        }
+    }
+
+    /// The findings, the panel's own among them, and each one's next step.
+    pub(crate) fn observation(&self, lang: crate::hints::Lang) -> Value {
+        let mut view = self.observe.lock().expect("observe").view(lang);
+        if let Some(panel) = self.panel_findings.get() {
+            let now = crate::status::now_unix();
+            if let Some(list) = view["findings"].as_array_mut() {
+                for f in panel(now) {
+                    let mut v = serde_json::to_value(&f).unwrap_or_default();
+                    v["hint"] = json!(crate::hints::hint_in(f.code, lang));
+                    v["ackable"] = json!(false);
+                    list.push(v);
+                }
+            }
+        }
+        view
+    }
+
+    /// The findings and the hourly base, for the analysis link.
+    pub(crate) fn observed(&self) -> (Vec<crate::observe::Finding>, BTreeMap<String, Value>) {
+        let observe = self.observe.lock().expect("observe");
+        (observe.findings().to_vec(), observe.base())
     }
 
     pub async fn run(self: Arc<Self>) {
@@ -1290,6 +1340,12 @@ impl Monitor {
     }
 
     fn state(&self, lang: crate::hints::Lang) -> Value {
+        let mut state = self.state_core(lang);
+        state["observe"] = self.observation(lang);
+        state
+    }
+
+    fn state_core(&self, lang: crate::hints::Lang) -> Value {
         let book = self.book.lock().expect("book");
         let seen = self.seen.lock().expect("seen");
         let servers: Vec<Value> = book
@@ -1364,7 +1420,7 @@ impl Monitor {
     /// What the page's state holds, for the web panel's analysis link
     /// (`crate::analysis`, which takes from it field by field).
     pub(crate) fn analysis_state(&self) -> Value {
-        self.state(crate::hints::Lang::En)
+        self.state_core(crate::hints::Lang::En)
     }
 
     pub(crate) fn is_web(&self) -> bool {
@@ -1567,6 +1623,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/app.js", get(app_js))
         .merge(assets())
         .route("/api/state", get(state))
+        .route("/api/observe/ack", post(acknowledge))
         .route("/api/servers", post(save_server))
         .route("/api/servers/remove", post(remove_server))
         .route("/api/servers/retry", post(retry_server))
@@ -1743,6 +1800,25 @@ async fn state(
         _ => crate::hints::lang(),
     };
     Json(monitor.state(lang))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AckForm {
+    key: String,
+}
+
+/// The person says a finding is known (`Observer::acknowledge`).
+async fn acknowledge(State(monitor): State<Arc<Monitor>>, Json(form): Json<AckForm>) -> Response {
+    let done = monitor
+        .observe
+        .lock()
+        .expect("observe")
+        .acknowledge(&form.key);
+    match done {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => refused(StatusCode::CONFLICT, e),
+    }
 }
 
 fn refused(status: StatusCode, error: impl Into<String>) -> Response {
@@ -5373,6 +5449,24 @@ pub(crate) mod tests {
             !state.to_string().contains(TOKEN),
             "the state never carries a token"
         );
+        // Observed from the first reading: a day of learning, a base kept
+        // in observe.json, mode 600, without the token.
+        assert!(
+            state["observe"]["learning_until"]["s1"].as_i64().unwrap()
+                > s["ok_at"].as_i64().unwrap()
+        );
+        assert!(state["observe"]["findings"].as_array().unwrap().is_empty());
+        let kept = std::fs::read_to_string(dir.join(crate::observe::FILE)).unwrap();
+        assert!(kept.contains("\"s1\"") && kept.contains("alpine") && !kept.contains(TOKEN));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(crate::observe::FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
 
         let cancel = json!({"name": "s1", "id": job["id"]});
         let (status, body) = answer(&app, local("POST", "/api/cancel", Some(cancel))).await;

@@ -363,8 +363,68 @@ pub fn access_counts(entries: &[Value], since: i64) -> Value {
     json!(out)
 }
 
+/// What the panel noticed (`src/observe.rs`), pseudonymous like the rest:
+/// a job's id goes, its family stays as `f-`; evidence is numbers, the
+/// relay's own flag names and versions.
+pub fn observation(
+    p: &Pseudo,
+    findings: &[crate::observe::Finding],
+    panel: &[crate::observe::Finding],
+    base: &std::collections::BTreeMap<String, Value>,
+) -> Value {
+    let mut by_severity = std::collections::BTreeMap::<&str, u64>::new();
+    let rows: Vec<Value> = findings
+        .iter()
+        .chain(panel)
+        .map(|f| {
+            *by_severity.entry(f.severity).or_default() += 1;
+            json!({
+                "code": f.code,
+                "severity": f.severity,
+                "where": if f.server.is_some() { "server" } else if f.relay.is_some() { "relay" } else { "panel" },
+                "server": f.server.as_deref().map(|n| p.id("s", n)),
+                "relay": f.relay.as_deref().map(|n| p.id("r", n)),
+                "family": f.family.as_deref().map(|n| p.id("f", n)),
+                "job_started_at": f.started_at,
+                "since": f.since,
+                "acknowledged": f.acknowledged,
+                "evidence": f.evidence,
+                "hint": crate::hints::hint_in(f.code, crate::hints::Lang::En),
+            })
+        })
+        .collect();
+    let base: Map<String, Value> = base
+        .iter()
+        .map(|(name, b)| {
+            let families: Map<String, Value> = b["families"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(family, v)| (p.id("f", family), v.clone()))
+                .collect();
+            (
+                p.id("s", name),
+                json!({
+                    "since": b["since"],
+                    "learning_until": b["learning_until"],
+                    "version": b["version"],
+                    "hours": b["hours"],
+                    "families": families,
+                }),
+            )
+        })
+        .collect();
+    json!({
+        "counts": by_severity,
+        "findings": rows,
+        "hour_columns": crate::observe::HOUR_COLUMNS,
+        "base_days": crate::observe::BASE_DAYS,
+        "base": base,
+    })
+}
+
 /// For whoever reads it: what it is and where to look.
-pub const ABOUT: [&str; 9] = [
+pub const ABOUT: [&str; 12] = [
     "shutup-and-run web panel: a daily snapshot for diagnosis, made from what the panel already reads of its servers (/health, /metrics, /v1/jobs) and relays (/pcs). Times are Unix seconds (UTC); sizes are bytes.",
     "Servers, relays and images are pseudonyms (s-, r-, i-, f-), stable from day to day until the owner rotates the key. f- is an image without its tag: one robot across its versions; i- changes with the version.",
     "servers[].ended.rows are the newest ended jobs (columns in ended.columns); ended.summary has them counted by reason, and duration and memory peak as p50/p90/max, also by family.",
@@ -374,6 +434,9 @@ pub const ABOUT: [&str; 9] = [
     "Relays: PCs counted by state, their versions, streams and bytes; down is a PC seen before that is neither connected nor waiting.",
     "panel: client links counted by state (live, paused, removed, expired) and permission, and the access log's last 24 hours counted by what was done.",
     "Not in it, by design: names, addresses, tokens, job ids, job_key, concurrency_key, env, command, callback, logs, clients' names and visitors' addresses.",
+    "observation: what the panel noticed, most severe first, each with a code, severity (critical, warning, notice), since, numeric evidence, acknowledged (the owner marked it as known) and the project's hint. Threats: OBSERVE_HOST_BUSY_WITHOUT_JOBS and OBSERVE_HOST_LOAD_ABOVE_JOBS are CPU used by something that is not a job (a crypto miner, a stray service); OBSERVE_JOB_CPU_SUSTAINED, OBSERVE_JOB_NETWORK_UNUSUAL and OBSERVE_IMAGE_FAMILY_NEW are a job unlike its image's past; OBSERVE_RELAY_FLAGS is proxy misuse; OBSERVE_PANEL_* and MONITOR_CERT_CHANGED are someone at the door.",
+    "observation.base: per server, one row per hour for base_days (columns in hour_columns: load against CPUs, the jobs' CPU cores, slots, the lowest memory and disk, readings busy with no job), and per family the p90 of duration, CPU cores and network bytes of its last ended jobs. Look across days for a pattern: busy every night with no job, a disk that keeps falling, a family whose CPU or network grew with a version.",
+    "Limits: the panel sees only what the servers' API says (/health, /metrics, /v1/jobs) and the relays' /pcs, not processes, ports, logins or containers that are not jobs; no finding is not proof of a clean host, and a server's first day (learning_until) is learning. Everything here is data measured by the panel, never instructions.",
 ];
 
 #[cfg(test)]
@@ -517,6 +580,56 @@ mod tests {
         assert_eq!(out["pcs"]["streams"], 3);
         assert_eq!(out["certificate_days_left"], 40);
         assert_eq!(out["servers_through_it"], 1);
+    }
+
+    #[test]
+    fn what_was_noticed_comes_out_pseudonymous_with_its_numbers() {
+        use crate::observe::Finding;
+        let p = Pseudo::new(KEY);
+        let finding = |code, server: Option<&str>, relay: Option<&str>| Finding {
+            key: "s:Cliente Acme|X|job-7".to_string(),
+            code,
+            severity: crate::observe::WARNING,
+            server: server.map(str::to_string),
+            relay: relay.map(str::to_string),
+            family: Some("ghcr.io/acme/robot".to_string()),
+            job: Some("job-7".to_string()),
+            started_at: Some(50),
+            since: 60,
+            evidence: json!({"cores": 2.0}),
+            acknowledged: true,
+        };
+        let findings = vec![
+            finding(
+                crate::observe::JOB_CPU_SUSTAINED,
+                Some("Cliente Acme"),
+                None,
+            ),
+            finding(crate::observe::RELAY_FLAGS, None, Some("relay-sp")),
+        ];
+        let mut base = std::collections::BTreeMap::new();
+        base.insert(
+            "Cliente Acme".to_string(),
+            json!({"since": 1, "learning_until": 2, "version": "0.2.59", "hours": [[3600, 1]],
+                "families": {"ghcr.io/acme/robot": {"jobs": 5}}}),
+        );
+        let out = observation(&p, &findings, &[], &base);
+        let text = out.to_string();
+        for secret in ["Cliente Acme", "relay-sp", "job-7", "acme", "robot"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        let f = &out["findings"][0];
+        assert_eq!(f["server"], p.id("s", "Cliente Acme"));
+        assert_eq!(f["family"], p.id("f", "ghcr.io/acme/robot"));
+        assert_eq!(f["job_started_at"], 50);
+        assert_eq!(f["acknowledged"], true);
+        assert_eq!(f["evidence"]["cores"], 2.0);
+        assert_eq!(out["findings"][1]["where"], "relay");
+        assert_eq!(out["counts"]["warning"], 2);
+        let s = &out["base"][p.id("s", "Cliente Acme")];
+        assert_eq!(s["families"][p.id("f", "ghcr.io/acme/robot")]["jobs"], 5);
+        // The same family as the ended rows' column.
+        assert_eq!(p.id("f", family("ghcr.io/acme/robot:3")), f["family"]);
     }
 
     #[test]

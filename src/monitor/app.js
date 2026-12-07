@@ -105,6 +105,7 @@ function render() {
   $("tools-card").hidden = !s;
   $("tools-target").textContent = s ? s.name : "";
   renderKv();
+  renderObserve();
   renderRelays();
   renderTemplates();
   updateTrack();
@@ -1080,6 +1081,69 @@ function alerts() {
     endedSeen[s.name] = new Set(jobs.map((j) => j.id));
   }
 }
+
+// ---- what the monitor noticed (src/observe.rs): advice, never an action
+
+const SEV = { critical: "bad", warning: "warn", notice: "muted" };
+let observeOpened = false;
+function evidenceText(e) {
+  if (!e || typeof e !== "object") return "";
+  return Object.entries(e).filter(([, v]) => v != null).map(([k, v]) => {
+    const text = typeof v === "object" ? Object.entries(v).map(([a, b]) => `${a} ${b}`).join(", ")
+      : /_bytes(_|$)/.test(k) ? bytes(v) : /_secs(_|$)/.test(k) || k === "failing_since" ? (k === "failing_since" ? iso(v) : span(v)) : String(v);
+    return `${k.replace(/_/g, " ")}: ${text}`;
+  }).join(" · ");
+}
+const codeTitle = (code) => (T.observe_codes || {})[code] || T.codes[code] || code;
+function findingWhere(f) {
+  const place = f.server ? f.server : f.relay ? `${T.observe_relay} ${f.relay}` : T.observe_panel;
+  const job = f.job ? ` · ${T.observe_job} ${String(f.job).slice(0, 12)}` : "";
+  return place + (f.family ? ` · ${f.family}` : "") + job;
+}
+function renderObserve() {
+  const o = state.observe || {};
+  const list = o.findings || [];
+  const open = list.filter((f) => !f.acknowledged);
+  const count = (sev) => open.filter((f) => f.severity === sev).length;
+  const parts = [["critical", T.sev_critical], ["warning", T.sev_warning], ["notice", T.sev_notice]]
+    .filter(([sev]) => count(sev)).map(([sev, label]) => `<span class="${SEV[sev]}">${esc(label)}: ${esc(count(sev))}</span>`);
+  $("observe-sum").innerHTML = parts.length ? parts.join(" · ") : `<span class="ok">${esc(T.observe_none)}</span>`;
+  if (!observeOpened && open.some((f) => f.severity !== "notice")) { $("observe-card").open = true; observeOpened = true; }
+  const learning = Object.entries(o.learning_until || {}).filter(([, until]) => until > state.now)
+    .map(([name, until]) => fmt(T.observe_learning, name, iso(until)));
+  const rows = list.map((f) => `<tr class="${f.acknowledged ? "muted" : ""}">
+      <td><span class="dot ${SEV[f.severity] || ""}"></span> ${esc(T["sev_" + f.severity] || f.severity)}</td>
+      <td class="wrap"><strong>${esc(codeTitle(f.code))}</strong><br><span class="mono small muted">${esc(f.code)}</span></td>
+      <td class="mono small">${esc(findingWhere(f))}</td>
+      <td class="small">${esc(fmt(T.observe_since, span(Math.max(0, state.now - f.since))))}</td>
+      <td class="small wrap">${esc(evidenceText(f.evidence))}<br><span class="muted">${esc(f.hint || "")}</span></td>
+      <td class="actions">${f.acknowledged ? `<span class="small muted">${esc(T.observe_acked)}</span>` : f.ackable === false ? "" : `<button type="button" class="small" data-ack="${esc(f.key)}">${esc(T.observe_ack)}</button>`}</td></tr>`).join("");
+  $("observe-list").innerHTML = (list.length ? `<div class="table-wrap"><table><thead><tr><th>${esc(T.observe_severity)}</th><th>${esc(T.observe_what)}</th>
+    <th>${esc(T.observe_where)}</th><th>${esc(T.observe_when)}</th><th>${esc(T.observe_evidence)}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : "")
+    + learning.map((l) => `<p class="muted small">${esc(l)}</p>`).join("")
+    + `<p class="muted small">${esc(T.observe_limits)}</p>`;
+  observeAlerts(open);
+}
+// A browser notice for each finding that is not a notice, once.
+let observeSeen = null;
+function observeAlerts(open) {
+  const keys = new Set(open.filter((f) => f.severity !== "notice").map((f) => f.key));
+  if (observeSeen && alertsOn()) {
+    for (const f of open.filter((x) => keys.has(x.key) && !observeSeen.has(x.key))) {
+      try { new Notification(`${findingWhere(f)}: ${codeTitle(f.code)}`, { body: f.hint || "", tag: "monitor-observe-" + f.key }); } catch (_) { /* not shown */ }
+    }
+  }
+  observeSeen = keys;
+}
+document.addEventListener("click", async (event) => {
+  const el = event.target.closest("button[data-ack]");
+  if (!el) return;
+  const f = ((state.observe || {}).findings || []).find((x) => x.key === el.dataset.ack);
+  if (!f || !(await ask({ text: fmt(T.observe_confirm_ack, codeTitle(f.code), findingWhere(f)), ok: T.observe_ack }))) return;
+  const r = await call("/api/observe/ack", { key: f.key });
+  if (!r.ok) flash(r.data.error, "bad");
+  refresh();
+});
 
 // ---- a job's log
 

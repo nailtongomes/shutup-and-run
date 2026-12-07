@@ -45,6 +45,16 @@ shutup-and-run monitor --help</code></pre>
 </tbody>
 </table>
 
+<h2 id="observe">Observation: what the monitor notices (0.2.59)</h2>
+<p>From what it already reads, every 15 s, the monitor looks for what a server that still answers may hide. It never acts: each line is advice, with its evidence and the next step. A browser notice comes once for each warning, when you turned notices on.</p>
+<ul>
+<li><b>CPU that is not the jobs'</b> (<code>OBSERVE_HOST_BUSY_WITHOUT_JOBS</code>, <code>OBSERVE_HOST_LOAD_ABOVE_JOBS</code>): for 10 minutes the server's load stays at half its CPUs or more beyond what the running jobs used. A crypto miner, or a stray service, looks like this.</li>
+<li><b>A job unlike its image's past</b> (<code>OBSERVE_JOB_CPU_SUSTAINED</code>, <code>OBSERVE_JOB_OVERRUNNING</code>, <code>OBSERVE_JOB_NETWORK_UNUSUAL</code>): twice the CPU, three times the time or five times the traffic of the p90 of that image's last ended jobs (the image without its tag, so one robot across its versions; at least 5 of them).</li>
+<li><b>An image never seen</b> on that server, after its first day (<code>OBSERVE_IMAGE_FAMILY_NEW</code>), <b>a restart</b> and <b>a new version</b> (<code>OBSERVE_SERVER_RESTARTED</code>, <code>OBSERVE_VERSION_CHANGED</code>), <b>a disk</b> that reaches its minimum within a day at the pace of the last hours (<code>OBSERVE_DISK_RUNNING_OUT</code>).</li>
+<li><b>A relay's flags</b> and a PC of the public invitation not approved (<code>OBSERVE_RELAY_FLAGS</code>, <code>OBSERVE_PC_PUBLIC_JOINED</code>); on the web panel, <b>wrong tries</b> and a sign-in from <b>an address not seen in 30 days</b> (<code>OBSERVE_PANEL_*</code>); and the warnings above when they last (a certificate at once, an unreachable server after 5 minutes).</li>
+</ul>
+<p><b>Acknowledge</b> what you know is fine (a service of yours on that machine, an image you meant to run): it stays on the list as known until it ends. <code>observe.json</code>, next to <code>monitor.json</code> (mode 600), keeps per server one line per hour for 7 days and what each image's jobs usually take; the web panel's analysis link carries the findings and those lines as pseudonyms, for an AI. The monitor sees only what the servers' API says, not processes, ports or logins: an empty list does not prove a host is clean.</p>
+
 <h2>The numbers</h2>
 <ul>
   <li><b>All servers</b>, with two or more: each one's state, slots, running jobs, failures among the last ended, memory and disk, and the total. Click a name to open that server.</li>

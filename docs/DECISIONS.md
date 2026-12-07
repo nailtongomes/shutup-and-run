@@ -1149,3 +1149,21 @@ Cost:
 - **The JSON leaves the owner's infrastructure** for wherever it is pasted. That is why it is counts and pseudonyms; a pseudonym can be matched to a name only with the key.
 - **An opening costs one call per server** each minute at most: a flood of right links is the cache's, a flood of wrong ones the `429`'s.
 - **Midnight is UTC**, not the owner's clock: in Brazil the link changes at 21:00, with the hour of grace after it.
+
+## The monitor notices misuse from what it already reads, and says so; it does not act
+
+Context: a Selenium Grid of the owner's was used to mine cryptocurrency with no alert: the machine kept answering. Issue #110 asks for early signs of a threat or of misuse, readable by an AI. The monitor already reads every server and relay every 15 seconds, and the web panel's analysis link already gives that to an AI.
+
+Decision:
+- **Rules over the monitor's own state** (`src/observe.rs`), not a new reading: CPU the jobs do not explain (the load's lowest in 10 minutes against the jobs' CPU in that time), a running job against the p90 of its image's last ended jobs (CPU, time, network), an image never seen, a disk's fall, a restart (the counters of `/metrics` start over), a version, a relay's flags, the web panel's access log. Each is a code with a hint, a severity and its evidence.
+- **A baseline on disk, small and bounded:** `observe.json`, one line per hour per server for 7 days and the last 50 ended jobs per image family, so "usual" and "new" survive a restart. A server's first day is learning.
+- **Advice only.** No finding cancels, drains, suspends or retries anything; the person decides. **Acknowledge** quiets a line until it ends, so a known service of the owner's on a host does not cry wolf every day.
+- **No text from a host in it.** Evidence is numbers, versions and the relay's fixed flag names; image families are already the monitor's. An AI reading the analysis link reads nothing an attacker wrote.
+- **The monitor only, for now.** It sees what the API says: that some CPU is not the jobs', not whose it is. Reading the host itself (processes, containers that are not jobs, ports) is a later change on the server, which the owner wants next.
+
+Cost:
+- **Load is not CPU.** A host waiting on its disk shows load too; the threshold (half the CPUs, at least 1, for 10 minutes) and Acknowledge keep that quiet, and a short peak says nothing.
+- **A miner inside a new image is found as a new image**, not by its CPU: a family needs 5 ended jobs before its jobs are compared.
+- **The baseline knows only what the monitor saw.** Hours it was off are missing; the ended jobs it learns from are the 20 it reads each time.
+- **No webhook.** The monitor connects to nothing but its servers and relays; outside the page there is a browser notice and the daily analysis link. A push to n8n or a chat is a later decision.
+
