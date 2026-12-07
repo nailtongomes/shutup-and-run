@@ -5852,4 +5852,97 @@ pub(crate) mod tests {
             );
         }
     }
+
+    /// The words that follow `marker` in `text`, each made of `[a-z0-9_]`.
+    fn words_after<'a>(text: &'a str, marker: &str) -> Vec<&'a str> {
+        text.match_indices(marker)
+            .filter(|(at, _)| {
+                // `T.` and `C.` alone, not the end of a longer name.
+                !text[..*at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+            })
+            .map(|(at, _)| {
+                let rest = &text[at + marker.len()..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+                    .unwrap_or(rest.len());
+                &rest[..end]
+            })
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
+
+    fn same_shape(path: &str, en: &Value, pt: &Value) {
+        match (en, pt) {
+            (Value::Object(en), Value::Object(pt)) => {
+                let a: Vec<_> = en.keys().collect();
+                let b: Vec<_> = pt.keys().collect();
+                assert_eq!(a, b, "{path}: the same keys in en and pt");
+                for (k, v) in en {
+                    same_shape(&format!("{path}.{k}"), v, &pt[k]);
+                }
+            }
+            (Value::String(en), Value::String(pt)) => assert_eq!(
+                en.matches("{}").count(),
+                pt.matches("{}").count(),
+                "{path}: the same number of {{}} in en and pt"
+            ),
+            _ => panic!("{path}: en and pt are not the same kind"),
+        }
+    }
+
+    #[test]
+    fn every_text_a_page_names_is_in_i18n_json_in_both_languages() {
+        let all: Value = serde_json::from_str(include_str!("monitor/ui/i18n.json")).unwrap();
+        same_shape("", &all["en"], &all["pt"]);
+        let pages: [(&str, &[&str]); 5] = [
+            ("common", &[include_str!("monitor/ui/core.js")]),
+            (
+                "monitor",
+                &[
+                    include_str!("monitor/app.js"),
+                    include_str!("monitor/page.html"),
+                ],
+            ),
+            (
+                "web",
+                &[
+                    include_str!("monitor/web/web.js"),
+                    include_str!("monitor/web/web.html"),
+                ],
+            ),
+            (
+                "view",
+                &[
+                    include_str!("monitor/web/view.js"),
+                    include_str!("monitor/web/view.html"),
+                ],
+            ),
+            (
+                "login",
+                &[
+                    include_str!("monitor/web/login.js"),
+                    include_str!("monitor/web/login.html"),
+                ],
+            ),
+        ];
+        for (section, files) in pages {
+            let common = all["en"]["common"].as_object().unwrap();
+            let own = all["en"][section].as_object().unwrap();
+            let mut named = 0;
+            for text in files {
+                for marker in ["T.", "C.", "data-t=\""] {
+                    for word in words_after(text, marker) {
+                        named += 1;
+                        let known =
+                            common.contains_key(word) || (marker != "C." && own.contains_key(word));
+                        assert!(known, "{section}: {marker}{word} is not in i18n.json");
+                    }
+                }
+            }
+            assert!(named > 3, "{section}: the scan found the page's texts");
+        }
+    }
 }

@@ -59,6 +59,16 @@ site=$(mktemp -d)
 bash scripts/build-site.sh "$site/out" >/dev/null || fail "the project's page names a file it lacks"
 rm -rf "$site"
 
+# The monitor's and the web panel's scripts are modules served as they are,
+# with no build step: a syntax error would reach the page.
+if command -v node >/dev/null 2>&1; then
+  for js in src/monitor/*.js src/monitor/ui/*.js src/monitor/web/*.js; do
+    node --check --input-type=module <"$js" >/dev/null 2>&1 || fail "$js does not parse as a module"
+  done
+else
+  echo "lint-config: node is not installed; the monitor's scripts were not checked" >&2
+fi
+
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi
