@@ -45,6 +45,16 @@ shutup-and-run monitor --help</code></pre>
 </tbody>
 </table>
 
+<h2 id="observe">Observação: o que o monitor percebe (0.2.59)</h2>
+<p>Com o que já lê, a cada 15 s, o monitor procura o que um servidor que continua respondendo pode esconder. Ele nunca age: cada linha é um conselho, com a evidência e o próximo passo. Um aviso do navegador vem uma vez para cada atenção, se você ligou os avisos.</p>
+<ul>
+<li><b>CPU que não é dos jobs</b> (<code>OBSERVE_HOST_BUSY_WITHOUT_JOBS</code>, <code>OBSERVE_HOST_LOAD_ABOVE_JOBS</code>): por 10 minutos a carga do servidor fica em metade das CPUs ou mais além do que os jobs em execução usaram. Um minerador de criptomoedas, ou um serviço estranho, tem esta cara.</li>
+<li><b>Um job diferente do histórico da imagem</b> (<code>OBSERVE_JOB_CPU_SUSTAINED</code>, <code>OBSERVE_JOB_OVERRUNNING</code>, <code>OBSERVE_JOB_NETWORK_UNUSUAL</code>): o dobro da CPU, o triplo do tempo ou cinco vezes o tráfego do p90 dos últimos jobs encerrados daquela imagem (a imagem sem a tag, um robô em todas as versões; pelo menos 5 deles).</li>
+<li><b>Uma imagem nunca vista</b> naquele servidor, depois do primeiro dia (<code>OBSERVE_IMAGE_FAMILY_NEW</code>), <b>um reinício</b> e <b>uma versão nova</b> (<code>OBSERVE_SERVER_RESTARTED</code>, <code>OBSERVE_VERSION_CHANGED</code>), <b>um disco</b> que chega ao mínimo em menos de um dia no ritmo das últimas horas (<code>OBSERVE_DISK_RUNNING_OUT</code>).</li>
+<li><b>Marcações do relay</b> e um PC do convite público sem aprovação (<code>OBSERVE_RELAY_FLAGS</code>, <code>OBSERVE_PC_PUBLIC_JOINED</code>); no painel web, <b>tentativas erradas</b> e um login de <b>um endereço não visto em 30 dias</b> (<code>OBSERVE_PANEL_*</code>); e os avisos acima quando duram (o certificado na hora, um servidor sem resposta depois de 5 minutos).</li>
+</ul>
+<p><b>Reconheça</b> o que você sabe que está certo (um serviço seu naquela máquina, uma imagem que você quis rodar): fica na lista como conhecido até acabar. O <code>observe.json</code>, ao lado do <code>monitor.json</code> (modo 600), guarda por servidor uma linha por hora por 7 dias e o que os jobs de cada imagem costumam gastar; o link de análise do painel web leva os sinais e essas linhas como pseudônimos, para uma IA. O monitor vê só o que a API dos servidores diz, não processos, portas ou logins: uma lista vazia não prova que o host está limpo.</p>
+
 <h2>Os números</h2>
 <ul>
   <li><b>Todos os servidores</b>, com dois ou mais: estado, vagas, quantas rodam, falhas entre as últimas encerradas, memória e disco de cada um, e o total. Clique num nome para abrir o servidor.</li>

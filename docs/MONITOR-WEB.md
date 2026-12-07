@@ -1,4 +1,4 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
@@ -113,6 +113,29 @@ At the top of `/web`, **Analysis link (daily)** gives today's link, `https://mon
 
 The JSON leaves your infrastructure for wherever you paste it: that is why it holds counts and pseudonyms only. The key is in `web-analysis.json` (mode 600).
 
+### Observation: early signs of misuse (0.2.59)
+
+A server can keep answering while something else eats it: a Selenium Grid left open that someone uses to mine cryptocurrency, a service of the host gone wild, a job that is no longer the robot you shipped. The monitor (here and on your PC) looks for that in what it already reads, every 15 seconds, and lists what it finds in the **Observation** card, most severe first, with the evidence and the next step. It acts on nothing.
+
+| Code | Says |
+|---|---|
+| `OBSERVE_HOST_BUSY_WITHOUT_JOBS` | For 10 minutes, a load of half the CPUs or more (and at least 1) with no job running. |
+| `OBSERVE_HOST_LOAD_ABOVE_JOBS` | The same, beyond the CPU the running jobs used in those 10 minutes. |
+| `OBSERVE_JOB_CPU_SUSTAINED` | A job using, over 10 minutes, twice the CPU of the p90 of its image's last ended jobs (and at least half a core). |
+| `OBSERVE_JOB_OVERRUNNING` | A job running three times that p90 of duration, and 10 minutes more. |
+| `OBSERVE_JOB_NETWORK_UNUSUAL` | A job past five times that p90 of network bytes, and 100 MiB. |
+| `OBSERVE_IMAGE_FAMILY_NEW` | An image (without its tag) the server never ran, after its first day; said for a day. |
+| `OBSERVE_DISK_RUNNING_OUT` | At the pace of the last hours, the disk reaches its minimum within 24 hours. |
+| `OBSERVE_SERVER_RESTARTED`, `OBSERVE_VERSION_CHANGED` | The counters of `/metrics` started over; `/health` names another release. |
+| `OBSERVE_RELAY_FLAGS`, `OBSERVE_PC_PUBLIC_JOINED` | A relay flags a PC (mail ports, unusual ports, many users) or addresses with wrong logins; a PC of the public invitation waits for approval. |
+| `OBSERVE_PANEL_WRONG_TRIES`, `OBSERVE_PANEL_NEW_ADDRESS` | Ten wrong credentials, links or tickets in 24 hours; a sign-in from an address not seen in the last 30 days. |
+| `MONITOR_*` | A server's or relay's warning that lasts: the certificate at once, a wrong token at once, no answer after 5 minutes. |
+
+- **Acknowledge** marks a line as known (a service of yours on that host, an image you meant to run). It stays on the list, quiet, until it ends; if it comes back later it is new. A warning also comes once as a browser notice, when notices are on.
+- **What it learns** is in `observe.json` next to `monitor.json` (mode 600): per server one line per hour for 7 days (load, the jobs' CPU, slots, the lowest memory and disk, readings busy with no job) and, per image without its tag, the duration, CPU and network of its last 50 ended jobs. A server's first day is learning: nothing is "new" in it. A server taken off the list takes its lines with it.
+- **In the analysis link** as `observation`: the findings (servers, relays and images as the same pseudonyms, a job by when it started, never its id) and the hourly lines, with a note on how to read them for a threat. Paste the day's link into an AI and ask "is any server doing work that is not mine?".
+- **Its limit:** the monitor sees what the servers' API says, not processes, ports, logins or containers that are not jobs. It tells you that something is not yours, not what it is; an empty list is not proof that a host is clean. Looking into the host itself is the next step (a later release).
+
 ### A job's screen
 
 The job needs noVNC on its port 6080 and the server `screen_view` on (a server's default, 0.2.49), as for the monitor on your PC. When the client presses **Watch screen** (or **Open screen**, with control), or you press **Take control**:
@@ -139,6 +162,7 @@ Several people can look at the same job at once, and you and a client can contro
   - You can give a comma list of addresses and networks instead, or `none`. On a private network that other machines reach, trust only your proxy's address (`MONITOR_TRUST=172.17.0.1`, Docker's gateway, or the proxy container's), since any trusted peer can write the address that is logged.
   - A visitor from the Internet cannot choose the address that is logged.
 - **A job's log is whole.** A link that shows logs shows everything its server's running jobs print, and their `job_key` and image. Give a client a link to a server whose jobs are theirs only, until links can be narrowed to some `job_key`s.
+- **Observation reads, never writes.** It is made from the readings the panel already takes; it adds no call to a server or relay and changes nothing on them. Its evidence is numbers, versions and the relay's own flag names: no process name, log line or other text a host or a job wrote, so nothing in it can be read as an instruction by the AI you give it to.
 - **The analysis link is public for its day.** Whoever has it reads the counts above, and nothing of a name, an address or a client. Today's secret is the HMAC-SHA256 of the date under a 256-bit key, so a link of one day says nothing of the next. **Rotate now** if one went where it should not; every visit is in the access log.
 - **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.
 

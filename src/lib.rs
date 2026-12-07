@@ -28,6 +28,7 @@ pub mod managed;
 pub mod memory;
 pub mod monitor;
 pub mod native;
+pub mod observe;
 pub mod poll;
 pub mod reach;
 pub mod registry;
