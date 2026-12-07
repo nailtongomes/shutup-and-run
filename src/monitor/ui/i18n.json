@@ -405,7 +405,12 @@
    "do_suspend": "Suspend",
    "do_restore": "Restore",
    "do_save_plain": "Save without a password",
-   "do_copy_real": "Copy with the password"
+   "do_copy_real": "Copy with the password",
+   "links_paused": "Client links paused: {}. Their server's address or token changed; confirm each one on Client links once the server is the right one.",
+   "restore_newer": "This snapshot is from {}, a release after this monitor: what that release added may not come in. Update the monitor first if in doubt.",
+   "restore_moved": "The address changes for: {}.",
+   "restore_links_paused": "Client links that will pause until you confirm them: {}.",
+   "restore_confirm_links": "Pause client links?\n\nThe server of these links changes address or token, so they stop showing anything until you confirm each one on Client links: {}."
   },
   "web": {
    "back": "← Monitor",
@@ -447,7 +452,25 @@
    "a_agent": "Browser",
    "empty": "Nothing yet.",
    "do_rotate": "Rotate",
-   "do_revoke": "Revoke"
+   "do_revoke": "Revoke",
+   "logs_note": "The log is whole: everything the job prints, secrets included if it prints them.",
+   "s_live": "active",
+   "s_paused": "paused: its server changed",
+   "s_removed": "server removed",
+   "s_expired": "expired",
+   "confirm": "Confirm",
+   "do_confirm": "Confirm the link",
+   "confirm_confirm": "Confirm link {} for server {} as it is now?\n\nIts address or token changed since the link was made. Confirm only if the client of this link is the client of that machine.",
+   "revoke_server": "Revoke every link of {}",
+   "confirm_revoke_server": "Revoke the {} links of {}?\n\nEvery client of that server loses access at once.",
+   "do_revoke_all": "Revoke them",
+   "revoked_n": "{} links revoked.",
+   "no_label": "Give the client's name: it is the title the client sees.",
+   "wrong": "Wrong tries, last 24 hours, by address",
+   "wrong_lead": "Wrong credentials, links and screen tickets. Nothing is banned: an address with many is one to block at your proxy, if you decide to.",
+   "w_refused": "Refused",
+   "w_blocked": "Answered 429",
+   "w_last": "Last"
   },
   "view": {
    "jobs": "Running jobs",
@@ -483,7 +506,8 @@
    "screen_popup": "The browser blocked the tab: allow pop-ups for this site and try again.",
    "watch_note": "The screen opens to watch only: the mouse and the keyboard do not reach the job.",
    "do_cancel": "Cancel the job",
-   "keep": "Keep running"
+   "keep": "Keep running",
+   "paused": "This link is paused: its server changed. Its owner must confirm it; this page tries again by itself."
   },
   "login": {
    "title": "Sign in",
@@ -900,7 +924,12 @@
    "do_suspend": "Suspender",
    "do_restore": "Restaurar",
    "do_save_plain": "Salvar sem senha",
-   "do_copy_real": "Copiar com a senha"
+   "do_copy_real": "Copiar com a senha",
+   "links_paused": "Links de cliente pausados: {}. O endereço ou o token do servidor deles mudou; confirme cada um em Links de clientes quando o servidor for o certo.",
+   "restore_newer": "Este snapshot é da {}, uma versão depois deste monitor: o que ela trouxe pode não entrar. Atualize o monitor antes, na dúvida.",
+   "restore_moved": "O endereço muda em: {}.",
+   "restore_links_paused": "Links de cliente que vão pausar até você confirmar: {}.",
+   "restore_confirm_links": "Pausar links de cliente?\n\nO servidor destes links muda de endereço ou de token, então eles não mostram nada até você confirmar cada um em Links de clientes: {}."
   },
   "web": {
    "back": "← Monitor",
@@ -942,7 +971,25 @@
    "a_agent": "Navegador",
    "empty": "Nada ainda.",
    "do_rotate": "Trocar",
-   "do_revoke": "Revogar"
+   "do_revoke": "Revogar",
+   "logs_note": "O log sai inteiro: tudo o que a tarefa imprime, inclusive segredos, se ela imprimir.",
+   "s_live": "ativo",
+   "s_paused": "pausado: o servidor mudou",
+   "s_removed": "servidor removido",
+   "s_expired": "vencido",
+   "confirm": "Confirmar",
+   "do_confirm": "Confirmar o link",
+   "confirm_confirm": "Confirmar o link {} para o servidor {} como ele está agora?\n\nO endereço ou o token mudou desde que o link foi feito. Confirme só se o cliente deste link é o cliente dessa máquina.",
+   "revoke_server": "Revogar todos os links de {}",
+   "confirm_revoke_server": "Revogar os {} links de {}?\n\nTodos os clientes desse servidor perdem o acesso na hora.",
+   "do_revoke_all": "Revogar todos",
+   "revoked_n": "{} links revogados.",
+   "no_label": "Dê o nome do cliente: é o título que o cliente vê.",
+   "wrong": "Tentativas erradas, últimas 24 horas, por endereço",
+   "wrong_lead": "Credenciais, links e tickets de tela errados. Nada é banido: um endereço com muitas é um para bloquear no seu proxy, se você decidir.",
+   "w_refused": "Recusadas",
+   "w_blocked": "Respondidas 429",
+   "w_last": "Última"
   },
   "view": {
    "jobs": "Tarefas em execução",
@@ -978,7 +1025,8 @@
    "screen_popup": "O navegador bloqueou a aba: permita pop-ups deste site e tente de novo.",
    "watch_note": "A tela abre só para ver: mouse e teclado não chegam à tarefa.",
    "do_cancel": "Cancelar a tarefa",
-   "keep": "Deixar rodando"
+   "keep": "Deixar rodando",
+   "paused": "Este link está pausado: o servidor dele mudou. O dono precisa confirmá-lo; esta página tenta de novo sozinha."
   },
   "login": {
    "title": "Entrar",

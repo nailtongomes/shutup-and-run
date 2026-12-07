@@ -404,6 +404,7 @@ document.addEventListener("click", async (event) => {
     if (!(await ask({ text: fmt(T.confirm_remove, d.remove), ok: T.do_remove, danger: true }))) return;
     const r = await call("/api/servers/remove", { name: d.remove });
     flash(r.ok ? "" : r.data.error, "bad");
+    pausedLinks(r);
     refresh();
   } else if (d.log) {
     openLog(d.log, d.server);
@@ -469,9 +470,15 @@ $("server-form").addEventListener("submit", async (event) => {
   field("token").value = "";
   $("form-dialog").close();
   selected = field("name").value.trim(); store.set("monitor.selected", selected);
-  flash("");
+  pausedLinks(r);
   setTimeout(refresh, 800);
 });
+
+// The web panel's client links that a save or a removal paused (0.2.58).
+function pausedLinks(r) {
+  const paused = r.ok ? r.data.links_paused || [] : [];
+  if (paused.length) notify(fmt(T.links_paused, paused.join(", ")), "warn");
+}
 
 $("read-fp").addEventListener("click", async () => {
   const form = $("server-form");
@@ -564,7 +571,12 @@ async function restorePreview() {
     return `<dt>${esc(label)}</dt><dd class="mono">${parts.join(" ") || esc(T.restore_nothing)}</dd>`;
   };
   const page = Object.keys(d.page || {}).map((k) => k.replace("monitor.", ""));
-  $("restore-plan").innerHTML = `<p class="muted small">${esc(meta)}</p>
+  const notes = [
+    d.newer ? `<p class="flash warn">${esc(fmt(T.restore_newer, d.version))}</p>` : "",
+    (d.moved || []).length ? `<p class="flash warn">${esc(fmt(T.restore_moved, d.moved.join(", ")))}</p>` : "",
+    (d.links_paused || []).length ? `<p class="flash warn">${esc(fmt(T.restore_links_paused, d.links_paused.join(", ")))}</p>` : "",
+  ].join("");
+  $("restore-plan").innerHTML = `<p class="muted small">${esc(meta)}</p>${notes}
     <dl class="kv">${list(T.restore_servers, c.servers)}${list(T.restore_values, c.values)}${list(T.restore_templates, c.templates)}${c.relays ? list(T.restore_relays, c.relays) : ""}</dl>
     <p class="muted small">${esc(T.restore_legend)}${page.length ? " · " + esc(fmt(T.restore_page, page.join(", "))) : ""}</p>`;
   restoring.plan = d;
@@ -580,6 +592,8 @@ restoreForm().addEventListener("submit", async (event) => {
   const c = restoring.plan.changes;
   const removed = [...c.servers.remove, ...c.values.remove, ...c.templates.remove, ...((c.relays && c.relays.remove) || [])];
   if (removed.length && !(await ask({ text: fmt(T.restore_confirm_remove, removed.join(", ")), ok: T.do_restore, danger: true }))) return;
+  const paused = restoring.plan.links_paused || [];
+  if (paused.length && !(await ask({ text: fmt(T.restore_confirm_links, paused.join(", ")), ok: T.do_restore, danger: true }))) return;
   const r = await call("/api/import", restoreBody(false));
   if (!r.ok) { $("restore-plan").innerHTML = `<p class="bad">${esc(fmt(T.restore_failed, r.data.error))}</p>`; return; }
   const name = restoring.name;

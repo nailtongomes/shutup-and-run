@@ -8,9 +8,10 @@
   <p class="small muted" data-t="links_lead"></p>
   <div class="row">
     <label class="small"><span data-t="server"></span> <select id="server"></select></label>
-    <label class="small"><span data-t="label"></span> <input id="label" maxlength="60"></label>
+    <label class="small"><span data-t="label"></span> <input id="label" maxlength="60" required></label>
     <label class="small"><span data-t="days"></span> <input id="days" type="number" min="0" max="3650" value="0"></label>
     <button id="create" type="button" class="primary" data-t="create"></button>
+    <button id="revoke-server" type="button" class="danger" hidden></button>
   </div>
   <div class="row small" id="new-can">
     <span class="muted" data-t="can"></span>
@@ -19,6 +20,7 @@
     <label><input type="checkbox" data-new="control"> <span data-t="p_control"></span></label>
     <label><input type="checkbox" data-new="cancel"> <span data-t="p_cancel"></span></label>
   </div>
+  <p class="small muted" data-t="logs_note"></p>
   <p id="no-screen" class="small warn" data-t="no_screen" hidden></p>
   <div id="made" class="flash ok" hidden>
     <p class="small" data-t="made"></p>
@@ -26,6 +28,11 @@
     <p><button id="copy" type="button" class="small" data-t="copy"></button></p>
   </div>
   <div id="links"></div>
+</section>
+<section class="card" id="wrong-card" hidden>
+  <h2 data-t="wrong"></h2>
+  <p class="small muted" data-t="wrong_lead"></p>
+  <div id="wrong"></div>
 </section>
 <section class="card">
   <h2 data-t="access"></h2>

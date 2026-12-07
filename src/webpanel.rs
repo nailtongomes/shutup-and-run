@@ -81,8 +81,13 @@ const MAX_SCREENS: usize = 256;
 /// How often an open screen's right to stay open is asked again, besides
 /// every change of links and sessions.
 const SCREEN_CHECK: Duration = Duration::from_secs(5);
-/// The longest line of the access log read back for the page.
+/// The most lines of the access log read back for the page.
 const ACCESS_PAGE: usize = 1000;
+/// How much of the end of the access log the page reads (0.2.58).
+const ACCESS_TAIL_BYTES: u64 = 256 * 1024;
+/// The access log keeps its newest half past this (0.2.58): 30 days, or
+/// less when wrong tries from many addresses fill it.
+pub const ACCESS_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Files
@@ -113,6 +118,11 @@ pub struct Share {
     /// 0.2.56 shows the logs only).
     #[serde(default)]
     pub can: Can,
+    /// The identity of the server it was made or confirmed for
+    /// (`Server::identity`, 0.2.58). Another machine or another token
+    /// under the same name pauses it until the administrator confirms.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    bound: String,
 }
 
 /// What a client's link allows, besides its server's running jobs. Kept
@@ -211,6 +221,26 @@ pub fn new_credential(dir: &Path) -> Result<String, String> {
     let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
     write_private(dir, ADMIN_FILE, &text)?;
     Ok(credential)
+}
+
+/// The last `bytes` of a file, from the start of a whole line.
+fn read_tail(path: &Path, bytes: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let from = len.saturating_sub(bytes);
+    let mut buf = Vec::new();
+    if file.seek(SeekFrom::Start(from)).is_err() || file.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    if from == 0 {
+        return text.into_owned();
+    }
+    text.find('\n')
+        .map_or(String::new(), |i| text[i + 1..].to_string())
 }
 
 fn read_shares(dir: &Path) -> Result<Vec<Share>, String> {
@@ -316,7 +346,9 @@ pub struct Web {
     screens: Option<Screens>,
     /// By the SHA-256 of the cookie.
     sessions: Mutex<HashMap<String, Session>>,
-    failures: Mutex<HashMap<IpAddr, (u32, i64)>>,
+    /// By address: wrong tries in the window, its start, and the tries
+    /// answered `429` in it.
+    failures: Mutex<HashMap<IpAddr, (u32, i64, u64)>>,
     shares: Mutex<Vec<Share>>,
     access: Mutex<()>,
     logs: Mutex<HashMap<(String, String), (Instant, Value)>>,
@@ -343,8 +375,17 @@ impl Web {
         monitor
             .web_screen
             .store(screen.is_some(), std::sync::atomic::Ordering::Relaxed);
-        Ok(Arc::new(Web {
-            monitor,
+        // A link of 0.2.57 is bound to the server its name names today.
+        let mut shares = read_shares(dir)?;
+        let mut bound = false;
+        for share in shares.iter_mut().filter(|s| s.bound.is_empty()) {
+            if let Some(identity) = monitor.server_identity(&share.server) {
+                share.bound = identity;
+                bound = true;
+            }
+        }
+        let web = Arc::new(Web {
+            monitor: monitor.clone(),
             dir: dir.to_path_buf(),
             trusted,
             screens: screen.map(|name| Screens {
@@ -355,10 +396,43 @@ impl Web {
             }),
             sessions: Mutex::new(HashMap::new()),
             failures: Mutex::new(HashMap::new()),
-            shares: Mutex::new(read_shares(dir)?),
+            shares: Mutex::new(shares),
             access: Mutex::new(()),
             logs: Mutex::new(HashMap::new()),
-        }))
+        });
+        if bound {
+            let shares = web.shares.lock().expect("shares").clone();
+            web.save_shares(&shares)?;
+        }
+        let weak = Arc::downgrade(&web);
+        let _ = monitor.links.set(Box::new(move |server: &str| {
+            let Some(web) = weak.upgrade() else {
+                return Vec::new();
+            };
+            let shares = web.shares.lock().expect("shares");
+            shares
+                .iter()
+                .filter(|s| s.server == server)
+                .map(|s| (s.label_or_id().to_string(), s.bound.clone()))
+                .collect()
+        }));
+        Ok(web)
+    }
+
+    /// Where a link stands: `live`, `paused` (its server's address or
+    /// token changed since it was made or confirmed), `removed` (no server
+    /// of that name) or `expired`.
+    fn state_of(&self, share: &Share, now: i64) -> &'static str {
+        if share.expires.is_some_and(|at| at <= now) {
+            return "expired";
+        }
+        match self.monitor.server_identity(&share.server) {
+            None => "removed",
+            Some(identity) if !share.bound.is_empty() && same_hash(&identity, &share.bound) => {
+                "live"
+            }
+            Some(_) => "paused",
+        }
     }
 
     fn trusts(&self, ip: IpAddr) -> bool {
@@ -392,7 +466,7 @@ impl Web {
 
     fn waiting(&self, ip: IpAddr, now: i64) -> Option<i64> {
         let failures = self.failures.lock().expect("failures");
-        let (count, since) = failures.get(&ip).copied()?;
+        let (count, since, _) = failures.get(&ip).copied()?;
         let left = since + FAILURE_WINDOW_SECS - now;
         (count >= MAX_FAILURES && left > 0).then_some(left)
     }
@@ -400,13 +474,32 @@ impl Web {
     fn failed(&self, ip: IpAddr, now: i64) {
         let mut failures = self.failures.lock().expect("failures");
         if failures.len() > 10_000 {
-            failures.retain(|_, (_, since)| *since + FAILURE_WINDOW_SECS > now);
+            failures.retain(|_, (_, since, _)| *since + FAILURE_WINDOW_SECS > now);
         }
-        let entry = failures.entry(ip).or_insert((0, now));
+        let entry = failures.entry(ip).or_insert((0, now, 0));
         if entry.1 + FAILURE_WINDOW_SECS <= now {
-            *entry = (0, now);
+            *entry = (0, now, 0);
         }
         entry.0 += 1;
+    }
+
+    /// One more try answered `429` from `ip`: the line to write, or none.
+    /// The first of a window is written, then the 10th, the 100th and so
+    /// on, with the count: a flood of wrong tries cannot fill the disk
+    /// (issue #106), and the log still says it happened and how much.
+    fn blocked_line(&self, ip: IpAddr, what: &str) -> Option<String> {
+        let mut failures = self.failures.lock().expect("failures");
+        let entry = failures.get_mut(&ip)?;
+        entry.2 += 1;
+        let n = entry.2;
+        if n == 1 {
+            return Some(what.to_string());
+        }
+        let mut power = 10;
+        while power < n {
+            power *= 10;
+        }
+        (power == n).then(|| format!("{what} x{n}"))
     }
 
     /// One line of the access log. Never a credential, a cookie or a secret.
@@ -439,10 +532,39 @@ impl Web {
             .open(self.dir.join(ACCESS_FILE))
             .and_then(|mut file| {
                 use std::io::Write;
-                file.write_all(line.as_bytes())
+                file.write_all(line.as_bytes())?;
+                Ok(file.metadata()?.len())
             });
-        if let Err(e) = written {
-            tracing::warn!("web panel: the access log: {e}");
+        match written {
+            Ok(len) if len > ACCESS_MAX_BYTES => self.trim_access(),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("web panel: the access log: {e}"),
+        }
+    }
+
+    /// Keeps the newest half of an access log that passed
+    /// `ACCESS_MAX_BYTES`. Called with `access` held.
+    fn trim_access(&self) {
+        let path = self.dir.join(ACCESS_FILE);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let keep = (ACCESS_MAX_BYTES / 2) as usize;
+        let mut start = text.len().saturating_sub(keep);
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        // From the start of a whole line.
+        let start = text[start..]
+            .find('\n')
+            .map_or(text.len(), |i| start + i + 1);
+        let dropped = text[..start].lines().count();
+        match write_private(&self.dir, ACCESS_FILE, &text[start..]) {
+            Ok(()) => tracing::warn!(
+                "web panel: the access log passed {} MiB: its {dropped} oldest lines were dropped",
+                ACCESS_MAX_BYTES >> 20
+            ),
+            Err(e) => tracing::warn!("web panel: trimming the access log: {e}"),
         }
     }
 
@@ -472,9 +594,10 @@ impl Web {
         kept.len()
     }
 
+    /// The newest visits, newest first: only the end of the file is read.
     fn access_page(&self) -> Vec<Value> {
         let _guard = self.access.lock().expect("access");
-        let text = std::fs::read_to_string(self.dir.join(ACCESS_FILE)).unwrap_or_default();
+        let text = read_tail(&self.dir.join(ACCESS_FILE), ACCESS_TAIL_BYTES);
         text.lines()
             .rev()
             .take(ACCESS_PAGE)
@@ -519,18 +642,21 @@ impl Web {
     fn grant_ok(&self, grant: &Grant, now: i64) -> bool {
         let who = match &grant.who {
             Who::Admin(key) => self.admin_key_ok(key, now),
-            Who::Link(id) => self
-                .shares
-                .lock()
-                .expect("shares")
-                .iter()
-                .find(|s| &s.id == id)
-                .is_some_and(|s| {
+            Who::Link(id) => {
+                let share = self
+                    .shares
+                    .lock()
+                    .expect("shares")
+                    .iter()
+                    .find(|s| &s.id == id)
+                    .cloned();
+                share.is_some_and(|s| {
                     s.server == grant.server
-                        && s.expires.is_none_or(|at| at > now)
+                        && self.state_of(&s, now) == "live"
                         && s.can.screen
                         && (s.can.control || !grant.control)
-                }),
+                })
+            }
         };
         who && self.running(&grant.server, &grant.job)
     }
@@ -660,6 +786,14 @@ impl Web {
 }
 
 impl Share {
+    fn label_or_id(&self) -> &str {
+        if self.label.is_empty() {
+            &self.id
+        } else {
+            &self.label
+        }
+    }
+
     fn label_or_server(&self) -> &str {
         if self.label.is_empty() {
             &self.server
@@ -668,8 +802,9 @@ impl Share {
         }
     }
 
-    fn public(&self, now: i64) -> Value {
+    fn public(&self, now: i64, state: &str) -> Value {
         json!({
+            "state": state,
             "id": self.id,
             "server": self.server,
             "label": self.label,
@@ -774,6 +909,28 @@ pub fn parse_trust(text: &str) -> Result<Vec<(IpAddr, u8)>, String> {
         }
     }
     Ok(out)
+}
+
+/// What the panel says at start about `--trust`: whose `X-Forwarded-For`
+/// it believes, and a warning when that is every private network.
+fn trust_line(trusted: &[(IpAddr, u8)]) -> String {
+    if trusted.is_empty() {
+        return "monitor web: --trust none: the visitor's address is the socket's".to_string();
+    }
+    let list: Vec<String> = trusted
+        .iter()
+        .map(|(ip, bits)| format!("{ip}/{bits}"))
+        .collect();
+    let private = trusted.contains(&(IpAddr::from([10, 0, 0, 0]), 8));
+    format!(
+        "monitor web: X-Forwarded-For believed from {}{}",
+        list.join(", "),
+        if private {
+            " (--trust private: any container on those networks may name a visitor's address; give the proxy's address alone, MONITOR_TRUST, when others share them)"
+        } else {
+            ""
+        }
+    )
 }
 
 fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -881,6 +1038,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/web/shares", get(list_shares).post(new_share))
         .route("/api/web/shares/rotate", post(rotate_share))
         .route("/api/web/shares/revoke", post(revoke_share))
+        .route("/api/web/shares/revoke-server", post(revoke_server_shares))
+        .route("/api/web/shares/confirm", post(confirm_share))
         .route("/api/web/shares/permissions", post(share_permissions))
         .route("/api/web/access", get(access_log))
         .with_state(web.clone());
@@ -930,6 +1089,14 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         };
         if path == "/view" {
             web.note(ip, request.headers(), &format!("link:{}", share.id), "view");
+        } else if web.state_of(&share, now) != "live" {
+            // Its server is another machine now, or is gone: nothing of it
+            // reaches this client until the administrator confirms.
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({"ok": false, "paused": true, "error": "this link is paused: its server changed, and its owner must confirm it"})),
+            )
+                .into_response();
         }
         request.extensions_mut().insert(Visitor::Client(share));
         return next.run(request).await;
@@ -1038,7 +1205,9 @@ async fn login(
     // answers the wrong ones with 429 and keeps them out of the count.
     if !same_hash(&sha256_hex(form.credential.trim()), &current) {
         if let Some(left) = web.waiting(ip, now) {
-            web.note(ip, &headers, "admin", "login_blocked");
+            if let Some(what) = web.blocked_line(ip, "login_blocked") {
+                web.note(ip, &headers, "admin", &what);
+            }
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 [(header::RETRY_AFTER, left.to_string())],
@@ -1116,7 +1285,9 @@ async fn open_link(
         // A valid link opens even while its address waits, as the
         // credential does: only the wrong ones wait.
         if web.waiting(ip, now).is_some() {
-            web.note(ip, &headers, "link", "link_blocked");
+            if let Some(what) = web.blocked_line(ip, "link_blocked") {
+                web.note(ip, &headers, "link", &what);
+            }
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 Html(message_page(
@@ -1333,12 +1504,12 @@ async fn admin_screen(
 
 async fn list_shares(State(web): State<Arc<Web>>) -> Response {
     let now = crate::status::now_unix();
-    let shares: Vec<Value> = web
-        .shares
-        .lock()
-        .expect("shares")
+    // Cloned first: the state reads the monitor's list, and the monitor
+    // reads the links while it holds it (lock order: list, then links).
+    let shares = web.shares.lock().expect("shares").clone();
+    let shares: Vec<Value> = shares
         .iter()
-        .map(|s| s.public(now))
+        .map(|s| s.public(now, web.state_of(s, now)))
         .collect();
     Json(json!({"ok": true, "shares": shares, "servers": web.monitor.server_names(), "access_days": ACCESS_DAYS, "screen": web.screens.is_some()}))
         .into_response()
@@ -1367,17 +1538,19 @@ async fn new_share(
     headers: HeaderMap,
     Json(form): Json<NewShare>,
 ) -> Response {
-    if !web.monitor.server_names().contains(&form.server) {
+    let Some(bound) = web.monitor.server_identity(&form.server) else {
         return refused(
             StatusCode::NOT_FOUND,
             format!("no server named {:?}", form.server),
         );
-    }
+    };
+    // The client's name is what the client sees as the title: without it
+    // the view would show the server's own name (0.2.58).
     let label = form.label.trim().to_string();
-    if !label_ok(&label) || form.days > 3650 {
+    if label.is_empty() || !label_ok(&label) || form.days > 3650 {
         return refused(
             StatusCode::BAD_REQUEST,
-            "a label of at most 60 characters, and 0 to 3650 days",
+            "the client's name (1 to 60 characters), and 0 to 3650 days",
         );
     }
     let (Ok(id), Ok(secret)) = (random_hex(4), random_hex(32)) else {
@@ -1393,6 +1566,7 @@ async fn new_share(
         rotated: None,
         expires: (form.days > 0).then(|| now + i64::from(form.days) * 86_400),
         can: form.can.normal(),
+        bound,
     };
     let mut shares = web.shares.lock().expect("shares");
     if shares.len() >= MAX_SHARES {
@@ -1409,7 +1583,7 @@ async fn new_share(
     *shares = next;
     drop(shares);
     web.note(ip, &headers, "admin", &format!("link_new:{id}"));
-    Json(json!({"ok": true, "share": share.public(now), "path": format!("/v/{secret}")}))
+    Json(json!({"ok": true, "share": share.public(now, "live"), "path": format!("/v/{secret}")}))
         .into_response()
 }
 
@@ -1436,15 +1610,104 @@ async fn rotate_share(
     };
     share.sha256 = sha256_hex(&secret);
     share.rotated = Some(now);
-    let public = share.public(now);
+    let changed = share.clone();
+    if let Err(e) = web.save_shares(&next) {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    *shares = next;
+    drop(shares);
+    let public = changed.public(now, web.state_of(&changed, now));
+    web.screens_moved();
+    web.note(ip, &headers, "admin", &format!("link_rotated:{}", form.id));
+    Json(json!({"ok": true, "share": public, "path": format!("/v/{secret}")})).into_response()
+}
+
+/// `POST /api/web/shares/confirm`: a paused link is bound to the server
+/// its name names now, after the administrator saw which address that is.
+async fn confirm_share(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    Json(form): Json<ShareId>,
+) -> Response {
+    let now = crate::status::now_unix();
+    let Some(server) = web
+        .shares
+        .lock()
+        .expect("shares")
+        .iter()
+        .find(|s| s.id == form.id)
+        .map(|s| s.server.clone())
+    else {
+        return refused(StatusCode::NOT_FOUND, "no such link");
+    };
+    let Some(identity) = web.monitor.server_identity(&server) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no server named {server:?} now: revoke the link, or add the server again"),
+        );
+    };
+    let mut shares = web.shares.lock().expect("shares");
+    let mut next = shares.clone();
+    let Some(share) = next.iter_mut().find(|s| s.id == form.id) else {
+        return refused(StatusCode::NOT_FOUND, "no such link");
+    };
+    share.bound = identity;
+    let changed = share.clone();
     if let Err(e) = web.save_shares(&next) {
         return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     *shares = next;
     drop(shares);
     web.screens_moved();
-    web.note(ip, &headers, "admin", &format!("link_rotated:{}", form.id));
-    Json(json!({"ok": true, "share": public, "path": format!("/v/{secret}")})).into_response()
+    web.note(
+        ip,
+        &headers,
+        "admin",
+        &format!("link_confirmed:{}", form.id),
+    );
+    let public = changed.public(now, web.state_of(&changed, now));
+    Json(json!({"ok": true, "share": public})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerName {
+    server: String,
+}
+
+/// `POST /api/web/shares/revoke-server`: every link of one server, as when
+/// its machine is replaced.
+async fn revoke_server_shares(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    Json(form): Json<ServerName>,
+) -> Response {
+    let mut shares = web.shares.lock().expect("shares");
+    let next: Vec<Share> = shares
+        .iter()
+        .filter(|s| s.server != form.server)
+        .cloned()
+        .collect();
+    let revoked = shares.len() - next.len();
+    if revoked > 0 {
+        if let Err(e) = web.save_shares(&next) {
+            return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+        *shares = next;
+    }
+    drop(shares);
+    if revoked > 0 {
+        web.screens_moved();
+        web.note(
+            ip,
+            &headers,
+            "admin",
+            &format!("links_revoked:{}:{revoked}", form.server),
+        );
+    }
+    Json(json!({"ok": true, "revoked": revoked})).into_response()
 }
 
 async fn revoke_share(
@@ -1490,13 +1753,14 @@ async fn share_permissions(
         return refused(StatusCode::NOT_FOUND, "no such link");
     };
     share.can = form.can.normal();
-    let public = share.public(now);
+    let changed = share.clone();
     let can = share.can;
     if let Err(e) = web.save_shares(&next) {
         return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     *shares = next;
     drop(shares);
+    let public = changed.public(now, web.state_of(&changed, now));
     web.screens_moved();
     let flags: Vec<&str> = [
         ("logs", can.logs),
@@ -1518,7 +1782,48 @@ async fn share_permissions(
 }
 
 async fn access_log(State(web): State<Arc<Web>>) -> Response {
-    Json(json!({"ok": true, "days": ACCESS_DAYS, "entries": web.access_page()})).into_response()
+    let entries = web.access_page();
+    let wrong = wrong_by_address(&entries, crate::status::now_unix() - 86_400);
+    Json(json!({"ok": true, "days": ACCESS_DAYS, "entries": entries, "wrong": wrong}))
+        .into_response()
+}
+
+/// Wrong credentials, links and tickets since `since`, by address, most
+/// first: what the administrator reads to decide (nothing is banned). A
+/// `*_blocked xN` line says N tries were answered `429` in its window.
+fn wrong_by_address(entries: &[Value], since: i64) -> Vec<Value> {
+    let mut by: HashMap<String, (u64, u64, i64)> = HashMap::new();
+    for e in entries {
+        let (Some(ip), Some(what), Some(at)) =
+            (e["ip"].as_str(), e["what"].as_str(), e["at"].as_i64())
+        else {
+            continue;
+        };
+        if at < since {
+            continue;
+        }
+        let (kind, n) = what.split_once(" x").unwrap_or((what, "1"));
+        let n: u64 = n.parse().unwrap_or(1);
+        let entry = by.entry(ip.to_string()).or_insert((0, 0, at));
+        if kind.ends_with("_refused") {
+            entry.0 += 1;
+        } else if kind.ends_with("_blocked") {
+            entry.1 = entry.1.max(n);
+        } else {
+            continue;
+        }
+        entry.2 = entry.2.max(at);
+    }
+    let mut out: Vec<(String, u64, u64, i64)> = by
+        .into_iter()
+        .filter(|(_, (refused, blocked, _))| refused + blocked > 0)
+        .map(|(ip, (refused, blocked, last))| (ip, refused, blocked, last))
+        .collect();
+    out.sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then(b.3.cmp(&a.3)));
+    out.into_iter()
+        .take(10)
+        .map(|(ip, refused, blocked, last)| json!({"ip": ip, "refused": refused, "blocked": blocked, "last": last}))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1607,7 +1912,9 @@ async fn redeem(
         .filter(|grant| web.grant_ok(grant, now));
     let Some(grant) = grant else {
         if web.waiting(ip, now).is_some() {
-            web.note(ip, &headers, "screen", "screen_blocked");
+            if let Some(what) = web.blocked_line(ip, "screen_blocked") {
+                web.note(ip, &headers, "screen", &what);
+            }
             return StatusCode::TOO_MANY_REQUESTS.into_response();
         }
         web.failed(ip, now);
@@ -1852,6 +2159,7 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|e| format!("{listen}: {e}"))?;
+    let _ = monitor.own.set(listen);
     log.raw(&format!(
         "monitor web: {} on http://{listen}/, {} servers, {} client links, data in {}",
         env!("CARGO_PKG_VERSION"),
@@ -1859,6 +2167,7 @@ pub async fn serve(
         web.shares.lock().expect("shares").len(),
         dir.display()
     ));
+    log.raw(&trust_line(&web.trusted));
     match (screen_listen, &web.screens) {
         (Some(address), Some(screens)) => {
             let listener = tokio::net::TcpListener::bind(address)
@@ -2667,6 +2976,19 @@ mod tests {
             Call::post("/api/web/shares", json!({"server": "s1", "days": 1})).cookie(&session),
         )
         .await;
+        assert!(
+            made["error"].as_str().unwrap().contains("client's name"),
+            "{made}"
+        );
+        let (_, _, made, _) = call(
+            &web,
+            Call::post(
+                "/api/web/shares",
+                json!({"server": "s1", "label": "A", "days": 1}),
+            )
+            .cookie(&session),
+        )
+        .await;
         let path = made["path"].as_str().unwrap().to_string();
         web.shares.lock().unwrap()[0].expires = Some(crate::status::now_unix() - 1);
         let (status, ..) = call(&web, Call::get(&path)).await;
@@ -2721,5 +3043,240 @@ mod tests {
         let text = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains(&(now - 29 * 86_400).to_string()));
+    }
+
+    /// Issue #106: a link is bound to its server's address and token, not
+    /// to its name. A save, a restore or a removal that changes them pauses
+    /// it, says so first, and only the administrator's confirm resumes it.
+    #[tokio::test]
+    async fn a_link_pauses_when_its_server_changes_until_it_is_confirmed() {
+        let (web, _dir) = panel("bound");
+        let session = admin(&web).await;
+        web.monitor
+            .set_reading("s1", json!({"jobs": [{"id": "s1-job"}]}));
+        web.monitor
+            .set_reading("s2", json!({"jobs": [{"id": "s2-job"}]}));
+        let (_, _, made, _) = call(
+            &web,
+            Call::post(
+                "/api/web/shares",
+                json!({"server": "s1", "label": "Client A", "can": {"logs": true, "cancel": true}}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        let id = made["share"]["id"].as_str().unwrap().to_string();
+        assert_eq!(made["share"]["state"], "live");
+        let (_, headers, _, _) = call(&web, Call::get(made["path"].as_str().unwrap())).await;
+        let view = cookie_from(&headers);
+        let state = |web: Arc<Web>, view: String| async move {
+            call(&web, Call::get("/view/api/state").cookie(&view)).await
+        };
+        assert_eq!(state(web.clone(), view.clone()).await.0, StatusCode::OK);
+
+        // A restore that points the name s1 at s2's machine: the preview
+        // says which links would pause, before anything changes.
+        let (_, _, plain, _) =
+            call(&web, Call::post("/api/export", json!({})).cookie(&session)).await;
+        let mut swapped = plain.clone();
+        let s2_url = plain["servers"][1]["url"].clone();
+        let s2_token = plain["servers"][1]["token"].clone();
+        swapped["servers"][0]["url"] = s2_url;
+        swapped["servers"][0]["token"] = s2_token;
+        let (status, _, preview, _) = call(
+            &web,
+            Call::post(
+                "/api/import",
+                json!({"file": swapped, "replace": true, "preview": true}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["moved"], json!(["s1"]));
+        assert_eq!(preview["links_paused"], json!(["Client A (s1)"]));
+        let (status, _, done, _) = call(
+            &web,
+            Call::post("/api/import", json!({"file": swapped, "replace": true})).cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+
+        // The old client sees nothing of the new machine, and cancels nothing.
+        web.monitor
+            .set_reading("s1", json!({"jobs": [{"id": "s2-job"}]}));
+        let (status, _, answer, _) = state(web.clone(), view.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(answer["paused"], true);
+        let (status, ..) = call(
+            &web,
+            Call::post("/view/api/cancel", json!({"id": "s2-job"})).cookie(&view),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, ..) = call(&web, Call::get("/view/api/log/s2-job").cookie(&view)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        // The page itself still opens: it says why and waits.
+        assert_eq!(
+            call(&web, Call::get("/view").cookie(&view)).await.0,
+            StatusCode::OK
+        );
+        let (_, _, list, _) = call(&web, Call::get("/api/web/shares").cookie(&session)).await;
+        assert_eq!(list["shares"][0]["state"], "paused");
+
+        // The administrator confirms it for the address the name has now.
+        let (status, _, confirmed, _) = call(
+            &web,
+            Call::post("/api/web/shares/confirm", json!({"id": id})).cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{confirmed}");
+        assert_eq!(confirmed["share"]["state"], "live");
+        assert_eq!(state(web.clone(), view.clone()).await.0, StatusCode::OK);
+
+        // A save with another token pauses it again, and says so.
+        let (status, _, saved, _) = call(
+            &web,
+            Call::post(
+                "/api/servers",
+                json!({"name": "s1", "url": "https://203.0.113.11:8787", "token": "TOKEN-NEW-0123456789", "fingerprint": "AA".repeat(32)}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["links_paused"], json!(["Client A"]));
+        assert_eq!(
+            state(web.clone(), view.clone()).await.0,
+            StatusCode::CONFLICT
+        );
+
+        // Removed: nothing to confirm it to; a new s1 does not resume it.
+        let (_, _, removed, _) = call(
+            &web,
+            Call::post("/api/servers/remove", json!({"name": "s1"})).cookie(&session),
+        )
+        .await;
+        assert_eq!(removed["links_paused"], json!([]), "already paused");
+        let (_, _, list, _) = call(&web, Call::get("/api/web/shares").cookie(&session)).await;
+        assert_eq!(list["shares"][0]["state"], "removed");
+        let (status, ..) = call(
+            &web,
+            Call::post("/api/web/shares/confirm", json!({"id": id})).cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        call(
+            &web,
+            Call::post(
+                "/api/servers",
+                json!({"name": "s1", "url": "https://203.0.113.10:8787", "token": "TOKEN-ONE-0123456789", "fingerprint": "AA".repeat(32)}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        let (_, _, list, _) = call(&web, Call::get("/api/web/shares").cookie(&session)).await;
+        assert_eq!(list["shares"][0]["state"], "paused");
+
+        // Every link of a server, at once.
+        let (_, _, gone, _) = call(
+            &web,
+            Call::post("/api/web/shares/revoke-server", json!({"server": "s1"})).cookie(&session),
+        )
+        .await;
+        assert_eq!(gone["revoked"], 1);
+        assert_eq!(
+            state(web.clone(), view.clone()).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    /// A link of 0.2.57 has no identity: it is bound to the server its
+    /// name names when the panel starts.
+    #[test]
+    fn a_link_of_0_2_57_is_bound_at_the_first_start() {
+        let (web, dir) = panel("bound-old");
+        let old = json!([
+            {"id": "aaaa0001", "server": "s1", "label": "A", "sha256": "0".repeat(64), "created": 1, "can": {"logs": true, "screen": false, "control": false, "cancel": false}},
+            {"id": "aaaa0002", "server": "gone", "label": "B", "sha256": "1".repeat(64), "created": 1}
+        ]);
+        drop(web);
+        std::fs::write(dir.join(SHARES_FILE), old.to_string()).unwrap();
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let web = Web::open(monitor, &dir, Vec::new(), None).unwrap();
+        let shares = web.shares.lock().unwrap().clone();
+        let now = crate::status::now_unix();
+        assert_eq!(web.state_of(&shares[0], now), "live");
+        assert_eq!(web.state_of(&shares[1], now), "removed");
+        let kept = std::fs::read_to_string(dir.join(SHARES_FILE)).unwrap();
+        assert!(kept.contains("\"bound\""));
+        assert!(!kept.contains("TOKEN-ONE"), "a hash, never the token");
+    }
+
+    /// Issue #106: wrong tries cannot fill the disk. A blocked address
+    /// writes its first `429` and then the 10th, 100th...; the file keeps
+    /// its newest half past `ACCESS_MAX_BYTES`; the page reads its end.
+    #[tokio::test]
+    async fn wrong_links_cannot_fill_the_access_log() {
+        let (web, dir) = panel("flood");
+        for _ in 0..2000 {
+            call(&web, Call::get(&format!("/v/{}", "f".repeat(64)))).await;
+        }
+        let text = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        let whats: Vec<String> = text
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["what"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            whats.iter().filter(|w| *w == "link_refused").count(),
+            MAX_FAILURES as usize
+        );
+        let blocked: Vec<&String> = whats
+            .iter()
+            .filter(|w| w.starts_with("link_blocked"))
+            .collect();
+        assert_eq!(
+            blocked,
+            [
+                "link_blocked",
+                "link_blocked x10",
+                "link_blocked x100",
+                "link_blocked x1000"
+            ]
+        );
+        let wrong = wrong_by_address(&web.access_page(), 0);
+        assert_eq!(wrong.len(), 1);
+        assert_eq!(wrong[0]["refused"], MAX_FAILURES);
+        assert_eq!(wrong[0]["blocked"], 1000);
+
+        // Past the cap, the newest half stays, from a whole line.
+        let line = json!({"at": crate::status::now_unix(), "ip": "198.51.100.9", "who": "link", "what": "link_refused", "agent": "x".repeat(150)}).to_string() + "\n";
+        let lines = (ACCESS_MAX_BYTES as usize / line.len()) + 10;
+        std::fs::write(dir.join(ACCESS_FILE), line.repeat(lines)).unwrap();
+        web.note(
+            "198.51.100.10".parse().unwrap(),
+            &HeaderMap::new(),
+            "admin",
+            "login",
+        );
+        let len = std::fs::metadata(dir.join(ACCESS_FILE)).unwrap().len();
+        assert!(len <= ACCESS_MAX_BYTES / 2 + 1024, "{len}");
+        let text = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert!(text
+            .lines()
+            .all(|l| serde_json::from_str::<Value>(l).is_ok()));
+        assert!(
+            text.ends_with("\"login\",\"who\":\"admin\"}\n") || text.contains("\"what\":\"login\"")
+        );
+        // The page reads only the end: its newest line first.
+        let page = web.access_page();
+        assert_eq!(page[0]["what"], "login");
+        assert!(page.len() <= ACCESS_PAGE);
+        assert!(read_tail(&dir.join(ACCESS_FILE), 1000).len() <= 1000);
     }
 }

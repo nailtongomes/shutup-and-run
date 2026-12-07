@@ -28,14 +28,16 @@ async function links() {
   sel.innerHTML = d.servers.map((s) => `<option>${esc(s)}</option>`).join("");
   if (chosen) sel.value = chosen;
   $("no-screen").hidden = d.screen !== false;
+  shares = d.shares;
+  paintRevokeServer();
   if (!d.shares.length) { $("links").innerHTML = `<p class="muted">${esc(T.none)}</p>`; return; }
   let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_label)}</th><th>${esc(T.c_server)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_expires)}</th><th>${esc(T.c_can)}</th><th></th></tr></thead><tbody>`;
   for (const s of d.shares) {
     const id = esc(s.id);
     out += `<tr><td>${esc(s.label || "–")} <span class="muted mono">${id}</span></td><td>${esc(s.server)}</td><td>${esc(when(s.rotated || s.created))}</td>
-      <td>${s.expires ? esc(when(s.expires)) : esc(T.never)}${s.valid ? "" : ` <span class="bad">${esc(T.expired)}</span>`}</td>
+      <td>${s.expires ? esc(when(s.expires)) : esc(T.never)}<br>${stateOf(s)}</td>
       <td class="small">${PERMS.map((p) => `<label><input type="checkbox" data-perm="${p}" data-id="${id}"${s.can?.[p] ? " checked" : ""}> ${esc(T["p_" + p])}</label>`).join("<br>")}</td>
-      <td class="actions"><button type="button" class="small" data-rotate="${id}">${esc(T.rotate)}</button>
+      <td class="actions">${s.state === "paused" ? `<button type="button" class="small primary" data-confirm="${id}" data-label="${esc(s.label || s.id)}" data-server="${esc(s.server)}">${esc(T.confirm)}</button> ` : ""}<button type="button" class="small" data-rotate="${id}">${esc(T.rotate)}</button>
       <button type="button" class="small danger" data-revoke="${id}">${esc(T.revoke)}</button></td></tr>`;
   }
   $("links").innerHTML = out + "</tbody></table></div>";
@@ -45,6 +47,11 @@ async function access() {
   const d = await call("/api/web/access");
   if (!d) return;
   $("access-lead").textContent = fmt(T.access_lead, d.days);
+  const wrong = d.wrong || [];
+  $("wrong-card").hidden = !wrong.length;
+  $("wrong").innerHTML = wrong.length
+    ? `<div class="table-wrap"><table><thead><tr><th>${esc(T.a_ip)}</th><th>${esc(T.w_refused)}</th><th>${esc(T.w_blocked)}</th><th>${esc(T.w_last)}</th></tr></thead><tbody>${wrong.map((w) => `<tr><td class="mono">${esc(w.ip)}</td><td>${esc(w.refused)}</td><td>${esc(w.blocked)}</td><td>${esc(when(w.last))}</td></tr>`).join("")}</tbody></table></div>`
+    : "";
   if (!d.entries.length) { $("access").innerHTML = `<p class="muted">${esc(T.empty)}</p>`; return; }
   let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.a_at)}</th><th>${esc(T.a_ip)}</th><th>${esc(T.a_who)}</th><th>${esc(T.a_what)}</th><th>${esc(T.a_agent)}</th></tr></thead><tbody>`;
   for (const e of d.entries) out += `<tr><td>${esc(when(e.at))}</td><td class="mono">${esc(e.ip)}</td><td class="mono">${esc(e.who)}</td><td class="mono">${esc(e.what)}</td><td class="small muted">${esc(e.agent)}</td></tr>`;
@@ -52,7 +59,31 @@ async function access() {
 }
 const reload = () => { links(); access(); };
 
+// Where each link stands (0.2.58): a link whose server's address or token
+// changed shows nothing until it is confirmed.
+function stateOf(s) {
+  const kind = { live: "ok", paused: "warn", removed: "bad", expired: "bad" }[s.state] || "muted";
+  return `<span class="small ${kind}">${esc(T["s_" + s.state] ?? s.state)}</span>`;
+}
+let shares = [];
+function paintRevokeServer() {
+  const server = $("server").value;
+  const n = shares.filter((s) => s.server === server).length;
+  $("revoke-server").hidden = !n;
+  $("revoke-server").textContent = fmt(T.revoke_server, server);
+}
+$("server").addEventListener("change", paintRevokeServer);
+$("revoke-server").addEventListener("click", async () => {
+  const server = $("server").value;
+  const n = shares.filter((s) => s.server === server).length;
+  if (!(await ask({ text: fmt(T.confirm_revoke_server, n, server), ok: T.do_revoke_all, danger: true }))) return;
+  const d = await call("/api/web/shares/revoke-server", { server });
+  if (d) { notify(fmt(T.revoked_n, d.revoked)); $("made").hidden = true; }
+  reload();
+});
+
 $("create").addEventListener("click", async () => {
+  if (!$("label").value.trim()) { notify(T.no_label, "warn"); $("label").focus(); return; }
   const d = await call("/api/web/shares", { server: $("server").value, label: $("label").value, days: Number($("days").value) || 0, can: newCan() });
   if (!d) return;
   showLink(d.path);
@@ -65,7 +96,12 @@ $("copy").addEventListener("click", async () => {
 $("links").addEventListener("click", async (e) => {
   const rotate = e.target.closest("[data-rotate]")?.dataset.rotate;
   const revoke = e.target.closest("[data-revoke]")?.dataset.revoke;
-  if (rotate) {
+  const confirmed = e.target.closest("[data-confirm]");
+  if (confirmed) {
+    const { confirm: id, label, server } = confirmed.dataset;
+    if (!(await ask({ text: fmt(T.confirm_confirm, label, server), ok: T.do_confirm, danger: true }))) return;
+    if (await call("/api/web/shares/confirm", { id })) notify(fmt(T.s_live + ": {}", label));
+  } else if (rotate) {
     if (!(await ask({ text: fmt(T.confirm_rotate, rotate), ok: T.do_rotate, danger: true }))) return;
     const d = await call("/api/web/shares/rotate", { id: rotate });
     if (d) showLink(d.path);
