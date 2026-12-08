@@ -41,6 +41,9 @@ use std::time::Duration;
 pub const PORT: u16 = 8789;
 /// How often each server is read: three small GETs.
 pub const POLL_SECS: u64 = 15;
+/// A server's diagnostics of its host (`GET /v1/diagnostics`, 0.2.61) are
+/// read this often: they sample the CPU for two seconds there.
+pub const DIAGNOSTICS_SECS: i64 = 300;
 /// How far back the charts go. In memory only.
 const HISTORY_SECS: i64 = 30 * 60;
 const MAX_SERVERS: usize = 32;
@@ -703,6 +706,9 @@ struct Answer {
     /// `GET /v1/repeats`, 0.2.60: read only when `/health` says the server
     /// has some.
     repeats: Option<Value>,
+    /// `GET /v1/diagnostics`, 0.2.61: None when not asked this time;
+    /// Some(None) when asked and a server before 0.2.61 had none.
+    diagnostics: Option<Option<Value>>,
 }
 
 /// One request with the token, its answer read up to `MAX_ANSWER`: the
@@ -808,7 +814,7 @@ fn error_text(body: &[u8]) -> String {
         .collect()
 }
 
-async fn read(server: &Server) -> Result<Answer, Fail> {
+async fn read(server: &Server, diagnose: bool) -> Result<Answer, Fail> {
     let seen = Arc::new(Mutex::new(None));
     let client = client(&server.url, &server.fingerprint, seen.clone())
         .map_err(|e| Fail::Keep(UNREACHABLE, e))?;
@@ -833,10 +839,21 @@ async fn read(server: &Server) -> Result<Answer, Fail> {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     let repeats = if health["repeats"].as_u64().unwrap_or(0) > 0 {
-        call(&client, server, get, "/v1/repeats", &seen)
+        call(&client, server, get.clone(), "/v1/repeats", &seen)
             .await
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    } else {
+        None
+    };
+    let diagnostics = if diagnose {
+        Some(
+            call(&client, server, get, "/v1/diagnostics", &seen)
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .filter(Value::is_object),
+        )
     } else {
         None
     };
@@ -846,6 +863,7 @@ async fn read(server: &Server) -> Result<Answer, Fail> {
         metrics: parse_metrics(&String::from_utf8_lossy(&metrics)),
         ended,
         repeats,
+        diagnostics,
     })
 }
 
@@ -942,6 +960,9 @@ struct Seen {
     metrics: Option<Metrics>,
     ended: Option<Value>,
     repeats: Option<Value>,
+    diagnostics: Option<Value>,
+    /// When the diagnostics were last asked for, answered or not.
+    diagnosed_at: Option<i64>,
     history: VecDeque<Point>,
 }
 
@@ -978,6 +999,10 @@ impl Seen {
                 self.metrics = Some(answer.metrics);
                 self.ended = answer.ended;
                 self.repeats = answer.repeats;
+                if let Some(diagnostics) = answer.diagnostics {
+                    self.diagnosed_at = Some(now);
+                    self.diagnostics = diagnostics;
+                }
             }
             Err(Fail::Stop(code, detail)) => {
                 self.fail(code, detail, now);
@@ -1199,18 +1224,30 @@ impl Monitor {
 
     /// Reads every server that is not stopped, all at once.
     pub async fn poll_all(&self) {
-        let servers: Vec<Server> = {
+        let started = crate::status::now_unix();
+        let (servers, diagnose): (Vec<Server>, Vec<bool>) = {
             let book = self.book.lock().expect("book");
             let seen = self.seen.lock().expect("seen");
             book.servers
                 .iter()
                 .filter(|s| !seen.get(&s.name).is_some_and(|x| x.stopped))
-                .cloned()
-                .collect()
+                .map(|s| {
+                    let due = seen
+                        .get(&s.name)
+                        .and_then(|x| x.diagnosed_at)
+                        .is_none_or(|at| started - at >= DIAGNOSTICS_SECS);
+                    (s.clone(), due)
+                })
+                .unzip()
         };
         let relays: Vec<RelayServer> = self.book.lock().expect("book").relays.clone();
         let (results, relay_results) = futures_util::future::join(
-            futures_util::future::join_all(servers.iter().map(read)),
+            futures_util::future::join_all(
+                servers
+                    .iter()
+                    .zip(&diagnose)
+                    .map(|(server, due)| read(server, *due)),
+            ),
             futures_util::future::join_all(relays.iter().map(read_relay_all)),
         )
         .await;
@@ -1386,6 +1423,7 @@ impl Monitor {
                     "metrics": s.metrics,
                     "ended": s.ended,
                     "repeats": s.repeats,
+                    "diagnostics": s.diagnostics,
                     "history": s.history,
                 })
             })
@@ -1639,6 +1677,10 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/", get(page))
         .route("/docs", get(docs))
         .route("/app.js", get(app_js))
+        .route("/secrets", get(secrets_page))
+        .route("/secrets.js", get(secrets_js))
+        .route("/api/secrets", get(secrets_list))
+        .route("/api/secrets/reveal", post(reveal_secret))
         .merge(assets())
         .route("/api/state", get(state))
         .route("/api/observe/ack", post(acknowledge))
@@ -1799,6 +1841,107 @@ async fn docs(axum::extract::Query(query): axum::extract::Query<LangQuery>) -> H
             .replace("{{SOURCE}}", SOURCE_URL)
             .replace("{{PORT}}", &PORT.to_string()),
     ))
+}
+
+// ---------------------------------------------------------------------------
+// The secrets page (0.2.61): the Values and the servers' tokens, for the
+// person who saved them, one at a time and only when asked
+
+async fn secrets_page() -> Html<String> {
+    let lang = if pt() { "pt" } else { "en" };
+    Html(shell(
+        lang,
+        "shutup-and-run monitor: secrets",
+        "/secrets.js",
+        include_str!("monitor/secrets.html"),
+    ))
+}
+
+async fn secrets_js() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("monitor/secrets.js"),
+    )
+        .into_response()
+}
+
+/// What a value looks like without showing it: its length, and whether it
+/// has spaces at its ends or a line break, the usual paste gone wrong.
+fn shape(value: &str) -> Value {
+    json!({
+        "length": value.chars().count(),
+        "edges": value.trim() != value,
+        "lines": value.trim().contains(['\n', '\r']),
+    })
+}
+
+/// `GET /api/secrets`: the names, never a value.
+async fn secrets_list(State(monitor): State<Arc<Monitor>>) -> Response {
+    let book = monitor.book.lock().expect("book");
+    let with = |mut v: Value, name: &str, value: &str| {
+        let shape = shape(value);
+        v["name"] = json!(name);
+        for key in ["length", "edges", "lines"] {
+            v[key] = shape[key].clone();
+        }
+        v
+    };
+    let servers: Vec<Value> = book
+        .servers
+        .iter()
+        .map(|s| with(json!({"url": s.url}), &s.name, &s.token))
+        .collect();
+    let values: Vec<Value> = book
+        .kv
+        .iter()
+        .map(|(name, value)| with(json!({}), name, value))
+        .collect();
+    Json(json!({"ok": true, "servers": servers, "values": values})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevealForm {
+    kind: String,
+    name: String,
+}
+
+/// `POST /api/secrets/reveal`: one Value (`kv`), one server's token
+/// (`server`), or `all` of them as JSON for an orchestrator. Each is a line
+/// in the monitor's log with what was shown, never the value; on the web
+/// panel the access log has the request too.
+async fn reveal_secret(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<RevealForm>,
+) -> Response {
+    let book = monitor.book.lock().expect("book").clone();
+    let value = match form.kind.as_str() {
+        "kv" => book.kv.get(&form.name).map(|v| json!(v)),
+        "server" => book
+            .servers
+            .iter()
+            .find(|s| s.name == form.name)
+            .map(|s| json!(s.token)),
+        "all" => Some(json!({
+            "servers": book.servers.iter().map(|s| (s.name.clone(), json!({"url": s.url, "token": s.token}))).collect::<serde_json::Map<String, Value>>(),
+            "values": book.kv,
+        })),
+        _ => return refused(StatusCode::BAD_REQUEST, "kind is kv, server or all"),
+    };
+    let Some(value) = value else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no {} named {:?}", form.kind, form.name),
+        );
+    };
+    if let Some(log) = &monitor.log {
+        log.raw(&format!(
+            "monitor: secret shown: {} {}",
+            form.kind,
+            form.name.chars().take(64).collect::<String>()
+        ));
+    }
+    Json(json!({"ok": true, "value": value})).into_response()
 }
 
 async fn app_js() -> Response {
@@ -5812,6 +5955,9 @@ pub(crate) mod tests {
         let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
         let s1 = &state["servers"][0];
         assert_eq!(s1["health"]["repeats"], 2);
+        // A server's diagnostics of its host, read on the first pass.
+        #[cfg(target_os = "linux")]
+        assert_eq!(s1["diagnostics"]["supported"], true, "{s1}");
         assert_eq!(
             s1["repeats"]["repeats"].as_array().unwrap().len(),
             2,
@@ -6395,11 +6541,66 @@ pub(crate) mod tests {
         }
     }
 
+    /// The secrets page: names and shapes in the list, a value only when
+    /// asked for by name, each one noted in the log without the value.
+    #[tokio::test]
+    async fn secrets_are_listed_by_name_and_shown_one_at_a_time() {
+        let dir = temp_dir("secrets");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": "http://127.0.0.1:9", "token": "fake-token-123456789012345678901234"});
+        let (status, saved) = answer(&app, local("POST", "/api/servers", Some(add))).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let kv = json!({"name": "PORTAL", "value": "fake-portal-secret \n"});
+        answer(&app, local("POST", "/api/kv", Some(kv))).await;
+        let (status, list) = answer(&app, local("GET", "/api/secrets", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let text = list.to_string();
+        assert!(
+            !text.contains("fake-token") && !text.contains("fake-portal"),
+            "{text}"
+        );
+        assert_eq!(list["values"][0]["name"], "PORTAL");
+        assert_eq!(list["values"][0]["edges"], true);
+        assert_eq!(list["servers"][0]["url"], "http://127.0.0.1:9");
+        let reveal = |kind: &str, name: &str| {
+            local(
+                "POST",
+                "/api/secrets/reveal",
+                Some(json!({"kind": kind, "name": name})),
+            )
+        };
+        let (_, one) = answer(&app, reveal("kv", "PORTAL")).await;
+        assert_eq!(one["value"], "fake-portal-secret \n");
+        let (_, token) = answer(&app, reveal("server", "s1")).await;
+        assert_eq!(token["value"], "fake-token-123456789012345678901234");
+        let (_, all) = answer(&app, reveal("all", "")).await;
+        assert_eq!(all["value"]["servers"]["s1"]["token"], token["value"]);
+        assert_eq!(all["value"]["values"]["PORTAL"], one["value"]);
+        assert_eq!(
+            answer(&app, reveal("kv", "NOPE")).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            answer(&app, reveal("relay", "x")).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let response = app
+            .clone()
+            .oneshot(local("GET", "/secrets", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = response.into_body().collect().await.unwrap().to_bytes();
+        let page = String::from_utf8_lossy(&page);
+        assert!(page.contains("/secrets.js") && !page.contains("fake-"));
+    }
+
     #[test]
     fn every_text_a_page_names_is_in_i18n_json_in_both_languages() {
         let all: Value = serde_json::from_str(include_str!("monitor/ui/i18n.json")).unwrap();
         same_shape("", &all["en"], &all["pt"]);
-        let pages: [(&str, &[&str]); 5] = [
+        let pages: [(&str, &[&str]); 6] = [
             ("common", &[include_str!("monitor/ui/core.js")]),
             (
                 "monitor",
@@ -6427,6 +6628,13 @@ pub(crate) mod tests {
                 &[
                     include_str!("monitor/web/login.js"),
                     include_str!("monitor/web/login.html"),
+                ],
+            ),
+            (
+                "secrets",
+                &[
+                    include_str!("monitor/secrets.js"),
+                    include_str!("monitor/secrets.html"),
                 ],
             ),
         ];

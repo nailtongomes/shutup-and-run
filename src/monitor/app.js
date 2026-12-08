@@ -458,13 +458,29 @@ function serverVersion(version) {
   return `<span class="mono warn">${esc(version)}</span> <span class="muted small">${esc(fmt(T.server_version_other, state.version))}</span>`;
 }
 
+// A server's look at its own host (`GET /v1/diagnostics`, 0.2.61): names
+// are the host's text, shown escaped and as data.
+function hostLines(d) {
+  if (!d || d.supported !== true) return `<dt>${esc(T.host)}</dt><dd class="muted small">${esc(T.host_old)}</dd>`;
+  const c = d.cpu || {};
+  const top = (c.top || []).map((p) => `${esc(p.name)} <span class="muted">${esc(p.where)} ${esc(String(p.cpu_percent))}%</span>`).join(" · ");
+  const ports = (d.listeners || []).map((l) => `${esc(String(l.port))}${l.process ? `/${esc(l.process)}` : ""}`).join(" ");
+  const others = (d.containers || {}).others_running || 0;
+  return `<dt>${esc(T.host)}</dt><dd class="small">${esc(fmt(T.host_cpu, c.used_cpus, c.cpus, c.jobs_cpus, c.containers_cpus, c.host_cpus))}
+      <span class="muted">${esc(fmt(T.host_at, clock(d.collected_at)))}</span></dd>
+    ${top ? `<dt>${esc(T.host_top)}</dt><dd class="small mono wrap">${top}</dd>` : ""}
+    <dt>${esc(T.host_ports)}</dt><dd class="small mono wrap">${ports || esc(T.host_none)}</dd>
+    <dt>${esc(T.host_others)}</dt><dd class="small ${others ? "warn" : ""}">${esc(String(others))}</dd>`;
+}
+
 function serverCard(s) {
   return `<div class="card"><h2>${esc(T.server)}</h2><dl class="kv">
     <dt>${esc(T.url)}</dt><dd class="mono">${esc(s.url)}</dd>
     ${s.fingerprint ? `<dt>${esc(T.fingerprint)}</dt><dd class="mono">${esc(s.fingerprint)}</dd>` : ""}
     <dt>${esc(T.checked)}</dt><dd>${s.checked_at ? esc(clock(s.checked_at)) : "–"}</dd>
     <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd>
-    ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>` : ""}</dl>
+    ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>` : ""}
+    ${s.health ? hostLines(s.diagnostics) : ""}</dl>
     <div class="row"><button type="button" data-edit="${esc(s.name)}">${esc(T.edit)}</button>
     <button type="button" data-share="${esc(s.name)}">${esc(T.share)}</button>
     ${s.health ? `<button type="button" data-drain="${s.health.draining ? "false" : "true"}">${esc(s.health.draining ? T.resume : T.pause)}</button>` : ""}
@@ -1196,6 +1212,12 @@ function evidenceText(e) {
     return `${k.replace(/_/g, " ")}: ${text}`;
   }).join(" · ");
 }
+// The names a server's diagnostics found (`detail`): the host's text.
+function detailText(d) {
+  if (!d || typeof d !== "object") return "";
+  return Object.entries(d).filter(([, v]) => v != null && !(Array.isArray(v) && !v.length))
+    .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" ") : String(v)}`).join(" · ");
+}
 const codeTitle = (code) => (T.observe_codes || {})[code] || T.codes[code] || code;
 function findingWhere(f) {
   const place = f.server ? f.server : f.relay ? `${T.observe_relay} ${f.relay}` : T.observe_panel;
@@ -1218,7 +1240,7 @@ function renderObserve() {
       <td class="wrap"><strong>${esc(codeTitle(f.code))}</strong><br><span class="mono small muted">${esc(f.code)}</span></td>
       <td class="mono small">${esc(findingWhere(f))}</td>
       <td class="small">${esc(fmt(T.observe_since, span(Math.max(0, state.now - f.since))))}</td>
-      <td class="small wrap">${esc(evidenceText(f.evidence))}<br><span class="muted">${esc(f.hint || "")}</span></td>
+      <td class="small wrap">${esc(evidenceText(f.evidence))}${detailText(f.detail) ? `<br><span class="mono" title="${esc(T.observe_names)}">${esc(detailText(f.detail))}</span>` : ""}<br><span class="muted">${esc(f.hint || "")}</span></td>
       <td class="actions">${f.acknowledged ? `<span class="small muted">${esc(T.observe_acked)}</span>` : f.ackable === false ? "" : `<button type="button" class="small" data-ack="${esc(f.key)}">${esc(T.observe_ack)}</button>`}</td></tr>`).join("");
   $("observe-list").innerHTML = (list.length ? `<div class="table-wrap"><table><thead><tr><th>${esc(T.observe_severity)}</th><th>${esc(T.observe_what)}</th>
     <th>${esc(T.observe_where)}</th><th>${esc(T.observe_when)}</th><th>${esc(T.observe_evidence)}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : "")
@@ -1338,6 +1360,7 @@ document.querySelector("#import-label span").textContent = T.import;
 $("docs-link").textContent = T.docs;
 $("docs-link").href = "/docs?lang=" + LANG;
 if ($("web-link")) $("web-link").textContent = T.web_link;
+$("secrets-link").textContent = T.secrets_link;
 // ---- relays of internet sharing: their PCs, a new PC, the env for containers
 
 const pick = { relay: null, ids: [] };

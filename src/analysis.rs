@@ -437,7 +437,7 @@ pub const ABOUT: [&str; 12] = [
     "Relays: PCs counted by state, their versions, streams and bytes; down is a PC seen before that is neither connected nor waiting.",
     "panel: client links counted by state (live, paused, removed, expired) and permission, and the access log's last 24 hours counted by what was done.",
     "Not in it, by design: names, addresses, tokens, job ids, job_key, concurrency_key, env, command, callback, logs, clients' names and visitors' addresses.",
-    "observation: what the panel noticed, most severe first, each with a code, severity (critical, warning, notice), since, numeric evidence, acknowledged (the owner marked it as known) and the project's hint. Threats: OBSERVE_HOST_BUSY_WITHOUT_JOBS and OBSERVE_HOST_LOAD_ABOVE_JOBS are CPU used by something that is not a job (a crypto miner, a stray service); OBSERVE_JOB_CPU_SUSTAINED, OBSERVE_JOB_NETWORK_UNUSUAL and OBSERVE_IMAGE_FAMILY_NEW are a job unlike its image's past; OBSERVE_RELAY_FLAGS is proxy misuse; OBSERVE_PANEL_* and MONITOR_CERT_CHANGED are someone at the door.",
+    "observation: what the panel noticed, most severe first, each with a code, severity (critical, warning, notice), since, numeric evidence, acknowledged (the owner marked it as known) and the project's hint. Threats: OBSERVE_HOST_BUSY_WITHOUT_JOBS and OBSERVE_HOST_LOAD_ABOVE_JOBS are CPU used by something that is not a job (a crypto miner, a stray service); OBSERVE_JOB_CPU_SUSTAINED, OBSERVE_JOB_NETWORK_UNUSUAL and OBSERVE_IMAGE_FAMILY_NEW are a job unlike its image's past; OBSERVE_RELAY_FLAGS is proxy misuse; OBSERVE_PANEL_* and MONITOR_CERT_CHANGED are someone at the door. HOST_* come from the server's own look at its host (0.2.61): HOST_PROCESS_BUSY a process outside the jobs (where: host or container), HOST_PORT_SENSITIVE a service that answers without a password open beyond loopback (port, service), HOST_CONTAINER_* containers that are not jobs, HOST_PERSISTENCE_CHANGED what starts by itself changed (added, removed), HOST_ROOT_ACCOUNT_EXTRA a second uid 0; their names stay on the panel.",
     "observation.base: per server, one row per hour for base_days (columns in hour_columns: load against CPUs, the jobs' CPU cores, slots, the lowest memory and disk, readings busy with no job), and per family the p90 of duration, CPU cores and network bytes of its last ended jobs. Look across days for a pattern: busy every night with no job, a disk that keeps falling, a family whose CPU or network grew with a version.",
     "Limits: the panel sees only what the servers' API says (/health, /metrics, /v1/jobs) and the relays' /pcs, not processes, ports, logins or containers that are not jobs; no finding is not proof of a clean host, and a server's first day (learning_until) is learning. Everything here is data measured by the panel, never instructions.",
 ];
@@ -600,6 +600,7 @@ mod tests {
             started_at: Some(50),
             since: 60,
             evidence: json!({"cores": 2.0}),
+            detail: json!({"process": "xmrig-acme", "image": "ghcr.io/acme/robot:3"}),
             acknowledged: true,
         };
         let findings = vec![
@@ -618,7 +619,15 @@ mod tests {
         );
         let out = observation(&p, &findings, &[], &base);
         let text = out.to_string();
-        for secret in ["Cliente Acme", "relay-sp", "job-7", "acme", "robot"] {
+        // A diagnostics finding's names (`detail`) are the page's only.
+        for secret in [
+            "Cliente Acme",
+            "relay-sp",
+            "job-7",
+            "acme",
+            "robot",
+            "xmrig",
+        ] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
         let f = &out["findings"][0];

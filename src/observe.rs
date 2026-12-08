@@ -8,8 +8,12 @@
 //! page gets, every `monitor::POLL_SECS`. It keeps `observe.json` next to
 //! `monitor.json` (mode 600): per server, one line per hour for `BASE_DAYS`
 //! days and what each image family's last jobs took, and the findings the
-//! person acknowledged. Numbers, codes, versions and image families: never
-//! a process name, a log line or anything else a job or a host wrote.
+//! person acknowledged. Numbers, codes, versions and image families in
+//! `evidence`: never a log line or anything else a job or a host wrote. A
+//! server's own diagnostics of its host (`src/diagnostics.rs`, 0.2.61) add
+//! their findings, with the names they hold (a process, an image, a unit:
+//! short, through `diagnostics::clean`) kept apart in `detail`, which the
+//! page shows and the analysis link never carries.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -105,6 +109,9 @@ pub struct Finding {
     pub started_at: Option<i64>,
     pub since: i64,
     pub evidence: Value,
+    /// Names from a server's diagnostics, for the page only.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub detail: Value,
     pub acknowledged: bool,
 }
 
@@ -130,6 +137,7 @@ fn candidate(code: &'static str, severity: &'static str, evidence: Value) -> Can
             started_at: None,
             since: 0,
             evidence,
+            detail: Value::Null,
             acknowledged: false,
         },
         delay: 0,
@@ -155,6 +163,10 @@ impl Candidate {
     fn job(mut self, id: &str, started_at: Option<i64>) -> Self {
         self.finding.job = Some(id.to_string());
         self.finding.started_at = started_at;
+        self
+    }
+    fn detail(mut self, detail: Value) -> Self {
+        self.finding.detail = detail;
         self
     }
     fn after(mut self, secs: i64) -> Self {
@@ -211,6 +223,15 @@ struct KeptServer {
     families: BTreeMap<String, Family>,
     /// The newest `ended_at` already taken into the families.
     ended_through: i64,
+    /// The host's diagnostics: what starts again by itself as last read,
+    /// what changed in it and when, and the kernel's OOM kills.
+    diagnosed_at: i64,
+    persistence: Option<BTreeSet<String>>,
+    persistence_changes: Vec<String>,
+    persistence_changed_at: Option<i64>,
+    oom_kills: Option<u64>,
+    oom_new: u64,
+    oom_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -585,6 +606,7 @@ impl Observer {
                     .since(at),
             );
         }
+        dirty |= host(name, &s["diagnostics"], kept, now, out);
         if let Some(at) = kept.version_changed_at.filter(|at| now - at < VERSION_SECS) {
             out.push(
                 candidate(
@@ -689,6 +711,108 @@ impl Observer {
         }
         self.save()
     }
+}
+
+/// A server's diagnostics of its host: its findings as they are (the busy
+/// process only once it held `SUSTAINED_SECS`), and against what this file
+/// kept, what starts again by itself that changed and new OOM kills.
+fn host(name: &str, d: &Value, kept: &mut KeptServer, now: i64, out: &mut Vec<Candidate>) -> bool {
+    use crate::diagnostics as diag;
+    if !d.is_object() || d["supported"] != true {
+        return false;
+    }
+    for f in d["findings"].as_array().into_iter().flatten() {
+        let Some(code) = diag::CODES
+            .into_iter()
+            .find(|c| f["code"].as_str() == Some(*c))
+        else {
+            continue;
+        };
+        let severity = match f["severity"].as_str() {
+            Some(diag::CRITICAL) => CRITICAL,
+            Some(diag::WARNING) => WARNING,
+            _ => NOTICE,
+        };
+        let subject = diag::clean(f["subject"].as_str().unwrap_or(""));
+        let delay = if code == diag::PROCESS_BUSY {
+            SUSTAINED_SECS
+        } else {
+            0
+        };
+        out.push(
+            candidate(code, severity, f["evidence"].clone())
+                .on_server(name, &subject)
+                .detail(f["detail"].clone())
+                .after(delay),
+        );
+    }
+    let mut dirty = false;
+    let at = d["collected_at"].as_i64().unwrap_or(0);
+    if at > kept.diagnosed_at {
+        kept.diagnosed_at = at;
+        dirty = true;
+        let truncated = d["persistence"]["count"].as_u64()
+            > Some(d["persistence"]["entries"].as_array().map_or(0, Vec::len) as u64);
+        let entries: Option<BTreeSet<String>> = d["persistence"]["entries"]
+            .as_array()
+            .filter(|_| !truncated)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(diag::clean_entry)
+                    .collect()
+            });
+        if let Some(now_set) = entries {
+            if let Some(before) = &kept.persistence {
+                let mut changes: Vec<String> = now_set
+                    .difference(before)
+                    .map(|e| format!("+{e}"))
+                    .chain(before.difference(&now_set).map(|e| format!("-{e}")))
+                    .collect();
+                if !changes.is_empty() {
+                    changes.truncate(30);
+                    kept.persistence_changes = changes;
+                    kept.persistence_changed_at = Some(now);
+                }
+            }
+            kept.persistence = Some(now_set);
+        }
+        if let Some(kills) = d["memory"]["oom_kills"].as_u64() {
+            if let Some(before) = kept.oom_kills.filter(|b| kills > *b) {
+                kept.oom_new = kills - before;
+                kept.oom_at = Some(now);
+            }
+            kept.oom_kills = Some(kills);
+        }
+    }
+    if let Some(at) = kept
+        .persistence_changed_at
+        .filter(|at| now - at < VERSION_SECS)
+    {
+        let added = kept
+            .persistence_changes
+            .iter()
+            .filter(|c| c.starts_with('+'))
+            .count();
+        out.push(
+            candidate(
+                diag::PERSISTENCE_CHANGED,
+                WARNING,
+                json!({"added": added, "removed": kept.persistence_changes.len() - added}),
+            )
+            .on_server(name, "")
+            .detail(json!({"changes": kept.persistence_changes}))
+            .since(at),
+        );
+    }
+    if let Some(at) = kept.oom_at.filter(|at| now - at < RESTART_SECS) {
+        out.push(
+            candidate(diag::OOM_KILLS, WARNING, json!({"kills": kept.oom_new}))
+                .on_server(name, "")
+                .since(at),
+        );
+    }
+    dirty
 }
 
 fn rank(severity: &str) -> u8 {
@@ -1033,6 +1157,7 @@ pub fn panel(entries: &[Value], now: i64) -> Vec<Finding> {
         started_at: None,
         since,
         evidence,
+        detail: Value::Null,
         acknowledged: false,
     };
     if refused + blocked >= PANEL_WRONG_MIN {
@@ -1279,6 +1404,84 @@ mod tests {
         // A server taken off the list takes its base with it.
         o.tick(&state(vec![]), t1 + NEW_FAMILY_SECS + 75);
         assert!(o.base().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_servers_diagnostics_become_findings_and_what_starts_by_itself_has_a_base() {
+        use crate::diagnostics as diag;
+        let d = dir("host");
+        let mut o = Observer::open(&d);
+        let t0 = 1_800_000_000;
+        let diagnostics = |at: i64, entries: Value, oom: u64, busy: bool| {
+            let mut findings = vec![json!({
+                "code": diag::PORT_SENSITIVE, "severity": "critical", "subject": "4444",
+                "evidence": {"port": 4444, "bind": "any", "service": "selenium-grid"},
+                "detail": {"process": "java", "image": null},
+            })];
+            if busy {
+                findings.push(json!({
+                    "code": diag::PROCESS_BUSY, "severity": "warning", "subject": "host:xmrig",
+                    "evidence": {"cpu_percent": 390.0, "where": "host"},
+                    "detail": {"process": "xmrig"},
+                }));
+            }
+            findings
+                .push(json!({"code": "SOMETHING_ELSE", "severity": "critical", "subject": "x"}));
+            json!({
+                "supported": true, "collected_at": at, "findings": findings,
+                "memory": {"oom_kills": oom},
+                "persistence": {"entries": entries, "count": entries.as_array().unwrap().len()},
+            })
+        };
+        let with = |diag: Value| {
+            let mut s = server(0.1, json!([]), json!([]));
+            s["diagnostics"] = diag;
+            s
+        };
+        let base = json!(["account:root", "cron.d:e2scrub#aa"]);
+        o.tick(
+            &state(vec![with(diagnostics(t0, base.clone(), 2, true))]),
+            t0,
+        );
+        // The port at once, with its names apart; an unknown code is dropped;
+        // the busy process only once it held; the first base says nothing.
+        assert_eq!(codes(&o), [diag::PORT_SENSITIVE]);
+        let port = &o.findings()[0];
+        assert_eq!(port.severity, CRITICAL);
+        assert_eq!(port.detail["process"], "java");
+        assert_eq!(port.evidence["port"], 4444);
+        let later = json!(["account:root", "account:toor", "cron.d:e2scrub#bb"]);
+        let t1 = t0 + SUSTAINED_SECS;
+        o.tick(&state(vec![with(diagnostics(t1, later, 5, true))]), t1);
+        let c = codes(&o);
+        for code in [
+            diag::PROCESS_BUSY,
+            diag::PERSISTENCE_CHANGED,
+            diag::OOM_KILLS,
+        ] {
+            assert!(c.contains(&code), "{code} in {c:?}");
+        }
+        let changed = o
+            .findings()
+            .iter()
+            .find(|f| f.code == diag::PERSISTENCE_CHANGED)
+            .unwrap();
+        assert_eq!(changed.evidence, json!({"added": 2, "removed": 1}));
+        let changes = changed.detail["changes"].to_string();
+        assert!(changes.contains("+account:toor") && changes.contains("-cron.d:e2scrub#aa"));
+        let oom = o
+            .findings()
+            .iter()
+            .find(|f| f.code == diag::OOM_KILLS)
+            .unwrap();
+        assert_eq!(oom.evidence["kills"], 3);
+        // The base survives the monitor's restart: the same entries say nothing new.
+        let mut o = Observer::open(&d);
+        let t2 = t1 + VERSION_SECS + 60;
+        let same = json!(["account:root", "account:toor", "cron.d:e2scrub#bb"]);
+        o.tick(&state(vec![with(diagnostics(t2, same, 5, false))]), t2);
+        assert_eq!(codes(&o), [diag::PORT_SENSITIVE]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
