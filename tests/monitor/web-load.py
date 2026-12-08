@@ -247,7 +247,7 @@ def main():
         def viewer(n):
             time.sleep(random.random() * 5)
             status, cookie, _, _ = request(args.port, "GET", links[n % len(links)])
-            if status != 303:
+            if status != 200 or not cookie:
                 with lock:
                     counts["errors"] += 1
                 return

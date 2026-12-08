@@ -68,6 +68,27 @@ export async function request(path, { method, body } = {}) {
   return { ok: response.ok && data.ok !== false, status: response.status, data, response, text };
 }
 
+/**
+ * `fn` now and then every `secs` seconds (a number, or a function that
+ * gives it), only while the page is shown: a tab in the background, a
+ * phone's locked screen, asks nothing (0.2.62). Shown again, it runs at
+ * once. One run at a time.
+ */
+export function every(fn, secs) {
+  let timer = null;
+  let running = false;
+  const tick = async () => {
+    clearTimeout(timer);
+    timer = null;
+    if (document.hidden || running) return;
+    running = true;
+    try { await fn(); } finally { running = false; }
+    if (!document.hidden) timer = setTimeout(tick, (typeof secs === "function" ? secs() : secs) * 1000);
+  };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+  tick();
+}
+
 let tray = null;
 /**
  * A notice in the corner that never moves the page. An answer that went

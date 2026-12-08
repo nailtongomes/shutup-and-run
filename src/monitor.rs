@@ -24,7 +24,7 @@
 //! server's ban (`auth_failures`); a `403` (this PC is banned) stops it too.
 
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, Router};
@@ -701,8 +701,11 @@ struct Answer {
     health: Value,
     jobs: Value,
     metrics: Metrics,
-    /// `GET /v1/jobs?state=ended`, 0.2.38. None from an older server.
-    ended: Option<Value>,
+    /// `GET /v1/jobs?state=ended`, 0.2.38: None when not asked this time
+    /// (`/metrics` counts no other ended job, 0.2.62); Some(None) from a
+    /// server before 0.2.38.
+    ended: Option<Option<Value>>,
+    ended_mark: String,
     /// `GET /v1/repeats`, 0.2.60: read only when `/health` says the server
     /// has some.
     repeats: Option<Value>,
@@ -814,7 +817,20 @@ fn error_text(body: &[u8]) -> String {
         .collect()
 }
 
-async fn read(server: &Server, diagnose: bool) -> Result<Answer, Fail> {
+/// The last ended jobs are asked again only when `/metrics` counts another
+/// one, or after this many seconds (0.2.62): one request less per server
+/// every 15 seconds, and a query less on the server.
+const ENDED_AGAIN_SECS: i64 = 120;
+
+/// What the last reading of one server already holds: the mark of its
+/// ended jobs and when they were read.
+#[derive(Clone, Default)]
+struct Before {
+    ended_mark: Option<String>,
+    ended_at: Option<i64>,
+}
+
+async fn read(server: &Server, diagnose: bool, before: Before, now: i64) -> Result<Answer, Fail> {
     let seen = Arc::new(Mutex::new(None));
     let client = client(&server.url, &server.fingerprint, seen.clone())
         .map_err(|e| Fail::Keep(UNREACHABLE, e))?;
@@ -832,12 +848,26 @@ async fn read(server: &Server, diagnose: bool) -> Result<Answer, Fail> {
         call(&client, server, get.clone(), jobs_path, &seen).await?,
         jobs_path,
     )?;
-    let metrics = call(&client, server, get.clone(), "/metrics", &seen).await?;
+    let metrics = parse_metrics(&String::from_utf8_lossy(
+        &call(&client, server, get.clone(), "/metrics", &seen).await?,
+    ));
+    let mark = ended_mark(&metrics);
+    let same = before.ended_mark.as_deref() == Some(mark.as_str())
+        && before
+            .ended_at
+            .is_some_and(|at| now - at < ENDED_AGAIN_SECS);
     // A server before 0.2.38 answers 400 here: the rest still stands.
-    let ended = call(&client, server, get.clone(), ENDED_PATH, &seen)
-        .await
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let ended = if same {
+        None
+    } else {
+        Some(
+            call(&client, server, get.clone(), ENDED_PATH, &seen)
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()),
+        )
+    };
+    let diagnose = diagnose && has_diagnostics(&health);
     let repeats = if health["repeats"].as_u64().unwrap_or(0) > 0 {
         call(&client, server, get.clone(), "/v1/repeats", &seen)
             .await
@@ -860,8 +890,9 @@ async fn read(server: &Server, diagnose: bool) -> Result<Answer, Fail> {
     Ok(Answer {
         health,
         jobs,
-        metrics: parse_metrics(&String::from_utf8_lossy(&metrics)),
+        metrics,
         ended,
+        ended_mark: mark,
         repeats,
         diagnostics,
     })
@@ -959,6 +990,8 @@ struct Seen {
     jobs: Option<Value>,
     metrics: Option<Metrics>,
     ended: Option<Value>,
+    ended_mark: Option<String>,
+    ended_at: Option<i64>,
     repeats: Option<Value>,
     diagnostics: Option<Value>,
     /// When the diagnostics were last asked for, answered or not.
@@ -997,7 +1030,11 @@ impl Seen {
                 self.health = Some(answer.health);
                 self.jobs = Some(answer.jobs);
                 self.metrics = Some(answer.metrics);
-                self.ended = answer.ended;
+                if let Some(ended) = answer.ended {
+                    self.ended = ended;
+                    self.ended_at = Some(now);
+                    self.ended_mark = Some(answer.ended_mark);
+                }
                 self.repeats = answer.repeats;
                 if let Some(diagnostics) = answer.diagnostics {
                     self.diagnosed_at = Some(now);
@@ -1225,18 +1262,22 @@ impl Monitor {
     /// Reads every server that is not stopped, all at once.
     pub async fn poll_all(&self) {
         let started = crate::status::now_unix();
-        let (servers, diagnose): (Vec<Server>, Vec<bool>) = {
+        let (servers, plan): (Vec<Server>, Vec<(bool, Before)>) = {
             let book = self.book.lock().expect("book");
             let seen = self.seen.lock().expect("seen");
             book.servers
                 .iter()
                 .filter(|s| !seen.get(&s.name).is_some_and(|x| x.stopped))
                 .map(|s| {
-                    let due = seen
-                        .get(&s.name)
+                    let kept = seen.get(&s.name);
+                    let due = kept
                         .and_then(|x| x.diagnosed_at)
                         .is_none_or(|at| started - at >= DIAGNOSTICS_SECS);
-                    (s.clone(), due)
+                    let before = kept.map_or_else(Before::default, |x| Before {
+                        ended_mark: x.ended_mark.clone(),
+                        ended_at: x.ended_at,
+                    });
+                    (s.clone(), (due, before))
                 })
                 .unzip()
         };
@@ -1245,8 +1286,8 @@ impl Monitor {
             futures_util::future::join_all(
                 servers
                     .iter()
-                    .zip(&diagnose)
-                    .map(|(server, due)| read(server, *due)),
+                    .zip(plan)
+                    .map(|(server, (due, before))| read(server, due, before, started)),
             ),
             futures_util::future::join_all(relays.iter().map(read_relay_all)),
         )
@@ -1743,8 +1784,34 @@ pub(crate) async fn locked_down(request: Request, next: Next) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // A file of the page keeps its own (`static_file`); the rest is never kept.
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     response
+}
+
+/// A file of the page that changes only with the binary (0.2.62): an ETag
+/// of its content and `no-cache`, so a browser asks again and gets a `304`
+/// with no body when it has it already; a phone does not download the
+/// stylesheet, the scripts and the texts (about 100 KB) at every visit.
+pub(crate) fn static_file(request: &HeaderMap, kind: &'static str, body: &'static str) -> Response {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    body.hash(&mut hasher);
+    let tag = format!("\"{}-{:016x}\"", env!("CARGO_PKG_VERSION"), hasher.finish());
+    let fresh = request
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+    let kept = [
+        (header::ETAG, tag),
+        (header::CACHE_CONTROL, "no-cache".to_string()),
+    ];
+    if fresh {
+        return (StatusCode::NOT_MODIFIED, kept).into_response();
+    }
+    (kept, [(header::CONTENT_TYPE, kind)], body).into_response()
 }
 
 fn pt() -> bool {
@@ -1784,7 +1851,7 @@ pub(crate) fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
         )
     });
     let asset = |kind: &'static str, body: &'static str| {
-        get(move || async move { ([(header::CONTENT_TYPE, kind)], body).into_response() })
+        get(move |headers: HeaderMap| async move { static_file(&headers, kind, body) })
     };
     Router::new()
         .route(
@@ -1857,12 +1924,12 @@ async fn secrets_page() -> Html<String> {
     ))
 }
 
-async fn secrets_js() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+async fn secrets_js(headers: HeaderMap) -> Response {
+    static_file(
+        &headers,
+        "text/javascript; charset=utf-8",
         include_str!("monitor/secrets.js"),
     )
-        .into_response()
 }
 
 /// What a value looks like without showing it: its length, and whether it
@@ -1944,12 +2011,12 @@ async fn reveal_secret(
     Json(json!({"ok": true, "value": value})).into_response()
 }
 
-async fn app_js() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+async fn app_js(headers: HeaderMap) -> Response {
+    static_file(
+        &headers,
+        "text/javascript; charset=utf-8",
         include_str!("monitor/app.js"),
     )
-        .into_response()
 }
 
 /// The hints in the page's language, which its EN/PT button may have changed.
@@ -3226,20 +3293,43 @@ fn open_snapshot(file: Value, password: &str) -> Result<Opened, NotOpened> {
     })
 }
 
+/// `0.2.61` as `[0, 2, 61]`; `v` and a suffix after `-` are left out.
+fn version_of(v: &str) -> Option<Vec<u64>> {
+    v.trim()
+        .trim_start_matches('v')
+        .split(['.', '-'])
+        .take(3)
+        .map(|p| p.parse().ok())
+        .collect()
+}
+
 /// Whether a snapshot's `version` is of a release after this binary's.
 fn newer_than_this(version: &str) -> bool {
-    let parse = |v: &str| -> Option<Vec<u64>> {
-        v.trim()
-            .trim_start_matches('v')
-            .split(['.', '-'])
-            .take(3)
-            .map(|p| p.parse().ok())
-            .collect()
-    };
-    match (parse(version), parse(env!("CARGO_PKG_VERSION"))) {
+    match (version_of(version), version_of(env!("CARGO_PKG_VERSION"))) {
         (Some(a), Some(b)) => a > b,
         _ => false,
     }
+}
+
+/// Whether a server's `/health` names a release that answers
+/// `/v1/diagnostics` (0.2.61): an older one is not asked (0.2.62), so it
+/// gets no request that can only be a 404.
+fn has_diagnostics(health: &Value) -> bool {
+    health["version"]
+        .as_str()
+        .and_then(version_of)
+        .is_some_and(|v| v >= vec![0, 2, 61])
+}
+
+/// What says the ended jobs changed: the count of ended jobs by reason in
+/// `/metrics`, which the monitor reads anyway.
+fn ended_mark(metrics: &Metrics) -> String {
+    metrics
+        .ended
+        .iter()
+        .map(|(reason, n)| format!("{reason}={n}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// What a restore does to one list: by name, never a value.
@@ -5958,6 +6048,22 @@ pub(crate) mod tests {
         // A server's diagnostics of its host, read on the first pass.
         #[cfg(target_os = "linux")]
         assert_eq!(s1["diagnostics"]["supported"], true, "{s1}");
+        // The ended jobs are asked again only when /metrics counts another
+        // one, or after ENDED_AGAIN_SECS (0.2.62).
+        let set_ended_at = |at: i64| {
+            monitor.seen.lock().unwrap().get_mut("s1").unwrap().ended_at = Some(at);
+        };
+        let ended_at = || monitor.seen.lock().unwrap()["s1"].ended_at;
+        let now = crate::status::now_unix();
+        set_ended_at(now - 60);
+        monitor.poll_all().await;
+        assert_eq!(ended_at(), Some(now - 60), "nothing ended: not asked again");
+        set_ended_at(now - ENDED_AGAIN_SECS - 1);
+        monitor.poll_all().await;
+        assert!(
+            ended_at().unwrap() >= now,
+            "asked again after ENDED_AGAIN_SECS"
+        );
         assert_eq!(
             s1["repeats"]["repeats"].as_array().unwrap().len(),
             2,
@@ -6471,6 +6577,34 @@ pub(crate) mod tests {
                 "{path}"
             );
         }
+        // A file of the page is asked again and not sent again (0.2.62);
+        // an answer of the API is never kept.
+        for path in ["/app.js", "/secrets.js"].into_iter().chain(ASSETS) {
+            let first = app.clone().oneshot(local("GET", path, None)).await.unwrap();
+            assert_eq!(first.headers()[header::CACHE_CONTROL], "no-cache", "{path}");
+            let tag = first.headers()[header::ETAG].clone();
+            let mut again = local("GET", path, None);
+            again.headers_mut().insert(header::IF_NONE_MATCH, tag);
+            let again = app.clone().oneshot(again).await.unwrap();
+            assert_eq!(again.status(), StatusCode::NOT_MODIFIED, "{path}");
+        }
+        let state = app
+            .clone()
+            .oneshot(local("GET", "/api/state", None))
+            .await
+            .unwrap();
+        assert_eq!(state.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    #[test]
+    fn only_a_server_of_0_2_61_or_later_is_asked_for_its_diagnostics() {
+        assert!(has_diagnostics(&json!({"version": "0.2.61"})));
+        assert!(has_diagnostics(&json!({"version": "1.0.0"})));
+        assert!(!has_diagnostics(&json!({"version": "0.2.60"})));
+        assert!(
+            !has_diagnostics(&json!({})),
+            "before 0.2.58, /health had no version"
+        );
     }
 
     #[test]

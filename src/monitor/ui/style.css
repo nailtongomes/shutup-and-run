@@ -233,4 +233,18 @@
     & td, & th { white-space: normal; vertical-align: top; }
     & th { position: static; }
   }
+
+  /* A table of class "cards" on a phone (0.2.62): one card per row, each
+     cell with its column's name, the buttons big enough for a thumb. */
+  @media (max-width: 640px) {
+    table.cards {
+      & thead { display: none; }
+      & tr { display: flex; flex-direction: column; border-bottom: 1px solid var(--line); padding: 8px 0; }
+      & td { display: flex; justify-content: space-between; gap: 12px; border: 0; padding: 3px 0; white-space: normal; overflow-wrap: anywhere; }
+      & td[data-label]::before { content: attr(data-label); color: var(--muted); font: 12px var(--sans); flex: none; }
+      & td.actions { justify-content: flex-start; flex-wrap: wrap; gap: 6px; padding-top: 6px; order: 9; }
+      & td.actions > * + * { margin-left: 0; }
+      & td.actions button { min-height: 40px; padding: 0 14px; }
+    }
+  }
 }

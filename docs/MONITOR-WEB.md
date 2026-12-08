@@ -80,11 +80,14 @@ On `/web` (the **Client links and access** link at the top of the page):
 
 1. Choose the server, write the client's name (required: it is the title the client sees, instead of your name for the server), set how many days the link lasts (`0` lasts until you rotate or revoke it), and tick what it allows.
 2. Press **Make link**. Copy the link right away, because it is shown once: only its SHA-256 is kept, in `web-shares.json`.
-3. Send it to the client.
+3. Send it to the client. **Copy with a message for the client** (0.2.62) copies the link with two lines: open it in the browser itself, and do not pass it on.
 
 When the client opens `https://monitor.example.com/v/SECRET`:
 
-- The panel swaps the link for a cookie and sends the browser to `/view`, so the secret leaves the address bar and the history.
+- The panel swaps the link for a cookie and a small page of its own takes the browser to `/view`, so the secret leaves the address bar and the history. Before 0.2.62 that step was a redirect, and a link tapped in WhatsApp, Telegram or an e-mail app (a navigation that starts on another site) reached `/view` without the cookie, which is `SameSite=Strict`: the client read "no longer valid" until the page was reloaded (switching a phone's browser to its desktop mode reloads it). Now the step is a navigation of the panel's own site and the cookie goes with it.
+- `/view` without the cookie (another browser, an app's own browser, the address typed) says to open the link received, in that browser, and how to leave an app's browser; a link that ran out says on which day; a revoked or rotated one says so.
+- On a phone the jobs are cards, one per job, with the buttons big enough for a thumb. The page says when the panel does not answer and tries again by itself; it asks nothing while the tab is in the background or the screen is locked, and asks at once when it is shown again.
+- `/web` shows each link's last opening since the panel started, and whether from a phone or a computer: did the client get in.
 - If the client opens the link again later, from another device for example, it still works while it is valid.
 - After a rotation, the client's open page says that the link is no longer valid.
 

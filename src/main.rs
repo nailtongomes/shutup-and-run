@@ -65,6 +65,7 @@ async fn main() -> ExitCode {
                     | "fit"
                     | "status"
                     | "relay"
+                    | "upgrade"
             )
         )
     {
@@ -102,6 +103,7 @@ async fn main() -> ExitCode {
         Some("monitor") => shutup_and_run::monitor::cli(rest).await,
         Some("fit") => shutup_and_run::fit::cli(rest),
         Some("relay") => shutup_and_run::relay::cli(rest).await,
+        Some("upgrade") => shutup_and_run::upgrade::cli(rest),
         None | Some("serve") => {
             let code = serve().await;
             if shutup_and_run::status::restart_wanted() {
@@ -138,6 +140,11 @@ shutup-and-run safety [status|authorize|revoke]
     is it safe for this computer's owner to start a job, and the owner's
     authorization when it is a risk: a person at the machine, or
     `safety authorize --owner-consent` when the contract gives it.
+
+shutup-and-run upgrade [--check]
+    update this machine to the newest release (sudo): what the install
+    line does as an update, keeping what the machine is.
+    `shutup-and-run upgrade --help`.
 
 shutup-and-run version
 shutup-and-run config check

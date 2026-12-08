@@ -570,7 +570,13 @@
    "analysis_turn_off": "Turn off",
    "confirm_analysis_off": "Turn the analysis link off? Every link of it is refused until you turn it on again.",
    "analysis_is_off": "The analysis link is off: every link of it is refused.",
-   "analysis_turn_on": "Turn on"
+   "analysis_turn_on": "Turn on",
+   "copy_invite": "Copy with a message for the client",
+   "invite": "{}, here is the page to follow your jobs: {}\nOpen it in your browser (Chrome, Safari, Firefox). If it opens inside WhatsApp or another app, use the app's menu, Open in browser. The link is yours alone: do not pass it on.",
+   "c_seen": "Last opened",
+   "seen_phone": "phone",
+   "seen_computer": "computer",
+   "seen_none": "not since the panel started"
   },
   "view": {
    "jobs": "Running jobs",
@@ -607,7 +613,8 @@
    "watch_note": "The screen opens to watch only: the mouse and the keyboard do not reach the job.",
    "do_cancel": "Cancel the job",
    "keep": "Keep running",
-   "paused": "This link is paused: its server changed. Its owner must confirm it; this page tries again by itself."
+   "paused": "This link is paused: its server changed. Its owner must confirm it; this page tries again by itself.",
+   "offline": "no answer from the panel: this page tries again by itself"
   },
   "login": {
    "title": "Sign in",
@@ -1215,7 +1222,13 @@
    "analysis_turn_off": "Desligar",
    "confirm_analysis_off": "Desligar o link de análise? Todo link dele é recusado até você ligar de novo.",
    "analysis_is_off": "O link de análise está desligado: todo link dele é recusado.",
-   "analysis_turn_on": "Ligar"
+   "analysis_turn_on": "Ligar",
+   "copy_invite": "Copiar com mensagem para o cliente",
+   "invite": "{}, esta é a página para acompanhar suas tarefas: {}\nAbra no navegador (Chrome, Safari, Firefox). Se abrir dentro do WhatsApp ou de outro app, use o menu do app, Abrir no navegador. O link é só seu: não repasse.",
+   "c_seen": "Último acesso",
+   "seen_phone": "celular",
+   "seen_computer": "computador",
+   "seen_none": "não desde que o painel iniciou"
   },
   "view": {
    "jobs": "Tarefas em execução",
@@ -1252,7 +1265,8 @@
    "watch_note": "A tela abre só para ver: mouse e teclado não chegam à tarefa.",
    "do_cancel": "Cancelar a tarefa",
    "keep": "Deixar rodando",
-   "paused": "Este link está pausado: o servidor dele mudou. O dono precisa confirmá-lo; esta página tenta de novo sozinha."
+   "paused": "Este link está pausado: o servidor dele mudou. O dono precisa confirmá-lo; esta página tenta de novo sozinha.",
+   "offline": "sem resposta do painel: esta página tenta de novo sozinha"
   },
   "login": {
    "title": "Entrar",

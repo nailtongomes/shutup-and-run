@@ -14,7 +14,10 @@ async function call(path, body) {
   return r.data;
 }
 
-function showLink(path) {
+// For the invitation: the client's name of the link just made.
+let madeFor = "";
+function showLink(path, label) {
+  madeFor = label || "";
   $("made").hidden = false;
   $("made-link").value = location.origin + path;
   $("made-link").select();
@@ -35,11 +38,12 @@ async function links() {
   $("paused-n").hidden = !paused;
   $("paused-n").textContent = fmt(T.paused_n, paused);
   if (!d.shares.length) { $("links").innerHTML = `<p class="muted">${esc(T.none)}</p>`; return; }
-  let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_label)}</th><th>${esc(T.c_server)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_expires)}</th><th>${esc(T.c_can)}</th><th></th></tr></thead><tbody>`;
+  let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_label)}</th><th>${esc(T.c_server)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_expires)}</th><th>${esc(T.c_seen)}</th><th>${esc(T.c_can)}</th><th></th></tr></thead><tbody>`;
   for (const s of d.shares) {
     const id = esc(s.id);
     out += `<tr><td>${esc(s.label || "–")} <span class="muted mono">${id}</span></td><td>${esc(s.server)}</td><td>${esc(when(s.rotated || s.created))}</td>
       <td>${s.expires ? esc(when(s.expires)) : esc(T.never)}<br>${stateOf(s)}</td>
+      <td class="small">${s.seen ? `${esc(when(s.seen.at))}<br><span class="muted">${esc(s.seen.phone ? T.seen_phone : T.seen_computer)}</span>` : `<span class="muted">${esc(T.seen_none)}</span>`}</td>
       <td class="small">${PERMS.map((p) => `<label><input type="checkbox" data-perm="${p}" data-id="${id}"${s.can?.[p] ? " checked" : ""}> ${esc(T["p_" + p])}</label>`).join("<br>")}</td>
       <td class="actions">${s.state === "paused" ? `<button type="button" class="small primary" data-confirm="${id}" data-label="${esc(s.label || s.id)}" data-server="${esc(s.server)}">${esc(T.confirm)}</button> ` : ""}<button type="button" class="small" data-rotate="${id}">${esc(T.rotate)}</button>
       <button type="button" class="small danger" data-revoke="${id}">${esc(T.revoke)}</button></td></tr>`;
@@ -115,12 +119,17 @@ $("create").addEventListener("click", async () => {
   if (!$("label").value.trim()) { notify(T.no_label, "warn"); $("label").focus(); return; }
   const d = await call("/api/web/shares", { server: $("server").value, label: $("label").value, days: Number($("days").value) || 0, can: newCan() });
   if (!d) return;
-  showLink(d.path);
+  showLink(d.path, $("label").value.trim());
   $("label").value = "";
   reload();
 });
 $("copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("made-link").value); notify(T.copied); } catch { $("made-link").select(); }
+});
+// The link with a few words for the client: open it in the browser itself.
+$("copy-invite").addEventListener("click", async () => {
+  const text = fmt(T.invite, madeFor, $("made-link").value).replace(/^, /, "");
+  try { await navigator.clipboard.writeText(text); notify(T.copied); } catch { $("made-link").select(); }
 });
 $("links").addEventListener("click", async (e) => {
   const rotate = e.target.closest("[data-rotate]")?.dataset.rotate;
@@ -133,7 +142,7 @@ $("links").addEventListener("click", async (e) => {
   } else if (rotate) {
     if (!(await ask({ text: fmt(T.confirm_rotate, rotate), ok: T.do_rotate, danger: true }))) return;
     const d = await call("/api/web/shares/rotate", { id: rotate });
-    if (d) showLink(d.path);
+    if (d) showLink(d.path, d.share?.label);
   } else if (revoke) {
     if (!(await ask({ text: fmt(T.confirm_revoke, revoke), ok: T.do_revoke, danger: true }))) return;
     if (await call("/api/web/shares/revoke", { id: revoke })) $("made").hidden = true;

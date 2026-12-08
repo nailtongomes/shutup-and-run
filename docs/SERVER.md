@@ -75,6 +75,8 @@ Ubuntu 22.04 or 24.04 (cgroup v2), x86_64 or ARM (aarch64, from 0.2.45: install.
 
    To update, run the plain line, without the profile (0.2.53): `curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo bash`. It finds the server in the unit (`SHUTUP_AND_RUN_CONFIG=/etc/shutup-and-run/config.json`, whose `resource_profile` is `server`) and keeps it: the profile, the token, the certificate, `config.json` as it is (allowlist, slots, limits, `reach`) and the history. The same line with `SHUTUP_AND_RUN_PROFILE=server` does the same. After the restart it checks that the service runs on `config.json` and that `/health` answers `200` to the token in it; anything else (a `401` included) is a failed update, and it puts the previous binary and unit back (`/var/lib/shutup-and-run/previous/`). It prints no token.
 
+   Or, once it is installed, by name (0.2.62): `sudo shutup-and-run upgrade`. It is the same update: it fetches that `install.sh` and runs it with `SHUTUP_AND_RUN_UPGRADE=1` and none of your shell's other `SHUTUP_AND_RUN_*` settings (only `SHUTUP_AND_RUN_NO_UFW`, `SHUTUP_AND_RUN_NO_JOURNALD` and `SHUTUP_AND_RUN_URL` go through), so it never changes what the machine is. It updates a machine with only the relay or only internet sharing too: the new binary, and those services started again on it, with no Docker and no worker. `upgrade --check` only says whether a newer release exists; with the newest already here `upgrade` does nothing unless `--force`. Offline: `upgrade --bin FILE --script install.sh`.
+
    Before 0.2.53 the plain line on a server installed a worker beside it: a `config.toml`, an `env` with another token, and the unit on `config.toml`, so the API answered `401` to the server's token while `config get token` still showed it. On such a machine the plain line now changes nothing and says so; `SHUTUP_AND_RUN_PROFILE=server` puts the service back on `config.json`. The `config.toml` and `env` it left are not removed: `doctor` names them (`CONFIG_FILES_BOTH`), and you move them out of `/etc/shutup-and-run`. `SHUTUP_AND_RUN_PROFILE=worker` on a server is refused: a server becomes a worker only after `--uninstall` and with `config.json` moved away.
 
    The server takes pushes only. A `poll_url` in its config, or `SHUTUP_AND_RUN_POLL_URL`, is refused when the config is read: there is no way to turn the poll on under this profile.
@@ -544,7 +546,7 @@ Chrome keeps its rendering buffers in `/dev/shm`, and Docker's 64 MiB makes tabs
 ```bash
 curl -s --cacert sar-cert.pem -X POST -H "Authorization: Bearer $SAR_TOKEN" -d '{"draining":true}' https://SERVER_IP:8787/v1/drain
 # wait for slots_used 0 in /health, then on the server:
-curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo SHUTUP_AND_RUN_PROFILE=server bash
+sudo shutup-and-run upgrade   # 0.2.62; before it, the install line with SHUTUP_AND_RUN_PROFILE=server
 curl -s --cacert sar-cert.pem -X POST -H "Authorization: Bearer $SAR_TOKEN" -d '{"draining":false}' https://SERVER_IP:8787/v1/drain
 ```
 
