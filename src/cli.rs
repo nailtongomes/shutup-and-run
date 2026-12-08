@@ -63,6 +63,10 @@ shutup-and-run doctor [--report]
     poll URL. Every failed line has a `hint:` with the command to run.
     --report also prints a diagnostic report with secrets masked and a URL
     that opens a new GitHub issue with it filled in. Exit 1 when unhealthy.
+shutup-and-run diagnostics [--json]
+    a server's read-only look at its host: what uses the CPU and where,
+    containers that are not jobs, open ports, memory pressure, logs, and
+    what starts again by itself. `shutup-and-run diagnostics --help`.
 shutup-and-run pause [--for 30m|2h|1d|day | --until HH:MM] | resume
     stop or start taking new work. Running containers are left alone.
     --for ends the pause by itself after that long (1m to 7d); --for day

@@ -3,7 +3,7 @@ use crate::registry::{
     auth_from_docker_config, auth_from_helper_output, default_docker_config_path, pull_reference,
     valid_helper_name, AuthSource, RegistryAuth,
 };
-use crate::runtime::{Inspected, Progress, Runtime, RuntimeError, StartSpec};
+use crate::runtime::{Container, Inspected, Progress, Runtime, RuntimeError, StartSpec};
 use crate::{DEADLINE_KEY, LABEL_KEY, LABEL_VALUE, NAME_PREFIX};
 use async_trait::async_trait;
 use bollard::auth::DockerCredentials;
@@ -250,6 +250,62 @@ impl Runtime for BollardRuntime {
             Err(err) if is_status(&err, 404) => Ok(None),
             Err(err) => Err(docker_err(err)),
         }
+    }
+
+    async fn containers(&self) -> Result<Vec<Container>, RuntimeError> {
+        // shortcut: at most 200 listed and 50 inspected, enough for a server
+        // of jobs; a host with more containers than that is said by count.
+        let options = ListContainersOptionsBuilder::new().all(true).build();
+        let list = self
+            .docker
+            .list_containers(Some(options))
+            .await
+            .map_err(docker_err)?;
+        let mut out = Vec::new();
+        let mut inspected = 0;
+        for c in list.into_iter().take(200) {
+            let ours = is_ours(&c.labels);
+            let running = matches!(
+                c.state,
+                Some(bollard::models::ContainerSummaryStateEnum::RUNNING)
+            );
+            let published = c
+                .ports
+                .iter()
+                .flatten()
+                .filter_map(|p| Some((p.ip.clone().unwrap_or_default(), p.public_port?)))
+                .collect();
+            let mut container = Container {
+                id: c.id.clone().unwrap_or_default(),
+                ours,
+                running,
+                image: c.image.clone().unwrap_or_default(),
+                published,
+                ..Container::default()
+            };
+            if !ours && inspected < 50 {
+                inspected += 1;
+                if let Ok(info) = self
+                    .docker
+                    .inspect_container(&container.id, None::<InspectContainerOptions>)
+                    .await
+                {
+                    let host = info.host_config.as_ref();
+                    container.privileged = Some(host.and_then(|h| h.privileged).unwrap_or(false));
+                    let log = host.and_then(|h| h.log_config.as_ref());
+                    let json_file = log
+                        .and_then(|l| l.typ.as_deref())
+                        .is_none_or(|t| t == "json-file");
+                    container.log_bounded = !json_file
+                        || log
+                            .and_then(|l| l.config.as_ref())
+                            .is_some_and(|c| c.contains_key("max-size"));
+                    container.log_path = info.log_path.filter(|p| !p.is_empty());
+                }
+            }
+            out.push(container);
+        }
+        Ok(out)
     }
 
     async fn oom_killed(&self, id: &str) -> Result<bool, RuntimeError> {
