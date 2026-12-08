@@ -34,6 +34,8 @@ To update, run the first line again: it stops the worker, swaps the `.exe`, and 
 curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo bash
 ```
 
+`shur` (0.2.64) is the same program under a short name, made by the installers where no other `shur` is on the PATH; a script should call `shutup-and-run`, which is always there.
+
 To update a Linux machine already installed (0.2.62): `sudo shutup-and-run upgrade`. It never asks a question; it exits 0 when updated or already the newest, 1 when the update failed (the script puts the previous binary and unit back), 2 on Windows or a phone, where it prints their install line. `shutup-and-run upgrade --check` only says whether a newer release exists.
 
 The Linux installer still writes `config.toml` and an env file, and on such a machine `shutup-and-run config` refuses and says so; `status`, `doctor`, `pause`, `resume` and `bans` work. A machine with `/etc/shutup-and-run/config.json` and no `config.toml` uses the JSON file and every command here. Run them as root.

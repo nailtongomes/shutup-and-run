@@ -972,6 +972,10 @@ impl Launcher {
             return Ok(prepare);
         }
         let present = self.runtime.has_image(image).await;
+        if !present {
+            // Absent, or Docker does not answer: not the same thing (#116).
+            self.runtime.running_ids().await.map_err(unavailable)?;
+        }
         Ok(match known {
             // Prepared, and still here.
             Some(prepare) if present => prepare,
@@ -1536,6 +1540,9 @@ impl Launcher {
         // Before the slot lock: a burst does not wait in line for Docker's
         // answer about the image, and nothing is pulled in the middle of it.
         if self.settings.pull_policy == PullPolicy::Never && !self.image_here(&spec.image).await {
+            // A Docker that does not answer is not an absent image (#116):
+            // the caller retries, it does not prepare the image.
+            self.runtime.running_ids().await.map_err(unavailable)?;
             return Err(LaunchError::ImageNotPresent(spec.image));
         }
 
@@ -2481,7 +2488,25 @@ shutup_and_run_jobs_timeout_total {timeouts}
 }
 
 fn unavailable(err: RuntimeError) -> LaunchError {
-    tracing::warn!(error = %err, "docker");
+    // Once a minute at most (#116): a Docker that is down is asked by
+    // every health check, push and pass, and said once is enough.
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::status::now_unix().max(0) as u64;
+    let said = SAID.load(std::sync::atomic::Ordering::Relaxed);
+    if now.saturating_sub(said) >= 60
+        && SAID
+            .compare_exchange(
+                said,
+                now,
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+    {
+        tracing::warn!(error = %err, "docker");
+    } else {
+        tracing::debug!(error = %err, "docker");
+    }
     LaunchError::Unavailable("docker is unavailable".into())
 }
 

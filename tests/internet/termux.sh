@@ -100,6 +100,7 @@ on)
   SHUTUP_AND_RUN_URL=file:///dist/good/$asset bash /s/install-termux.sh | grep -q "^next: " ||
     fail "install without a relay"
   "$sar" version | grep -q "^shutup-and-run " || fail "the installed binary does not run"
+  [[ "$("${sar%/*}/shur" version)" == "$("$sar" version)" ]] || fail "shur is not the same binary"
   pass "install-termux.sh: a wrong checksum refused, then installed"
   "$sar" fit --json | grep -q '"lend":"internet"' || fail "fit lends only the internet"
   "$sar" fit --json | grep -q ANDROID_NO_CONTAINERS || fail "fit names the reason"

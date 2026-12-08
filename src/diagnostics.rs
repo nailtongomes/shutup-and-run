@@ -377,7 +377,9 @@ fn usage(root: &Path, before: &Processes, after: &Processes, containers: &[Conta
             findings.push(finding(
                 PROCESS_BUSY,
                 WARNING,
-                &format!("{place}:{name}"),
+                // The pid too (#116): two busy processes of one name are two
+                // lines, and acknowledging one does not quiet the other.
+                &format!("{place}:{name}:{pid}"),
                 json!({"cpu_percent": (pct * 10.0).round() / 10.0, "where": place, "root": uid.map(|u| u == 0)}),
                 json!({"process": name, "image": image}),
             ));
@@ -568,11 +570,15 @@ fn ports(root: &Path, containers: &[Container]) -> (Vec<Value>, Vec<Value>, bool
             "service": service.map(|s| s.1),
         }));
         if let Some((port, name, severity)) = service {
+            // A port whose process is not known is named by its number only
+            // (#116): a warning, not critical, until a look says more.
+            let known = process.is_some() || image.is_some();
+            let severity = if known { severity } else { &WARNING };
             findings.push(finding(
                 PORT_SENSITIVE,
                 severity,
                 &port.to_string(),
-                json!({"port": port, "bind": l.bind, "service": name, "reachable_from_outside": "not checked"}),
+                json!({"port": port, "bind": l.bind, "service": name, "identified_by": if known { "process" } else { "port number only" }, "reachable_from_outside": "not checked"}),
                 json!({"process": process, "image": image}),
             ));
         }

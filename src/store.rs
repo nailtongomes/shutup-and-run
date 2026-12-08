@@ -221,12 +221,25 @@ impl Store {
                 std::fs::create_dir_all(parent).map_err(|err| StoreError::Sql(err.to_string()))?;
             }
         }
+        // Created 600 before SQLite opens it: SQLite gives its `-wal` and
+        // `-shm` files the database's own mode (#116).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(path);
+        }
         let conn = Connection::open(path).map_err(sql)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(sql)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA secure_delete = ON;
             CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY,
                 image TEXT NOT NULL,
@@ -353,7 +366,17 @@ impl Store {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            // A history made before 0.2.64 may have them 644.
+            let beside = |suffix: &str| {
+                let mut name = path.as_os_str().to_owned();
+                name.push(suffix);
+                std::path::PathBuf::from(name)
+            };
+            for file in [path.to_path_buf(), beside("-wal"), beside("-shm")] {
+                if file.exists() {
+                    let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+                }
+            }
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -1243,12 +1266,21 @@ impl Store {
         .map_err(sql)
     }
 
-    /// Stops a repeat: its row, and with it the request it kept, go.
+    /// Stops a repeat: its row, and with it the request it kept, go. With
+    /// `secure_delete` the page is zeroed, and the checkpoint empties the
+    /// WAL that still held the request (#116).
     pub fn delete_repeat(&self, id: &str) -> Result<bool, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
-        conn.execute("DELETE FROM repeats WHERE id = ?1", [id])
+        let gone = conn
+            .execute("DELETE FROM repeats WHERE id = ?1", [id])
             .map(|n| n > 0)
-            .map_err(sql)
+            .map_err(sql)?;
+        if gone {
+            if let Err(err) = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
+                tracing::warn!(error = %err, "checkpoint after a repeat was stopped");
+            }
+        }
+        Ok(gone)
     }
 
     pub fn managed_rows(&self) -> Result<Vec<ManagedRow>, StoreError> {
@@ -1700,6 +1732,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Store::open(&path.join("jobs.sqlite")).unwrap()
+    }
+
+    /// #116: the history's three files are 600 from the first start, and a
+    /// stopped repeat's request (its env) is gone from all of them.
+    #[cfg(unix)]
+    #[test]
+    fn the_history_is_private_and_a_stopped_repeat_leaves_no_env_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("shutup-and-run-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("jobs.sqlite");
+        let store = Store::open(&path).unwrap();
+        let secret = "fake-queue-secret-not-real-0123456789";
+        let row = RepeatRow {
+            id: "r1".into(),
+            job_key: Some("queue-x".into()),
+            request: serde_json::json!({"image": "alpine", "env": {"QUEUE_TOKEN": secret}})
+                .to_string(),
+            plan: serde_json::json!({"after_secs": 60}).to_string(),
+            created_at: 1,
+            runs: 1,
+            failures: 0,
+            last_job: None,
+            accounted_job: None,
+            next_at: 1,
+            note: None,
+            lent_to: None,
+            may_yield: false,
+        };
+        store.insert_repeat(&row).unwrap();
+        for name in ["jobs.sqlite", "jobs.sqlite-wal", "jobs.sqlite-shm"] {
+            let mode = std::fs::metadata(dir.join(name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{name}");
+        }
+        assert!(store.delete_repeat("r1").unwrap());
+        for name in ["jobs.sqlite", "jobs.sqlite-wal", "jobs.sqlite-shm"] {
+            let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
+            let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+            assert!(!found, "the env is still in {name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn job(id: &str, key: Option<&str>, started: i64) -> NewJob {

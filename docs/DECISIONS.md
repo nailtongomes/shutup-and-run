@@ -1243,3 +1243,21 @@ Cost:
 - **A slot given may stay empty** for up to 5 minutes when the orchestrator stops sending: the repeat was idle anyway.
 - **"Idle" is a guess from the run's length.** A worker that does real work in under 90 seconds looks idle; one that waits 2 minutes for nothing does not. The number is the owner's, from his workers.
 - **A server before 0.2.63 refuses `yield`** (`400`, unknown field): a monitor or orchestrator sending it must know the server's version.
+
+## `shur`, a short name; and what issue #116 found (0.2.64)
+
+Context: the owner wanted a name quicker to type than `shutup-and-run`. Issue #116, a test of 0.2.61 against a fake Docker, found three small bugs and a few rough edges.
+
+Decision:
+- **`shur` is a link to the binary, not a second program.** `sar` was the first idea and is sysstat's. The installers make it only where the name is free on the PATH (a file, another link, or another `shur` anywhere on the PATH are someone else's and left alone); `--uninstall` removes it only when it is that link. On Windows it is a one-line `shur.cmd` beside the `.exe`, in the folder the install puts on the PATH; `wsl uninstall --purge` removes the folder with it. Services, tasks, process names (`pgrep`, `Get-Process`) and every message keep `shutup-and-run`: the binary resolves its own path, never the name it was called by.
+- **A Docker that does not answer is not an absent image.** Under `pull_policy` `never` an image Docker could not be asked about used to be `409` `IMAGE_NOT_PRESENT`, and a repeat went to backoff with a note telling to prepare the image. Now the launcher asks Docker once more when an image looks absent: no answer is `502` `unavailable`, a retry, and the repeat's note says Docker is unavailable. The warning about it is written once a minute at most.
+- **The history is private from its first start, and a stopped repeat leaves no env behind.** `jobs.sqlite` is created mode 600 before SQLite opens it, the `-wal` and `-shm` files are set to 600 too, `secure_delete` zeroes what a delete frees, and `DELETE /v1/repeats/{id}` truncates the WAL, where the request's env was still in clear.
+- **A busy process is told apart by its pid too**, so acknowledging one `python3` does not quiet another; and a sensitive port whose process the server could not see is a warning named "by port number only", not critical.
+- **Not taken from the issue**: a retry of a pushed job (a repeat is the one request started again), a webhook from the monitor (a finding goes to the page, a browser notice and the analysis link only), a maintenance window (no scheduler; `POST /v1/drain` is the pause), and days on which a repeat may run (`night_hours` changes only the wait, as documented).
+
+Cost:
+- **Two names for one program** in a person's shell history. Docs and scripts keep the long one, which is always there; `shur` may not be.
+- **`shur.cmd` is a batch file**: Ctrl+C in it asks "Terminate batch job?" after the program has stopped.
+- **A Docker that does not answer costs one more call** on the path of a push that would have been refused anyway.
+- **A WAL truncated at each stopped repeat** is a write the size of the WAL; stopping a repeat is rare.
+- **The pid in a busy process's subject** makes a restarted process a new line, which a person acknowledges again.

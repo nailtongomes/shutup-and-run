@@ -59,6 +59,8 @@ set -euo pipefail
 
 PREFIX=/usr/local/bin
 NAME=shutup-and-run
+# A short name for the same binary (0.2.64): a link, never a second copy.
+ALIAS=shur
 ETC=/etc/shutup-and-run
 LIB=/var/lib/shutup-and-run
 UNIT=/etc/systemd/system/shutup-and-run.service
@@ -100,6 +102,10 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     "$PREFIX/$NAME" internet off >/dev/null 2>&1 || true
   fi
   systemctl disable --now "$NAME" "$NAME-relay" >/dev/null 2>&1 || true
+  # The short name goes only when it is ours.
+  if [[ "$(readlink "$PREFIX/$ALIAS" 2>/dev/null || true)" == "$PREFIX/$NAME" ]]; then
+    rm -f "$PREFIX/$ALIAS"
+  fi
   rm -f "$UNIT" "$RELAY_UNIT" "$PREFIX/$NAME"
   if [[ -f "$JOURNALD" ]]; then
     rm -f "$JOURNALD"
@@ -326,6 +332,24 @@ install_bin() {
   rm -rf "$dir"
   echo "checksum ok; installed $("$PREFIX/$NAME" --version 2>/dev/null || echo "$asset")"
 }
+# `shur`: a link to the binary, made where the name is free or already this
+# link. A file of that name, another link, or a `shur` earlier or later on
+# the PATH is someone else's: left alone, and said once.
+link_alias() {
+  local link="$PREFIX/$ALIAS" other
+  if [[ -e "$link" || -L "$link" ]]; then
+    if [[ "$(readlink "$link" 2>/dev/null || true)" != "$PREFIX/$NAME" ]]; then
+      echo "${link} is something else: the short name ${ALIAS} was not made; ${NAME} works as always"
+    fi
+    return 0
+  fi
+  other=$(type -P "$ALIAS" 2>/dev/null || true)
+  if [[ -n "$other" ]]; then
+    echo "${other} is another ${ALIAS}: the short name was not made; ${NAME} works as always"
+    return 0
+  fi
+  ln -s "$PREFIX/$NAME" "$link" && echo "short name: ${ALIAS} (${link} -> ${PREFIX}/${NAME})"
+}
 # An update of the service keeps the binary and the unit it replaces, to
 # put them back if the new one does not answer (below).
 previous=
@@ -361,6 +385,7 @@ on_exit() {
 trap on_exit EXIT
 install_bin
 replaced=1
+link_alias || true
 # The relay runs this same binary: an update starts it again on the new one.
 if [[ -f "$RELAY_UNIT" && -z "$relay_server" ]]; then
   systemctl restart "$NAME-relay" || true
