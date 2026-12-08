@@ -1,6 +1,6 @@
 // shutup-and-run monitor: the page. It talks only to this process
 // (/api/...), which talks to the servers. No library, nothing from outside.
-import { $, LANG, ask, bytes, clock, dismiss, esc, fmt, iso, notify, onUnauthorized, request, span, store, texts, when } from "/ui/core.js";
+import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, request, span, store, texts, when } from "/ui/core.js";
 
 const T = texts("monitor");
 const field = (name) => $("server-form").elements.namedItem(name);
@@ -1143,6 +1143,7 @@ $("image-pull").addEventListener("click", async () => {
   clearInterval(imageTimer);
   let tries = 0;
   imageTimer = setInterval(async () => {
+    if (document.hidden) return;
     const now = await checkImage();
     if (now !== "pulling" || ++tries > 200) clearInterval(imageTimer);
   }, 3000);
@@ -1322,6 +1323,7 @@ $("log-live").addEventListener("change", () => {
   stopLive();
   if (!$("log-live").checked || !logFor) return;
   logTimer = setInterval(() => {
+    if (document.hidden) return;
     if ($("log-dialog").open && logFor) openLog(logFor.id, logFor.name, true); else stopLive();
   }, 5000);
   openLog(logFor.id, logFor.name, true);
@@ -1722,5 +1724,4 @@ $("ended-failed").checked = endedPrefs.failed;
 $("ended-limit").value = String(endedPrefs.limit);
 paintNotify();
 document.querySelectorAll("[data-t]").forEach((el) => { el.textContent = T[el.dataset.t]; });
-refresh();
-setInterval(refresh, 5000);
+every(refresh, 5);

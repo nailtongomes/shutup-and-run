@@ -401,6 +401,9 @@ pub struct Web {
     /// of ended jobs, when, and its body.
     analysis_cache: Mutex<Option<(String, Instant, String)>>,
     started: i64,
+    /// By link: when its client last opened the view, and whether from a
+    /// phone (0.2.62). In memory only: since the panel started.
+    seen: Mutex<HashMap<String, (i64, bool)>>,
 }
 
 /// Who a request is, once the gate let it through.
@@ -453,6 +456,7 @@ impl Web {
             analysis: Mutex::new(analysis),
             analysis_cache: Mutex::new(None),
             started: now,
+            seen: Mutex::new(HashMap::new()),
         });
         if bound {
             let shares = web.shares.lock().expect("shares").clone();
@@ -776,6 +780,35 @@ impl Web {
             .cloned()
     }
 
+    /// When the link of this secret ran out, if it is one that did.
+    fn expired_at(&self, secret: &str, now: i64) -> Option<i64> {
+        if secret.len() > 128 {
+            return None;
+        }
+        let hash = sha256_hex(secret);
+        let shares = self.shares.lock().expect("shares");
+        shares
+            .iter()
+            .find(|s| same_hash(&s.sha256, &hash))
+            .and_then(|s| s.expires)
+            .filter(|at| *at <= now)
+    }
+
+    /// Its client opened the view: when, and whether from a phone.
+    fn saw(&self, id: &str, headers: &HeaderMap, now: i64) {
+        let phone = headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|agent| agent.contains("Mobi") || agent.contains("Android"));
+        let mut seen = self.seen.lock().expect("seen");
+        // At most one entry per link: the map is bounded by MAX_SHARES.
+        if seen.len() >= MAX_SHARES * 2 {
+            let shares = self.shares.lock().expect("shares");
+            seen.retain(|id, _| shares.iter().any(|s| &s.id == id));
+        }
+        seen.insert(id.to_string(), (now, phone));
+    }
+
     fn save_shares(&self, shares: &[Share]) -> Result<(), String> {
         let text = serde_json::to_string_pretty(shares).map_err(|e| e.to_string())? + "\n";
         write_private(&self.dir, SHARES_FILE, &text)
@@ -1084,15 +1117,21 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/login", get(login_page))
         .route(
             "/login.js",
-            get(|| async { asset(JS, include_str!("monitor/web/login.js")) }),
+            get(|h: HeaderMap| async move {
+                monitor::static_file(&h, JS, include_str!("monitor/web/login.js"))
+            }),
         )
         .route(
             "/web.js",
-            get(|| async { asset(JS, include_str!("monitor/web/web.js")) }),
+            get(|h: HeaderMap| async move {
+                monitor::static_file(&h, JS, include_str!("monitor/web/web.js"))
+            }),
         )
         .route(
             "/view.js",
-            get(|| async { asset(JS, include_str!("monitor/web/view.js")) }),
+            get(|h: HeaderMap| async move {
+                monitor::static_file(&h, JS, include_str!("monitor/web/view.js"))
+            }),
         )
         .route("/api/web/login", post(login))
         .route("/api/web/logout", post(logout))
@@ -1151,19 +1190,16 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         return next.run(request).await;
     }
     if path == "/view" || path.starts_with("/view/") {
-        let share =
-            cookie(request.headers(), VIEW_COOKIE).and_then(|secret| web.share_of(secret, now));
+        let secret = cookie(request.headers(), VIEW_COOKIE);
+        let share = secret.and_then(|secret| web.share_of(secret, now));
         let Some(share) = share else {
             if path == "/view" {
-                return Html(message_page(
-                    "This link is no longer valid. Ask for a new one.",
-                    "Este link não vale mais. Peça um novo.",
-                ))
-                .into_response();
+                return Html(no_view_page(secret.map(|s| web.expired_at(s, now)))).into_response();
             }
             return refused(StatusCode::UNAUTHORIZED, "this link is no longer valid");
         };
         if path == "/view" {
+            web.saw(&share.id, request.headers(), now);
             web.note(ip, request.headers(), &format!("link:{}", share.id), "view");
         } else if web.state_of(&share, now) != "live" {
             // Its server is another machine now, or is gone: nothing of it
@@ -1201,10 +1237,6 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
 }
 
 const JS: &str = "text/javascript; charset=utf-8";
-
-fn asset(kind: &'static str, body: &'static str) -> Response {
-    ([(header::CONTENT_TYPE, kind)], body).into_response()
-}
 
 fn lang_of(headers: &HeaderMap) -> &'static str {
     let accept = headers
@@ -1359,6 +1391,11 @@ async fn open_link(
     UrlPath(secret): UrlPath<String>,
 ) -> Response {
     let now = crate::status::now_unix();
+    // A link that ran out says when (0.2.62): it is not a guess.
+    if let Some(at) = web.expired_at(&secret, now) {
+        web.note(ip, &headers, "link", "link_expired");
+        return (StatusCode::NOT_FOUND, Html(no_view_page(Some(Some(at))))).into_response();
+    }
     let Some(share) = web.share_of(&secret, now) else {
         // A valid link opens even while its address waits, as the
         // credential does: only the wrong ones wait.
@@ -1394,17 +1431,57 @@ async fn open_link(
     };
     web.note(ip, &headers, &format!("link:{}", share.id), what);
     let max_age = share.expires.map_or(400 * 86_400, |at| (at - now).max(0));
+    // Not a redirect (0.2.62): a link tapped in a chat app starts on
+    // another site, and a browser sends no `SameSite=Strict` cookie on any
+    // step of a redirect that started there, so `/view` saw no cookie and
+    // said the link was no longer valid. This page goes on to `/view` by
+    // itself, a navigation of this site, and the cookie goes with it.
     (
-        StatusCode::SEE_OTHER,
+        StatusCode::OK,
         [
             (
                 header::SET_COOKIE,
                 set_cookie(VIEW_COOKIE, &secret, max_age),
             ),
-            (header::LOCATION, HeaderValue::from_static("/view")),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
         ],
+        Html(HOP_PAGE),
     )
         .into_response()
+}
+
+/// The step from `/v/SECRET` to `/view`, a navigation of this site. Its
+/// link is for a browser that does not follow the refresh.
+const HOP_PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+<meta http-equiv=\"refresh\" content=\"0;url=/view\"><title>shutup-and-run</title></head>\
+<body><p><a href=\"/view\">Open / Abrir</a></p></body></html>";
+
+/// `/view` with no valid link: no cookie at all (another browser, an app's
+/// own browser, `/view` typed), or the cookie of a link that ran out, or
+/// one that was revoked or replaced.
+fn no_view_page(link: Option<Option<i64>>) -> String {
+    match link {
+        None => message_page(
+            "This page opens from the link you received, in this same browser. Tap that link again. \
+             If it opened inside an app (WhatsApp, Telegram, Instagram, e-mail), use its menu, \
+             Open in browser, and tap the link again there.",
+            "Esta página abre pelo link que você recebeu, neste mesmo navegador. Toque nele de novo. \
+             Se abriu dentro de um app (WhatsApp, Telegram, Instagram, e-mail), use o menu dele, \
+             Abrir no navegador, e toque no link de novo lá.",
+        ),
+        Some(Some(at)) => {
+            let day = crate::analysis::date_of(crate::analysis::day_of(at));
+            message_page(
+                &format!("This link expired on {day} (UTC). Ask for a new one."),
+                &format!("Este link venceu em {day} (UTC). Peça um novo."),
+            )
+        }
+        Some(None) => message_page(
+            "This link was revoked or replaced. Ask for a new one.",
+            "Este link foi revogado ou trocado. Peça um novo.",
+        ),
+    }
 }
 
 async fn view_state(
@@ -1591,9 +1668,16 @@ async fn list_shares(State(web): State<Arc<Web>>) -> Response {
     // Cloned first: the state reads the monitor's list, and the monitor
     // reads the links while it holds it (lock order: list, then links).
     let shares = web.shares.lock().expect("shares").clone();
+    let seen = web.seen.lock().expect("seen").clone();
     let shares: Vec<Value> = shares
         .iter()
-        .map(|s| s.public(now, web.state_of(s, now)))
+        .map(|s| {
+            let mut public = s.public(now, web.state_of(s, now));
+            if let Some((at, phone)) = seen.get(&s.id) {
+                public["seen"] = json!({"at": at, "phone": phone});
+            }
+            public
+        })
         .collect();
     Json(json!({"ok": true, "shares": shares, "servers": web.monitor.server_names(), "access_days": ACCESS_DAYS, "screen": web.screens.is_some()}))
         .into_response()
@@ -2849,13 +2933,24 @@ mod tests {
         let kept = std::fs::read_to_string(dir.join(SHARES_FILE)).unwrap();
         assert!(!kept.contains(&secret), "only the hash is kept");
 
-        let (status, headers, _, _) = call(&web, Call::get(&path)).await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::LOCATION], "/view");
+        // Not a redirect (0.2.62): a page of this site that goes on to
+        // /view, so a link tapped in a chat app still sends the cookie.
+        let (status, headers, _, hop) = call(&web, Call::get(&path)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(hop.contains("http-equiv=\"refresh\" content=\"0;url=/view\""));
+        assert!(!hop.contains(&secret));
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
         let view = cookie_from(&headers);
         let (status, _, _, text) = call(&web, Call::get("/view").cookie(&view)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(text.contains("view.js"));
+        // The panel saw it opened, from what kind of browser.
+        let (_, _, listed, _) = call(&web, Call::get("/api/web/shares").cookie(&session)).await;
+        assert!(listed["shares"][0]["seen"]["at"].is_i64(), "{listed}");
+        // Without a cookie, /view says how to open it, not that it is gone.
+        let (status, _, _, text) = call(&web, Call::get("/view")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(text.contains("Abrir no navegador"), "{text}");
         let (status, _, state, text) = call(&web, Call::get("/view/api/state").cookie(&view)).await;
         assert_eq!(status, StatusCode::OK);
         let mut keys: Vec<&str> = state
@@ -2948,7 +3043,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, headers, ..) = call(&web, Call::get(rotated["path"].as_str().unwrap())).await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(status, StatusCode::OK);
         let view = cookie_from(&headers);
         // Revoked: gone.
         let (status, ..) = call(
@@ -3335,9 +3430,15 @@ mod tests {
         )
         .await;
         let path = made["path"].as_str().unwrap().to_string();
+        let (_, headers, ..) = call(&web, Call::get(&path)).await;
+        let view = cookie_from(&headers);
         web.shares.lock().unwrap()[0].expires = Some(crate::status::now_unix() - 1);
-        let (status, ..) = call(&web, Call::get(&path)).await;
+        let (status, _, _, text) = call(&web, Call::get(&path)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(text.contains("venceu em"), "{text}");
+        // The browser that opened it before is told the same.
+        let (_, _, _, text) = call(&web, Call::get("/view").cookie(&view)).await;
+        assert!(text.contains("expired on"), "{text}");
         let (status, ..) = call(
             &web,
             Call::post("/api/web/shares", json!({"server": "nope"})).cookie(&session),

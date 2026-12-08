@@ -1,6 +1,6 @@
 // A client's view: the running jobs of one server, and what its link allows:
 // a job's log, its screen (watched, or with control), cancelling it.
-import { $, ask, bytes, esc, fill, fmt, notify, request, span, texts, when } from "/ui/core.js";
+import { $, ask, bytes, esc, every, fill, fmt, notify, request, span, texts, when } from "/ui/core.js";
 
 const T = texts("view");
 fill(T);
@@ -28,6 +28,12 @@ async function state() {
     open = null;
     return true;
   }
+  // No answer from the panel (a phone off its network): say so, keep the
+  // jobs last shown, and try again on the next turn (0.2.62).
+  if (r.status === 0) {
+    $("status").innerHTML = `<span class="dot bad"></span> ${esc(T.offline)}`;
+    return true;
+  }
   if (!r.ok) return true;
   const s = r.data;
   document.title = s.server;
@@ -42,7 +48,7 @@ async function state() {
     ? `<span class="dot ok"></span> ${esc(fmt(T.read, span(s.now - s.checked_at)))}`
     : `<span class="dot bad"></span> ${esc(fmt(T.silent, when(s.ok_at)))}`;
   if (!s.jobs.length) { $("jobs").innerHTML = `<p class="muted">${esc(T.none)}</p>`; return true; }
-  let out = `<div class="table-wrap"><table><thead><tr><th></th><th>${esc(T.job)}</th><th>${esc(T.key)}</th><th>${esc(T.image)}</th><th>${esc(T.phase)}</th><th>${esc(T.time)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem)}</th></tr></thead><tbody>`;
+  let out = `<div class="table-wrap"><table class="cards"><thead><tr><th></th><th>${esc(T.job)}</th><th>${esc(T.key)}</th><th>${esc(T.image)}</th><th>${esc(T.phase)}</th><th>${esc(T.time)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem)}</th></tr></thead><tbody>`;
   for (const j of s.jobs) {
     let phase = j.phase === "starting" ? T.starting : j.phase === "running" ? T.running : j.phase;
     if (j.pull_total_bytes) phase += " · " + fmt(T.pull, Math.round((100 * (j.pull_done_bytes || 0)) / j.pull_total_bytes) + "%");
@@ -52,9 +58,10 @@ async function state() {
       screen ? `<button type="button" class="small" data-screen="${id}">${esc(can.control ? T.control : T.watch)}</button>` : "",
       can.cancel ? `<button type="button" class="small danger" data-cancel="${id}">${esc(T.cancel)}</button>` : "",
     ].filter(Boolean).join(" ");
-    out += `<tr><td class="actions">${buttons}</td><td class="mono" title="${id}">${esc(String(j.id).slice(0, 12))}</td><td class="mono">${esc(j.job_key ?? "–")}</td>
-      <td class="mono">${esc(j.image)}</td><td>${esc(phase)}</td><td>${j.started_at ? esc(span(s.now - j.started_at)) : "–"}</td>
-      <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td>${esc(bytes(j.memory_peak_bytes))}</td></tr>`;
+    const l = (key) => `data-label="${esc(T[key])}"`;
+    out += `<tr><td class="actions">${buttons}</td><td class="mono" ${l("job")} title="${id}">${esc(String(j.id).slice(0, 12))}</td><td class="mono" ${l("key")}>${esc(j.job_key ?? "–")}</td>
+      <td class="mono" ${l("image")}>${esc(j.image)}</td><td ${l("phase")}>${esc(phase)}</td><td ${l("time")}>${j.started_at ? esc(span(s.now - j.started_at)) : "–"}</td>
+      <td ${l("cpu")}>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td ${l("mem")}>${esc(bytes(j.memory_peak_bytes))}</td></tr>`;
   }
   $("jobs").innerHTML = out + "</tbody></table></div>";
   return true;
@@ -110,7 +117,5 @@ $("jobs").addEventListener("click", async (e) => {
 });
 $("log-close").addEventListener("click", () => { open = null; $("log-card").hidden = true; });
 
-(async function loop() {
-  if (await state()) setTimeout(loop, pollSecs * 1000);
-})();
-setInterval(log, 5000);
+every(async () => { if (!gone) await state(); }, () => pollSecs);
+every(log, 5);
