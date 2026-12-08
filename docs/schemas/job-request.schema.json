@@ -105,7 +105,7 @@
       "pattern": "^https?://\\S+$"
     },
     "repeat": {
-      "description": "0.2.60, POST /v1/jobs on a server (resource_profile \"server\") only; anywhere else, and in a poll task or a manifest, it is refused. The job comes back by itself: when a run ends, for any reason, the server starts this same request again after after_secs (night_after_secs when the run ended inside night_hours, on the server's clock), plus up to a fifth more at random. A run whose container could not be created waits 30 s, doubling to 15 min. A repeat due again has the next free slot: while one waits, a push is refused 429 no_slots. job_key names the repeat, not a run: sent again, it answers 200 with that repeat (GET /v1/repeats/{id}) and starts nothing. At most max_slots repeats per server (409 REPEATS_FULL). The server keeps the request, env included, in its history until DELETE /v1/repeats/{id}; it never shows it.",
+      "description": "0.2.60, POST /v1/jobs on a server (resource_profile \"server\") only; anywhere else, and in a poll task or a manifest, it is refused. The job comes back by itself: when a run ends, for any reason, the server starts this same request again after after_secs (night_after_secs when the run ended inside night_hours, on the server's clock), plus up to a fifth more at random. A run whose container could not be created waits 30 s, doubling to 15 min. A repeat due again has the next free slot: while one waits, a push is refused 429 no_slots, unless it has yield (0.2.63) and gives its turn. job_key names the repeat, not a run: sent again, it answers 200 with that repeat (GET /v1/repeats/{id}) and starts nothing. At most max_slots repeats per server (409 REPEATS_FULL). The server keeps the request, env included, in its history until DELETE /v1/repeats/{id}; it never shows it.",
       "type": "object",
       "required": [
         "after_secs"
@@ -129,6 +129,10 @@
           "type": "integer",
           "minimum": 30,
           "maximum": 86400
+        },
+        "yield": {
+          "description": "0.2.63. It may give its turn to pushes: when its last run ended by itself in under 90 s (it found nothing to do) and the server refused a push for lack of a slot in the last 5 minutes, it does not start when due and its slot is free for a push (state yielding). The push that takes it holds its turn (state lent); when that job ends the repeat is owed the next slot again and runs once before it may give its turn again. A running job is never stopped. Default false: as before. A server before 0.2.63 refuses the field (400).",
+          "type": "boolean"
         }
       },
       "dependentRequired": {

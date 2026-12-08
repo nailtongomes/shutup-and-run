@@ -11,6 +11,7 @@
   "repeat": {
     "after_secs": 120,
     "night_hours": "23-04",
-    "night_after_secs": 900
+    "night_after_secs": 900,
+    "yield": true
   }
 }

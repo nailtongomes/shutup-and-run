@@ -1731,6 +1731,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/fingerprint", post(read_fingerprint))
         .route("/api/cancel", post(cancel))
         .route("/api/repeats/stop", post(stop_repeat))
+        .route("/api/repeats/run", post(run_repeat))
         .route("/api/reuse", post(reuse))
         .route("/api/push", post(push))
         .route("/api/local/tasks", post(local_tasks))
@@ -2307,6 +2308,17 @@ async fn stop_repeat(
         return refused(StatusCode::BAD_REQUEST, "not a repeat id");
     }
     delete_on(&monitor, &form.name, &format!("/v1/repeats/{}", form.id)).await
+}
+
+/// `POST /api/repeats/run` (0.2.63): `POST /v1/repeats/{id}/run` on the
+/// server named `name`, after the page's confirmation: its wait ends and
+/// it is owed the next slot. Nothing that runs is stopped.
+async fn run_repeat(State(monitor): State<Arc<Monitor>>, Json(form): Json<CancelForm>) -> Response {
+    if !job_id_ok(&form.id) {
+        return refused(StatusCode::BAD_REQUEST, "not a repeat id");
+    }
+    let path = format!("/v1/repeats/{}/run", form.id);
+    relay(&monitor, &form.name, reqwest::Method::POST, &path, None).await
 }
 
 async fn cancel_on(monitor: &Monitor, name: &str, id: &str) -> Response {
@@ -6021,7 +6033,7 @@ pub(crate) mod tests {
             "image": "alpine",
             "job_key": "queue-x-{i}",
             "env": {"PASSWORD": "{{kv.PORTAL}}"},
-            "repeat": {"after_secs": 120},
+            "repeat": {"after_secs": 120, "yield": true},
         });
         let burst = json!({"name": "s1", "request": request, "count": 2});
         let (status, body) = answer(&app, local("POST", "/api/push", Some(burst.clone()))).await;
@@ -6069,6 +6081,8 @@ pub(crate) mod tests {
             2,
             "{s1}"
         );
+        assert_eq!(s1["repeats"]["repeats"][0]["repeat"]["yield"], true);
+        assert_eq!(s1["repeats"]["yielding"], 0, "0.2.63 counts them");
 
         // Reuse gives the request as written: the value's name, not the value.
         for ids in [json!([job]), json!(["unknown", repeat])] {
@@ -6092,6 +6106,20 @@ pub(crate) mod tests {
         let form = json!({"name": "s1", "ids": ["pushed-elsewhere"]});
         let (_, other) = answer(&app, local("POST", "/api/reuse", Some(form))).await;
         assert_eq!(other["found"], false);
+
+        // Start now (0.2.63): its run has not ended, so the server says so.
+        let run = json!({"name": "s1", "id": repeat});
+        let (status, busy) = answer(&app, local("POST", "/api/repeats/run", Some(run))).await;
+        assert_eq!(status, StatusCode::OK, "{busy}");
+        assert_eq!(
+            (busy["ok"].as_bool(), busy["status"].as_u64()),
+            (Some(false), Some(409)),
+            "{busy}"
+        );
+        assert_eq!(busy["answer"]["code"], "REPEAT_RUNNING");
+        let bad = json!({"name": "s1", "id": "../jobs"});
+        let (status, _) = answer(&app, local("POST", "/api/repeats/run", Some(bad))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
 
         let stop = json!({"name": "s1", "id": repeat});
         let (status, stopped) = answer(&app, local("POST", "/api/repeats/stop", Some(stop))).await;

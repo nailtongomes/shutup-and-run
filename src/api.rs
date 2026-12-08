@@ -37,7 +37,8 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
             .route("/v1/maintenance/cleanup", post(cleanup))
             .route("/v1/diagnostics", get(diagnostics))
             .route("/v1/repeats", get(list_repeats))
-            .route("/v1/repeats/{id}", get(repeat_status).delete(stop_repeat));
+            .route("/v1/repeats/{id}", get(repeat_status).delete(stop_repeat))
+            .route("/v1/repeats/{id}/run", post(run_repeat));
     }
     router
         .route("/health", get(health))
@@ -129,8 +130,14 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
             // A server's: how many repeats it keeps, and how many are owed
             // a slot now (`slots_free` already leaves those out).
             if launcher.settings().server {
-                body["repeats"] = json!(launcher.store().repeat_count().unwrap_or(0));
+                let store = launcher.store();
+                body["repeats"] = json!(store.repeat_count().unwrap_or(0));
                 body["repeats_waiting"] = json!(slots.waiting);
+                // 0.2.63: giving their turn to pushes, and lent to one.
+                body["repeats_yielding"] = json!(store
+                    .repeats_yielding(launcher.now(), launcher.demand())
+                    .unwrap_or(0));
+                body["repeats_lent"] = json!(store.repeats_lent().unwrap_or(0));
             }
             (StatusCode::OK, Json(body)).into_response()
         }
@@ -271,7 +278,7 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
     if let Some(key) = &key {
         match store.repeat_by_key(key) {
             Ok(Some(row)) => {
-                let view = crate::repeat::view(store, &row, launcher.now());
+                let view = crate::repeat::view(store, &row, launcher.now(), launcher.demand());
                 return (StatusCode::OK, Json(view)).into_response();
             }
             Ok(None) => {}
@@ -306,13 +313,16 @@ async fn list_repeats(State(launcher): State<Arc<Launcher>>) -> Response {
     match store.repeats() {
         Ok(rows) => {
             let now = launcher.now();
+            let demand = launcher.demand();
             let repeats: Vec<Value> = rows
                 .iter()
-                .map(|row| crate::repeat::view(store, row, now))
+                .map(|row| crate::repeat::view(store, row, now, demand))
                 .collect();
             Json(json!({
                 "limit": launcher.settings().max_slots,
-                "waiting": store.repeats_waiting(now).unwrap_or(0),
+                "waiting": store.repeats_waiting(now, demand).unwrap_or(0),
+                "yielding": store.repeats_yielding(now, demand).unwrap_or(0),
+                "lent": store.repeats_lent().unwrap_or(0),
                 "repeats": repeats,
             }))
             .into_response()
@@ -324,7 +334,13 @@ async fn list_repeats(State(launcher): State<Arc<Launcher>>) -> Response {
 async fn repeat_status(State(launcher): State<Arc<Launcher>>, Path(id): Path<String>) -> Response {
     let store = launcher.store();
     match store.repeat(&id) {
-        Ok(Some(row)) => Json(crate::repeat::view(store, &row, launcher.now())).into_response(),
+        Ok(Some(row)) => Json(crate::repeat::view(
+            store,
+            &row,
+            launcher.now(),
+            launcher.demand(),
+        ))
+        .into_response(),
         Ok(None) => error_body(StatusCode::NOT_FOUND, "no such repeat", None),
         Err(err) => error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
     }
@@ -357,6 +373,50 @@ async fn stop_repeat(State(launcher): State<Arc<Launcher>>, Path(id): Path<Strin
     };
     tracing::info!(repeat = %id, job_stopped, "repeat stopped");
     Json(json!({"id": id, "stopped": true, "job_stopped": job_stopped})).into_response()
+}
+
+/// `POST /v1/repeats/{id}/run` (0.2.63): its wait ends now, whatever it
+/// was (interval, backoff, giving or lent turn), and it is owed the next
+/// slot. Nothing that runs is stopped; a repeat whose run has not ended is
+/// `409` `REPEAT_RUNNING`.
+async fn run_repeat(State(launcher): State<Arc<Launcher>>, Path(id): Path<String>) -> Response {
+    let store = launcher.store();
+    // Under the pass's lock, so it does not count the last run meanwhile.
+    let one = launcher.managed_pass.lock().await;
+    let row = match store.repeat(&id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return error_body(StatusCode::NOT_FOUND, "no such repeat", None),
+        Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+    };
+    if let Some(last) = row.last_job.as_deref() {
+        if launcher
+            .job(last, false)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|job| !job.is_finished())
+        {
+            return error_body(
+                StatusCode::CONFLICT,
+                "this repeat's run has not ended",
+                Some(json!({"code": "REPEAT_RUNNING", "job": last})),
+            );
+        }
+    }
+    let now = launcher.now();
+    if let Err(err) = store.repeat_run_now(&id, now) {
+        return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None);
+    }
+    drop(one);
+    tracing::info!(repeat = %id, "repeat asked to run now");
+    launcher.managed_changed.notify_one();
+    match store.repeat(&id) {
+        Ok(Some(row)) => {
+            Json(crate::repeat::view(store, &row, now, launcher.demand())).into_response()
+        }
+        Ok(None) => error_body(StatusCode::NOT_FOUND, "no such repeat", None),
+        Err(err) => error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+    }
 }
 
 /// A refused push: its status, its message, and `reason`, the stable word
@@ -3120,6 +3180,182 @@ pub(crate) mod tests {
         assert_eq!(h.mock.start_count().await, 5, "nothing after a stop");
         let (status, _) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
         assert_eq!(status, StatusCode::ACCEPTED);
+    }
+
+    /// 0.2.63, the owner's case: every slot holds a repeat that finds
+    /// nothing to do. Once a push is refused for lack of a slot, the idle
+    /// repeats with `yield` give their turn: pushes take it, and each gets
+    /// it back when the job that took it ends. One without `yield` never
+    /// gives it; one asked to run now does not wait.
+    #[tokio::test]
+    async fn an_idle_repeat_with_yield_lends_its_turn_to_pushes_and_gets_it_back() {
+        // More starts than `max_starting` within its 20 s.
+        let h = server_harness(3, "max_starting = 20");
+        prepared(&h.app, WORKER).await;
+        let mut ids = Vec::new();
+        for (key, yields) in [("queue-a", true), ("queue-b", true), ("queue-c", false)] {
+            let push = json!({
+                "image": WORKER,
+                "job_key": key,
+                "repeat": {"after_secs": 60, "yield": yields},
+            })
+            .to_string();
+            let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+            assert_eq!(answer["repeat"]["yield"].as_bool(), yields.then_some(true));
+            ids.push((
+                answer["repeat_id"].as_str().unwrap().to_string(),
+                answer["id"].as_str().unwrap().to_string(),
+            ));
+        }
+        started(&h, 3).await;
+        let (a, b, c) = (ids[0].0.clone(), ids[1].0.clone(), ids[2].0.clone());
+        let state = |listed: &Value, id: &str| {
+            listed["repeats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap()
+                .clone()
+        };
+
+        // Nothing to do: all three end in 40 s, and are due again by 200.
+        h.clock.set(1_700_000_040);
+        for (_, run) in &ids {
+            h.mock.stop(run, 0).await;
+        }
+        crate::repeat::pass(&h.launcher).await;
+        h.clock.set(1_700_000_200);
+
+        // Without a refused push, nothing changes: the three are owed the
+        // slots, and the first push is refused.
+        let push =
+            |i: usize| json!({"image": WORKER, "job_key": format!("demand-{i}")}).to_string();
+        let (status, refused) = send(&h.app, "POST", "/v1/jobs", Some(&push(0))).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+        assert_eq!(refused["repeats_waiting"], 3);
+
+        // Now there is demand: a and b give their turn, c does not.
+        let listed = repeats(&h).await;
+        assert_eq!(state(&listed, &a)["state"], "yielding", "{listed}");
+        assert_eq!(state(&listed, &b)["state"], "yielding");
+        assert_eq!(state(&listed, &c)["state"], "waiting");
+        assert_eq!(
+            (listed["waiting"].as_u64(), listed["yielding"].as_u64()),
+            (Some(1), Some(2))
+        );
+        let (_, health) = send(&h.app, "GET", "/health", None).await;
+        assert_eq!(
+            (
+                health["slots_free"].as_u64(),
+                health["repeats_waiting"].as_u64(),
+                health["repeats_yielding"].as_u64()
+            ),
+            (Some(2), Some(1), Some(2))
+        );
+        let mut demand = Vec::new();
+        for i in 1..=2 {
+            let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&push(i))).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+            demand.push(answer["id"].as_str().unwrap().to_string());
+        }
+        // c's slot stays c's.
+        let (status, _) = send(&h.app, "POST", "/v1/jobs", Some(&push(3))).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        crate::repeat::pass(&h.launcher).await;
+        started(&h, 6).await;
+        let listed = repeats(&h).await;
+        assert_eq!(state(&listed, &c)["state"], "running");
+        let (va, vb) = (state(&listed, &a), state(&listed, &b));
+        assert_eq!(
+            (va["state"].as_str(), vb["state"].as_str()),
+            (Some("lent"), Some("lent"))
+        );
+        assert_eq!(listed["lent"], 2);
+        // The one due first (their waits differ by the jitter) lends first.
+        let (a, b) = if va["next_at"].as_i64() <= vb["next_at"].as_i64() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(state(&listed, &a)["lent_to"], demand[0].as_str());
+        assert_eq!(state(&listed, &b)["lent_to"], demand[1].as_str());
+
+        // The job that took a's turn ends: the slot is a's, before any push,
+        // and a runs although there is still demand.
+        h.mock.stop(&demand[0], 0).await;
+        h.launcher.job(&demand[0], false).await.unwrap();
+        let (status, _) = send(&h.app, "POST", "/v1/jobs", Some(&push(4))).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "a's turn came back");
+        crate::repeat::pass(&h.launcher).await;
+        started(&h, 7).await;
+        let listed = repeats(&h).await;
+        let va = state(&listed, &a);
+        assert_eq!(
+            (va["state"].as_str(), va["runs"].as_i64()),
+            (Some("running"), Some(2))
+        );
+        assert_eq!(state(&listed, &b)["state"], "lent");
+
+        // A run that has not ended cannot be asked to run now.
+        let (status, busy) = send(&h.app, "POST", &format!("/v1/repeats/{a}/run"), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{busy}");
+        assert_eq!(busy["code"], "REPEAT_RUNNING");
+        let (status, _) = send(&h.app, "POST", "/v1/repeats/unknown/run", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // a idle again: due inside the demand, it gives its turn again.
+        let run_a = va["job"].as_str().unwrap().to_string();
+        h.clock.set(1_700_000_230);
+        h.mock.stop(&run_a, 0).await;
+        crate::repeat::pass(&h.launcher).await;
+        h.clock.set(1_700_000_320);
+        crate::repeat::pass(&h.launcher).await;
+        let va = state(&repeats(&h).await, &a);
+        assert_eq!(va["state"], "yielding", "{va}");
+        assert_eq!(
+            va["note"],
+            "gives its turn: pushes were refused for lack of a slot"
+        );
+
+        // Run now: no wait, no giving its turn; it takes the free slot.
+        let (status, now) = send(&h.app, "POST", &format!("/v1/repeats/{a}/run"), None).await;
+        assert_eq!(status, StatusCode::OK, "{now}");
+        assert_eq!(now["state"], "waiting");
+        crate::repeat::pass(&h.launcher).await;
+        started(&h, 8).await;
+        let va = state(&repeats(&h).await, &a);
+        assert_eq!(
+            (va["state"].as_str(), va["runs"].as_i64()),
+            (Some("running"), Some(3))
+        );
+
+        // Five minutes with no refusal: the demand is over, and an idle
+        // repeat starts when it is due, as before.
+        let run_a = va["job"].as_str().unwrap().to_string();
+        h.clock.set(1_700_000_330);
+        h.mock.stop(&run_a, 0).await;
+        crate::repeat::pass(&h.launcher).await;
+        h.clock
+            .set(1_700_000_200 + crate::repeat::DEMAND_SECS as u64 + 300);
+        assert!(!h.launcher.demand());
+        // b's job and c's run end, so the slots are free.
+        h.mock.stop(&demand[1], 0).await;
+        let run_c = state(&repeats(&h).await, &c)["job"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        h.mock.stop(&run_c, 0).await;
+        crate::repeat::pass(&h.launcher).await;
+        crate::repeat::pass(&h.launcher).await;
+        let listed = repeats(&h).await;
+        assert_eq!(state(&listed, &a)["state"], "running", "{listed}");
+        assert_eq!(state(&listed, &b)["state"], "running");
+        assert_eq!(
+            (listed["yielding"].as_u64(), listed["lent"].as_u64()),
+            (Some(0), Some(0))
+        );
     }
 
     #[tokio::test]

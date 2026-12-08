@@ -419,6 +419,17 @@ async fn a_server_repeats_the_example_and_shows_the_repeat_as_documented() {
                "code": "REPEATS_FULL", "reason": "repeats_full", "limit": 2})
     );
     let id = job["repeat_id"].as_str().unwrap();
+    // 0.2.63: run now, refused while its run has not ended.
+    let (status, busy) = call(
+        &m.app,
+        "POST",
+        &format!("/v1/repeats/{id}/run"),
+        Some(TOKEN),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{busy}");
+    assert_eq!(busy["code"], "REPEAT_RUNNING");
     let (status, stopped) = call(
         &m.app,
         "DELETE",

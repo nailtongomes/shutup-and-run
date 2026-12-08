@@ -140,9 +140,19 @@ pub struct RepeatRow {
     pub next_at: i64,
     /// Why the last start did not happen. Words of this program only.
     pub note: Option<String>,
+    /// 0.2.63: the job that took the turn this repeat gave. While it runs
+    /// the repeat waits; when it ends the repeat is owed the next slot.
+    pub lent_to: Option<String>,
+    /// 0.2.63: it may give its turn when it is due: it has `yield` and its
+    /// last run was idle. Cleared when it is lent, run now or started.
+    pub may_yield: bool,
 }
 
-const REPEAT_COLUMNS: &str = "id, job_key, request, plan, created_at, runs, failures, last_job, accounted_job, next_at, note";
+/// A repeat giving its turn: `?1` now, `?2` whether pushes are refused.
+const YIELDING: &str = "?2 AND r.may_yield = 1 AND r.lent_to IS NULL AND r.next_at <= ?1
+   AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = r.last_job AND j.ended_at IS NULL)";
+
+const REPEAT_COLUMNS: &str = "id, job_key, request, plan, created_at, runs, failures, last_job, accounted_job, next_at, note, lent_to, may_yield";
 
 fn map_repeat(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepeatRow> {
     Ok(RepeatRow {
@@ -157,6 +167,8 @@ fn map_repeat(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepeatRow> {
         accounted_job: row.get(8)?,
         next_at: row.get(9)?,
         note: row.get(10)?,
+        lent_to: row.get(11)?,
+        may_yield: row.get::<_, i64>(12)? != 0,
     })
 }
 
@@ -324,6 +336,15 @@ impl Store {
             "repeat TEXT",
         ] {
             match conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {column}"), []) {
+                Ok(_) => {}
+                Err(err) if err.to_string().contains("duplicate column") => {}
+                Err(err) => return Err(sql(err)),
+            }
+        }
+        // `lent_to` and `may_yield`, 0.2.63: a repeat of 0.2.60 never gave
+        // its turn.
+        for column in ["lent_to TEXT", "may_yield INTEGER NOT NULL DEFAULT 0"] {
+            match conn.execute(&format!("ALTER TABLE repeats ADD COLUMN {column}"), []) {
                 Ok(_) => {}
                 Err(err) if err.to_string().contains("duplicate column") => {}
                 Err(err) => return Err(sql(err)),
@@ -1004,7 +1025,7 @@ impl Store {
     pub fn insert_repeat(&self, row: &RepeatRow) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.execute(
-            &format!("INSERT INTO repeats ({REPEAT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+            &format!("INSERT INTO repeats ({REPEAT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"),
             params![
                 row.id,
                 row.job_key,
@@ -1016,7 +1037,9 @@ impl Store {
                 row.last_job,
                 row.accounted_job,
                 row.next_at,
-                row.note
+                row.note,
+                row.lent_to,
+                row.may_yield as i64
             ],
         )
         .map(|_| ())
@@ -1071,17 +1094,97 @@ impl Store {
         .map_err(sql)
     }
 
-    /// The repeats whose next start is due and that have no run: each is
-    /// owed the next free slot, before any push.
-    pub fn repeats_waiting(&self, now: i64) -> Result<usize, StoreError> {
+    /// The repeats whose next start is due, that have no run and whose
+    /// turn no job holds: each is owed the next free slot, before any
+    /// push. While pushes are refused (`demand`), one that may give its
+    /// turn does not count: it is `yielding`.
+    pub fn repeats_waiting(&self, now: i64, demand: bool) -> Result<usize, StoreError> {
+        self.count_repeats(
+            "r.next_at <= ?1 AND NOT EXISTS
+               (SELECT 1 FROM jobs j WHERE j.id = r.last_job AND j.ended_at IS NULL)
+             AND NOT EXISTS
+               (SELECT 1 FROM jobs j WHERE j.id = r.lent_to AND j.ended_at IS NULL)
+             AND NOT (?2 AND r.may_yield = 1 AND r.lent_to IS NULL)",
+            now,
+            demand,
+        )
+    }
+
+    /// The repeats giving their turn now: due, no run, `may_yield`, not
+    /// lent, while pushes are refused.
+    pub fn repeats_yielding(&self, now: i64, demand: bool) -> Result<usize, StoreError> {
+        self.count_repeats(YIELDING, now, demand)
+    }
+
+    /// The repeats whose turn a job holds now.
+    pub fn repeats_lent(&self) -> Result<usize, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT COUNT(*) FROM repeats r WHERE r.next_at <= ?1 AND NOT EXISTS
-               (SELECT 1 FROM jobs j WHERE j.id = r.last_job AND j.ended_at IS NULL)",
-            [now],
+            "SELECT COUNT(*) FROM repeats r WHERE EXISTS
+               (SELECT 1 FROM jobs j WHERE j.id = r.lent_to AND j.ended_at IS NULL)",
+            [],
             |row| row.get::<_, i64>(0),
         )
         .map(|n| n.max(0) as usize)
+        .map_err(sql)
+    }
+
+    fn count_repeats(&self, filter: &str, now: i64, demand: bool) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row(
+            &format!("SELECT COUNT(*) FROM repeats r WHERE {filter}"),
+            params![now, demand as i64],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n.max(0) as usize)
+        .map_err(sql)
+    }
+
+    /// The repeat that has given its turn the longest, to lend it to `job`.
+    pub fn lend_repeat(&self, now: i64, job: &str) -> Result<Option<String>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let id: Option<String> = conn
+            .query_row(
+                &format!(
+                    "SELECT r.id FROM repeats r WHERE {YIELDING} ORDER BY r.next_at, r.rowid LIMIT 1"
+                ),
+                params![now, 1i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        if let Some(id) = &id {
+            conn.execute(
+                "UPDATE repeats SET lent_to = ?2, note = NULL WHERE id = ?1",
+                params![id, job],
+            )
+            .map_err(sql)?;
+        }
+        Ok(id)
+    }
+
+    /// The job that held its turn ended: owed the next slot, and it runs
+    /// once before it may give its turn again.
+    pub fn repeat_returned(&self, id: &str, now: i64) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "UPDATE repeats SET lent_to = NULL, may_yield = 0, next_at = MIN(next_at, ?2) WHERE id = ?1",
+            params![id, now],
+        )
+        .map(|_| ())
+        .map_err(sql)
+    }
+
+    /// `POST /v1/repeats/{id}/run`: due now, owed the next slot, its last
+    /// run counted as it is, and no giving of its turn before it runs.
+    pub fn repeat_run_now(&self, id: &str, now: i64) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "UPDATE repeats SET next_at = ?2, may_yield = 0, lent_to = NULL, note = NULL,
+               accounted_job = last_job WHERE id = ?1",
+            params![id, now],
+        )
+        .map(|n| n > 0)
         .map_err(sql)
     }
 
@@ -1090,25 +1193,28 @@ impl Store {
     pub fn repeat_started(&self, id: &str, job: &str, next_at: i64) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.execute(
-            "UPDATE repeats SET last_job = ?2, runs = runs + 1, next_at = ?3, note = NULL WHERE id = ?1",
+            "UPDATE repeats SET last_job = ?2, runs = runs + 1, next_at = ?3, note = NULL,
+               lent_to = NULL, may_yield = 0 WHERE id = ?1",
             params![id, job, next_at],
         )
         .map(|_| ())
         .map_err(sql)
     }
 
-    /// The end of `job` counted: the failures in a row and the next start.
+    /// The end of `job` counted: the failures in a row, the next start, and
+    /// whether it may give its turn then.
     pub fn repeat_accounted(
         &self,
         id: &str,
         job: &str,
         failures: i64,
         next_at: i64,
+        may_yield: bool,
     ) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.execute(
-            "UPDATE repeats SET accounted_job = ?2, failures = ?3, next_at = ?4 WHERE id = ?1",
-            params![id, job, failures, next_at],
+            "UPDATE repeats SET accounted_job = ?2, failures = ?3, next_at = ?4, may_yield = ?5 WHERE id = ?1",
+            params![id, job, failures, next_at, may_yield as i64],
         )
         .map(|_| ())
         .map_err(sql)
