@@ -1206,3 +1206,21 @@ Cost:
 - **Port to process needs root**; the service runs as root. Run as another user, ports show without their process (`coverage.listeners: partial`).
 - **The web panel can now show tokens.** A session stolen from the administrator reads them all; it could already push jobs with them. Sessions stay 12 hours, cookies `__Host-`, `HttpOnly`, `SameSite=Strict`, and every request is in the access log.
 
+
+## A client's link steps to its view through a page, and `upgrade` is the install line by name (0.2.62)
+
+Context: in the owner's tests a client's link said "no longer valid" now and then, mostly on a phone, and worked after switching the phone's browser to its desktop mode. Reproduced with a Chromium phone: a link typed in the address bar opened the view; the same link tapped from another site's page (what WhatsApp, Telegram or an e-mail app does) did not. `/v/SECRET` set the cookie and answered `303` to `/view`; the cookie is `SameSite=Strict`, and a browser sends no such cookie on any step of a redirect that started on another site. The desktop mode reloads the page, a navigation of the browser's own, and then the cookie went. The owner also asked for an update by a name easy to remember, on servers where he downloads `install.sh` again.
+
+Decision:
+- **`/v/SECRET` answers a page of its own** that sets the cookie and goes to `/view` by a `meta refresh`: a navigation of the panel's own site, so the `Strict` cookie goes with it. The cookie stays `Strict`; `Lax` would also work, and would let the cookie go on every navigation from any site.
+- **`/view` with no valid link says which case it is**: no cookie (open the link received, in this browser; how to leave an app's browser), a link that ran out (the day), a revoked or rotated one. An expired link at `/v/` is not counted as a wrong try.
+- **What helps the owner see it worked**: `/web` shows each link's last opening and whether from a phone, in memory only; **Copy with a message for the client** puts two lines around the link.
+- **Pages ask less**: none while hidden; the client's view says when the panel does not answer; the page's files answer `304` with an ETag; the monitor asks a server for its ended jobs only when `/metrics` counts another one (or after two minutes), and for diagnostics only from 0.2.61 on.
+- **`shutup-and-run upgrade` runs `install.sh` from `main`** with `SHUTUP_AND_RUN_UPGRADE=1` and none of the caller's other settings but `NO_UFW`, `NO_JOURNALD` and `URL`. The script stays the one place with the rules of an update (the profile kept, `/health`, the rollback). It learns the newest release from GitHub's `releases/latest` redirect, with no API and no token, and does nothing when it is already there. A machine with only the relay or only internet sharing gets the binary and those services started again; before, the plain line would have installed a worker there.
+
+Cost:
+- **The link takes one more page**, an instant, with a link of its own for a browser that does not follow the refresh.
+- **The last opening is lost at a restart** of the panel: it is a hint, not a record (the access log is the record).
+- **The ended jobs can be up to two minutes late** when a job ends and another leaves the history at once (the count by reason does not change).
+- **`upgrade` runs a script from `main`**, as the one-line install does; whoever can push to `main` can change what it does. It is the same trust as the install line, said by name.
+- **`upgrade` on Windows and a phone only prints their line**: replacing the `.exe` that runs it, or Termux's binary, is the install line's job there.
