@@ -183,5 +183,42 @@ done
 check_server "after the rollback"
 ok "broken binary rolled back"
 
+# 9. `shutup-and-run upgrade` (0.2.62): the same update by name. A setting
+# of the caller's shell that would change what the machine is does not reach
+# the script: the server stays a server.
+SHUTUP_AND_RUN_PROFILE=worker SHUTUP_AND_RUN_NO_UFW=1 /usr/local/bin/shutup-and-run upgrade \
+  --bin "$bin" --script "$root/scripts/install.sh" >"$work/out" 2>&1 || { cat "$work/out"; fail "upgrade of a server"; }
+grep -q "updating the server profile" "$work/out" || { cat "$work/out"; fail "upgrade did not update the server"; }
+check_server "upgrade"
+ok "upgrade keeps the server"
+
+purge
+
+# 10. A machine with the relay only: upgrade replaces the binary and starts
+# the relay again, and installs no worker, no Docker step, no config.
+env SHUTUP_AND_RUN_BIN="$bin" SHUTUP_AND_RUN_NO_UFW=1 SHUTUP_AND_RUN_RELAY_SERVER=1 \
+  SHUTUP_AND_RUN_RELAY_AGENTS=127.0.0.1:17000 SHUTUP_AND_RUN_RELAY_PROXY=127.0.0.1:18080 \
+  bash "$root/scripts/install.sh" >"$work/out" 2>&1 || { cat "$work/out"; fail "relay install"; }
+relay_unit=$(sum /etc/systemd/system/shutup-and-run-relay.service)
+started=$(systemctl show -p ActiveEnterTimestampMonotonic --value shutup-and-run-relay)
+SHUTUP_AND_RUN_NO_UFW=1 /usr/local/bin/shutup-and-run upgrade --bin "$bin" --script "$root/scripts/install.sh" \
+  >"$work/out" 2>&1 || { cat "$work/out"; fail "upgrade of a relay"; }
+grep -q "^upgraded: " "$work/out" || { cat "$work/out"; fail "the relay's upgrade did not say so"; }
+[[ ! -e "$UNIT" ]] || fail "upgrade installed a worker on a relay"
+[[ ! -e "$ETC/config.toml" && ! -e "$ETC/config.json" ]] || fail "upgrade wrote a worker's config on a relay"
+[[ "$(sum /etc/systemd/system/shutup-and-run-relay.service)" == "$relay_unit" ]] || fail "upgrade changed the relay's unit"
+systemctl is-active --quiet shutup-and-run-relay || fail "the relay does not run after the upgrade"
+[[ "$(systemctl show -p ActiveEnterTimestampMonotonic --value shutup-and-run-relay)" != "$started" ]] ||
+  fail "the relay was not started again on the new binary"
+ok "upgrade of a relay only"
+
+# 11. Nothing installed: nothing to upgrade, said so.
+purge
+if "$bin" upgrade --bin "$bin" --script "$root/scripts/install.sh" >"$work/out" 2>&1; then
+  fail "upgrade with nothing installed succeeded"
+fi
+grep -q "nothing to upgrade" "$work/out" || { cat "$work/out"; fail "upgrade with nothing installed did not say why"; }
+ok "nothing to upgrade"
+
 purge
 echo "update: all passed ($(uname -m))"

@@ -50,6 +50,9 @@
 # certificate, the config and the history; then checks /health with the
 # token of that config, and puts the previous binary and unit back if it
 # does not answer. SHUTUP_AND_RUN_PROFILE=worker is a worker said by name.
+# Or, once installed (0.2.62), the same update by name, which also updates a
+# machine with only the relay or only internet sharing:
+#   sudo shutup-and-run upgrade
 # Remove it:           sudo bash scripts/install.sh --uninstall
 # Remove config too:    sudo bash scripts/install.sh --uninstall --purge
 set -euo pipefail
@@ -60,6 +63,7 @@ ETC=/etc/shutup-and-run
 LIB=/var/lib/shutup-and-run
 UNIT=/etc/systemd/system/shutup-and-run.service
 RELAY_UNIT=/etc/systemd/system/shutup-and-run-relay.service
+INTERNET_UNIT=/etc/systemd/system/shutup-and-run-internet.service
 JOURNALD=/etc/systemd/journald.conf.d/shutup-and-run.conf
 PORT="${SHUTUP_AND_RUN_PORT:-8787}"
 server=
@@ -111,6 +115,22 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   exit 0
 fi
 
+# `shutup-and-run upgrade` (0.2.62): an update of what is here, and nothing
+# more. It sets SHUTUP_AND_RUN_UPGRADE=1 and no other setting. A worker or a
+# server is updated by the plain line, below; a machine with only the relay
+# or only internet sharing gets the new binary and its services started
+# again on it. With none of them here there is nothing to update.
+upgrade=
+if [[ "${SHUTUP_AND_RUN_UPGRADE:-}" == 1 ]]; then
+  upgrade=1
+  unset SHUTUP_AND_RUN_JOIN SHUTUP_AND_RUN_RELAY SHUTUP_AND_RUN_LEND_INTERNET \
+    SHUTUP_AND_RUN_INTERNET_ONLY SHUTUP_AND_RUN_RELAY_SERVER
+  if [[ ! -f "$UNIT" && ! -f "$RELAY_UNIT" && ! -f "$INTERNET_UNIT" ]]; then
+    echo "no service of shutup-and-run here (worker, server, relay or internet sharing): nothing to upgrade. To install it, run the install line (README)." >&2
+    exit 1
+  fi
+fi
+
 # The person's yes to lending the internet: a relay given, or the poll URL
 # to ask for one.
 lend=
@@ -128,6 +148,10 @@ fi
 relay_server=
 if [[ "${SHUTUP_AND_RUN_RELAY_SERVER:-}" == 1 ]]; then
   relay_server=1
+fi
+# An upgrade of a machine with no worker: the binary only, no Docker.
+if [[ -n "$upgrade" && ! -f "$UNIT" ]]; then
+  internet_only=1
 fi
 
 # An update keeps the profile the service runs (0.2.53): the plain line is
@@ -322,6 +346,7 @@ rollback() {
   systemctl reset-failed "$NAME" >/dev/null 2>&1 || true
   systemctl restart "$NAME" || true
   if [[ -f "$RELAY_UNIT" ]]; then systemctl restart "$NAME-relay" || true; fi
+  if [[ -f "$INTERNET_UNIT" ]]; then systemctl restart "$NAME-internet" || true; fi
   echo "rolled back: the previous binary and unit run again. The config files were not changed by the rollback." >&2
 }
 # Any later step that fails puts them back too.
@@ -339,6 +364,19 @@ replaced=1
 # The relay runs this same binary: an update starts it again on the new one.
 if [[ -f "$RELAY_UNIT" && -z "$relay_server" ]]; then
   systemctl restart "$NAME-relay" || true
+fi
+# So does internet sharing (0.2.62; before, it ran the old one until a reboot).
+if [[ -f "$INTERNET_UNIT" && -z "$lend" ]]; then
+  systemctl restart "$NAME-internet" || true
+fi
+if [[ -n "$upgrade" && ! -f "$UNIT" ]]; then
+  for unit in "$NAME-relay" "$NAME-internet"; do
+    if [[ -f "/etc/systemd/system/${unit}.service" ]]; then
+      echo "${unit}: $(systemctl is-active "$unit" 2>/dev/null || true)"
+    fi
+  done
+  echo "upgraded: $("$PREFIX/$NAME" --version 2>/dev/null || echo "$NAME")"
+  exit 0
 fi
 
 # The operator's relay: a token, a unit, and what to tell the clients.
