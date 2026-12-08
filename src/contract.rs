@@ -75,6 +75,8 @@ const JOB_EXAMPLES: &[(&str, &str)] = &[
 ];
 /// A job of a Windows server (0.2.51): its image is a script's address.
 const SCRIPT_EXAMPLE: (&str, &str) = example!("job-request.script.json");
+/// A job a server starts again by itself (0.2.60).
+const REPEAT_EXAMPLE: (&str, &str) = example!("job-request.repeat.json");
 const POLL_ANSWER_EXAMPLES: &[(&str, &str)] = &[
     example!("poll-response.task.json"),
     example!("poll-response.bare-task.json"),
@@ -337,6 +339,92 @@ async fn documented_job_requests_are_accepted_by_a_push() {
     let nulls = r#"{"image":"alpine","job_key":null,"command":null,"timeout_secs":null,"cpu":null,"memory":null,"shm":null,"callback_url":null}"#;
     assert_valid(&request, &parse(nulls, "nulls"), "nulls");
     assert_eq!(push(&m.app, nulls).await.0, StatusCode::ACCEPTED);
+}
+
+// 1a. A server repeats a job that has `repeat`: the answers, the list and
+// the refusals are the documented ones; anywhere else it is refused.
+#[tokio::test]
+async fn a_server_repeats_the_example_and_shows_the_repeat_as_documented() {
+    let request = schema("job-request.schema.json");
+    let result = schema("job-result.schema.json");
+    let view = schema("job-result.schema.json#/$defs/repeat");
+    let (name, text) = REPEAT_EXAMPLE;
+    let body = parse(text, name);
+    assert_valid(&request, &body, name);
+
+    let elsewhere = machine(2, "", &[]);
+    let (status, refused) = push(&elsewhere.app, text).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    let m = machine(
+        2,
+        "pull_policy = \"missing\"",
+        &[
+            ("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server"),
+            ("SHUTUP_AND_RUN_MAX_JOB_MEMORY", "1g"),
+            ("SHUTUP_AND_RUN_MIN_FREE_MEMORY", "0"),
+            ("SHUTUP_AND_RUN_MIN_FREE_DISK", "0"),
+        ],
+    );
+    let (status, job) = push(&m.app, text).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_valid(&result, &job, name);
+    assert_eq!(job["repeat"], body["repeat"]);
+    let (status, again) = push(&m.app, text).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_valid(&view, &again, "the repeat of a job_key");
+    assert_eq!(again["id"], job["repeat_id"]);
+    let (status, list) = call(&m.app, "GET", "/v1/repeats", Some(TOKEN), Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["limit"], 2);
+    for item in list["repeats"].as_array().unwrap() {
+        assert_valid(&view, item, "GET /v1/repeats");
+    }
+    assert!(!list.to_string().contains("REPLACE_WITH_QUEUE_TOKEN"));
+
+    for (plan, says) in [
+        (json!({"after_secs": 5}), "after_secs"),
+        (
+            json!({"after_secs": 60, "night_hours": "23-04"}),
+            "go together",
+        ),
+    ] {
+        let mut bad = body.clone();
+        bad["repeat"] = plan;
+        bad["job_key"] = json!("another");
+        assert!(!request.is_valid(&bad), "the schema refuses it too: {bad}");
+        let (status, refused) = push(&m.app, &bad.to_string()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains(says),
+            "{refused}"
+        );
+    }
+    let mut second = body.clone();
+    second["job_key"] = json!("queue-x-copy-2");
+    assert_eq!(
+        push(&m.app, &second.to_string()).await.0,
+        StatusCode::ACCEPTED
+    );
+    second["job_key"] = json!("queue-x-copy-3");
+    let (status, full) = push(&m.app, &second.to_string()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        full,
+        json!({"error": "this server already has 2 repeats, one per slot: stop one first",
+               "code": "REPEATS_FULL", "reason": "repeats_full", "limit": 2})
+    );
+    let id = job["repeat_id"].as_str().unwrap();
+    let (status, stopped) = call(
+        &m.app,
+        "DELETE",
+        &format!("/v1/repeats/{id}"),
+        Some(TOKEN),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stopped["stopped"], true);
 }
 
 // 1b. A Windows server takes the address of a script on its allowlist as the

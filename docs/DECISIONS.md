@@ -1167,3 +1167,21 @@ Cost:
 - **The baseline knows only what the monitor saw.** Hours it was off are missing; the ended jobs it learns from are the 20 it reads each time.
 - **No webhook.** The monitor connects to nothing but its servers and relays; outside the page there is a browser notice and the daily analysis link. A push to n8n or a chat is a later decision.
 
+
+## A job pushed to a server may come back by itself (repeat)
+
+Context: the owner's filing tasks run on servers with spare slots: two containers waiting for work for system x, two for system y. With no work a container ends in about 40 seconds, and the outside orchestrator is slow to push the next one, or fails to; the slots meant for that steady work sit empty. The owner wants some slots kept in repetition at an interval, the night's longer, and the rest left to the orchestrator's pushes when there is demand. Copies of a definition and definitions kept on the server were weighed and set aside: a job that comes back is enough.
+
+Decision:
+- **`repeat` in a push, on a server only:** `after_secs`, and optionally `night_hours` with `night_after_secs`. The request, env included, is kept in a `repeats` row of the history, and when a run ends, for any reason, the same request starts again after that wait, plus up to 20% so repeats pushed together drift apart. A run whose container could not be created backs off as a managed container does.
+- **Every run is an ordinary job:** the same admission, row, time limit, callback and cancel. The pass that starts what is due is the managed loop's, every 10 seconds and at each job's end.
+- **A repeat that is due is owed the next slot.** While one waits, a push is refused `429`, so the orchestrator's demand cannot starve it; a run of a repeat does not wait behind the others. At most `max_slots` repeats, so what waits is never more than the machine.
+- **`job_key` names the repeat**, so a push of the same key again answers with the repeat, and is free once it is stopped. `DELETE /v1/repeats/{id}` stops it and ends its run.
+- **The monitor shows them, stops them, and reuses a request.** **Reuse** fills the push form from `pushed.json`, the bursts this monitor sent as written, so a running or ended job can be pushed again with its `{{kv.NAME}}` intact.
+
+Cost:
+- **The server keeps a request's env** for as long as the repeat lives, in the history (root, mode 600). A push alone never did. It goes only into the run's container.
+- **The server starts jobs nobody pushed just then.** That is the scheduler this project did not have, kept to one rule: the same request, after a wait.
+- **A server with repeats never stays idle** for the 30 minutes its cleanup waits for; `cleanup_hours` or `POST /v1/maintenance/cleanup` between runs does it.
+- **A waiting repeat refuses pushes** for up to the 10 seconds the pass takes to start it. That is the priority the owner asked for; an orchestrator retries on `429`.
+- **No copies, cron or start time.** Two slots in repetition are two pushes; a time of day is only a longer wait.

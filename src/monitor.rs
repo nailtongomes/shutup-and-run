@@ -700,6 +700,9 @@ struct Answer {
     metrics: Metrics,
     /// `GET /v1/jobs?state=ended`, 0.2.38. None from an older server.
     ended: Option<Value>,
+    /// `GET /v1/repeats`, 0.2.60: read only when `/health` says the server
+    /// has some.
+    repeats: Option<Value>,
 }
 
 /// One request with the token, its answer read up to `MAX_ANSWER`: the
@@ -825,15 +828,24 @@ async fn read(server: &Server) -> Result<Answer, Fail> {
     )?;
     let metrics = call(&client, server, get.clone(), "/metrics", &seen).await?;
     // A server before 0.2.38 answers 400 here: the rest still stands.
-    let ended = call(&client, server, get, ENDED_PATH, &seen)
+    let ended = call(&client, server, get.clone(), ENDED_PATH, &seen)
         .await
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let repeats = if health["repeats"].as_u64().unwrap_or(0) > 0 {
+        call(&client, server, get, "/v1/repeats", &seen)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    } else {
+        None
+    };
     Ok(Answer {
         health,
         jobs,
         metrics: parse_metrics(&String::from_utf8_lossy(&metrics)),
         ended,
+        repeats,
     })
 }
 
@@ -929,6 +941,7 @@ struct Seen {
     jobs: Option<Value>,
     metrics: Option<Metrics>,
     ended: Option<Value>,
+    repeats: Option<Value>,
     history: VecDeque<Point>,
 }
 
@@ -964,6 +977,7 @@ impl Seen {
                 self.jobs = Some(answer.jobs);
                 self.metrics = Some(answer.metrics);
                 self.ended = answer.ended;
+                self.repeats = answer.repeats;
             }
             Err(Fail::Stop(code, detail)) => {
                 self.fail(code, detail, now);
@@ -1023,6 +1037,8 @@ pub struct Monitor {
     pub(crate) own: std::sync::OnceLock<SocketAddr>,
     /// What it notices in what it reads (`src/observe.rs`, 0.2.59).
     observe: Mutex<crate::observe::Observer>,
+    /// The bursts this monitor sent, newest last (`SENT_FILE`).
+    sent: Mutex<Vec<Sent>>,
     /// The web panel's own findings, from its access log (0.2.59).
     pub(crate) panel_findings: std::sync::OnceLock<PanelFindings>,
 }
@@ -1176,6 +1192,7 @@ impl Monitor {
             links: std::sync::OnceLock::new(),
             own: std::sync::OnceLock::new(),
             observe: Mutex::new(crate::observe::Observer::open(dir)),
+            sent: Mutex::new(read_sent(dir)),
             panel_findings: std::sync::OnceLock::new(),
         }))
     }
@@ -1368,6 +1385,7 @@ impl Monitor {
                     "jobs": s.jobs,
                     "metrics": s.metrics,
                     "ended": s.ended,
+                    "repeats": s.repeats,
                     "history": s.history,
                 })
             })
@@ -1629,6 +1647,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/servers/retry", post(retry_server))
         .route("/api/fingerprint", post(read_fingerprint))
         .route("/api/cancel", post(cancel))
+        .route("/api/repeats/stop", post(stop_repeat))
+        .route("/api/reuse", post(reuse))
         .route("/api/push", post(push))
         .route("/api/local/tasks", post(local_tasks))
         .route("/api/local/task", post(local_task))
@@ -1958,6 +1978,94 @@ async fn read_fingerprint(Json(form): Json<UrlForm>) -> Response {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Reuse: the request a job was pushed with, from this monitor
+
+/// `pushed.json` (mode 600, next to `monitor.json`): the last `MAX_SENT`
+/// bursts this monitor sent, as the person wrote them (`{{kv.NAME}}`,
+/// `{i}` and `{run}` unfilled, never a value of the store), with the ids
+/// the servers gave: what **Reuse** puts back in the push form.
+pub const SENT_FILE: &str = "pushed.json";
+pub const MAX_SENT: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sent {
+    pub server: String,
+    pub at: i64,
+    pub request: Value,
+    pub count: u32,
+    /// The jobs it started and the repeats it made.
+    pub ids: Vec<String>,
+}
+
+fn read_sent(dir: &Path) -> Vec<Sent> {
+    std::fs::read_to_string(dir.join(SENT_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+impl Monitor {
+    fn note_sent(&self, sent: Sent) {
+        let servers: Vec<String> = {
+            let book = self.book.lock().expect("book");
+            book.servers.iter().map(|s| s.name.clone()).collect()
+        };
+        let mut all = self.sent.lock().expect("sent");
+        // A server taken off the list takes its bursts with it.
+        all.retain(|s| servers.contains(&s.server));
+        all.push(sent);
+        let over = all.len().saturating_sub(MAX_SENT);
+        all.drain(..over);
+        let text = serde_json::to_string(&*all).unwrap_or_default();
+        drop(all);
+        if let Err(e) = write_private(&self.dir, SENT_FILE, &text) {
+            tracing::warn!(error = %e, "monitor: could not keep the burst for Reuse");
+        }
+    }
+
+    /// The request of the newest burst that started job or repeat `id` on
+    /// `server`.
+    fn sent_with(&self, server: &str, id: &str) -> Option<Sent> {
+        let all = self.sent.lock().expect("sent");
+        all.iter()
+            .rev()
+            .find(|s| s.server == server && s.ids.iter().any(|x| x == id))
+            .cloned()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReuseForm {
+    name: String,
+    /// A job's id or a repeat's.
+    ids: Vec<String>,
+}
+
+/// `POST /api/reuse`: the request a job (or its repeat) was pushed with
+/// from here. `found: false` when another caller pushed it: the page then
+/// fills what the server's lists show.
+async fn reuse(State(monitor): State<Arc<Monitor>>, Json(form): Json<ReuseForm>) -> Response {
+    let found = form
+        .ids
+        .iter()
+        .take(4)
+        .find_map(|id| monitor.sent_with(&form.name, id));
+    match found {
+        Some(sent) => Json(json!({
+            "ok": true,
+            "found": true,
+            "at": sent.at,
+            "request": sent.request,
+            "count": sent.count,
+        }))
+        .into_response(),
+        None => Json(json!({"ok": true, "found": false})).into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CancelForm {
@@ -1978,10 +2086,27 @@ impl Monitor {
     }
 }
 
+/// `POST /api/repeats/stop`: `DELETE /v1/repeats/{id}` on the server
+/// named `name`, after the page's confirmation: no run after this one,
+/// and this one ends now.
+async fn stop_repeat(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<CancelForm>,
+) -> Response {
+    if !job_id_ok(&form.id) {
+        return refused(StatusCode::BAD_REQUEST, "not a repeat id");
+    }
+    delete_on(&monitor, &form.name, &format!("/v1/repeats/{}", form.id)).await
+}
+
 async fn cancel_on(monitor: &Monitor, name: &str, id: &str) -> Response {
     if !job_id_ok(id) {
         return refused(StatusCode::BAD_REQUEST, "not a job id");
     }
+    delete_on(monitor, name, &format!("/v1/jobs/{id}")).await
+}
+
+async fn delete_on(monitor: &Monitor, name: &str, path: &str) -> Response {
     let Some(server) = monitor.server(name) else {
         return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
     };
@@ -1993,8 +2118,7 @@ async fn cancel_on(monitor: &Monitor, name: &str, id: &str) -> Response {
         Ok(client) => client,
         Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
     };
-    let path = format!("/v1/jobs/{id}");
-    let answer = call(&client, &server, reqwest::Method::DELETE, &path, &seen).await;
+    let answer = call(&client, &server, reqwest::Method::DELETE, path, &seen).await;
     monitor.wake.notify_one();
     match answer {
         Ok(body) => Json(json!({
@@ -2417,6 +2541,9 @@ struct Pushed {
     id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     job_key: Option<String>,
+    /// The repeat this push made, or the one its `job_key` names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repeat_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2474,6 +2601,7 @@ async fn push_one(
         status: 0,
         id: None,
         job_key,
+        repeat_id: None,
         reason: None,
         retry_after: None,
         error: None,
@@ -2499,6 +2627,13 @@ async fn push_one(
             out.status = status;
             out.retry_after = retry_after;
             out.id = text("id").filter(|_| (200..300).contains(&status));
+            out.repeat_id = text("repeat_id");
+            // A `200` for a repeat's job_key is the repeat itself: its id,
+            // and its run, if one runs.
+            if status == 200 && answer.get("runs").is_some() {
+                out.repeat_id = out.id.take();
+                out.id = text("job").filter(|_| answer["state"] == "running");
+            }
             // On a 200 `reason` is how that job ended, not a refusal.
             out.reason = text("reason").filter(|_| !(200..300).contains(&status));
             if status == 200 {
@@ -2567,6 +2702,20 @@ async fn push(State(monitor): State<Arc<Monitor>>, Json(form): Json<PushForm>) -
         all.extend(rest);
     }
     all.sort_by_key(|p| p.i);
+    let ids: Vec<String> = all
+        .iter()
+        .flat_map(|p| [p.id.clone(), p.repeat_id.clone()])
+        .flatten()
+        .collect();
+    if !ids.is_empty() {
+        monitor.note_sent(Sent {
+            server: server.name.clone(),
+            at: crate::status::now_unix(),
+            request: form.request.clone(),
+            count: form.count,
+            ids,
+        });
+    }
     if let Some(code) = all
         .iter()
         .find_map(|p| p.code.filter(|c| *c == TOKEN_REJECTED || *c == BANNED))
@@ -5182,6 +5331,14 @@ pub(crate) mod tests {
         auth_failures: u32,
         extra: &str,
     ) -> (String, Arc<Launcher>, Arc<MockRuntime>) {
+        worker_as(auth_failures, "none", extra).await
+    }
+
+    async fn worker_as(
+        auth_failures: u32,
+        profile: &str,
+        extra: &str,
+    ) -> (String, Arc<Launcher>, Arc<MockRuntime>) {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = temp_dir(&format!("worker-{n}"));
@@ -5193,7 +5350,7 @@ pub(crate) mod tests {
                 max_slots = 3
                 allowlist = ["alpine"]
                 history_path = '{}'
-                resource_profile = "none"
+                resource_profile = "{profile}"
                 auth_failures = {auth_failures}
                 {extra}
                 "#,
@@ -5605,6 +5762,93 @@ pub(crate) mod tests {
                 .0,
             StatusCode::BAD_REQUEST
         );
+    }
+
+    /// A repeat pushed from the page: read back with the server, its
+    /// request reused as it was written, stopped after a confirmation.
+    #[tokio::test]
+    async fn a_repeat_is_shown_reused_as_written_and_stopped() {
+        let (url, launcher, _mock) = worker_as(
+            30,
+            "server",
+            "pull_policy = \"missing\"\nmax_job_memory = \"100m\"",
+        )
+        .await;
+        let dir = temp_dir("repeat");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": TOKEN});
+        answer(&app, local("POST", "/api/servers", Some(add))).await;
+        let kv = json!({"name": "PORTAL", "value": "fake-portal-secret"});
+        assert_eq!(
+            answer(&app, local("POST", "/api/kv", Some(kv))).await.0,
+            StatusCode::OK
+        );
+        let request = json!({
+            "image": "alpine",
+            "job_key": "queue-x-{i}",
+            "env": {"PASSWORD": "{{kv.PORTAL}}"},
+            "repeat": {"after_secs": 120},
+        });
+        let burst = json!({"name": "s1", "request": request, "count": 2});
+        let (status, body) = answer(&app, local("POST", "/api/push", Some(burst.clone()))).await;
+        assert_eq!(
+            (status, body["accepted"].clone()),
+            (StatusCode::OK, json!(2)),
+            "{body}"
+        );
+        let repeat = body["jobs"][0]["repeat_id"].as_str().unwrap().to_string();
+        let job = body["jobs"][0]["id"].as_str().unwrap().to_string();
+        // Again: the same two repeats, nothing new.
+        let (_, again) = answer(&app, local("POST", "/api/push", Some(burst))).await;
+        assert_eq!(
+            (again["accepted"].clone(), again["already_there"].clone()),
+            (json!(0), json!(2)),
+            "{again}"
+        );
+        assert_eq!(again["jobs"][0]["repeat_id"], repeat.as_str());
+
+        monitor.poll_all().await;
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        let s1 = &state["servers"][0];
+        assert_eq!(s1["health"]["repeats"], 2);
+        assert_eq!(
+            s1["repeats"]["repeats"].as_array().unwrap().len(),
+            2,
+            "{s1}"
+        );
+
+        // Reuse gives the request as written: the value's name, not the value.
+        for ids in [json!([job]), json!(["unknown", repeat])] {
+            let form = json!({"name": "s1", "ids": ids});
+            let (_, reused) = answer(&app, local("POST", "/api/reuse", Some(form))).await;
+            assert_eq!(reused["found"], true, "{reused}");
+            assert_eq!(reused["request"], request);
+            assert_eq!(reused["count"], 2);
+        }
+        let file = std::fs::read_to_string(dir.join(SENT_FILE)).unwrap();
+        assert!(file.contains("{{kv.PORTAL}}") && !file.contains("fake-portal-secret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(SENT_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let form = json!({"name": "s1", "ids": ["pushed-elsewhere"]});
+        let (_, other) = answer(&app, local("POST", "/api/reuse", Some(form))).await;
+        assert_eq!(other["found"], false);
+
+        let stop = json!({"name": "s1", "id": repeat});
+        let (status, stopped) = answer(&app, local("POST", "/api/repeats/stop", Some(stop))).await;
+        assert_eq!(status, StatusCode::OK, "{stopped}");
+        assert_eq!(stopped["job"]["job_stopped"], true);
+        assert_eq!(launcher.store().repeat_count().unwrap(), 1);
+        let bad = json!({"name": "s1", "id": "../jobs"});
+        let (status, _) = answer(&app, local("POST", "/api/repeats/stop", Some(bad))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

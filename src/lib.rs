@@ -33,6 +33,7 @@ pub mod poll;
 pub mod reach;
 pub mod registry;
 pub mod relay;
+pub mod repeat;
 pub mod resources;
 pub mod runtime;
 pub mod safety;

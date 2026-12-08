@@ -2,8 +2,8 @@
 """A made-up scene for the monitor's pictures (scripts/monitor-screenshots.sh).
 
 Two servers and one relay that answer what the monitor reads, on 127.0.0.1
-only: /health, /v1/jobs?state=running and ended, /metrics, a job's screen
-(a page in place of noVNC's), and the relay's GET /pcs. Every name, address and token here is invented: the addresses are
+only: /health, /v1/jobs?state=running and ended, /v1/repeats, /metrics, a
+job's screen (a page in place of noVNC's), and the relay's GET /pcs. Every name, address and token here is invented: the addresses are
 the documentation ranges (203.0.113.0/24, 198.51.100.0/24).
 
     python3 -I scripts/monitor-scene.py BASE_PORT TOKEN
@@ -53,6 +53,27 @@ def running(server):
     ]
 
 
+def repeats(server):
+    """Server one keeps two filing queues in repetition (0.2.60)."""
+    if server != 0:
+        return []
+    now = int(time.time())
+    plan = {"after_secs": 300, "night_hours": "23-04", "night_after_secs": 1800}
+    one = lambda rid, key, state, runs, job, ended_ago, nxt: {  # noqa: E731
+        "id": rid, "job_key": key, "image": IMAGE, "concurrency_key": key,
+        "repeat": plan, "created_at": now - 2 * 86400, "state": state, "runs": runs,
+        "failures": 0, "job": job, "last_started_at": now - ended_ago - 41,
+        "last_ended_at": None if state == "running" else now - ended_ago,
+        "last_exit_code": None if state == "running" else 0,
+        "last_reason": None if state == "running" else "exited",
+        "next_at": None if state == "running" else now + nxt, "note": None,
+    }
+    return [
+        one("r1d4e8a0c2f6b9e3", "queue-x", "interval", 412, "9d2e4f6a8b0c1d3e5f7a9b1c", 95, 230),
+        one("r7b3c5d9e1f0a2c4", "queue-y", "interval", 398, "3c5e7a9b1d2f4e6a8c0b2d4f", 210, 140),
+    ]
+
+
 def ended(limit):
     now = int(time.time())
     out = []
@@ -91,6 +112,8 @@ def health(server):
         "slots_free": total - jobs,
         "mode": "jobs",
         "version": "0.2.47",
+        "repeats": len(repeats(server)),
+        "repeats_waiting": 0,
         "machine": {
             "profile": "server",
             "cpus": 8 if server == 0 else 4,
@@ -182,6 +205,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "color:#cfe3ff;font:20px sans-serif;display:grid;place-items:center;height:100vh'>"
                     f"<p>screen of job {job} (made up)</p>")
             return self.send(page.encode(), "text/html")
+        if path.startswith("/v1/repeats"):
+            return self.send({"limit": health(n)["slots_total"], "waiting": 0, "repeats": repeats(n)})
         if path == "/metrics":
             now = int(time.time())
             return self.send((METRICS % (now - 86400, now - 3 * 86400)).encode(), "text/plain")

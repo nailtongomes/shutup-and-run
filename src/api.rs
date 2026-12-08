@@ -33,7 +33,10 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
     // A server's own: elsewhere the cleanup runs by itself once a day, and
     // the daemon's other images and volumes are its owner's.
     if launcher.settings().server {
-        router = router.route("/v1/maintenance/cleanup", post(cleanup));
+        router = router
+            .route("/v1/maintenance/cleanup", post(cleanup))
+            .route("/v1/repeats", get(list_repeats))
+            .route("/v1/repeats/{id}", get(repeat_status).delete(stop_repeat));
     }
     router
         .route("/health", get(health))
@@ -111,9 +114,8 @@ fn normalize_ip(ip: IpAddr) -> String {
 
 async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
     match launcher.slots().await {
-        Ok(slots) => (
-            StatusCode::OK,
-            Json(json!({
+        Ok(slots) => {
+            let mut body = json!({
                 "status": if slots.draining { "draining" } else { "ok" },
                 "version": env!("CARGO_PKG_VERSION"),
                 "draining": slots.draining,
@@ -122,9 +124,15 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 "slots_free": slots.free,
                 "mode": if launcher.managed_mode().unwrap_or(false) { "managed" } else { "jobs" },
                 "machine": launcher.machine_health(),
-            })),
-        )
-            .into_response(),
+            });
+            // A server's: how many repeats it keeps, and how many are owed
+            // a slot now (`slots_free` already leaves those out).
+            if launcher.settings().server {
+                body["repeats"] = json!(launcher.store().repeat_count().unwrap_or(0));
+                body["repeats_waiting"] = json!(slots.waiting);
+            }
+            (StatusCode::OK, Json(body)).into_response()
+        }
         Err(_) => {
             let draining = launcher.draining().unwrap_or(false);
             (
@@ -175,7 +183,20 @@ async fn metrics(State(launcher): State<Arc<Launcher>>) -> Response {
 }
 
 async fn create_job(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {
-    let request = match launch_request_from_slice(&body) {
+    let mut value = match serde_json::from_slice::<Value>(&body) {
+        Ok(value) => value,
+        Err(_) => {
+            return error_body(
+                StatusCode::BAD_REQUEST,
+                "invalid JSON",
+                Some(json!({"reason": "bad_request"})),
+            )
+        }
+    };
+    if let Some(plan) = value.as_object_mut().and_then(|map| map.remove("repeat")) {
+        return create_repeat(&launcher, value, plan).await;
+    }
+    let request = match launch_request_from_value(value) {
         Ok(request) => request,
         Err(_) => {
             return error_body(
@@ -196,6 +217,136 @@ async fn create_job(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Respo
     }
 }
 
+fn err_text(limit: usize) -> String {
+    LaunchError::RepeatsFull { limit }.to_string()
+}
+
+fn bad_request(message: &str) -> Response {
+    error_body(
+        StatusCode::BAD_REQUEST,
+        message,
+        Some(json!({"reason": "bad_request"})),
+    )
+}
+
+/// `POST /v1/jobs` with `repeat`, on a server: the first run now, then the
+/// same request again after each run ends (`src/repeat.rs`). `job_key`
+/// names the repeat, not a run: sent again, it answers `200` with the
+/// repeat that has it, and starts nothing.
+async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) -> Response {
+    if !launcher.settings().server {
+        return bad_request(
+            "repeat is for a server (resource_profile = \"server\"): this machine does not repeat jobs",
+        );
+    }
+    let plan = match crate::repeat::Plan::parse(plan) {
+        Ok(plan) => plan,
+        Err(message) => return bad_request(&message),
+    };
+    let key = match value.as_object_mut().and_then(|map| map.remove("job_key")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(key)) => match crate::launcher::validate_job_key(Some(key)) {
+            Ok(key) => key,
+            Err(err) => return refusal(err),
+        },
+        Some(_) => return bad_request("invalid JSON"),
+    };
+    let request = match launch_request_from_value(value.clone()) {
+        Ok(request) => request,
+        Err(_) => return bad_request("invalid JSON"),
+    };
+    let store = launcher.store();
+    if let Some(key) = &key {
+        match store.repeat_by_key(key) {
+            Ok(Some(row)) => {
+                let view = crate::repeat::view(store, &row, launcher.now());
+                return (StatusCode::OK, Json(view)).into_response();
+            }
+            Ok(None) => {}
+            Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+        }
+    }
+    let id = crate::launcher::random_id();
+    let stored = value.to_string();
+    let plan_text = serde_json::to_string(&plan).unwrap_or_default();
+    let repeating = crate::launcher::Repeating::New {
+        id: &id,
+        job_key: key.as_deref(),
+        request: &stored,
+        plan: &plan_text,
+    };
+    match launcher.launch_repeating(request, repeating).await {
+        Ok(job) => {
+            tracing::info!(repeat = %id, id = %job.id, image = %job.image, "repeat created");
+            let mut body = job_json(&job, false);
+            body["repeat_id"] = json!(id);
+            body["repeat"] = json!(plan);
+            (StatusCode::ACCEPTED, Json(body)).into_response()
+        }
+        Err(err) => refusal(err),
+    }
+}
+
+/// `GET /v1/repeats`: every repeat of this server, as `repeat::view` shows
+/// it: never its env, command or callback.
+async fn list_repeats(State(launcher): State<Arc<Launcher>>) -> Response {
+    let store = launcher.store();
+    match store.repeats() {
+        Ok(rows) => {
+            let now = launcher.now();
+            let repeats: Vec<Value> = rows
+                .iter()
+                .map(|row| crate::repeat::view(store, row, now))
+                .collect();
+            Json(json!({
+                "limit": launcher.settings().max_slots,
+                "waiting": store.repeats_waiting(now).unwrap_or(0),
+                "repeats": repeats,
+            }))
+            .into_response()
+        }
+        Err(err) => error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+    }
+}
+
+async fn repeat_status(State(launcher): State<Arc<Launcher>>, Path(id): Path<String>) -> Response {
+    let store = launcher.store();
+    match store.repeat(&id) {
+        Ok(Some(row)) => Json(crate::repeat::view(store, &row, launcher.now())).into_response(),
+        Ok(None) => error_body(StatusCode::NOT_FOUND, "no such repeat", None),
+        Err(err) => error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+    }
+}
+
+/// `DELETE /v1/repeats/{id}`: no run after this one, and this one ends now
+/// (as `DELETE /v1/jobs/{id}` ends it). The request it kept is deleted.
+async fn stop_repeat(State(launcher): State<Arc<Launcher>>, Path(id): Path<String>) -> Response {
+    let store = launcher.store();
+    let row = match store.repeat(&id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return error_body(StatusCode::NOT_FOUND, "no such repeat", None),
+        Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+    };
+    // Under the pass's lock, so it cannot start a run of it meanwhile.
+    let one = launcher.managed_pass.lock().await;
+    if let Err(err) = store.delete_repeat(&id) {
+        return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None);
+    }
+    drop(one);
+    let job_stopped = match row.last_job.as_deref() {
+        Some(job) => match launcher.stop(job).await {
+            Ok(stopped) => stopped,
+            Err(err) => {
+                tracing::warn!(repeat = %id, error = %err, "repeat stopped; its run could not be");
+                false
+            }
+        },
+        None => false,
+    };
+    tracing::info!(repeat = %id, job_stopped, "repeat stopped");
+    Json(json!({"id": id, "stopped": true, "job_stopped": job_stopped})).into_response()
+}
+
 /// A refused push: its status, its message, and `reason`, the stable word
 /// of each refusal (`no_slots`, `image_not_present`, ...), the label of
 /// `shutup_and_run_refusals_total`. A refusal that clears by waiting
@@ -211,14 +362,27 @@ fn refusal(err: LaunchError) -> Response {
     let mut response = match err {
         LaunchError::BadRequest(msg) => body(StatusCode::BAD_REQUEST, &msg, None),
         LaunchError::Forbidden => body(StatusCode::FORBIDDEN, "image is not allowlisted", None),
-        LaunchError::NoSlots { total, used } => body(
-            StatusCode::TOO_MANY_REQUESTS,
-            "no free slots",
-            Some(json!({
+        LaunchError::NoSlots {
+            total,
+            used,
+            waiting,
+        } => {
+            let mut extra = json!({
                 "slots_total": total,
                 "slots_used": used,
-                "slots_free": total.saturating_sub(used),
-            })),
+                "slots_free": total.saturating_sub(used + waiting),
+            });
+            // Only on a server whose repeats wait: the slots look free, and
+            // are theirs.
+            if waiting > 0 {
+                extra["repeats_waiting"] = json!(waiting);
+            }
+            body(StatusCode::TOO_MANY_REQUESTS, "no free slots", Some(extra))
+        }
+        LaunchError::RepeatsFull { limit } => body(
+            StatusCode::CONFLICT,
+            &err_text(limit),
+            Some(json!({"code": "REPEATS_FULL", "limit": limit})),
         ),
         LaunchError::Draining => body(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -461,6 +625,7 @@ async fn list_jobs(
                 "image": job.image,
                 "job_key": job.job_key,
                 "concurrency_key": row.concurrency_key,
+                "repeat_id": row.repeat,
                 "phase": if *starting { "starting" } else { "running" },
                 "started_at": job.started_at,
                 "cpu_ms": job.cpu_ms,
@@ -518,6 +683,7 @@ fn list_ended(launcher: &Launcher, limit: Option<&str>) -> Response {
                 "image": job.image,
                 "job_key": job.job_key,
                 "concurrency_key": row.concurrency_key,
+                "repeat_id": row.repeat,
                 "started_at": job.started_at,
                 "ended_at": job.ended_at,
                 "duration_secs": job.duration_secs(),
@@ -2767,6 +2933,249 @@ pub(crate) mod tests {
             .into_iter()
             .map(|answer| answer.unwrap())
             .collect()
+    }
+
+    async fn started(h: &Harness, n: u64) {
+        for _ in 0..300 {
+            if h.mock.start_count().await >= n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{n} starts never came");
+    }
+
+    async fn repeats(h: &Harness) -> Value {
+        let (status, body) = send(&h.app, "GET", "/v1/repeats", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    /// The owner's case: a worker that finds nothing to do ends in 40
+    /// seconds, and comes back by itself after its wait; pushes take the
+    /// free slots meanwhile, and wait behind it once it is due.
+    #[tokio::test]
+    async fn a_repeat_comes_back_after_its_wait_and_is_owed_the_next_slot() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let push = json!({
+            "image": WORKER,
+            "env": {"QUEUE": "x", "PORTAL_PASSWORD": "fake-secret-not-real"},
+            "callback_url": "https://callback.example.com/hook",
+            "job_key": "queue-x",
+            "repeat": {"after_secs": 120, "night_hours": "23-04", "night_after_secs": 900},
+        })
+        .to_string();
+        let (status, first) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+        let repeat = first["repeat_id"].as_str().unwrap().to_string();
+        let run1 = first["id"].as_str().unwrap().to_string();
+        assert_eq!(first["job_key"], Value::Null, "the key is the repeat's");
+        assert_eq!(first["repeat"]["after_secs"], 120);
+        started(&h, 1).await;
+        assert!(h.mock.specs().await[0].env.contains(&"QUEUE=x".to_string()));
+
+        // The same key again is that repeat: nothing new starts.
+        let (status, again) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(
+            (again["id"].as_str(), again["state"].as_str()),
+            (Some(repeat.as_str()), Some("running"))
+        );
+        assert_eq!(h.launcher.recent_jobs(10).unwrap().len(), 1);
+
+        let (_, health) = send(&h.app, "GET", "/health", None).await;
+        assert_eq!(
+            (
+                health["repeats"].as_u64(),
+                health["repeats_waiting"].as_u64()
+            ),
+            (Some(1), Some(0))
+        );
+        let (_, running) = send(&h.app, "GET", "/v1/jobs?state=running", None).await;
+        assert_eq!(running["jobs"][0]["repeat_id"], repeat.as_str());
+        let listed = repeats(&h).await;
+        assert_eq!(listed["repeats"][0]["state"], "running");
+        assert_eq!(listed["repeats"][0]["job_key"], "queue-x");
+        assert_eq!(listed["repeats"][0]["image"], WORKER);
+        let text = listed.to_string();
+        for never in [
+            "fake-secret-not-real",
+            "PORTAL_PASSWORD",
+            "callback.example.com",
+        ] {
+            assert!(!text.contains(never), "{never} in {text}");
+        }
+
+        // Nothing to do: it ends at 40 s. 1_700_000_040 is 22:14 UTC, day.
+        h.clock.set(1_700_000_040);
+        h.mock.stop(&run1, 0).await;
+        crate::repeat::pass(&h.launcher).await;
+        let view = &repeats(&h).await["repeats"][0];
+        assert_eq!(view["state"], "interval", "{view}");
+        let next = view["next_at"].as_i64().unwrap();
+        assert!(
+            (1_700_000_160..=1_700_000_184).contains(&next),
+            "120 s and up to a fifth: {next}"
+        );
+        assert_eq!(view["last_ended_at"], 1_700_000_040);
+
+        // In its wait, both slots are free for pushes.
+        for i in 0..2 {
+            let body = json!({"image": WORKER, "job_key": format!("demand-{i}")}).to_string();
+            let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        }
+        started(&h, 3).await;
+
+        // Due, no slot: it waits, and says why.
+        h.clock.set(next as u64);
+        crate::repeat::pass(&h.launcher).await;
+        let view = &repeats(&h).await["repeats"][0];
+        assert_eq!(view["state"], "waiting");
+        assert_eq!(view["note"], "no free slot (2 of 2 in use)");
+        let (_, health) = send(&h.app, "GET", "/health", None).await;
+        assert_eq!(
+            (
+                health["slots_free"].as_u64(),
+                health["repeats_waiting"].as_u64()
+            ),
+            (Some(0), Some(1))
+        );
+
+        // A push ends: its slot is the repeat's, not the next push's.
+        let demand = h
+            .launcher
+            .store()
+            .get_by_key("demand-0")
+            .unwrap()
+            .unwrap()
+            .id;
+        h.mock.stop(&demand, 0).await;
+        h.launcher.job(&demand, false).await.unwrap();
+        let late = json!({"image": WORKER, "job_key": "demand-late"}).to_string();
+        let (status, refused) = send(&h.app, "POST", "/v1/jobs", Some(&late)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+        assert_eq!(
+            (
+                refused["reason"].as_str(),
+                refused["repeats_waiting"].as_u64()
+            ),
+            (Some("no_slots"), Some(1))
+        );
+        crate::repeat::pass(&h.launcher).await;
+        started(&h, 4).await;
+        let view = &repeats(&h).await["repeats"][0];
+        assert_eq!(
+            (view["state"].as_str(), view["runs"].as_i64()),
+            (Some("running"), Some(2))
+        );
+        let run2 = view["job"].as_str().unwrap().to_string();
+        assert_ne!(run2, run1);
+        let spec = h.mock.specs().await.pop().unwrap();
+        assert!(spec
+            .env
+            .contains(&"PORTAL_PASSWORD=fake-secret-not-real".to_string()));
+
+        // Ended at 23:30 UTC: the night's wait.
+        h.clock.set(1_700_004_600);
+        h.mock.stop(&run2, 1).await;
+        crate::repeat::pass(&h.launcher).await;
+        let next = repeats(&h).await["repeats"][0]["next_at"].as_i64().unwrap();
+        assert!(
+            (1_700_005_500..=1_700_005_680).contains(&next),
+            "900 s and up to a fifth: {next}"
+        );
+
+        // Stopped: no run after this, the key is free again.
+        h.clock.set(next as u64);
+        crate::repeat::pass(&h.launcher).await;
+        started(&h, 5).await;
+        let run3 = repeats(&h).await["repeats"][0]["job"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (status, stopped) =
+            send(&h.app, "DELETE", &format!("/v1/repeats/{repeat}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{stopped}");
+        assert_eq!(stopped["job_stopped"], true);
+        assert!(h.mock.killed().await.contains(&run3));
+        assert_eq!(repeats(&h).await["repeats"], json!([]));
+        let (status, _) = send(&h.app, "DELETE", &format!("/v1/repeats/{repeat}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        h.clock.set(next as u64 + 3600);
+        crate::repeat::pass(&h.launcher).await;
+        assert_eq!(h.mock.start_count().await, 5, "nothing after a stop");
+        let (status, _) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn a_repeat_is_a_servers_only_one_per_slot_and_a_start_failure_backs_off() {
+        let h = harness(2);
+        let body = json!({"image": "alpine", "repeat": {"after_secs": 60}}).to_string();
+        let (status, answer) = json_of(
+            h.app
+                .clone()
+                .oneshot(post(&body, Some(TOKEN)))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            answer["error"].as_str().unwrap().contains("for a server"),
+            "{answer}"
+        );
+        let (status, _) = send(&h.app, "GET", "/v1/repeats", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let bad = json!({"image": WORKER, "repeat": {"after_secs": 5}}).to_string();
+        let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            answer["error"].as_str().unwrap().contains("after_secs"),
+            "{answer}"
+        );
+
+        h.mock.fail_start(true).await;
+        let body = json!({"image": WORKER, "repeat": {"after_secs": 300}}).to_string();
+        for _ in 0..2 {
+            let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        }
+        let (status, full) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            (
+                full["code"].as_str(),
+                full["reason"].as_str(),
+                full["limit"].as_u64()
+            ),
+            (Some("REPEATS_FULL"), Some("repeats_full"), Some(2))
+        );
+
+        // The container could not be created: the managed backoff, not the
+        // 300 s, and the count says so.
+        for _ in 0..300 {
+            if h.launcher.unfinished().await.unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        crate::repeat::pass(&h.launcher).await;
+        let listed = repeats(&h).await;
+        for view in listed["repeats"].as_array().unwrap() {
+            assert_eq!(
+                (view["state"].as_str(), view["failures"].as_i64()),
+                (Some("backoff"), Some(1)),
+                "{view}"
+            );
+            assert_eq!(view["last_reason"], "start_failed");
+            assert_eq!(view["next_at"], 1_700_000_030);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

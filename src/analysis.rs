@@ -280,7 +280,10 @@ pub fn server(p: &Pseudo, s: &Value, ended: Option<&Value>) -> Value {
         "failing_since": s["failing_since"],
         "version": health["version"],
         "health": health.is_object().then(|| {
-            let mut h = pick(health, &["status", "draining", "mode", "slots_total", "slots_used", "slots_free"]);
+            let mut h = pick(
+                health,
+                &["status", "draining", "mode", "slots_total", "slots_used", "slots_free", "repeats", "repeats_waiting"],
+            );
             h["machine"] = pick(&health["machine"], &MACHINE);
             h
         }),
