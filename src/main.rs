@@ -93,6 +93,7 @@ async fn main() -> ExitCode {
         Some("jobs") => shutup_and_run::jobs::jobs_cli(rest),
         Some("managed") => shutup_and_run::managed::managed_cli(rest),
         Some("doctor") => shutup_and_run::cli::doctor_cli(rest).await,
+        Some("diagnostics") => shutup_and_run::diagnostics::cli(rest).await,
         Some("safety") => shutup_and_run::cli::safety_cli(rest),
         Some("pause") => shutup_and_run::cli::pause_cli(true, rest),
         Some("resume") => shutup_and_run::cli::pause_cli(false, rest),

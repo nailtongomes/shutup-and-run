@@ -132,12 +132,38 @@ pub trait Runtime: Send + Sync {
     async fn screen_address(&self, _id: &str) -> Result<Option<SocketAddr>, RuntimeError> {
         Ok(None)
     }
+    /// Every container the daemon keeps, this worker's and anyone else's,
+    /// for a server's diagnostics (`src/diagnostics.rs`): read only, and a
+    /// container that is not a job is inspected for what it may do. A
+    /// runtime without a daemon to ask says none.
+    async fn containers(&self) -> Result<Vec<Container>, RuntimeError> {
+        Ok(Vec::new())
+    }
     /// The end of a container's stdout and stderr, at most `max_bytes`, for
     /// the job's log file. A runtime that streams overrides this.
     async fn output(&self, id: &str, max_bytes: usize) -> Result<Vec<u8>, RuntimeError> {
         let text = self.tail_logs(id, 100_000).await?;
         Ok(crate::joblogs::clip(text.as_bytes(), max_bytes).to_vec())
     }
+}
+
+/// A container as a server's diagnostics see it. Its image is the daemon's
+/// text and goes out only through `diagnostics::clean`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Container {
+    /// Docker's full id: what `/proc/PID/cgroup` names.
+    pub id: String,
+    /// One of this worker's jobs (its label).
+    pub ours: bool,
+    pub running: bool,
+    pub image: String,
+    /// Inspected for containers that are not ours; None when not asked.
+    pub privileged: Option<bool>,
+    /// Ports published on the host: the address it listens on and the port.
+    pub published: Vec<(String, u16)>,
+    /// Its `json-file` log, and whether a `max-size` bounds it.
+    pub log_path: Option<String>,
+    pub log_bounded: bool,
 }
 
 /// One reading of a running container. Each part is None where the daemon

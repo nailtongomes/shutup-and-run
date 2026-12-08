@@ -1178,7 +1178,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         return next.run(request).await;
     }
     let Some(key) = web.admin_session(request.headers(), now) else {
-        if method == Method::GET && (path == "/" || path == "/web") {
+        if method == Method::GET && (path == "/" || path == "/web" || path == "/secrets") {
             return Redirect::to("/login").into_response();
         }
         return refused(
@@ -1186,7 +1186,9 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             "sign in with the credential at /login",
         );
     };
-    if (method == Method::GET && (path == "/" || path == "/web")) || method == Method::POST {
+    if (method == Method::GET && (path == "/" || path == "/web" || path == "/secrets"))
+        || method == Method::POST
+    {
         let what = if method == Method::POST {
             format!("POST {path}")
         } else {
@@ -2708,10 +2710,14 @@ mod tests {
             let (status, _, _, _) = call(&web, Call::get(path)).await;
             assert_eq!(status, StatusCode::OK, "{path}");
         }
-        for path in ["/app.js", "/web.js", "/docs"] {
+        for path in ["/app.js", "/web.js", "/docs", "/secrets.js", "/api/secrets"] {
             let (status, _, _, _) = call(&web, Call::get(path)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
         }
+        // The secrets page sends a stranger to the sign-in.
+        let (status, headers, _, _) = call(&web, Call::get("/secrets")).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/login");
 
         let credential = new_credential(&dir).unwrap();
         let kept = std::fs::read_to_string(dir.join(ADMIN_FILE)).unwrap();

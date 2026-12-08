@@ -35,6 +35,7 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
     if launcher.settings().server {
         router = router
             .route("/v1/maintenance/cleanup", post(cleanup))
+            .route("/v1/diagnostics", get(diagnostics))
             .route("/v1/repeats", get(list_repeats))
             .route("/v1/repeats/{id}", get(repeat_status).delete(stop_repeat));
     }
@@ -145,6 +146,17 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 .into_response()
         }
     }
+}
+
+/// A server's look at its own host (`src/diagnostics.rs`): read only,
+/// collected at most once a minute.
+async fn diagnostics(State(launcher): State<Arc<Launcher>>) -> Response {
+    let runtime = launcher.runtime().clone();
+    (
+        StatusCode::OK,
+        Json(crate::diagnostics::read(runtime.as_ref()).await),
+    )
+        .into_response()
 }
 
 async fn metrics(State(launcher): State<Arc<Launcher>>) -> Response {

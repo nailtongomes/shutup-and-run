@@ -2,7 +2,7 @@
 """A made-up scene for the monitor's pictures (scripts/monitor-screenshots.sh).
 
 Two servers and one relay that answer what the monitor reads, on 127.0.0.1
-only: /health, /v1/jobs?state=running and ended, /v1/repeats, /metrics, a
+only: /health, /v1/jobs?state=running and ended, /v1/repeats, /v1/diagnostics, /metrics, a
 job's screen (a page in place of noVNC's), and the relay's GET /pcs. Every name, address and token here is invented: the addresses are
 the documentation ranges (203.0.113.0/24, 198.51.100.0/24).
 
@@ -141,6 +141,50 @@ shutup_and_run_start_seconds_sum 2193
 """
 
 
+def diagnostics(server):
+    """A server's look at its host (0.2.61): the first one has an old
+    Selenium Grid open to the world, beside its jobs."""
+    now = int(time.time())
+    if server != 0:
+        return {"version": "0.2.61", "collected_at": now, "supported": True, "status": "ok",
+                "cpu": {"cpus": 4, "sample_secs": 2, "used_cpus": 0.4, "jobs_cpus": 0.3,
+                        "containers_cpus": 0.0, "host_cpus": 0.1, "top": []},
+                "containers": {"jobs_running": 1, "others_running": 0, "others_stopped": 0, "others": []},
+                "listeners": [{"port": 22, "bind": "any", "process": "sshd"}],
+                "persistence": {"entries": ["account:root"], "count": 1},
+                "memory": {"oom_kills": 0}, "findings": []}
+    return {
+        "version": "0.2.61", "collected_at": now, "supported": True, "status": "critical",
+        "cpu": {"cpus": 16, "sample_secs": 2, "used_cpus": 6.2, "jobs_cpus": 5.1, "containers_cpus": 0.9,
+                "host_cpus": 0.2, "top": [
+                    {"pid": 4101, "name": "chrome", "where": "job", "image": "ghcr.io/example/rpa-robot:2.1",
+                     "root": False, "cpu_percent": 96.5, "memory_bytes": 612_000_000},
+                    {"pid": 2210, "name": "java", "where": "container", "image": "selenium/standalone-chrome:4",
+                     "root": True, "cpu_percent": 88.0, "memory_bytes": 905_000_000},
+                    {"pid": 4180, "name": "python3", "where": "job", "image": "ghcr.io/example/rpa-robot:2.1",
+                     "root": False, "cpu_percent": 41.2, "memory_bytes": 210_000_000}]},
+        "containers": {"jobs_running": 5, "others_running": 1, "others_stopped": 0, "others": [
+            {"id": "3f9a1c2b7d10", "image": "selenium/standalone-chrome:4", "running": True, "privileged": False,
+             "published": [{"port": 4444, "bind": "any"}], "log_bytes": 52_000_000, "log_bounded": False}]},
+        "listeners": [{"port": 22, "bind": "any", "process": "sshd"},
+                      {"port": 4444, "bind": "any", "process": "docker-proxy",
+                       "image": "selenium/standalone-chrome:4", "service": "selenium-grid"},
+                      {"port": 8787, "bind": "any", "process": "shutup-and-run"}],
+        "memory": {"swap_used_bytes": 0, "pressure_some_avg300": 0.4, "oom_kills": 0},
+        "persistence": {"entries": ["account:root", "account:ops", "systemd:shutup-and-run.service#a1b2c3d4"],
+                        "count": 3},
+        "findings": [
+            {"code": "HOST_PORT_SENSITIVE", "severity": "critical", "subject": "4444",
+             "evidence": {"port": 4444, "bind": "any", "service": "selenium-grid",
+                          "reachable_from_outside": "not checked"},
+             "detail": {"process": "docker-proxy", "image": "selenium/standalone-chrome:4"},
+             "hint": "A service that answers without a password listens beyond loopback."},
+            {"code": "HOST_CONTAINER_FOREIGN", "severity": "notice", "subject": "",
+             "evidence": {"running": 1, "stopped": 0}, "detail": {"images": ["selenium/standalone-chrome:4"]},
+             "hint": "Containers that are not jobs run on this server."}],
+    }
+
+
 def pcs():
     now = int(time.time())
     up = lambda pc_id, frm, since, users, sent, version="0.2.47": {  # noqa: E731
@@ -205,6 +249,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "color:#cfe3ff;font:20px sans-serif;display:grid;place-items:center;height:100vh'>"
                     f"<p>screen of job {job} (made up)</p>")
             return self.send(page.encode(), "text/html")
+        if path == "/v1/diagnostics":
+            return self.send(diagnostics(n))
         if path.startswith("/v1/repeats"):
             return self.send({"limit": health(n)["slots_total"], "waiting": 0, "repeats": repeats(n)})
         if path == "/metrics":

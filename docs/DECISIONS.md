@@ -1185,3 +1185,24 @@ Cost:
 - **A server with repeats never stays idle** for the 30 minutes its cleanup waits for; `cleanup_hours` or `POST /v1/maintenance/cleanup` between runs does it.
 - **A waiting repeat refuses pushes** for up to the 10 seconds the pass takes to start it. That is the priority the owner asked for; an orchestrator retries on `429`.
 - **No copies, cron or start time.** Two slots in repetition are two pushes; a time of day is only a longer wait.
+
+## A server looks at its own host; the monitor shows its secrets on demand (0.2.61, issue #110)
+
+Context: issue #110 asked for early signs that a server is being misused or taken, readable by an AI. 0.2.59 did what the monitor could from the API: it says some CPU is not the jobs', not whose. The owner rents servers and is lent others, and wants to know none of them is contaminated: observing is enough, acting is not wanted. Separately, jobs failed on a Value that was not what the owner thought it had saved, and connecting n8n needs each server's token, which the monitor never showed again.
+
+Decision:
+- **The server reads its host, on demand, read only** (`src/diagnostics.rs`, `GET /v1/diagnostics`, `shutup-and-run diagnostics`): `/proc` (processes and their cgroup, `net/tcp*`, `meminfo`, `pressure/memory`, `vmstat`), Docker's container list (and an inspect of the containers that are not jobs), a few names under `/etc` and the home folders. Collected when asked, at most once a minute; no collector in the background, no history on the server.
+- **Where a process runs** comes from its cgroup: a job's container, another container, or the host. That is what tells a miner from a job.
+- **Names go out, short and plain.** A process's name is what found the Selenium miner; it is also text an attacker chooses. So a name passes `diagnostics::clean` (ASCII letters, digits, `._-:/@+`, 64 at most) and sits in `detail`, never in `evidence`; never a process's arguments or environment, a file's content or a log line. A file is said by its name and a hash of its content.
+- **The baseline is the monitor's**, not the server's: what starts by itself and the OOM count are kept in `observe.json`. A host that is taken could rewrite its own baseline; the monitor's is elsewhere.
+- **Advice only.** No finding kills, stops, closes a port or fixes anything. A sensitive port is "open beyond loopback", not "reachable from the internet": the server cannot see its firewall from inside, and says so (`reachable_from_outside: not checked`).
+- **Servers only.** A client's PC (`shared-pc`) is someone else's machine; reading its processes is not ours to do.
+- **Secrets, on its own page.** The monitor's Values and servers' tokens are shown and copied on `/secrets` when asked: Show asks once per visit and hides after a minute; the list gives each value's length and marks a space at an end or a line break without showing it; each shown is a log line by name. On the web panel it sits behind the administrator's session like every write.
+
+Cost:
+- **A taken host can lie.** Root on the host can hide a process from `/proc` or name it anything. This finds the careless and the common (an open Grid, a miner in plain sight, a new cron line), not a rootkit; an empty list is not proof.
+- **Two seconds per collection** while the CPU is sampled, every 5 minutes per server from the monitor; the reads themselves are milliseconds.
+- **Package updates change what starts by itself**: a new unit or cron file from `apt` is a `HOST_PERSISTENCE_CHANGED` to acknowledge.
+- **Port to process needs root**; the service runs as root. Run as another user, ports show without their process (`coverage.listeners: partial`).
+- **The web panel can now show tokens.** A session stolen from the administrator reads them all; it could already push jobs with them. Sessions stay 12 hours, cookies `__Host-`, `HttpOnly`, `SameSite=Strict`, and every request is in the access log.
+
