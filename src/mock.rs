@@ -235,7 +235,8 @@ impl Runtime for MockRuntime {
     async fn has_image(&self, image: &str) -> bool {
         let mut inner = self.inner.lock().await;
         inner.image_checks += 1;
-        inner.pulls.iter().any(|i| i == image)
+        // A Docker that does not answer knows of no image.
+        !inner.fail_list && inner.pulls.iter().any(|i| i == image)
     }
 
     async fn running_ids(&self) -> Result<Vec<String>, RuntimeError> {

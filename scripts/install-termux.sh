@@ -5,7 +5,8 @@
 #     | SHUTUP_AND_RUN_JOIN='sars://ID:PASSWORD@relay.example.com:7000?token=TOKEN' bash
 #
 # Downloads the release's Android binary and SHA256SUMS, checks one against
-# the other, installs it as $PREFIX/bin/shutup-and-run and, with
+# the other, installs it as $PREFIX/bin/shutup-and-run (and `shur`, a link
+# to it, where that name is free) and, with
 # SHUTUP_AND_RUN_JOIN (or SHUTUP_AND_RUN_RELAY), runs `internet on --wait 60`: it returns once the
 # phone is connected, or says why not. Run again, it is the update: `on`
 # stops the old version and starts the new one.
@@ -48,6 +49,10 @@ if [[ -z "$expected" || "$expected" != "$actual" ]]; then
 fi
 install -m 755 "$dir/$asset" "$PREFIX/bin/shutup-and-run"
 echo "installed $("$PREFIX/bin/shutup-and-run" version)"
+# `shur`, the short name (0.2.64): a link, only where the name is free.
+if [[ ! -e "$PREFIX/bin/shur" && ! -L "$PREFIX/bin/shur" ]]; then
+  ln -s "$PREFIX/bin/shutup-and-run" "$PREFIX/bin/shur"
+fi
 
 if [[ -n "${SHUTUP_AND_RUN_JOIN:-}" ]]; then
   args=(internet on --join "$SHUTUP_AND_RUN_JOIN" --wait 60)

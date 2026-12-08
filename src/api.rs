@@ -586,6 +586,7 @@ async fn image_state(
     };
     match launcher.image_state(&image).await {
         Ok(prepare) => (StatusCode::OK, Json(json!(prepare))).into_response(),
+        Err(LaunchError::Unavailable(msg)) => error_body(StatusCode::BAD_GATEWAY, &msg, None),
         Err(err) => error_body(StatusCode::BAD_REQUEST, &err.to_string(), None),
     }
 }
@@ -3030,12 +3031,19 @@ pub(crate) mod tests {
     async fn a_repeat_comes_back_after_its_wait_and_is_owed_the_next_slot() {
         let h = server_harness(2, "");
         prepared(&h.app, WORKER).await;
+        // `night_hours` is read on this machine's clock: the night is the
+        // local hour of 1_700_004_600, so the test passes in any zone (#116).
+        let local_hour =
+            |at: i64| (at + crate::lending::offset_secs(None, at)).rem_euclid(86_400) / 3600;
+        let hour = local_hour(1_700_004_600);
+        let night = format!("{:02}-{:02}", hour, (hour + 1) % 24);
+        assert_ne!(local_hour(1_700_000_040), hour);
         let push = json!({
             "image": WORKER,
             "env": {"QUEUE": "x", "PORTAL_PASSWORD": "fake-secret-not-real"},
             "callback_url": "https://callback.example.com/hook",
             "job_key": "queue-x",
-            "repeat": {"after_secs": 120, "night_hours": "23-04", "night_after_secs": 900},
+            "repeat": {"after_secs": 120, "night_hours": night, "night_after_secs": 900},
         })
         .to_string();
         let (status, first) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
@@ -3079,7 +3087,7 @@ pub(crate) mod tests {
             assert!(!text.contains(never), "{never} in {text}");
         }
 
-        // Nothing to do: it ends at 40 s. 1_700_000_040 is 22:14 UTC, day.
+        // Nothing to do: it ends at 40 s, an hour or more before the night.
         h.clock.set(1_700_000_040);
         h.mock.stop(&run1, 0).await;
         crate::repeat::pass(&h.launcher).await;
@@ -3149,7 +3157,7 @@ pub(crate) mod tests {
             .env
             .contains(&"PORTAL_PASSWORD=fake-secret-not-real".to_string()));
 
-        // Ended at 23:30 UTC: the night's wait.
+        // Ended inside the night: the night's wait.
         h.clock.set(1_700_004_600);
         h.mock.stop(&run2, 1).await;
         crate::repeat::pass(&h.launcher).await;
@@ -3356,6 +3364,49 @@ pub(crate) mod tests {
             (listed["yielding"].as_u64(), listed["lent"].as_u64()),
             (Some(0), Some(0))
         );
+    }
+
+    /// #116: with Docker down, a push to a server is `502` `unavailable`,
+    /// not `409` `IMAGE_NOT_PRESENT`, and a repeat's note says so.
+    #[tokio::test]
+    async fn a_docker_that_does_not_answer_is_not_an_absent_image() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let body =
+            json!({"image": WORKER, "job_key": "r", "repeat": {"after_secs": 30}}).to_string();
+        let (status, first) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+        started(&h, 1).await;
+        let run = first["id"].as_str().unwrap().to_string();
+        h.clock.set(1_700_000_010);
+        h.mock.stop(&run, 0).await;
+        crate::repeat::pass(&h.launcher).await;
+
+        h.mock.fail_lists(true).await;
+        h.clock.set(1_700_000_100);
+        let push = json!({"image": WORKER, "job_key": "zz"}).to_string();
+        let (status, refused) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{refused}");
+        assert_eq!(
+            (refused["reason"].as_str(), refused["error"].as_str()),
+            (Some("unavailable"), Some("docker is unavailable"))
+        );
+        let (status, state) = send(
+            &h.app,
+            "GET",
+            &format!("/v1/images/pull?image={WORKER}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{state}");
+        crate::repeat::pass(&h.launcher).await;
+        let view = &repeats(&h).await["repeats"][0];
+        assert_eq!(view["note"], "docker is unavailable", "{view}");
+        assert_ne!(view["state"], "backoff", "it is tried again at every pass");
+
+        h.mock.fail_lists(false).await;
+        crate::repeat::pass(&h.launcher).await;
+        started(&h, 2).await;
     }
 
     #[tokio::test]

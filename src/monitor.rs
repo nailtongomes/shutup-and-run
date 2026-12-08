@@ -1971,6 +1971,8 @@ async fn secrets_list(State(monitor): State<Arc<Monitor>>) -> Response {
 #[serde(deny_unknown_fields)]
 struct RevealForm {
     kind: String,
+    /// Not asked of `all` (#116).
+    #[serde(default)]
     name: String,
 }
 
@@ -6739,6 +6741,11 @@ pub(crate) mod tests {
         let (_, all) = answer(&app, reveal("all", "")).await;
         assert_eq!(all["value"]["servers"]["s1"]["token"], token["value"]);
         assert_eq!(all["value"]["values"]["PORTAL"], one["value"]);
+        // `all` needs no name (#116).
+        let bare = local("POST", "/api/secrets/reveal", Some(json!({"kind": "all"})));
+        let (status, bare) = answer(&app, bare).await;
+        assert_eq!(status, StatusCode::OK, "{bare}");
+        assert_eq!(bare["value"], all["value"]);
         assert_eq!(
             answer(&app, reveal("kv", "NOPE")).await.0,
             StatusCode::NOT_FOUND

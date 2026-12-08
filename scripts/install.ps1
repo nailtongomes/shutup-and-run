@@ -322,6 +322,17 @@ try {
     }
     if (-not ($env:Path -split ";" | Where-Object { $_ -eq $Dir })) { $env:Path = "$env:Path;$Dir" }
 
+    # `shur`, the short name (0.2.64): a one-line .cmd beside the .exe, made
+    # only where no other `shur` answers on the PATH.
+    $Shur = Join-Path $Dir "shur.cmd"
+    $Other = @(Get-Command shur -ErrorAction SilentlyContinue | Where-Object { $_.Source -ne $Shur })
+    if ($Other.Count -gt 0) {
+        Write-Host "$($Other[0].Source) is another shur: the short name was not made; shutup-and-run works as always"
+    } elseif (-not (Test-Path $Shur)) {
+        [IO.File]::WriteAllText($Shur, "@`"%~dp0shutup-and-run.exe`" %*`r`n", (New-Object Text.ASCIIEncoding))
+        Write-Host "short name: shur ($Shur)"
+    }
+
     $Join = $env:SHUTUP_AND_RUN_JOIN
     $Relay = if ($Join) { $null } else { $env:SHUTUP_AND_RUN_RELAY }
     # The person's yes to lending the internet; the poll URL says where.

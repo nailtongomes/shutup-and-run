@@ -146,6 +146,11 @@ jobs:
             $got = (Get-FileHash -Algorithm SHA256 $installed).Hash.ToLower()
             if ($got -ne $want) { throw "install.ps1 ($round): installed hash $got, expected $want" }
           }
+          # The short name (0.2.64): a .cmd beside the .exe that runs it.
+          $shur = Join-Path (Split-Path $installed) "shur.cmd"
+          $short = (cmd.exe /c "`"$shur`" version") -join ""
+          $long = (& $installed version) -join ""
+          if ($short -ne $long) { throw "shur.cmd answered '$short', the .exe '$long'" }
 
           # A wrong checksum installs nothing and leaves the old .exe.
           Set-Content -Encoding ascii -Path (Join-Path $rel "SHA256SUMS") -Value "$('0' * 64)  $asset"
@@ -681,6 +686,9 @@ jobs:
           docker pull hello-world
           sudo SHUTUP_AND_RUN_URL="http://127.0.0.1:8099/${ASSET}" \
             SHUTUP_AND_RUN_ALLOWLIST=ghcr.io/nailtongomes/shutup-and-run-smoke,hello-world bash scripts/install.sh
+          # The short name (0.2.64) is the same binary.
+          test "$(readlink /usr/local/bin/shur)" = /usr/local/bin/shutup-and-run
+          test "$(shur version)" = "$(shutup-and-run version)"
       - name: smoke the installed service
         timeout-minutes: 15
         run: |
@@ -697,6 +705,7 @@ jobs:
         run: |
           sudo bash scripts/install.sh --uninstall --purge
           test ! -e /usr/local/bin/shutup-and-run
+          test ! -L /usr/local/bin/shur
           test ! -e /etc/shutup-and-run
       # install.sh as the update (0.2.53): a worker and a server, each updated
       # by the plain line and with its profile said, beside a stray config,
