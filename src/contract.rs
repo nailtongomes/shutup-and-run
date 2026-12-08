@@ -55,6 +55,10 @@ const SCHEMAS: &[(&str, &str)] = &[
         include_str!("../docs/schemas/job-result.schema.json"),
     ),
     (
+        "diagnostics.schema.json",
+        include_str!("../docs/schemas/diagnostics.schema.json"),
+    ),
+    (
         "worker-config.schema.json",
         include_str!("../docs/schemas/worker-config.schema.json"),
     ),
@@ -425,6 +429,31 @@ async fn a_server_repeats_the_example_and_shows_the_repeat_as_documented() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(stopped["stopped"], true);
+}
+
+// 1c. A server's diagnostics of its host answer as documented; a machine
+// that is not a server has no such route.
+#[tokio::test]
+async fn a_servers_diagnostics_answer_as_documented() {
+    let view = schema("diagnostics.schema.json");
+    let elsewhere = machine(2, "", &[]);
+    let (status, _) = call(
+        &elsewhere.app,
+        "GET",
+        "/v1/diagnostics",
+        Some(TOKEN),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let m = machine(2, "", &[("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server")]);
+    let (status, _) = call(&m.app, "GET", "/v1/diagnostics", None, Vec::new()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = call(&m.app, "GET", "/v1/diagnostics", Some(TOKEN), Vec::new()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_valid(&view, &body, "GET /v1/diagnostics");
+    assert_eq!(body["supported"], cfg!(target_os = "linux"));
+    assert!(!body.to_string().contains(TOKEN));
 }
 
 // 1b. A Windows server takes the address of a script on its allowlist as the

@@ -1,4 +1,4 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
@@ -134,13 +134,33 @@ A server can keep answering while something else eats it: a Selenium Grid left o
 - **Acknowledge** marks a line as known (a service of yours on that host, an image you meant to run). It stays on the list, quiet, until it ends; if it comes back later it is new. A warning also comes once as a browser notice, when notices are on.
 - **What it learns** is in `observe.json` next to `monitor.json` (mode 600): per server one line per hour for 7 days (load, the jobs' CPU, slots, the lowest memory and disk, readings busy with no job) and, per image without its tag, the duration, CPU and network of its last 50 ended jobs. A server's first day is learning: nothing is "new" in it. A server taken off the list takes its lines with it.
 - **In the analysis link** as `observation`: the findings (servers, relays and images as the same pseudonyms, a job by when it started, never its id) and the hourly lines, with a note on how to read them for a threat. Paste the day's link into an AI and ask "is any server doing work that is not mine?".
-- **Its limit:** the monitor sees what the servers' API says, not processes, ports, logins or containers that are not jobs. It tells you that something is not yours, not what it is; an empty list is not proof that a host is clean. Looking into the host itself is the next step (a later release).
+- **Its limit:** from the API alone, the monitor tells you that something is not yours, not what it is. A server of 0.2.61 or later also says what it is (below); an empty list is still not proof that a host is clean.
+
+### The host itself (0.2.61)
+
+Every 5 minutes the monitor also asks each server `GET /v1/diagnostics` ([SERVER.md](SERVER.md#the-host-itself-diagnostics-0261)): the server's own read-only look at its host. The server's card gets a **Host** line (the CPU used by the jobs, other containers and the host, the busiest processes, the ports open beyond loopback, the containers that are not jobs), and its findings join the Observation card with the names they involve, apart from the evidence:
+
+| Code | Says |
+|---|---|
+| `HOST_PROCESS_BUSY` | A process that is not a job keeps 80% of a CPU or more in every reading for 10 minutes: on the host or in a container that is not a job. |
+| `HOST_PORT_SENSITIVE` | A service that answers without a password by default listens beyond loopback (Selenium Grid, Docker's API, a browser's debugging port, Redis, MongoDB, VNC...). Critical for the ones hosts are taken through. |
+| `HOST_CONTAINER_PRIVILEGED`, `HOST_CONTAINER_FOREIGN` | A privileged container that is not a job (critical); containers that are not jobs (a notice to acknowledge when they are yours). |
+| `HOST_ROOT_ACCOUNT_EXTRA` | An account besides root with uid 0. |
+| `HOST_PERSISTENCE_CHANGED` | Against the first reading the monitor kept: a unit, a cron file, sudoers, an account or SSH keys added, removed or changed; said for a day, with the names. |
+| `HOST_MEMORY_PRESSURE`, `HOST_OOM_KILLS` | Processes waited for memory (PSI over 5 minutes); the kernel killed some for memory since the last reading. |
+| `HOST_LOG_UNBOUNDED`, `HOST_VAR_LOG_LARGE` | A container's log over 1 GiB with no limit; `/var/log` over 8 GiB. |
+
+What starts by itself and the OOM count are kept per server in `observe.json`. In the analysis link a `HOST_*` finding carries its code and numbers only: the names (a process, an image, a unit) stay on the panel.
 
 ### Repeats and Reuse (0.2.60)
 
 A server's jobs pushed with `repeat` come back by themselves after each run ([SERVER.md](SERVER.md#jobs-that-come-back-by-themselves-repeat-0260)). The monitor reads `GET /v1/repeats` of a server whose `/health` says it has some, and shows them under its running jobs: the wait (and the night's), the state, the next start, the runs and the last end. **Stop repeating**, after a confirmation, is `DELETE /v1/repeats/ID`: its run ends and it does not come back. **+ Repeat** in the push form adds a `repeat` to the request, and the checks before a push say whether that server repeats and how many it has.
 
 **Reuse**, on a running or ended job and on a repeat, puts back in the push form the request it was pushed with from this monitor, as written: `{{kv.NAME}}`, `{i}` and `{run}` unfilled. The last 100 bursts are kept in `pushed.json`, next to `monitor.json` (mode 600, never a value of the store); a server removed takes its bursts with it. For a job pushed by another caller it fills what the server's lists show (image, `concurrency_key`, `repeat`) and says that env and command are yours to write. Neither goes in the analysis link, which only counts the repeats (`repeats`, `repeats_waiting` in a server's health).
+
+### Secrets (0.2.61)
+
+**Secrets**, in the monitor's header, is a page of its own with every Value of the store (`{{kv.NAME}}`) and every server's token, hidden. **Show** asks once per visit and shows one; it hides again after a minute. **Copy** copies one; **Copy all as JSON** copies every server (URL and token) and every Value, for n8n or another orchestrator. Without showing anything, each value says its length and is marked when it has a space at an end or a line break: the usual paste gone wrong, the reason a job got a value you did not mean. Each one shown is a line in the monitor's log with its name, never its value; on the web panel the access log has each request too. It is the administrator's: a client's link never reaches it.
 
 ### A job's screen
 
