@@ -31,6 +31,13 @@ pub const MAX_AFTER_SECS: u64 = 86_400;
 pub const JITTER_PERCENT: u64 = 20;
 /// The `next_at` of a repeat whose run has not been counted yet: not due.
 pub const NOT_DUE: i64 = i64::MAX / 2;
+/// A run that ended by itself in less than this found nothing to do: a
+/// repeat with `yield` may give its next turn (0.2.63).
+pub const IDLE_RUN_SECS: i64 = 90;
+/// How long after a push was refused for lack of a slot idle repeats with
+/// `yield` keep giving their turn: an orchestrator that sends every few
+/// minutes finds the slot on its next send.
+pub const DEMAND_SECS: i64 = 300;
 
 /// `repeat` in a push.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +48,11 @@ pub struct Plan {
     pub night_hours: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub night_after_secs: Option<u64>,
+    /// 0.2.63: when its last run was idle and pushes are being refused,
+    /// it gives its turn to them (`yielding`), and gets it back when the
+    /// job that took it ends (`lent`).
+    #[serde(rename = "yield", default, skip_serializing_if = "std::ops::Not::not")]
+    pub yields: bool,
 }
 
 impl Plan {
@@ -100,15 +112,29 @@ pub fn jitter(id: &str, runs: i64, wait: u64) -> u64 {
     hasher.finish() % (wait * JITTER_PERCENT / 100 + 1)
 }
 
-/// The next start after `job` ended: `(failures in a row, when)`.
-fn account(row: &RepeatRow, plan: &Plan, job: Option<&JobRecord>, now: i64) -> (i64, i64) {
+/// The next start after `job` ended: `(failures in a row, when, whether
+/// it may give that turn)`. Only a run that ended by itself, quickly, was
+/// idle; a repeat that found work keeps its turn.
+fn account(row: &RepeatRow, plan: &Plan, job: Option<&JobRecord>, now: i64) -> (i64, i64, bool) {
     let ended = job.and_then(|job| job.ended_at).unwrap_or(now);
     if job.is_some_and(|job| job.reason.as_deref() == Some(REASON_START_FAILED)) {
         let failures = row.failures + 1;
-        return (failures, ended + crate::managed::backoff_secs(failures));
+        return (
+            failures,
+            ended + crate::managed::backoff_secs(failures),
+            false,
+        );
     }
+    let idle = job.is_some_and(|job| {
+        job.reason.as_deref() == Some(crate::REASON_EXITED)
+            && ended.saturating_sub(job.started_at) < IDLE_RUN_SECS
+    });
     let wait = plan.wait_secs(ended, crate::lending::offset_secs(None, ended));
-    (0, ended + (wait + jitter(&row.id, row.runs, wait)) as i64)
+    (
+        0,
+        ended + (wait + jitter(&row.id, row.runs, wait)) as i64,
+        plan.yields && idle,
+    )
 }
 
 /// A refusal that clears by itself: the repeat stays due and is tried at
@@ -152,6 +178,7 @@ async fn one(
     let now = launcher.now();
     let mut next_at = row.next_at;
     let mut failures = row.failures;
+    let mut may_yield = row.may_yield;
     if let Some(last) = row.last_job.as_deref() {
         if row.accounted_job.as_deref() != Some(last) {
             // Docker is asked: a container that ended with nobody told is
@@ -162,11 +189,32 @@ async fn one(
                 // Docker did not answer: nothing is known, nothing is done.
                 Err(_) => return Ok(()),
             };
-            (failures, next_at) = account(&row, &plan, job.as_ref(), now);
-            store.repeat_accounted(&row.id, last, failures, next_at)?;
+            (failures, next_at, may_yield) = account(&row, &plan, job.as_ref(), now);
+            store.repeat_accounted(&row.id, last, failures, next_at, may_yield)?;
+        }
+    }
+    // Its turn was lent to a push: it waits for that job's end, then is
+    // owed the next slot and runs once before it may give its turn again.
+    if let Some(lent) = row.lent_to.as_deref() {
+        match launcher.job(lent, false).await {
+            Ok(Some(job)) if !job.is_finished() => return Ok(()),
+            Ok(_) => {
+                store.repeat_returned(&row.id, now)?;
+                next_at = next_at.min(now);
+                may_yield = false;
+            }
+            Err(_) => return Ok(()),
         }
     }
     if next_at > now {
+        return Ok(());
+    }
+    if may_yield && launcher.demand() {
+        let why = "gives its turn: pushes were refused for lack of a slot";
+        if row.note.as_deref() != Some(why) {
+            tracing::info!(repeat = %row.id, "repeat idle, gives its turn to pushes");
+            store.repeat_deferred(&row.id, why, None)?;
+        }
         return Ok(());
     }
     let request = serde_json::from_str::<Value>(&row.request)
@@ -212,7 +260,8 @@ async fn one(
 }
 
 /// A repeat as the API shows it: never its env, command or callback.
-pub fn view(store: &Store, row: &RepeatRow, now: i64) -> Value {
+/// `demand`: pushes were refused lately, so one that may gives its turn.
+pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
     let plan = serde_json::from_str::<Plan>(&row.plan).ok();
     let request = serde_json::from_str::<Value>(&row.request).unwrap_or(Value::Null);
     let last = row
@@ -220,8 +269,19 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64) -> Value {
         .as_deref()
         .and_then(|id| store.get(id).ok().flatten());
     let running = last.as_ref().is_some_and(|job| !job.is_finished());
+    let lent_to = row.lent_to.as_deref().filter(|id| {
+        store
+            .get(id)
+            .ok()
+            .flatten()
+            .is_some_and(|job| !job.is_finished())
+    });
     let state = if running {
         "running"
+    } else if lent_to.is_some() {
+        "lent"
+    } else if row.next_at <= now && row.may_yield && row.lent_to.is_none() && demand {
+        "yielding"
     } else if row.next_at >= NOT_DUE {
         // Ended a moment ago: the pass counts it within seconds.
         "ended"
@@ -248,6 +308,7 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64) -> Value {
         "last_exit_code": last.as_ref().and_then(|job| job.exit_code),
         "last_reason": last.as_ref().and_then(|job| job.reason.clone()),
         "next_at": (!running && row.next_at < NOT_DUE).then_some(row.next_at),
+        "lent_to": lent_to,
         "note": row.note,
     })
 }
@@ -295,6 +356,73 @@ mod tests {
             let err = Plan::parse(bad.clone()).unwrap_err();
             assert!(err.contains(says), "{bad}: {err}");
         }
+    }
+
+    /// 0.2.63: only a run that ended by itself in under `IDLE_RUN_SECS`
+    /// was idle, and only a repeat with `yield` may give its turn then.
+    #[test]
+    fn only_an_idle_run_of_a_repeat_with_yield_may_give_its_turn() {
+        let yields = Plan::parse(json!({"after_secs": 60, "yield": true})).unwrap();
+        let keeps = Plan::parse(json!({"after_secs": 60})).unwrap();
+        assert!(yields.yields && !keeps.yields);
+        // Written back as it came: `yield` only when true.
+        assert_eq!(
+            serde_json::to_value(&keeps).unwrap(),
+            json!({"after_secs": 60})
+        );
+        assert_eq!(
+            serde_json::to_value(&yields).unwrap(),
+            json!({"after_secs": 60, "yield": true})
+        );
+        let err = Plan::parse(json!({"after_secs": 60, "yield": "yes"})).unwrap_err();
+        assert!(err.contains("repeat:"), "{err}");
+
+        let row = RepeatRow {
+            id: "r".into(),
+            job_key: None,
+            request: "{}".into(),
+            plan: "{}".into(),
+            created_at: 0,
+            runs: 1,
+            failures: 0,
+            last_job: Some("j".into()),
+            accounted_job: None,
+            next_at: NOT_DUE,
+            note: None,
+            lent_to: None,
+            may_yield: false,
+        };
+        let run = |secs: i64, reason: &str| JobRecord {
+            id: "j".into(),
+            image: "worker".into(),
+            job_key: None,
+            started_at: 1_000,
+            ended_at: Some(1_000 + secs),
+            exit_code: Some(0),
+            reason: Some(reason.into()),
+            callback_url: None,
+            logs: None,
+            oom_killed: false,
+            cpu_ms: None,
+            memory_peak: None,
+            network_bytes: None,
+            disk_bytes: None,
+            pull: None,
+        };
+        let may = |plan: &Plan, job: JobRecord| account(&row, plan, Some(&job), 5_000).2;
+        assert!(may(&yields, run(40, crate::REASON_EXITED)));
+        assert!(may(&yields, run(IDLE_RUN_SECS - 1, crate::REASON_EXITED)));
+        assert!(
+            !may(&yields, run(IDLE_RUN_SECS, crate::REASON_EXITED)),
+            "it worked"
+        );
+        assert!(!may(&yields, run(10, crate::REASON_TIMEOUT)));
+        assert!(!may(&yields, run(10, crate::REASON_LAUNCHER)));
+        assert!(!may(&yields, run(10, REASON_START_FAILED)));
+        assert!(
+            !may(&keeps, run(40, crate::REASON_EXITED)),
+            "no yield, no giving"
+        );
     }
 
     #[test]

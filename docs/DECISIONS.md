@@ -1224,3 +1224,22 @@ Cost:
 - **The ended jobs can be up to two minutes late** when a job ends and another leaves the history at once (the count by reason does not change).
 - **`upgrade` runs a script from `main`**, as the one-line install does; whoever can push to `main` can change what it does. It is the same trust as the install line, said by name.
 - **`upgrade` on Windows and a phone only prints their line**: replacing the `.exe` that runs it, or Termux's binary, is the install line's job there.
+
+## An idle repeat may give its turn to pushes; a repeat may be started now (0.2.63)
+
+Context: the owner keeps every slot of a server with repeats, workers that look at a queue, find nothing and end in under a minute. While they cycle, the orchestrator's pushes are all refused: the slots are held by runs that do nothing, or owed to repeats due again. Nothing works and nothing new gets in. He also wanted to end a repeat's wait from the monitor, without waiting for its interval.
+
+Decision:
+- **`"yield": true` in `repeat`, per repeat, off by default.** The owner chooses which repeats give their turn; the others keep it whatever comes, so a few always watch their queues. Without it nothing changed.
+- **It gives its turn only when two things are true**: its last run ended by itself in under 90 seconds (`repeat::IDLE_RUN_SECS`: it found nothing; a timeout, a cancel or a start failure is not idle), and a push was refused `no_slots` in the last 5 minutes (`repeat::DEMAND_SECS`, `Launcher::demand`). The demand is what the server sees of the orchestrator: it has no queue of pushes, so a refusal is the only sign of one, and 5 minutes covers an orchestrator that sends every 4. Then the repeat is not owed a slot (`yielding`) and the orchestrator's next try finds it free.
+- **The push that takes it holds the repeat's turn** (`lent_to`); when that job ends, for any reason, the repeat is owed the next slot again, before any push, and runs once before it may give its turn again (`may_yield` cleared). Between two borrowed jobs its queue is looked at.
+- **Nothing that runs is stopped.** An idle run in progress is not cut to make room; the turn given is the next one.
+- **The demand is kept in memory.** A restart forgets it, and the repeats take their turns as before until the next refusal.
+- **`POST /v1/repeats/{id}/run`** ends a repeat's wait, whatever it is, and makes it owed the next slot; it is the monitor's **Start now**, after a confirmation. A run that has not ended is `409` `REPEAT_RUNNING`: there is no second run of a repeat at once.
+- **Fixed numbers, as the owner set them**: 90 seconds and 5 minutes, constants, no keys.
+
+Cost:
+- **A repeat that gives its turn can wait as long as the job that took it runs**, its timeout at most. That is the trade the owner asked for; marking only some repeats bounds it.
+- **A slot given may stay empty** for up to 5 minutes when the orchestrator stops sending: the repeat was idle anyway.
+- **"Idle" is a guess from the run's length.** A worker that does real work in under 90 seconds looks idle; one that waits 2 minutes for nothing does not. The number is the owner's, from his workers.
+- **A server before 0.2.63 refuses `yield`** (`400`, unknown field): a monitor or orchestrator sending it must know the server's version.

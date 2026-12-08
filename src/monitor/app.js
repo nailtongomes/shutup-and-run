@@ -181,27 +181,34 @@ function detail(s) {
 function repeatWait(p) {
   if (!p) return "–";
   const day = esc(fmt(T.repeat_every, span(p.after_secs)));
-  if (!p.night_hours) return day;
-  return `${day}<div class="muted">${esc(fmt(T.repeat_night, span(p.night_after_secs), p.night_hours))}</div>`;
+  const gives = p.yield ? `<div class="muted">↺ ${esc(T.repeat_yields)}</div>` : "";
+  if (!p.night_hours) return day + gives;
+  return `${day}<div class="muted">${esc(fmt(T.repeat_night, span(p.night_after_secs), p.night_hours))}</div>${gives}`;
 }
 function repeatsCard(s) {
   const list = (s.repeats && s.repeats.repeats) || [];
   if (!list.length) return "";
-  let out = `<div class="card"><h2>${esc(T.repeats_title)} <span class="muted">${list.length}/${esc(s.repeats.limit ?? "–")}</span></h2>
+  const turns = [s.repeats.yielding ? fmt(T.repeats_yielding, s.repeats.yielding) : "", s.repeats.lent ? fmt(T.repeats_lent, s.repeats.lent) : ""].filter(Boolean).join(" · ");
+  let out = `<div class="card"><h2>${esc(T.repeats_title)} <span class="muted">${list.length}/${esc(s.repeats.limit ?? "–")}${turns ? " · " + esc(turns) : ""}</span></h2>
     <p class="muted small">${esc(T.repeats_lead)}</p><div class="table-wrap"><table><thead><tr>
     <th>${esc(T.id)}</th><th>${esc(T.job_key)}</th><th>${esc(T.image)}</th><th>${esc(T.repeat_wait)}</th>
     <th>${esc(T.repeat_state)}</th><th>${esc(T.repeat_next)}</th><th>${esc(T.repeat_runs)}</th><th>${esc(T.repeat_last)}</th><th></th></tr></thead><tbody>`;
   for (const r of list) {
     const st = (T.repeat_states && T.repeat_states[r.state]) || r.state;
     const cls = r.state === "backoff" ? "bad" : r.state === "waiting" ? "warn" : r.state === "running" ? "ok" : "";
+    const lent = r.state === "lent" && r.lent_to ? `<div class="small muted mono" title="${esc(r.lent_to)}">→ ${esc(String(r.lent_to).slice(0, 12))}</div>` : "";
+    // A server of 0.2.63 or later (its list counts `yielding`) has the route;
+    // one that runs has no wait to end.
+    const runNow = r.state !== "running" && r.state !== "ended" && s.repeats.yielding !== undefined
+      ? `<button type="button" class="small" data-run-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.run_repeat)}</button>` : "";
     const last = r.last_ended_at ? `${esc(clock(r.last_ended_at))}<div class="muted">${esc(outcome({ reason: r.last_reason, exit_code: r.last_exit_code }))}</div>` : "–";
     const next = r.next_at ? (r.next_at <= state.now ? T.repeat_states.waiting : `${clock(r.next_at)} (${span(r.next_at - state.now)})`) : "–";
     out += `<tr><td class="mono" title="${esc(r.id)}">${esc(String(r.id).slice(0, 12))}</td>
       <td class="mono">${esc(r.job_key ?? "–")}</td><td class="mono">${esc(r.image ?? "–")}</td>
       <td class="small">${repeatWait(r.repeat)}</td>
-      <td class="${cls}">${esc(st)}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
+      <td class="${cls}">${esc(st)}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}${lent}${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
       <td>${esc(r.state === "running" ? "–" : next)}</td><td>${esc(r.runs)}</td><td class="small">${last}</td>
-      <td class="actions"><button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
+      <td class="actions">${runNow}<button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
         <button type="button" class="small danger" data-stop-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.stop_repeat)}</button></td></tr>`;
   }
   return out + `</tbody></table></div></div>`;
@@ -244,7 +251,7 @@ async function reuse(id, repeat) {
 }
 
 // The push form's + Repeat: adds or takes away `repeat` in the request.
-const REPEAT_EXAMPLE = { after_secs: 300, night_hours: "23-04", night_after_secs: 1800 };
+const REPEAT_EXAMPLE = { after_secs: 300, night_hours: "23-04", night_after_secs: 1800, yield: false };
 function pushRequest() { try { return JSON.parse($("push-request").value); } catch (_) { return null; } }
 function repeatButton() {
   const r = pushRequest();
@@ -506,6 +513,14 @@ document.addEventListener("click", async (event) => {
     el.disabled = true;
     const r = await call("/api/repeats/stop", { name: selected, id: d.stopRepeat });
     flash(r.ok ? fmt(T.repeat_stopped, String(d.stopRepeat).slice(0, 12)) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
+    setTimeout(refresh, 1500);
+  } else if (d.runRepeat) {
+    if (!(await ask({ text: fmt(T.confirm_run_repeat, String(d.runRepeat).slice(0, 12), d.key || "–", selected), ok: T.run_repeat, cancel: T.keep }))) return;
+    el.disabled = true;
+    const r = await call("/api/repeats/run", { name: selected, id: d.runRepeat });
+    const answer = (r.data && r.data.answer) || {};
+    const done = r.ok && r.data.ok;
+    flash(done ? fmt(T.repeat_run, String(d.runRepeat).slice(0, 12)) : [answer.error || r.data.error, r.data.hint].filter(Boolean).join(" — "), done ? "ok" : "bad");
     setTimeout(refresh, 1500);
   } else if (d.reuse !== undefined) {
     reuse(d.reuse, d.repeat);

@@ -317,6 +317,10 @@ pub struct Launcher {
     pub(crate) managed_pass: Mutex<()>,
     /// Told when a person changed something about a managed container.
     pub(crate) managed_changed: tokio::sync::Notify,
+    /// When a push was last refused for lack of a slot (0.2.63): while it
+    /// is less than `repeat::DEMAND_SECS` ago, an idle repeat with `yield`
+    /// gives its turn. Memory only: a restart forgets it.
+    demand_at: std::sync::atomic::AtomicI64,
     /// Jobs answered with 202 whose image is still being pulled. They hold a
     /// slot. This set is memory only: after a restart such a row has no
     /// container and reconcile closes it.
@@ -446,6 +450,7 @@ impl Launcher {
             stops: Mutex::new(HashSet::new()),
             managed_pass: Mutex::new(()),
             managed_changed: tokio::sync::Notify::new(),
+            demand_at: std::sync::atomic::AtomicI64::new(i64::MIN / 2),
             starting: Mutex::new(HashSet::new()),
             poll_error: std::sync::Mutex::new(None),
             last_poll: std::sync::Mutex::new(None),
@@ -467,6 +472,13 @@ impl Launcher {
 
     pub(crate) fn now(&self) -> i64 {
         self.clock.now_unix() as i64
+    }
+
+    /// Whether pushes were refused for lack of a slot in the last
+    /// `repeat::DEMAND_SECS`: idle repeats with `yield` give their turn.
+    pub(crate) fn demand(&self) -> bool {
+        let at = self.demand_at.load(std::sync::atomic::Ordering::Relaxed);
+        self.now().saturating_sub(at) < crate::repeat::DEMAND_SECS
     }
 
     /// True while the machine runs managed containers and takes no job.
@@ -1502,7 +1514,9 @@ impl Launcher {
     /// Repeats owed a slot now. 0 on a history that cannot be read: the
     /// admission that follows reads it again and says so.
     fn repeats_waiting(&self) -> Result<usize, LaunchError> {
-        self.store.repeats_waiting(self.now()).map_err(store_err)
+        self.store
+            .repeats_waiting(self.now(), self.demand())
+            .map_err(store_err)
     }
 
     async fn admit(
@@ -1580,11 +1594,30 @@ impl Launcher {
         let used = self.used_slots().await?;
         // A repeat due again has the next free slot: a push, or a new
         // repeat, waits behind it. A run of a repeat takes any free slot.
-        let waiting = match repeat {
-            Some(Repeating::Run(_)) => 0,
-            _ => self.repeats_waiting()?,
+        // One that gives its turn (`yield`, 0.2.63) is not waited for, and
+        // a push that takes a slot it would have had borrows its turn.
+        let (waiting, borrows) = match repeat {
+            Some(Repeating::Run(_)) => (0, false),
+            _ if !self.settings.server => (0, false),
+            _ => {
+                let now = self.now();
+                let demand = self.demand();
+                let waiting = self.store.repeats_waiting(now, demand).map_err(store_err)?;
+                let yielding = self
+                    .store
+                    .repeats_yielding(now, demand)
+                    .map_err(store_err)?;
+                (
+                    waiting,
+                    used + waiting + yielding >= self.settings.max_slots,
+                )
+            }
         };
         if used + waiting >= self.settings.max_slots {
+            if !matches!(repeat, Some(Repeating::Run(_))) {
+                self.demand_at
+                    .store(self.now(), std::sync::atomic::Ordering::Relaxed);
+            }
             return Err(LaunchError::NoSlots {
                 total: self.settings.max_slots,
                 used,
@@ -1680,6 +1713,8 @@ impl Launcher {
                 accounted_job: None,
                 next_at: crate::repeat::NOT_DUE,
                 note: None,
+                lent_to: None,
+                may_yield: false,
             };
             match self.store.insert_repeat(&row) {
                 Ok(()) => {}
@@ -1704,6 +1739,11 @@ impl Launcher {
                     self.store
                         .repeat_started(repeat_id, &id, crate::repeat::NOT_DUE)
                         .map_err(store_err)?;
+                }
+                if borrows {
+                    if let Ok(Some(lent)) = self.store.lend_repeat(self.now(), &id) {
+                        tracing::info!(repeat = %lent, job = %id, "repeat gave its turn to a push");
+                    }
                 }
             }
             // Another process changed the mode since the check above.

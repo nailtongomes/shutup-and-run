@@ -130,7 +130,7 @@
       }
     },
     "repeat": {
-      "description": "0.2.60. One repeat, as GET /v1/repeats lists it, GET /v1/repeats/{id} answers it and a push of its job_key answers 200 with it. Never its env, command or callback.",
+      "description": "0.2.60. One repeat, as GET /v1/repeats lists it, GET /v1/repeats/{id} answers it and a push of its job_key answers 200 with it. POST /v1/repeats/{id}/run (0.2.63) answers it too. Never its env, command or callback.",
       "type": "object",
       "required": [
         "id",
@@ -170,13 +170,15 @@
           "type": "integer"
         },
         "state": {
-          "description": "running: a run has not ended. ended: one ended a moment ago and is being counted. interval: in its wait. waiting: due, owed the next free slot. backoff: its container could not be created; waiting longer.",
+          "description": "running: a run has not ended. ended: one ended a moment ago and is being counted. interval: in its wait. waiting: due, owed the next free slot. backoff: its container could not be created; waiting longer. yielding (0.2.63): due, idle, and giving its turn to pushes. lent (0.2.63): a push holds its turn (lent_to); when that job ends it is owed the next slot.",
           "enum": [
             "running",
             "ended",
             "interval",
             "waiting",
-            "backoff"
+            "backoff",
+            "yielding",
+            "lent"
           ]
         },
         "runs": {
@@ -222,6 +224,13 @@
           "description": "When the next run is due; null while one runs.",
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "lent_to": {
+          "description": "0.2.63. While lent: the id of the job that holds its turn; null otherwise.",
+          "type": [
+            "string",
             "null"
           ]
         },
