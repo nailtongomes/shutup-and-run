@@ -66,8 +66,10 @@ admin=$(cookie_of)
 link=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["path"])' "$work/body")
 id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["share"]["id"])' "$work/body")
 
-[[ $(call GET "$link") == 303 ]] || fail "the link did not open"
-grep -qi '^location: /view' "$work/headers" || fail "the link did not go to /view"
+# A page of the panel's own that goes on to /view (0.2.62), not a redirect:
+# a link tapped in a chat app would lose its SameSite=Strict cookie on one.
+[[ $(call GET "$link") == 200 ]] || fail "the link did not open"
+grep -q 'http-equiv="refresh" content="0;url=/view"' "$work/body" || fail "the link did not go to /view"
 view=$(cookie_of)
 [[ $(call GET /view "$view") == 200 ]] || fail "the client's page"
 grep -q 'view.js' "$work/body" || fail "the client's page has no script"
