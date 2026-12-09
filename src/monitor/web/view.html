@@ -1,11 +1,18 @@
 <header class="top">
   <h1 id="server">shutup-and-run</h1>
-  <nav><span id="status" class="small muted"></span> <span class="prefs" data-prefs></span></nav>
+  <nav><span id="status" class="small muted"></span> <label class="small" id="alerts-wrap" hidden><input type="checkbox" id="alerts"> <span data-t="alerts"></span></label> <span class="prefs" data-prefs></span></nav>
 </header>
 <main>
+  <div id="pause" class="card banner warn" hidden><p data-t="paused_server"></p></div>
+  <p id="summary" class="muted"></p>
   <section class="card">
     <h2 data-t="jobs"></h2>
     <div id="jobs"></div>
+  </section>
+  <section id="upcoming-card" class="card" hidden>
+    <h2 data-t="upcoming"></h2>
+    <p class="small muted" data-t="upcoming_lead"></p>
+    <div id="upcoming"></div>
   </section>
   <section id="log-card" class="card" hidden>
     <div class="row"><h2 id="log-title" class="grow"></h2> <button id="log-close" type="button" class="small" data-t="close"></button></div>

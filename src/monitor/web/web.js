@@ -4,7 +4,7 @@ import { $, ask, esc, every, fill, fmt, notify, onUnauthorized, request, texts, 
 const T = texts("web");
 fill(T);
 onUnauthorized(() => location.assign("/login"));
-const PERMS = ["logs", "screen", "control", "cancel"];
+const PERMS = ["logs", "screen", "control", "cancel", "upcoming"];
 const newCan = () => Object.fromEntries(PERMS.map((p) => [p, document.querySelector(`[data-new="${p}"]`).checked]));
 
 /** The answer's body, or null after saying what went wrong. */

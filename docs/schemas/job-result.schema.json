@@ -151,6 +151,13 @@
             "null"
           ]
         },
+        "label": {
+          "description": "0.2.68. COMPUTERNAME of the env it keeps, cleaned as a job's label (plain characters, at most 64), for people; null without one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "image": {
           "type": [
             "string",

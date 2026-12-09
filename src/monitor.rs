@@ -1067,6 +1067,10 @@ pub(crate) struct Reading {
     pub answers: bool,
     /// `GET /v1/jobs?state=running` as the server answered it.
     pub jobs: Option<Value>,
+    /// `/health`, and `GET /v1/repeats` when it counts some (0.2.68: for a
+    /// client's link, `webpanel::client_upcoming`).
+    pub health: Option<Value>,
+    pub repeats: Option<Value>,
 }
 
 pub struct Monitor {
@@ -1558,6 +1562,8 @@ impl Monitor {
             ok_at: s.ok_at,
             answers: s.code.is_none() && s.ok_at.is_some(),
             jobs: s.jobs,
+            health: s.health,
+            repeats: s.repeats,
         })
     }
 
@@ -1602,6 +1608,15 @@ impl Monitor {
         s.ok_at = Some(now);
         s.code = None;
         s.jobs = Some(jobs);
+    }
+
+    /// A test's `/health` and `/v1/repeats` of a server (0.2.68).
+    #[cfg(test)]
+    pub(crate) fn set_upcoming(&self, name: &str, health: Value, repeats: Value) {
+        let mut seen = self.seen.lock().expect("seen");
+        let s = seen.entry(name.to_string()).or_default();
+        s.health = Some(health);
+        s.repeats = Some(repeats);
     }
 
     fn server(&self, name: &str) -> Option<Server> {

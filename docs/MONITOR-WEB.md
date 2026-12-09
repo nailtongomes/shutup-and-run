@@ -1,4 +1,4 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61; signs of life 0.2.65)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61; signs of life 0.2.65; next runs on a client's link 0.2.68)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
@@ -89,6 +89,8 @@ When the client opens `https://monitor.example.com/v/SECRET`:
 - On a phone the jobs are cards, one per job, with the buttons big enough for a thumb. The page says when the panel does not answer and tries again by itself; it asks nothing while the tab is in the background or the screen is locked, and asks at once when it is shown again.
 - `/web` shows each link's last opening since the panel started, and whether from a phone or a computer: did the client get in.
 - Each job has a name (0.2.67): `COMPUTERNAME` of its env when the push gave one (`"env": {"COMPUTERNAME": "Robot NF 3"}`), else its `job_key`. The server reads it, so a push from n8n shows it too; a server before 0.2.67 shows the `job_key`.
+- **Next runs** (0.2.68, ticked by default, **see the next runs** on `/web`): a line at the top with how many jobs run, how many repeats wait for a slot, the next start and the slots in use; a notice when the server is paused (nothing new starts); and a card of the server's repeats: each one's name, what it does now (running, waiting its interval, waiting for a slot and its place in line, giving its turn, its turn lent), when it starts again with a countdown that runs by itself, its interval (and the night's) and how many runs it had. A running job that is a repeat's run says "comes back every 5 min · run #42", and the tab's title counts down to the next start. A repeat whose start failed shows as waiting its interval: the client sees nothing of how a run ended, nor a repeat's id, `concurrency_key` or note. Jobs pushed one by one (n8n) have no next start: the server keeps no queue.
+- **notify me** (0.2.68): a box in the page's header; ticked, the browser notifies when a job starts or leaves the list, by its name. It says nothing of how it ended.
 - If the client opens the link again later, from another device for example, it still works while it is valid.
 - After a rotation, the client's open page says that the link is no longer valid.
 
