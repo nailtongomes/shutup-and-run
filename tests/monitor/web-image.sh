@@ -134,16 +134,23 @@ assert {b["machine"] for b in feed["beats"]} == {"ci-vm", "WIN-01"}, feed
 assert all("from" not in b for b in feed["beats"]), feed
 PY
 
+# Watch links of one run (0.2.66): a made-up one is refused, and the
+# administrator's list answers, with screens on this panel.
+[[ $(call GET "/w/$(printf '0%.0s' {1..64})") == 404 ]] || fail "a made-up watch link"
+[[ $(call GET /api/web/watches) == 401 ]] || fail "the watch links without a session"
+[[ $(call GET /api/web/watches "$admin") == 200 ]] || fail "the watch links: $(cat "$work/body")"
+grep -q '"screen":true' "$work/body" || fail "the watch links do not see the screens' name"
+
 [[ $(call GET /api/web/access "$admin") == 200 ]] || fail "the access log"
 python3 - "$work/body" "$credential" "${link#/v/}" "${beats_link#/b/}" <<'PY'
 import json, sys
 log = json.load(open(sys.argv[1]))
 whats = [e["what"] for e in log["entries"]]
-for want in ("login", "login_refused", "link_opened", "view", "screen_refused", "beats_link_opened"):
+for want in ("login", "login_refused", "link_opened", "view", "screen_refused", "beats_link_opened", "watch_refused"):
     assert want in whats, (want, whats)
 assert "beat_new ci-script (ci-vm)" in whats, whats
 text = json.dumps(log)
 assert sys.argv[2] not in text and sys.argv[3] not in text, "a secret in the access log"
 assert sys.argv[4] not in text, "the beats link's secret in the access log"
 PY
-echo "ok: the web panel's image (credential, link, client view, permissions, screens' name, rotation, signs of life, access log)"
+echo "ok: the web panel's image (credential, link, client view, permissions, screens' name, rotation, signs of life, watch links, access log)"

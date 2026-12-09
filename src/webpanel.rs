@@ -245,7 +245,7 @@ impl Can {
     }
 }
 
-fn sha256_hex(text: &str) -> String {
+pub(crate) fn sha256_hex(text: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(text.as_bytes())
         .iter()
@@ -253,7 +253,7 @@ fn sha256_hex(text: &str) -> String {
         .collect()
 }
 
-fn same_hash(a: &str, b: &str) -> bool {
+pub(crate) fn same_hash(a: &str, b: &str) -> bool {
     use subtle::ConstantTimeEq;
     a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
@@ -387,6 +387,8 @@ enum Who {
     Admin(String),
     /// A link's id.
     Link(String),
+    /// A watch link's id (`crate::watch`, 0.2.66): to watch, never control.
+    Watch(String),
 }
 
 #[derive(Clone)]
@@ -402,6 +404,7 @@ impl Grant {
         match &self.who {
             Who::Admin(_) => "admin".to_string(),
             Who::Link(id) => format!("link:{id}"),
+            Who::Watch(id) => format!("watch:{id}"),
         }
     }
 }
@@ -448,6 +451,8 @@ pub struct Web {
     /// Signs of life (`crate::beats`, 0.2.65).
     beats: Mutex<crate::beats::Beats>,
     beats_link: Mutex<BeatsLink>,
+    /// Watch links of one run (`crate::watch`, 0.2.66).
+    watches: Mutex<crate::watch::Watches>,
 }
 
 /// Who a request is, once the gate let it through.
@@ -503,6 +508,7 @@ impl Web {
             seen: Mutex::new(HashMap::new()),
             beats: Mutex::new(crate::beats::Beats::open(dir)),
             beats_link: Mutex::new(read_beats_link(dir)),
+            watches: Mutex::new(crate::watch::Watches::open(dir)),
         });
         if bound {
             let shares = web.shares.lock().expect("shares").clone();
@@ -530,6 +536,11 @@ impl Web {
                 })
                 .unwrap_or_default()
         }));
+        if web.screens.is_some() {
+            let _ = monitor
+                .watch_links
+                .set(Box::new(WatchHook(Arc::downgrade(&web))));
+        }
         Ok(web)
     }
 
@@ -779,6 +790,13 @@ impl Web {
                         && s.can.screen
                         && (s.can.control || !grant.control)
                 })
+            }
+            Who::Watch(id) => {
+                let watch = self.watches.lock().expect("watches").by_id(id).cloned();
+                !grant.control
+                    && watch.is_some_and(|w| {
+                        w.server == grant.server && w.ended.is_none() && self.watch_bound(&w)
+                    })
             }
         };
         who && self.running(&grant.server, &grant.job)
@@ -1158,6 +1176,282 @@ fn peer(request: &Request) -> IpAddr {
 }
 
 // ---------------------------------------------------------------------------
+// Watch links of one run (`crate::watch`, 0.2.66)
+
+/// The monitor's way to the panel's watch links, without holding it.
+struct WatchHook(std::sync::Weak<Web>);
+
+impl monitor::WatchLinks for WatchHook {
+    fn make(&self, origin: &str, server: &str, job_key: &str) -> Result<(String, String), String> {
+        let web = self.0.upgrade().ok_or("the panel is stopping")?;
+        let bound = web
+            .monitor
+            .server_identity(server)
+            .ok_or_else(|| format!("no server named {server:?}"))?;
+        let id = random_hex(8)?;
+        let secret = random_hex(32)?;
+        let now = crate::status::now_unix();
+        web.watches.lock().expect("watches").make(
+            server,
+            &bound,
+            job_key,
+            id.clone(),
+            &secret,
+            now,
+        )?;
+        Ok((id, format!("{}/w/{secret}", origin.trim_end_matches('/'))))
+    }
+
+    fn settle(&self, unused: &[String]) {
+        if let Some(web) = self.0.upgrade() {
+            let mut watches = web.watches.lock().expect("watches");
+            watches.unmake(unused);
+            watches.save();
+        }
+    }
+}
+
+/// Live tickets of one watch link at once: a link pasted where a robot
+/// opens it again and again does not fill the screens' room.
+const WATCH_TICKETS: usize = 8;
+
+/// Where a watch link's secret stands now.
+enum WatchAt {
+    Wrong,
+    Ended(crate::watch::Watch),
+    Waiting(crate::watch::Watch),
+    /// With its job's id.
+    Running(crate::watch::Watch, String),
+}
+
+impl Web {
+    /// Whether the link's server is still the machine it was made for.
+    fn watch_bound(&self, watch: &crate::watch::Watch) -> bool {
+        self.monitor
+            .server_identity(&watch.server)
+            .is_some_and(|identity| same_hash(&identity, &watch.bound))
+    }
+
+    /// The job of a link in the last reading of its server: `None` when
+    /// that reading says nothing (no answer), else its id if listed.
+    fn watch_job(&self, watch: &crate::watch::Watch) -> Option<Option<String>> {
+        if !self.watch_bound(watch) {
+            return Some(None);
+        }
+        let reading = self.monitor.last_reading(&watch.server)?;
+        if !reading.answers {
+            return None;
+        }
+        let jobs = reading.jobs?;
+        Some(
+            jobs["jobs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|j| j["job_key"].as_str() == Some(watch.job_key.as_str()))
+                .and_then(|j| j["id"].as_str())
+                .map(String::from),
+        )
+    }
+
+    fn watch_at(&self, secret: &str) -> WatchAt {
+        let Some(watch) = self.watches.lock().expect("watches").find(secret) else {
+            return WatchAt::Wrong;
+        };
+        if watch.ended.is_some() || !self.watch_bound(&watch) {
+            return WatchAt::Ended(watch);
+        }
+        match self.watch_job(&watch).flatten() {
+            Some(job) => WatchAt::Running(watch, job),
+            None => WatchAt::Waiting(watch),
+        }
+    }
+
+    /// One look at every open watch link against the last readings; the
+    /// screens of the ones that ended close.
+    pub fn sweep_watches(&self, now: i64) {
+        let ended = {
+            let mut watches = self.watches.lock().expect("watches");
+            let ended = watches.sweep(now, |w| self.watch_job(w).map(|job| job.is_some()));
+            watches.save();
+            ended
+        };
+        if ended {
+            self.screens_moved();
+        }
+    }
+
+    /// A wrong watch link: it counts with the wrong links.
+    fn watch_wrong(&self, ip: IpAddr, headers: &HeaderMap, now: i64) -> Response {
+        if self.waiting(ip, now).is_some() {
+            if let Some(what) = self.blocked_line(ip, "watch_blocked") {
+                self.note(ip, headers, "watch", &what);
+            }
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Html(message_page(
+                    "Too many wrong links from this address. Try again later.",
+                    "Muitos links errados deste endereço. Tente mais tarde.",
+                )),
+            )
+                .into_response();
+        }
+        self.failed(ip, now);
+        self.note(ip, headers, "watch", "watch_refused");
+        (
+            StatusCode::NOT_FOUND,
+            Html(message_page(
+                "This link is not valid.",
+                "Este link não é válido.",
+            )),
+        )
+            .into_response()
+    }
+}
+
+fn watch_ended_page() -> Response {
+    (
+        StatusCode::GONE,
+        Html(message_page(
+            "This run has ended: there is nothing more to watch.",
+            "Esta execução terminou: não há mais nada para acompanhar.",
+        )),
+    )
+        .into_response()
+}
+
+/// A page that goes to `url` after `secs`, by itself.
+fn refresh_page(url: &str, secs: u32, en: &str, pt: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+<meta http-equiv=\"refresh\" content=\"{secs};url={url}\"><title>shutup-and-run</title></head>\
+<body><p>{en}</p><p lang=\"pt-BR\">{pt}</p><p><a href=\"{url}\">Open / Abrir</a></p></body></html>"
+    )
+}
+
+/// `/w/SECRET`: the run's state, and on to its screen while it runs. Not
+/// the screen itself: a chat app that fetches the link for a preview
+/// opens no screen.
+async fn open_watch(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    UrlPath(secret): UrlPath<String>,
+) -> Response {
+    let now = crate::status::now_unix();
+    match web.watch_at(&secret) {
+        WatchAt::Wrong => web.watch_wrong(ip, &headers, now),
+        WatchAt::Ended(w) => {
+            web.note(ip, &headers, &format!("watch:{}", w.id), "watch_ended");
+            watch_ended_page()
+        }
+        WatchAt::Waiting(w) => {
+            web.note(ip, &headers, &format!("watch:{}", w.id), "watch_waiting");
+            Html(refresh_page(
+                &format!("/w/{secret}"),
+                20,
+                "This run has not started yet. This page tries again by itself.",
+                "Esta execução ainda não começou. Esta página tenta de novo sozinha.",
+            ))
+            .into_response()
+        }
+        WatchAt::Running(..) => Html(refresh_page(
+            &format!("/w/{secret}/open"),
+            0,
+            "Opening the screen…",
+            "Abrindo a tela…",
+        ))
+        .into_response(),
+    }
+}
+
+/// `/w/SECRET/open`: a ticket to the job's screen, to watch.
+async fn open_watch_screen(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    UrlPath(secret): UrlPath<String>,
+) -> Response {
+    let now = crate::status::now_unix();
+    let (watch, job) = match web.watch_at(&secret) {
+        WatchAt::Wrong => return web.watch_wrong(ip, &headers, now),
+        WatchAt::Ended(_) => return watch_ended_page(),
+        WatchAt::Waiting(_) => return Redirect::to(&format!("/w/{secret}")).into_response(),
+        WatchAt::Running(watch, job) => (watch, job),
+    };
+    let Some(screens) = &web.screens else {
+        return no_screens();
+    };
+    let open = screens
+        .tickets
+        .lock()
+        .expect("tickets")
+        .values()
+        .filter(|(g, until)| *until > now && matches!(&g.who, Who::Watch(id) if *id == watch.id))
+        .count();
+    if open >= WATCH_TICKETS {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, HeaderValue::from(TICKET_SECS as u64))],
+            Html(message_page(
+                "This screen is being opened too often. Try again in a minute.",
+                "Esta tela está sendo aberta vezes demais. Tente de novo em um minuto.",
+            )),
+        )
+            .into_response();
+    }
+    if web.monitor.probe_screen(&watch.server, &job).await.is_err() {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Html(message_page(
+                "This run shows no screen now. Try again in a moment.",
+                "Esta execução não mostra tela agora. Tente de novo daqui a pouco.",
+            )),
+        )
+            .into_response();
+    }
+    let grant = Grant {
+        who: Who::Watch(watch.id.clone()),
+        server: watch.server.clone(),
+        job,
+        control: false,
+    };
+    match web.ticket(grant) {
+        Ok(url) => {
+            web.note(ip, &headers, &format!("watch:{}", watch.id), "watch_opened");
+            (StatusCode::SEE_OTHER, [(header::LOCATION, url)]).into_response()
+        }
+        Err(answer) => *answer,
+    }
+}
+
+async fn list_watches(State(web): State<Arc<Web>>) -> Response {
+    let watches = web.watches.lock().expect("watches").list();
+    Json(json!({
+        "ok": true,
+        "screen": web.screens.is_some(),
+        "start_secs": crate::watch::START_SECS,
+        "watches": watches,
+    }))
+    .into_response()
+}
+
+async fn end_watch(State(web): State<Arc<Web>>, Json(form): Json<JobId>) -> Response {
+    let ended = {
+        let mut watches = web.watches.lock().expect("watches");
+        let ended = watches.end(&form.id, crate::status::now_unix());
+        watches.save();
+        ended
+    };
+    if !ended {
+        return refused(StatusCode::NOT_FOUND, "no open watch link of that id");
+    }
+    web.screens_moved();
+    Json(json!({"ok": true})).into_response()
+}
+
+// ---------------------------------------------------------------------------
 // Routes
 
 pub fn router(web: Arc<Web>) -> Router {
@@ -1224,6 +1518,10 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/web/beats/link", post(beats_link_switch))
         .route("/api/web/beats/link/rotate", post(beats_link_rotate))
         .route("/b/{secret}", get(open_beats))
+        .route("/w/{secret}", get(open_watch))
+        .route("/w/{secret}/open", get(open_watch_screen))
+        .route("/api/web/watches", get(list_watches))
+        .route("/api/web/watches/end", post(end_watch))
         .with_state(web.clone());
     panel
         .fallback_service(admin_monitor)
@@ -1259,7 +1557,8 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
     ) || monitor::ASSETS.contains(&path.as_str())
         || path.starts_with("/v/")
         || path.starts_with("/a/")
-        || path.starts_with("/b/");
+        || path.starts_with("/b/")
+        || path.starts_with("/w/");
     if public {
         return next.run(request).await;
     }
@@ -2984,6 +3283,13 @@ pub async fn serve(
             saver.keep_beats(crate::status::now_unix(), false);
         }
     });
+    let sweeper = web.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(monitor::POLL_SECS)).await;
+            sweeper.sweep_watches(crate::status::now_unix());
+        }
+    });
     let last = web.clone();
     tokio::spawn(monitor.clone().run());
     let served = axum::serve(
@@ -3995,6 +4301,216 @@ mod tests {
         assert!(!file.contains(screen_cookie.split('=').nth(1).unwrap()));
         assert!(!file.contains(path.trim_start_matches("/t/")));
         assert!(!file.contains(crate::monitor::tests::TOKEN));
+    }
+
+    #[tokio::test]
+    async fn a_watch_link_opens_its_runs_screen_only_while_it_runs() {
+        let (url, launcher, mock) =
+            crate::monitor::tests::worker_with(30, "screen_view = true").await;
+        let novnc = crate::api::tests::fake_novnc().await;
+        let dir = temp_dir("watch");
+        std::fs::write(
+            dir.join("monitor.json"),
+            json!({"servers": [{"name": "s1", "url": url, "token": crate::monitor::tests::TOKEN}]})
+                .to_string(),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shost = listener.local_addr().unwrap().to_string();
+        let name = parse_screen_url(&format!("http://{shost}/")).unwrap();
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let web = Web::open(monitor, &dir, parse_trust("private").unwrap(), name).unwrap();
+        let app = screen_router(web.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let session = admin(&web).await;
+        let push = |request: Value| {
+            let web = web.clone();
+            let session = session.clone();
+            async move {
+                call(
+                    &web,
+                    Call::post("/api/push", json!({"name": "s1", "request": request}))
+                        .cookie(&session),
+                )
+                .await
+            }
+        };
+
+        // Refused before anything is sent: no job_key, a repeat, the key.
+        for (request, word) in [
+            (
+                json!({"image": "alpine", "env": {"W": "{watch}"}}),
+                "job_key",
+            ),
+            (
+                json!({"image": "alpine", "job_key": "r-{run}", "env": {"W": "{watch}"}, "repeat": {"after_secs": 60}}),
+                "repeat",
+            ),
+            (json!({"image": "alpine", "job_key": "r-{watch}"}), "env"),
+        ] {
+            let (status, _, answer, _) = push(request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+            assert!(answer["error"].as_str().unwrap().contains(word), "{answer}");
+        }
+        assert_eq!(mock.start_count().await, 0);
+
+        let request = json!({"image": "alpine", "command": ["sleep", "30"], "job_key": "run-once",
+            "env": {"WATCH_URL": "{watch}", "OTHER": "plain"}});
+        let (status, _, pushed, _) = push(request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{pushed}");
+        assert_eq!(pushed["accepted"], 1, "{pushed}");
+        assert!(
+            !pushed.to_string().contains("/w/"),
+            "the page never gets it"
+        );
+        let job = pushed["jobs"][0]["id"].as_str().unwrap().to_string();
+        launcher.settled().await;
+        mock.set_screen(&job, novnc).await;
+        let env = mock.specs().await.last().unwrap().env.clone();
+        let link = env
+            .iter()
+            .find_map(|e| e.strip_prefix("WATCH_URL="))
+            .unwrap()
+            .to_string();
+        let secret = link
+            .strip_prefix("https://panel.example.com/w/")
+            .unwrap()
+            .to_string();
+        assert_eq!(secret.len(), 64, "{link}");
+        let path = format!("/w/{secret}");
+        // Reuse keeps `{watch}`, never the link.
+        let sent = std::fs::read_to_string(dir.join(crate::monitor::SENT_FILE)).unwrap();
+        assert!(sent.contains("{watch}") && !sent.contains(&secret));
+        let file = std::fs::read_to_string(dir.join(crate::watch::FILE)).unwrap();
+        assert!(!file.contains(&secret));
+        // The same job_key again is the job that ran: no second link.
+        let (_, _, again, _) = push(request).await;
+        assert_eq!(again["already_there"], 1, "{again}");
+        let (_, _, listed, _) = call(&web, Call::get("/api/web/watches").cookie(&session)).await;
+        assert_eq!(listed["watches"].as_array().unwrap().len(), 1, "{listed}");
+        assert!(!listed.to_string().contains(&secret));
+
+        // Not listed as running yet: it waits, and opens nothing.
+        web.monitor.set_reading("s1", json!({"jobs": []}));
+        let (status, _, _, text) = call(&web, Call::get(&path)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(text.contains("not started yet"), "{text}");
+        let (status, headers, ..) = call(&web, Call::get(&format!("{path}/open"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], path.as_str());
+
+        // Running: on to its screen, to watch only.
+        web.monitor.set_reading(
+            "s1",
+            json!({"jobs": [{"id": job, "image": "alpine", "job_key": "run-once"}]}),
+        );
+        web.sweep_watches(crate::status::now_unix());
+        let (_, _, listed, _) = call(&web, Call::get("/api/web/watches").cookie(&session)).await;
+        assert_eq!(listed["watches"][0]["state"], "running", "{listed}");
+        let (status, _, _, text) = call(&web, Call::get(&path)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(text.contains(&format!("url={path}/open")), "{text}");
+        let (status, headers, ..) = call(&web, Call::get(&format!("{path}/open"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let ticket = headers[header::LOCATION].to_str().unwrap().to_string();
+        let ticket = ticket
+            .strip_prefix(&format!("http://{shost}"))
+            .unwrap()
+            .to_string();
+        assert!(ticket.starts_with("/t/"), "{ticket}");
+        let (head, _) = raw(
+            &shost,
+            &format!("GET {ticket} HTTP/1.1\r\nHost: {shost}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 303"), "{head}");
+        let location = header_of(&head, "location").unwrap().to_string();
+        assert!(location.contains("view_only=1"), "{location}");
+        let cookie = header_of(&head, "set-cookie")
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let id = location.split('/').nth(2).unwrap().to_string();
+        let file = format!("/x/{id}/app/ui.js");
+        let get = |cookie: &str| {
+            format!(
+                "GET {file} HTTP/1.1\r\nHost: {shost}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            )
+        };
+        let (head, _) = raw(&shost, &get(&cookie)).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+
+        // A robot opening it again and again: a few tickets at once, no more.
+        let mut held = 0;
+        for _ in 0..WATCH_TICKETS + 2 {
+            let (status, ..) = call(&web, Call::get(&format!("{path}/open"))).await;
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                held += 1;
+            }
+        }
+        assert_eq!(held, 2, "{WATCH_TICKETS} live tickets at most");
+
+        // The job ends: the link ends, and its screen closes.
+        web.monitor.set_reading("s1", json!({"jobs": []}));
+        web.sweep_watches(crate::status::now_unix());
+        let (status, ..) = call(&web, Call::get(&path)).await;
+        assert_eq!(status, StatusCode::GONE);
+        let (status, ..) = call(&web, Call::get(&format!("{path}/open"))).await;
+        assert_eq!(status, StatusCode::GONE);
+        let (head, _) = raw(&shost, &get(&cookie)).await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        let (_, _, listed, _) = call(&web, Call::get("/api/web/watches").cookie(&session)).await;
+        assert_eq!(listed["watches"][0]["state"], "ended", "{listed}");
+
+        // A wrong one counts with the wrong links.
+        let (status, ..) = call(&web, Call::get(&format!("/w/{}", "0".repeat(64)))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (_, _, log, _) = call(&web, Call::get("/api/web/access").cookie(&session)).await;
+        let whats: Vec<String> = log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} {}",
+                    e["who"].as_str().unwrap(),
+                    e["what"].as_str().unwrap()
+                )
+            })
+            .collect();
+        let wid = listed["watches"][0]["id"].as_str().unwrap();
+        for want in [
+            format!("watch:{wid} watch_waiting"),
+            format!("watch:{wid} watch_opened"),
+            format!("watch:{wid} screen_opened:s1/{job}:watch"),
+            format!("watch:{wid} watch_ended"),
+            "watch watch_refused".to_string(),
+        ] {
+            assert!(whats.contains(&want), "{want} not in {whats:?}");
+        }
+        let access = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert!(!access.contains(&secret));
+    }
+
+    #[tokio::test]
+    async fn watch_is_refused_where_there_is_no_screen() {
+        let (web, _dir) = panel("watch-none");
+        let session = admin(&web).await;
+        let (status, _, answer, _) = call(
+            &web,
+            Call::post(
+                "/api/push",
+                json!({"name": "s1", "request": {"image": "alpine", "job_key": "k-{run}", "env": {"W": "{watch}"}}}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert!(answer["error"].as_str().unwrap().contains("--screen-url"));
+        let (_, _, listed, _) = call(&web, Call::get("/api/web/watches").cookie(&session)).await;
+        assert_eq!(listed["screen"], false);
     }
 
     #[tokio::test]

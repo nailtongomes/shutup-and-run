@@ -1278,3 +1278,19 @@ Cost:
 - **A late or silent alarm comes as late as the page reads it**: there is no push, and the browser notice needs the monitor's page open.
 - **A script whose runs are irregular** (sometimes hourly, sometimes daily) may read late when it is not; the median keeps a few outliers from moving it.
 - **The beats link names scripts and machines**, unlike the analysis link: who has it reads them. It is off by default, and every visit is logged.
+
+## A link to watch one run (0.2.66)
+
+Context: the owner runs `rpa-worker-selenium` jobs whose screen someone outside wants to follow, a client or a colleague, one run at a time. A client's link (`/v/`) is per server and lasts until rotated; he asked for a link made with the container, read-only, unique per run, that ends with it, which the script itself hands out.
+
+Decision:
+- **`{watch}` in a push from the web panel**, put in like `{i}` and `{run}`, after them and before the Values: for each copy the panel makes a secret (256 bits), keeps its SHA-256 with the server, the server's identity and the copy's `job_key` (`src/watch.rs`, `web-watch.json`, mode 600), and writes `https://PANEL/w/SECRET` into the request. The panel's address is the `Origin` of the push, which its gate checked. The page and the push's answer never show it; `pushed.json` keeps `{watch}` as written.
+- **Found by `job_key`, not by id.** The env is written before the server takes the job and gives its id; the key is known, unique on a server, and in its list of running jobs. So `{watch}` needs a `job_key` and refuses `repeat`, whose runs list no key of their own. A copy the server did not start (a refusal, or `200` for a key that already ran) loses its link at once.
+- **Only while the job is listed as running**, from the readings the monitor already takes: before, a page that tries again; after, `410`, and an open screen closes as a client's does when its right goes. A link never seen running within an hour, or 7 days old, ends too. An ended link is remembered a day so it says so instead of counting as wrong.
+- **To watch only, through `crate::viewonly`**, with the screens' name, ticket and cookie of a client's link (`Who::Watch`); never control, a log or a cancel. Opening `/w/SECRET` is a page that goes on to `/w/SECRET/open`, so a chat app's preview opens no screen; at most 8 live tickets per link.
+- **The panel's only.** The PC's monitor has no public name, and a push that does not go through the panel (n8n to the server) has no one to make the link. A way for n8n would be a credential for it on the panel: not until asked.
+
+Cost:
+- **The link is a secret in the container's env**: the script, its logs and whoever reads the env see it, and anyone with it watches the screen, a client's data included, until the run ends.
+- **It opens up to one monitor reading late** (15 seconds) after the job starts and closes up to that late after it ends.
+- **No link for n8n's pushes, nor for repeats**, until there is a reason to give n8n a credential on the panel.

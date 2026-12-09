@@ -90,7 +90,31 @@ $("analysis-off").addEventListener("click", async () => {
 });
 $("analysis-on-btn").addEventListener("click", () => analysis({ on: true }));
 
-const reload = () => { links(); access(); analysis(); };
+// Watch links of one run (0.2.66): made by {watch} in a push, one per job.
+async function watches() {
+  const d = await call("/api/web/watches");
+  if (!d) return;
+  $("watches-no-screen").hidden = d.screen;
+  if (!d.watches.length) { $("watches").innerHTML = `<p class="muted">${esc(T.watches_none)}</p>`; return; }
+  const kind = { waiting: "muted", running: "ok", ended: "muted" };
+  let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_server)}</th><th>job_key</th><th>${esc(T.c_created)}</th><th>${esc(T.watch_state)}</th><th></th></tr></thead><tbody>`;
+  for (const w of d.watches) {
+    const at = w.ended || w.seen;
+    out += `<tr><td>${esc(w.server)}</td><td class="mono">${esc(w.job_key)}</td><td>${esc(when(w.made))}</td>
+      <td><span class="small ${kind[w.state] || "muted"}">${esc(T["watch_" + w.state] ?? w.state)}</span>${at ? `<br><span class="small muted">${esc(when(at))}</span>` : ""}</td>
+      <td class="actions">${w.state === "ended" ? "" : `<button type="button" class="small danger" data-end="${esc(w.id)}" data-key="${esc(w.job_key)}">${esc(T.watch_end)}</button>`}</td></tr>`;
+  }
+  $("watches").innerHTML = out + "</tbody></table></div>";
+}
+$("watches").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-end]");
+  if (!b) return;
+  if (!(await ask({ text: fmt(T.confirm_watch_end, b.dataset.key), ok: T.watch_end, danger: true }))) return;
+  await call("/api/web/watches/end", { id: b.dataset.end });
+  watches();
+});
+
+const reload = () => { links(); access(); analysis(); watches(); };
 
 // Where each link stands (0.2.58): a link whose server's address or token
 // changed shows nothing until it is confirmed.

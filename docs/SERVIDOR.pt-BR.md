@@ -260,6 +260,18 @@ Invoke-RestMethod -TimeoutSec 10 "https://monitor.seudominio/beat?script=coleta-
 
 Sem senha, de propósito; o que segura são limites (60 pedidos por minuto por endereço, um sinal a cada 10 s por script, 20 scripts novos por hora por endereço, 1000 no total) e nenhum texto livre. O que fica 45 dias sem sinal é esquecido. Em `/beats`, **Ligar** faz um link secreto `/b/...` com tudo em JSON, por nome e sem endereços, para um fluxo do n8n ou uma IA. Detalhes em [MONITOR-WEB.md](MONITOR-WEB.md#signs-of-life-from-scripts-elsewhere-0265).
 
+**Link para acompanhar uma execução (0.2.66).** Para quem acompanha uma execução de um robô com tela (o `rpa-worker-selenium`), sem fazer link de cliente: ponha `{watch}` no env de um envio feito pelo painel, e cada tarefa recebe um link só dela, `https://monitor.seudominio/w/...`, que mostra a tela, só leitura, enquanto ela roda.
+
+```json
+{
+  "image": "ghcr.io/nailtongomes/rpa-worker-selenium",
+  "job_key": "coleta-nf-{run}-{i}",
+  "env": { "WATCH_URL": "{watch}" }
+}
+```
+
+O script lê `WATCH_URL` do env e manda para quem acompanha. Antes de a tarefa começar a página espera e tenta de novo sozinha; quando ela termina, o link responde que terminou e a tela aberta fecha. Precisa de `job_key` (com `{run}`, nova a cada envio), sem `repeat`, do nome das telas (`MONITOR_SCREEN_URL`) e do `screen_view` do servidor. Um envio do n8n direto ao servidor não ganha link. Quem tiver o link vê a tela até o fim, dados de cliente inclusive: trate como segredo. Em **Links de clientes e acessos** ficam os links abertos, com **Encerrar**. Detalhes em [MONITOR-WEB.md](MONITOR-WEB.md#a-link-to-watch-one-run-0266).
+
 ## Tarefas em outro servidor
 
 Com o compose de produção, nada a fazer: o proxy em `relay.seudominio.com:8080` atende qualquer endereço com o login de um PC (`RELAY_PROXY_FROM=any`). Um contêiner na AWS, no Google, numa VPS de outro provedor ou no seu PC usa `https://ID:SENHA@relay.seudominio.com:8080`.

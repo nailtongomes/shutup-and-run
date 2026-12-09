@@ -199,6 +199,31 @@ Anyone who learns the panel's address can send a sign under any name, so a sign 
 
 **The beats link (n8n, AI).** On `/beats`, **Turn on** makes `https://monitor.example.com/b/SECRET` (256 random bits), which answers every line as JSON, by script and machine, without the senders' addresses, with a note on how to read it. An n8n Schedule Trigger and an HTTP Request on it are enough to consolidate, alert or hand it to an AI. Off until you turn it on, since it names your scripts and machines; **New link** stops the old one at once; every visit is in the access log (`beats_link_opened`, and `beats_link_refused` for a wrong one, which counts with the wrong links). The analysis link counts the lines by state (`panel.beats`) and never names one.
 
+### A link to watch one run (0.2.66)
+
+For the person who follows one run, a client or a colleague, with no link of a client to make: `{watch}` in the env of a push from the panel becomes, for each job, `https://monitor.example.com/w/SECRET` (256 random bits), which opens that job's screen to watch while it runs, and nothing else. The script reads it from its env and sends it where it likes (a chat, an e-mail, its own log).
+
+```json
+{
+  "image": "ghcr.io/nailtongomes/rpa-worker-selenium",
+  "job_key": "nf-import-{run}-{i}",
+  "env": { "WATCH_URL": "{watch}" }
+}
+```
+
+```python
+import os
+watch = os.environ.get("WATCH_URL")  # https://monitor.example.com/w/...
+```
+
+- **Only while it runs.** Before the job is listed as running the page says it has not started and tries again by itself; after the job is no longer listed it answers `410`, and a screen open with it closes. A link whose job is never listed within an hour, or that is 7 days old, ends too. An ended link says so for a day, then is forgotten, and from then it counts as a wrong link.
+- **To watch only**, through the same filter as a client's link that may only watch: the panel passes only what asks for pictures. There is no way to control or cancel with it.
+- **Found by its `job_key`**, since the job's id is not known before the server takes it: a push with `{watch}` needs a `job_key` (`{run}` makes it new on every push) and no `repeat`. A copy the server refused, or a `job_key` that had already run (`200`), keeps no link. The page and its answers never show the link, and **Reuse** keeps `{watch}` as written.
+- **The panel's only.** It needs the screens' name (`MONITOR_SCREEN_URL`) and the server's `screen_view`; the monitor on your PC refuses `{watch}`, and so does a push that does not go through the panel (n8n straight to the server).
+- **Anyone with the link watches until the run ends**: what the screen shows, a client's data included. It is in the container's env, so whatever prints the env prints it.
+
+`web-watch.json` (mode 600) keeps each link's SHA-256, its server and `job_key`, never the link. **Client links and access** lists the open ones, and the ones ended in the last day, with **End**. The access log has `watch_waiting`, `watch_opened`, `screen_opened:SERVER/JOB:watch` (as `watch:ID`), `watch_ended`, and `watch_refused` for a wrong one, which counts with the wrong links. A link opened again and again holds at most 8 screen tickets at once (`429`). Opening the link only shows a page; the screen opens on its next step, so a chat app that fetches the link for a preview opens no screen.
+
 ### A job's screen
 
 The job needs noVNC on its port 6080 and the server `screen_view` on (a server's default, 0.2.49), as for the monitor on your PC. When the client presses **Watch screen** (or **Open screen**, with control), or you press **Take control**:
@@ -227,6 +252,7 @@ Several people can look at the same job at once, and you and a client can contro
 - **A job's log is whole.** A link that shows logs shows everything its server's running jobs print, and their `job_key` and image. Give a client a link to a server whose jobs are theirs only, until links can be narrowed to some `job_key`s.
 - **Observation reads, never writes.** It is made from the readings the panel already takes; it adds no call to a server or relay and changes nothing on them. Its evidence is numbers, versions and the relay's own flag names: no process name, log line or other text a host or a job wrote, so nothing in it can be read as an instruction by the AI you give it to.
 - **`/beat` is public.** It takes only names of a few plain characters, a number and true or false, never text a script wrote, and it changes nothing but its own list. Its limits are per address; the page shows each line's address. A sign never acts: no cancel, no push, no call anywhere. The beats link is off until you turn it on.
+- **A watch link is a secret of one run.** It opens one job's screen, to watch, while that job runs, and nothing of the panel; it ends with the job. It lives in that job's env.
 - **The analysis link is public for its day.** Whoever has it reads the counts above, and nothing of a name, an address or a client. Today's secret is the HMAC-SHA256 of the date under a 256-bit key, so a link of one day says nothing of the next. **Rotate now** if one went where it should not; every visit is in the access log.
 - **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.
 

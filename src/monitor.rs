@@ -1103,9 +1103,25 @@ pub struct Monitor {
     sent: Mutex<Vec<Sent>>,
     /// The web panel's own findings, from its access log (0.2.59).
     pub(crate) panel_findings: std::sync::OnceLock<PanelFindings>,
+    /// The web panel's watch links of one run (`{watch}`, 0.2.66): set
+    /// only on a panel with a name for screens.
+    pub(crate) watch_links: std::sync::OnceLock<Box<dyn WatchLinks>>,
 }
 
 pub(crate) type PanelFindings = Box<dyn Fn(i64) -> Vec<crate::observe::Finding> + Send + Sync>;
+
+/// What a push asks of the web panel for `{watch}` (`crate::watch`).
+pub(crate) trait WatchLinks: Send + Sync {
+    /// A link for the job `job_key` about to be pushed to `server`: its id
+    /// and its address.
+    /// `origin` is the panel's own, as the browser that pushed named it.
+    fn make(&self, origin: &str, server: &str, job_key: &str) -> Result<(String, String), String>;
+    /// The links of pushes not taken are gone; the rest are written.
+    fn settle(&self, unused: &[String]);
+}
+
+/// The placeholder of a push that becomes a watch link of that job.
+pub const WATCH: &str = "{watch}";
 
 /// What a relay last said: its PCs, or why not.
 #[derive(Clone, Default)]
@@ -1256,6 +1272,7 @@ impl Monitor {
             observe: Mutex::new(crate::observe::Observer::open(dir)),
             sent: Mutex::new(read_sent(dir)),
             panel_findings: std::sync::OnceLock::new(),
+            watch_links: std::sync::OnceLock::new(),
         }))
     }
 
@@ -2679,6 +2696,58 @@ fn numbered(request: &Value, i: u32, run: &str) -> Value {
     }
 }
 
+/// Every `from` in every string of the request becomes `to`.
+fn replaced(request: &Value, from: &str, to: &str) -> Value {
+    match request {
+        Value::String(text) => Value::String(text.replace(from, to)),
+        Value::Array(items) => Value::Array(items.iter().map(|v| replaced(v, from, to)).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), replaced(v, from, to)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Whether some string of the request has `text`.
+fn mentions(request: &Value, text: &str) -> bool {
+    match request {
+        Value::String(s) => s.contains(text),
+        Value::Array(items) => items.iter().any(|v| mentions(v, text)),
+        Value::Object(map) => map.values().any(|v| mentions(v, text)),
+        _ => false,
+    }
+}
+
+/// `{watch}` (0.2.66): only on the web panel with a name for screens, in
+/// a request with a `job_key` (the link finds its job by it) and no
+/// `repeat` (a repeat's runs list no key of their own).
+fn watch_checked(request: &Value, on_panel: bool) -> Result<bool, String> {
+    if !mentions(request, WATCH) {
+        return Ok(false);
+    }
+    if !on_panel {
+        return Err("{watch} is a link of the web panel with a name for screens (--screen-url): this monitor makes none".to_string());
+    }
+    if !request.get("job_key").is_some_and(Value::is_string) {
+        return Err(
+            "{watch} needs a job_key, such as run-{run}-{i}: the link finds its job by it"
+                .to_string(),
+        );
+    }
+    if mentions(&request["job_key"], WATCH) {
+        return Err("{watch} goes in env, not in the job_key".to_string());
+    }
+    if request.get("repeat").is_some() {
+        return Err(
+            "{watch} does not go with repeat: a repeat's runs have no job_key of their own"
+                .to_string(),
+        );
+    }
+    Ok(true)
+}
+
 /// `{run}` of a burst sent at `unix`: its UTC time, `20261130-142205`, in
 /// the characters a `job_key` takes.
 fn run_id(unix: i64) -> String {
@@ -2786,6 +2855,9 @@ struct Pushed {
     ended_at: Option<i64>,
     #[serde(skip)]
     code: Option<&'static str>,
+    /// The watch link made for it (`{watch}`), never sent to the page.
+    #[serde(skip)]
+    watch: Option<String>,
 }
 
 impl Pushed {
@@ -2803,6 +2875,7 @@ impl Pushed {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn push_one(
     client: &reqwest::Client,
     server: &Server,
@@ -2811,15 +2884,44 @@ async fn push_one(
     i: u32,
     run: &str,
     seen: &Mutex<Option<String>>,
+    watch: Option<(&dyn WatchLinks, &str)>,
 ) -> Pushed {
-    // Numbered first, then the values: a value is never read for `{i}`.
-    // Checked whole before the first copy, so a name is never missing here.
-    let body =
-        with_kv(&numbered(request, i, run), kv).unwrap_or_else(|_| numbered(request, i, run));
+    // Numbered first, then the watch link, then the values: a value is
+    // never read for `{i}` or `{watch}`. Checked whole before the first
+    // copy, so a name is never missing here.
+    let mut body = numbered(request, i, run);
     let job_key = body
         .get("job_key")
         .and_then(Value::as_str)
         .map(String::from);
+    let mut made = None;
+    if let (Some((watch, origin)), Some(key)) = (watch, &job_key) {
+        match watch.make(origin, &server.name, key) {
+            Ok((id, url)) => {
+                body = replaced(&body, WATCH, &url);
+                made = Some(id);
+            }
+            Err(e) => {
+                return Pushed {
+                    i,
+                    status: 0,
+                    id: None,
+                    job_key,
+                    repeat_id: None,
+                    reason: None,
+                    retry_after: None,
+                    error: Some(e),
+                    job_status: None,
+                    job_reason: None,
+                    exit_code: None,
+                    ended_at: None,
+                    code: None,
+                    watch: None,
+                }
+            }
+        }
+    }
+    let body = with_kv(&body, kv).unwrap_or(body);
     let mut out = Pushed {
         i,
         status: 0,
@@ -2834,6 +2936,7 @@ async fn push_one(
         exit_code: None,
         ended_at: None,
         code: None,
+        watch: made,
     };
     match send(
         client,
@@ -2888,7 +2991,11 @@ async fn push_one(
 /// a time. Each is sent once: a refused one is reported with its reason and
 /// `Retry-After`, not kept or sent again. Sending the same burst again is
 /// safe when `job_key` has `{i}`: what the server took answers `200`.
-async fn push(State(monitor): State<Arc<Monitor>>, Json(form): Json<PushForm>) -> Response {
+async fn push(
+    State(monitor): State<Arc<Monitor>>,
+    headers: HeaderMap,
+    Json(form): Json<PushForm>,
+) -> Response {
     if let Err(e) = burst_checked(&form.request, form.count) {
         return refused(StatusCode::BAD_REQUEST, e);
     }
@@ -2898,6 +3005,18 @@ async fn push(State(monitor): State<Arc<Monitor>>, Json(form): Json<PushForm>) -
     if let Err(e) = with_kv(&form.request, &kv) {
         return refused(StatusCode::BAD_REQUEST, e);
     }
+    let links = monitor.watch_links.get().map(|w| &**w);
+    // The panel's own origin, which its gate checked on this POST.
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .filter(|o| o.starts_with("https://") || o.starts_with("http://"))
+        .unwrap_or("");
+    let watch = match watch_checked(&form.request, links.is_some() && !origin.is_empty()) {
+        Ok(true) => links.map(|w| (w, origin)),
+        Ok(false) => None,
+        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+    };
     let Some(server) = monitor.server(&form.name) else {
         return refused(
             StatusCode::NOT_FOUND,
@@ -2913,19 +3032,29 @@ async fn push(State(monitor): State<Arc<Monitor>>, Json(form): Json<PushForm>) -
         Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
     };
     let run = run_id(crate::status::now_unix());
-    let first = push_one(&client, &server, &form.request, &kv, 1, &run, &seen).await;
+    let first = push_one(&client, &server, &form.request, &kv, 1, &run, &seen, watch).await;
     let mut all = vec![first.clone()];
     let stopped_early = first.ends_burst() && form.count > 1;
     if !first.ends_burst() {
         use futures_util::StreamExt;
         let rest: Vec<Pushed> = futures_util::stream::iter(2..=form.count)
-            .map(|i| push_one(&client, &server, &form.request, &kv, i, &run, &seen))
+            .map(|i| push_one(&client, &server, &form.request, &kv, i, &run, &seen, watch))
             .buffer_unordered(BURST_PARALLEL)
             .collect()
             .await;
         all.extend(rest);
     }
     all.sort_by_key(|p| p.i);
+    if let Some((watch, _)) = watch {
+        // A link opens only for a job this push started: not for one its
+        // job_key had started before (`200`), nor for a refused one.
+        let unused: Vec<String> = all
+            .iter()
+            .filter(|p| p.status != 202)
+            .filter_map(|p| p.watch.clone())
+            .collect();
+        watch.settle(&unused);
+    }
     let ids: Vec<String> = all
         .iter()
         .flat_map(|p| [p.id.clone(), p.repeat_id.clone()])
