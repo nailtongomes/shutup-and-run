@@ -210,7 +210,7 @@
    "track_waiting": "not seen yet",
    "f_failed": "only failures",
    "f_limit": "show",
-   "f_search": "search job_key, concurrency_key, image, id",
+   "f_search": "search job_key, name, concurrency_key, image, reason, exit, id",
    "ended_shown": "{} of {}",
    "ended_sum": "{} lately · {} failed",
    "ended_sum_ok": "{} lately, none failed",
@@ -511,7 +511,19 @@
    "check_repeat": "{} new repeat(s): the server keeps {} of at most {}.",
    "check_repeat_full": "{} new repeat(s) would pass the {} this server keeps (it has {}): the rest are refused REPEATS_FULL.",
    "secrets_link": "Secrets",
-   "beats_link": "Signs of life"
+   "beats_link": "Signs of life",
+   "f_period": "when",
+   "f_period_all": "all",
+   "f_period_h1": "last hour",
+   "f_period_today": "today",
+   "f_period_h24": "last 24 h",
+   "f_any": "all",
+   "ended_stats": "{}% ok · median {} · p90 {} · memory peak up to {}",
+   "csv_ended": "CSV (up to 2000)",
+   "csv_ended_title": "Asks the server for its last {} ended jobs now, with these filters, and downloads them",
+   "csv_ended_done": "CSV: {} of the last {} ended jobs, with the filters.",
+   "csv_ended_old": "CSV: {} of the last {} ended jobs. This server lists 500 at most: update it (shur upgrade) for 2000.",
+   "csv_failed": "The server did not answer the list."
   },
   "web": {
    "back": "← Monitor",
@@ -599,7 +611,8 @@
    "watch_running": "open while the job runs",
    "watch_ended": "ended",
    "watch_end": "End",
-   "confirm_watch_end": "End the watch link of {}? Whoever watches with it loses the screen at once."
+   "confirm_watch_end": "End the watch link of {}? Whoever watches with it loses the screen at once.",
+   "watching_now": "{} screen(s) open now"
   },
   "view": {
    "jobs": "Running jobs",
@@ -637,7 +650,8 @@
    "do_cancel": "Cancel the job",
    "keep": "Keep running",
    "paused": "This link is paused: its server changed. Its owner must confirm it; this page tries again by itself.",
-   "offline": "no answer from the panel: this page tries again by itself"
+   "offline": "no answer from the panel: this page tries again by itself",
+   "name": "Name"
   },
   "login": {
    "title": "Sign in",
@@ -927,7 +941,7 @@
    "track_waiting": "ainda não vista",
    "f_failed": "só falhas",
    "f_limit": "mostrar",
-   "f_search": "buscar job_key, concurrency_key, imagem, id",
+   "f_search": "buscar job_key, nome, concurrency_key, imagem, motivo, saída, id",
    "ended_shown": "{} de {}",
    "ended_sum": "{} recentes · {} com falha",
    "ended_sum_ok": "{} recentes, nenhuma falhou",
@@ -1228,7 +1242,19 @@
    "check_repeat": "{} repetição(ões) nova(s): o servidor tem {} de no máximo {}.",
    "check_repeat_full": "{} repetição(ões) nova(s) passariam das {} que este servidor guarda (tem {}): as demais voltam REPEATS_FULL.",
    "secrets_link": "Segredos",
-   "beats_link": "Sinais de vida"
+   "beats_link": "Sinais de vida",
+   "f_period": "quando",
+   "f_period_all": "tudo",
+   "f_period_h1": "última hora",
+   "f_period_today": "hoje",
+   "f_period_h24": "últimas 24 h",
+   "f_any": "todos",
+   "ended_stats": "{}% ok · mediana {} · p90 {} · pico de memória até {}",
+   "csv_ended": "CSV (até 2000)",
+   "csv_ended_title": "Pede agora ao servidor as últimas {} encerradas, com estes filtros, e baixa",
+   "csv_ended_done": "CSV: {} das últimas {} encerradas, com os filtros.",
+   "csv_ended_old": "CSV: {} das últimas {} encerradas. Este servidor lista no máximo 500: atualize-o (shur upgrade) para 2000.",
+   "csv_failed": "O servidor não respondeu a lista."
   },
   "web": {
    "back": "← Monitor",
@@ -1316,7 +1342,8 @@
    "watch_running": "aberto enquanto o job roda",
    "watch_ended": "encerrado",
    "watch_end": "Encerrar",
-   "confirm_watch_end": "Encerrar o link de acompanhamento de {}? Quem estiver vendo perde a tela na hora."
+   "confirm_watch_end": "Encerrar o link de acompanhamento de {}? Quem estiver vendo perde a tela na hora.",
+   "watching_now": "{} tela(s) aberta(s) agora"
   },
   "view": {
    "jobs": "Tarefas em execução",
@@ -1354,7 +1381,8 @@
    "do_cancel": "Cancelar a tarefa",
    "keep": "Deixar rodando",
    "paused": "Este link está pausado: o servidor dele mudou. O dono precisa confirmá-lo; esta página tenta de novo sozinha.",
-   "offline": "sem resposta do painel: esta página tenta de novo sozinha"
+   "offline": "sem resposta do painel: esta página tenta de novo sozinha",
+   "name": "Nome"
   },
   "login": {
    "title": "Entrar",

@@ -27,10 +27,14 @@
   <div class="row">
     <label class="small"><input id="ended-failed" type="checkbox"> <span data-t="f_failed"></span></label>
     <input id="ended-search" class="mono" type="search" autocomplete="off" spellcheck="false">
+    <label class="small"><span data-t="f_period"></span> <select id="ended-period"><option value="all" data-t="f_period_all"></option><option value="h1" data-t="f_period_h1"></option><option value="today" data-t="f_period_today"></option><option value="h24" data-t="f_period_h24"></option></select></label>
+    <label class="small"><span data-t="reason"></span> <select id="ended-reason"></select></label>
+    <label class="small"><span data-t="image"></span> <select id="ended-image" class="mono"></select></label>
     <label class="small"><span data-t="f_limit"></span> <select id="ended-limit"><option>20</option><option>100</option><option>500</option></select></label>
     <span id="ended-count" class="small muted"></span>
     <button type="button" id="ended-csv" class="small" data-csv="ended"></button>
   </div>
+  <p id="ended-stats" class="small muted"></p>
   <div id="ended-table"></div>
 </details>
 <div id="detail-more"></div>

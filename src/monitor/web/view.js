@@ -48,7 +48,7 @@ async function state() {
     ? `<span class="dot ok"></span> ${esc(fmt(T.read, span(s.now - s.checked_at)))}`
     : `<span class="dot bad"></span> ${esc(fmt(T.silent, when(s.ok_at)))}`;
   if (!s.jobs.length) { $("jobs").innerHTML = `<p class="muted">${esc(T.none)}</p>`; return true; }
-  let out = `<div class="table-wrap"><table class="cards"><thead><tr><th></th><th>${esc(T.job)}</th><th>${esc(T.key)}</th><th>${esc(T.image)}</th><th>${esc(T.phase)}</th><th>${esc(T.time)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem)}</th></tr></thead><tbody>`;
+  let out = `<div class="table-wrap"><table class="cards"><thead><tr><th></th><th>${esc(T.name)}</th><th>${esc(T.job)}</th><th>${esc(T.image)}</th><th>${esc(T.phase)}</th><th>${esc(T.time)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem)}</th></tr></thead><tbody>`;
   for (const j of s.jobs) {
     let phase = j.phase === "starting" ? T.starting : j.phase === "running" ? T.running : j.phase;
     if (j.pull_total_bytes) phase += " · " + fmt(T.pull, Math.round((100 * (j.pull_done_bytes || 0)) / j.pull_total_bytes) + "%");
@@ -59,7 +59,9 @@ async function state() {
       can.cancel ? `<button type="button" class="small danger" data-cancel="${id}">${esc(T.cancel)}</button>` : "",
     ].filter(Boolean).join(" ");
     const l = (key) => `data-label="${esc(T[key])}"`;
-    out += `<tr><td class="actions">${buttons}</td><td class="mono" ${l("job")} title="${id}">${esc(String(j.id).slice(0, 12))}</td><td class="mono" ${l("key")}>${esc(j.job_key ?? "–")}</td>
+    // Its name (0.2.67): COMPUTERNAME of its env, else its job_key.
+    const name = j.label ? `<b>${esc(j.label)}</b>${j.job_key ? `<div class="muted small mono">${esc(j.job_key)}</div>` : ""}` : `<span class="mono">${esc(j.job_key ?? "–")}</span>`;
+    out += `<tr><td class="actions">${buttons}</td><td ${l("name")}>${name}</td><td class="mono" ${l("job")} title="${id}">${esc(String(j.id).slice(0, 12))}</td>
       <td class="mono" ${l("image")}>${esc(j.image)}</td><td ${l("phase")}>${esc(phase)}</td><td ${l("time")}>${j.started_at ? esc(span(s.now - j.started_at)) : "–"}</td>
       <td ${l("cpu")}>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td ${l("mem")}>${esc(bytes(j.memory_peak_bytes))}</td></tr>`;
   }

@@ -88,6 +88,7 @@ When the client opens `https://monitor.example.com/v/SECRET`:
 - `/view` without the cookie (another browser, an app's own browser, the address typed) says to open the link received, in that browser, and how to leave an app's browser; a link that ran out says on which day; a revoked or rotated one says so.
 - On a phone the jobs are cards, one per job, with the buttons big enough for a thumb. The page says when the panel does not answer and tries again by itself; it asks nothing while the tab is in the background or the screen is locked, and asks at once when it is shown again.
 - `/web` shows each link's last opening since the panel started, and whether from a phone or a computer: did the client get in.
+- Each job has a name (0.2.67): `COMPUTERNAME` of its env when the push gave one (`"env": {"COMPUTERNAME": "Robot NF 3"}`), else its `job_key`. The server reads it, so a push from n8n shows it too; a server before 0.2.67 shows the `job_key`.
 - If the client opens the link again later, from another device for example, it still works while it is valid.
 - After a rotation, the client's open page says that the link is no longer valid.
 
@@ -222,7 +223,7 @@ watch = os.environ.get("WATCH_URL")  # https://monitor.example.com/w/...
 - **The panel's only.** It needs the screens' name (`MONITOR_SCREEN_URL`) and the server's `screen_view`; the monitor on your PC refuses `{watch}`, and so does a push that does not go through the panel (n8n straight to the server).
 - **Anyone with the link watches until the run ends**: what the screen shows, a client's data included. It is in the container's env, so whatever prints the env prints it.
 
-`web-watch.json` (mode 600) keeps each link's SHA-256, its server and `job_key`, never the link. **Client links and access** lists the open ones, and the ones ended in the last day, with **End**. The access log has `watch_waiting`, `watch_opened`, `screen_opened:SERVER/JOB:watch` (as `watch:ID`), `watch_ended`, and `watch_refused` for a wrong one, which counts with the wrong links. A link opened again and again holds at most 8 screen tickets at once (`429`). Opening the link only shows a page; the screen opens on its next step, so a chat app that fetches the link for a preview opens no screen.
+`web-watch.json` (mode 600) keeps each link's SHA-256, its server and `job_key`, never the link. **Client links and access** lists the open ones, and the ones ended in the last day, with **End**. The access log has `watch_waiting`, `watch_opened`, `screen_opened:SERVER/JOB:watch` (as `watch:ID`), `watch_ended`, and `watch_refused` for a wrong one, which counts with the wrong links. A link opened again and again holds at most 8 screen tickets at once (`429`). The card also shows when each link last opened a screen, from a phone or a computer, and how many of its screens are open now (0.2.67, since the panel started). Opening the link only shows a page; the screen opens on its next step, so a chat app that fetches the link for a preview opens no screen.
 
 ### A job's screen
 

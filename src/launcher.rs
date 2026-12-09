@@ -49,6 +49,27 @@ impl std::fmt::Debug for LaunchRequest {
     }
 }
 
+/// The env variable whose value names a job for people (0.2.67): the
+/// running and ended lists, the monitor and a client's link show it.
+pub const LABEL_ENV: &str = "COMPUTERNAME";
+/// The most characters of a label that are kept.
+pub const LABEL_MAX: usize = 64;
+
+/// `COMPUTERNAME` of a request's env as a name for people: trimmed, only
+/// letters, digits, spaces and `. _ - : # / ( ) @ +`, at most `LABEL_MAX`
+/// characters. None when nothing is left.
+pub fn job_label(env: &HashMap<String, String>) -> Option<String> {
+    let value = env.get(LABEL_ENV)?;
+    let kept: String = value
+        .trim()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " ._-:#/()@+".contains(*c))
+        .take(LABEL_MAX)
+        .collect();
+    let kept = kept.trim().to_string();
+    (!kept.is_empty()).then_some(kept)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slots {
     pub total: usize,
@@ -1530,6 +1551,11 @@ impl Launcher {
         managed: Option<&str>,
         repeat: Option<Repeating<'_>>,
     ) -> Result<LaunchOutcome, LaunchError> {
+        // A managed container's env may hold its secrets: no label there.
+        let label = match managed {
+            None => job_label(&req.env),
+            Some(_) => None,
+        };
         let Checked {
             spec,
             timeout,
@@ -1698,6 +1724,7 @@ impl Launcher {
                 Some(Repeating::New { id, .. } | Repeating::Run(id)) => Some(id.to_string()),
                 None => None,
             },
+            label,
         };
         // The repeat first, so its job is never without it; taken back if
         // the job cannot be written.
@@ -2823,6 +2850,23 @@ fn clip_logs(text: &str, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_is_computername_cleaned_and_short() {
+        let env = |v: &str| HashMap::from([("COMPUTERNAME".to_string(), v.to_string())]);
+        assert_eq!(job_label(&HashMap::new()), None);
+        assert_eq!(job_label(&env("  ")), None);
+        assert_eq!(job_label(&env("<>")), None);
+        assert_eq!(
+            job_label(&env(" Robô 7 (ACME)\n")).as_deref(),
+            Some("Robô 7 (ACME)")
+        );
+        assert_eq!(job_label(&env("a<script>b")).as_deref(), Some("ascriptb"));
+        assert_eq!(
+            job_label(&env(&"x".repeat(100))).map(|l| l.len()),
+            Some(LABEL_MAX)
+        );
+    }
     use crate::clock::FakeClock;
     use crate::config::Settings;
     use crate::mock::MockRuntime;

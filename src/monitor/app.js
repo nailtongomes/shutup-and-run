@@ -1,6 +1,6 @@
 // shutup-and-run monitor: the page. It talks only to this process
 // (/api/...), which talks to the servers. No library, nothing from outside.
-import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, request, span, store, texts, when } from "/ui/core.js";
+import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, request, span, stamp, store, texts, when } from "/ui/core.js";
 
 const T = texts("monitor");
 const field = (name) => $("server-form").elements.namedItem(name);
@@ -332,13 +332,13 @@ function jobsCard(s) {
     .map(([k, n]) => `<span class="tag"><span class="mono">${esc(k || T.no_key)}</span> <b>${esc(n)}</b>
       <button type="button" class="small danger" data-cancel-key="${esc(k)}">${esc(fmt(T.cancel_key, n))}</button></span>`).join("")}</div>`;
   out += `<div class="table-wrap"><table><thead><tr>
-    <th>${esc(T.id)}</th><th>${esc(T.job_key)}</th><th>${esc(T.ckey)}</th><th>${esc(T.image)}</th>
-    <th>${esc(T.phase)}</th><th>${esc(T.running_for)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem_peak)}</th><th></th></tr></thead><tbody>`;
-  for (const j of jobs) {
+    <th>${esc(T.id)}</th>${th("jobs", "job_key", T.job_key)}${th("jobs", "concurrency_key", T.ckey)}${th("jobs", "image", T.image)}
+    ${th("jobs", "phase", T.phase)}${th("jobs", "started_at", T.running_for)}${th("jobs", "cpu_ms", T.cpu)}${th("jobs", "memory_peak_bytes", T.mem_peak)}<th></th></tr></thead><tbody>`;
+  for (const j of sorted(jobs, "jobs")) {
     let phase = j.phase === "starting" ? T.starting : j.phase === "running" ? T.running : j.phase;
     if (j.pull_total_bytes) phase += " · " + fmt(T.pull, `${Math.round((100 * (j.pull_done_bytes || 0)) / j.pull_total_bytes)}%`);
     out += `<tr><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}${j.repeat_id ? ` <span class="tag" title="${esc(j.repeat_id)}">↻ ${esc(T.repeat_tag)}</span>` : ""}</td>
-      <td class="mono">${esc(j.job_key ?? "–")}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
+      <td class="mono">${named(j, false)}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
       <td class="mono">${esc(j.image)}</td><td>${esc(phase)}</td>
       <td>${j.started_at ? esc(span(state.now - j.started_at)) : "–"}</td>
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td>
@@ -355,15 +355,63 @@ function jobsCard(s) {
 
 const isBad = (j) => j.reason !== "exited" || j.exit_code !== 0;
 const outcome = (j) => [j.reason ?? "–", j.oom_killed ? "OOM" : null, j.exit_code != null ? `${T.exit} ${j.exit_code}` : null].filter(Boolean).join(" · ");
-const endedPrefs = { failed: store.get("monitor.ended.failed") === "1", limit: Number(store.get("monitor.ended.limit")) || 20, search: "" };
+const PERIODS = ["all", "h1", "today", "h24"];
+const endedPrefs = {
+  failed: store.get("monitor.ended.failed") === "1", limit: Number(store.get("monitor.ended.limit")) || 20, search: "",
+  period: PERIODS.includes(store.get("monitor.ended.period")) ? store.get("monitor.ended.period") : "all", reason: "", image: "",
+};
 if (![20, 100, 500].includes(endedPrefs.limit)) endedPrefs.limit = 20;
+
+// A server of 0.2.67 or later lists up to 2000 ended jobs; before, 500.
+function atLeast(version, min) {
+  if (!version) return false;
+  const a = String(version).split(".").map(Number), b = min.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  return true;
+}
+const endedMost = (s) => (atLeast(s.health && s.health.version, "0.2.67") ? 2000 : 500);
+
+// Sorting by a column, the person's click: none, then up, then down.
+const sorts = { jobs: { col: "", dir: 1 }, ended: { col: "", dir: 1 } };
+function sorted(rows, which) {
+  const { col, dir } = sorts[which];
+  if (!col) return rows;
+  const value = (j) => (col === "job_key" ? j.label ?? j.job_key : j[col]);
+  return [...rows].sort((x, y) => {
+    const a = value(x), b = value(y);
+    if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
+    return (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b))) * dir;
+  });
+}
+const th = (which, col, text) => {
+  const s = sorts[which];
+  const mark = s.col === col ? (s.dir > 0 ? " ▲" : " ▼") : "";
+  return `<th><button type="button" class="sort" data-sort="${which}:${col}" aria-sort="${s.col === col ? (s.dir > 0 ? "ascending" : "descending") : "none"}">${esc(text)}${mark}</button></th>`;
+};
+// A job's name for people (0.2.67, `COMPUTERNAME` of its env) above its key.
+const named = (j, find) => {
+  const key = j.job_key == null ? "–" : find ? `<button type="button" class="cell" data-find="${esc(j.job_key)}">${esc(j.job_key)}</button>` : esc(j.job_key);
+  return j.label ? `<b>${esc(j.label)}</b><div class="muted small">${key}</div>` : key;
+};
+
+const reasonOf = (j) => (j.oom_killed ? "OOM" : j.reason ?? "–");
+function endedMatch(j, now) {
+  if (endedPrefs.failed && !isBad(j)) return false;
+  if (endedPrefs.reason && reasonOf(j) !== endedPrefs.reason) return false;
+  if (endedPrefs.image && j.image !== endedPrefs.image) return false;
+  if (endedPrefs.period !== "all") {
+    const since = endedPrefs.period === "today" ? new Date().setHours(0, 0, 0, 0) / 1000 : now - (endedPrefs.period === "h1" ? 3600 : 86400);
+    if (!j.ended_at || j.ended_at < since) return false;
+  }
+  const q = endedPrefs.search.trim().toLowerCase();
+  return !q || [j.id, j.job_key, j.label, j.concurrency_key, j.image, j.reason, j.exit_code].some((v) => v != null && String(v).toLowerCase().includes(q));
+}
 
 // More of a server's ended jobs than the polling keeps: for the card when
 // the person asks for 100 or 500, and to follow a burst. At most one call
 // per server per round of polling.
 const extra = {};
 const fetching = {};
-let endedShown = { server: null, jobs: [] };
 function endedNeed(name) {
   let need = name === selected && endedPrefs.limit > 20 ? endedPrefs.limit : 0;
   if (track && track.server === name && trackOpen()) need = Math.max(need, Math.min(500, track.jobs.length + 50));
@@ -392,28 +440,48 @@ function endedRows(s) {
   return s.ended.jobs || [];
 }
 
+// The choices of a filter, from the rows there are; the one chosen stays.
+function options(id, values, chosen) {
+  const list = [...new Set(values.filter((v) => v != null))].sort();
+  if (chosen && !list.includes(chosen)) list.unshift(chosen);
+  const html = `<option value="">${esc(T.f_any)}</option>` + list.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+  const el = $(id);
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+  el.value = chosen;
+}
+
+function endedStats(jobs) {
+  if (!jobs.length) return "";
+  const ok = jobs.filter((j) => !isBad(j)).length;
+  const took = jobs.map((j) => j.duration_secs).filter((v) => v != null).sort((a, b) => a - b);
+  const peak = Math.max(0, ...jobs.map((j) => j.memory_peak_bytes || 0));
+  const p90 = took.length ? took[Math.min(took.length - 1, Math.ceil(0.9 * took.length) - 1)] : null;
+  return fmt(T.ended_stats, Math.round((100 * ok) / jobs.length), took.length ? span(median(took)) : "–", p90 != null ? span(p90) : "–", peak ? bytes(peak) : "–");
+}
+
 function renderEnded(s) {
   const all = endedRows(s);
   // Closed, the card is one line: how many ended and how many failed.
   const failed = (all || []).filter(isBad).length;
   $("ended-summary").textContent = all === null ? "" : fmt(failed ? T.ended_sum : T.ended_sum_ok, all.length, failed);
   $("ended-summary").className = `small ${failed ? "bad" : "muted"}`;
-  if (all === null) { $("ended-count").textContent = ""; $("ended-table").innerHTML = `<p class="muted small">${esc(T.old_server)}</p>`; return; }
-  const q = endedPrefs.search.trim().toLowerCase();
-  const jobs = all.filter((j) => (!endedPrefs.failed || isBad(j))
-    && (!q || [j.id, j.job_key, j.concurrency_key, j.image].some((v) => v != null && String(v).toLowerCase().includes(q))));
-  endedShown = { server: s.name, jobs };
+  if (all === null) { $("ended-count").textContent = ""; $("ended-stats").textContent = ""; $("ended-table").innerHTML = `<p class="muted small">${esc(T.old_server)}</p>`; return; }
+  options("ended-reason", all.map(reasonOf), endedPrefs.reason);
+  options("ended-image", all.map((j) => j.image), endedPrefs.image);
+  $("ended-csv").title = fmt(T.csv_ended_title, endedMost(s));
+  const jobs = sorted(all.filter((j) => endedMatch(j, state.now)), "ended");
   $("ended-count").textContent = fmt(T.ended_shown, jobs.length, all.length);
+  $("ended-stats").textContent = endedStats(jobs);
   if (!jobs.length) { $("ended-table").innerHTML = `<p class="muted">${esc(all.length ? "–" : T.no_ended)}</p>`; return; }
   let out = `<div class="table-wrap"><table><thead><tr>
-    <th>${esc(T.id)}</th><th>${esc(T.job_key)}</th><th>${esc(T.ckey)}</th><th>${esc(T.image)}</th>
-    <th>${esc(T.reason)}</th><th>${esc(T.exit)}</th><th>${esc(T.ended_at)}</th><th>${esc(T.duration)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem_peak)}</th><th></th></tr></thead><tbody>`;
+    <th>${esc(T.id)}</th>${th("ended", "job_key", T.job_key)}${th("ended", "concurrency_key", T.ckey)}${th("ended", "image", T.image)}
+    ${th("ended", "reason", T.reason)}${th("ended", "exit_code", T.exit)}${th("ended", "ended_at", T.ended_at)}${th("ended", "duration_secs", T.duration)}${th("ended", "cpu_ms", T.cpu)}${th("ended", "memory_peak_bytes", T.mem_peak)}<th></th></tr></thead><tbody>`;
   for (const j of jobs) {
     out += `<tr><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}</td>
-      <td class="mono">${esc(j.job_key ?? "–")}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
-      <td class="mono">${esc(j.image)}</td><td class="${isBad(j) ? "warn" : "ok"}">${esc(j.reason ?? "–")}${j.oom_killed ? " (OOM)" : ""}</td>
+      <td class="mono">${named(j, true)}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
+      <td class="mono"><button type="button" class="cell" data-find="${esc(j.image)}">${esc(j.image)}</button></td><td class="${isBad(j) ? "warn" : "ok"}">${esc(j.reason ?? "–")}${j.oom_killed ? " (OOM)" : ""}</td>
       <td class="${j.exit_code === 0 ? "" : "warn"}">${esc(j.exit_code ?? "–")}</td>
-      <td>${j.ended_at ? esc(clock(j.ended_at)) : "–"}</td><td>${j.duration_secs != null ? esc(span(j.duration_secs)) : "–"}</td>
+      <td title="${esc(when(j.ended_at))}">${j.ended_at ? esc(stamp(j.ended_at)) : "–"}</td><td>${j.duration_secs != null ? esc(span(j.duration_secs)) : "–"}</td>
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td>${esc(bytes(j.memory_peak_bytes))}</td>
       <td><button type="button" class="small" data-log="${esc(j.id)}">${esc(T.log)}</button>
         <button type="button" class="small" data-reuse="${esc(j.id)}" data-repeat="${esc(j.repeat_id ?? "")}">${esc(T.reuse)}</button></td></tr>`;
@@ -421,9 +489,29 @@ function renderEnded(s) {
   $("ended-table").innerHTML = out + `</tbody></table></div>`;
 }
 
+// The CSV: asked of the server when the person clicks, up to 2000 ended
+// jobs (500 from a server before 0.2.67), with the card's filters.
+async function endedCsv(button) {
+  const s = state && (state.servers || []).find((x) => x.name === selected);
+  if (!s || !s.ended) return;
+  const most = endedMost(s);
+  button.disabled = true;
+  const r = await call("/api/ended", { name: s.name, limit: most });
+  button.disabled = false;
+  const got = r.ok && r.data.answer && Array.isArray(r.data.answer.jobs) ? r.data.answer.jobs : null;
+  if (!got) { flash([r.data.error || T.csv_failed, r.data.hint].filter(Boolean).join(" — "), "bad"); return; }
+  const rows = sorted(got.filter((j) => endedMatch(j, state.now)), "ended")
+    .map((j) => Object.assign({}, j, { started_at: iso(j.started_at), ended_at: iso(j.ended_at) }));
+  const cols = ["id", "label", "job_key", "concurrency_key", "image", "reason", "exit_code", "oom_killed", "started_at", "ended_at", "duration_secs",
+    "cpu_ms", "memory_peak_bytes", "network_bytes", "disk_bytes", "repeat_id"];
+  download(new Blob([csv(rows, cols)], { type: "text/csv" }), `shutup-and-run-${s.name}-ended-${runNow()}.csv`.replace(/[^A-Za-z0-9._-]+/g, "_"));
+  flash(fmt(most < 2000 ? T.csv_ended_old : T.csv_ended_done, rows.length, got.length), most < 2000 ? "warn" : "ok");
+}
+
 function endedChanged() {
   store.set("monitor.ended.failed", endedPrefs.failed ? "1" : "0");
   store.set("monitor.ended.limit", String(endedPrefs.limit));
+  store.set("monitor.ended.period", endedPrefs.period);
   const s = state && (state.servers || []).find((x) => x.name === selected);
   if (s && s.health) renderEnded(s);
   if (state) fetchExtra();
@@ -431,9 +519,13 @@ function endedChanged() {
 // Closed by default: the home page is the servers and what runs now.
 $("ended-card").open = store.get("monitor.ended.open") === "1";
 $("ended-card").addEventListener("toggle", (e) => store.set("monitor.ended.open", e.target.open ? "1" : "0"));
+$("ended-period").value = endedPrefs.period;
 $("ended-failed").addEventListener("change", (e) => { endedPrefs.failed = e.target.checked; endedChanged(); });
 $("ended-search").addEventListener("input", (e) => { endedPrefs.search = e.target.value; endedChanged(); });
 $("ended-limit").addEventListener("change", (e) => { endedPrefs.limit = Number(e.target.value) || 20; endedChanged(); });
+$("ended-period").addEventListener("change", (e) => { endedPrefs.period = PERIODS.includes(e.target.value) ? e.target.value : "all"; endedChanged(); });
+$("ended-reason").addEventListener("change", (e) => { endedPrefs.reason = e.target.value; endedChanged(); });
+$("ended-image").addEventListener("change", (e) => { endedPrefs.image = e.target.value; endedChanged(); });
 
 function imagesCard(s) {
   const m = s.metrics || {};
@@ -557,8 +649,17 @@ document.addEventListener("click", async (event) => {
     cancelMany(selected, ids, `concurrency_key ${d.cancelKey || T.no_key}`);
   } else if (d.cancelBurst !== undefined) {
     if (track) cancelMany(track.server, track.jobs.filter((j) => j.state === "waiting" || j.state === "running").map((j) => j.id), track.label);
+  } else if (d.csv === "ended") {
+    endedCsv(el);
   } else if (d.csv) {
     csvOut(d.csv);
+  } else if (d.sort) {
+    const [which, col] = d.sort.split(":");
+    const s = sorts[which];
+    if (s.col !== col) { s.col = col; s.dir = 1; } else if (s.dir > 0) s.dir = -1; else s.col = "";
+    render();
+  } else if (d.find !== undefined) {
+    endedPrefs.search = d.find; $("ended-search").value = d.find; endedChanged();
   } else if (d.fixImage) {
     $("image-name").value = d.fixImage;
     $("tools-card").open = true;
@@ -632,7 +733,7 @@ $("add").addEventListener("click", () => openForm(null));
 
 // ---- the snapshot: this monitor whole, to restore on another PC
 
-const PAGE_KEYS = ["monitor.lang", "monitor.theme", "monitor.selected", "monitor.ended.failed", "monitor.ended.limit", "monitor.notify"];
+const PAGE_KEYS = ["monitor.lang", "monitor.theme", "monitor.selected", "monitor.ended.failed", "monitor.ended.limit", "monitor.ended.period", "monitor.notify"];
 function pagePrefs() {
   const out = {};
   for (const key of PAGE_KEYS) { const v = store.get(key); if (v != null) out[key] = v; }
@@ -748,6 +849,8 @@ restoreForm().addEventListener("submit", async (event) => {
   endedPrefs.limit = [20, 100, 500].includes(Number(store.get("monitor.ended.limit"))) ? Number(store.get("monitor.ended.limit")) : 20;
   $("ended-failed").checked = endedPrefs.failed;
   $("ended-limit").value = String(endedPrefs.limit);
+  endedPrefs.period = PERIODS.includes(store.get("monitor.ended.period")) ? store.get("monitor.ended.period") : "all";
+  $("ended-period").value = endedPrefs.period;
   paintNotify();
   flash(fmt(T.restore_done, name, n(done.servers), n(done.values), n(done.templates)), "ok");
   refresh();
@@ -977,10 +1080,6 @@ function csvOut(which) {
       duration_secs: j.duration, cpu_ms: j.cpu_ms, memory_peak_bytes: j.memory_peak, ended_at: iso(j.ended_at) }));
     cols = ["i", "job_key", "id", "state", "reason", "exit_code", "oom_killed", "duration_secs", "cpu_ms", "memory_peak_bytes", "ended_at"];
     name = `shutup-and-run-${track.server}-burst-${track.run || runNow()}.csv`;
-  } else if (which === "ended" && endedShown.server) {
-    rows = endedShown.jobs.map((j) => Object.assign({}, j, { ended_at: iso(j.ended_at) }));
-    cols = ["id", "job_key", "concurrency_key", "image", "reason", "exit_code", "oom_killed", "ended_at", "duration_secs", "cpu_ms", "memory_peak_bytes"];
-    name = `shutup-and-run-${endedShown.server}-ended-${runNow()}.csv`;
   } else return;
   download(new Blob([csv(rows, cols)], { type: "text/csv" }), name.replace(/[^A-Za-z0-9._-]+/g, "_"));
 }
@@ -1733,7 +1832,7 @@ $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("relays-docs").href = "/docs?lang=" + LANG + "#relays";
 $("push-request").value = JSON.stringify(EXAMPLE, null, 2);
-for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
+for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv_ended"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;
