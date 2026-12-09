@@ -552,6 +552,14 @@ sudo shutup-and-run upgrade   # 0.2.62; before it, the install line with SHUTUP_
 curl -s --cacert sar-cert.pem -X POST -H "Authorization: Bearer $SAR_TOKEN" -d '{"draining":false}' https://SERVER_IP:8787/v1/drain
 ```
 
+**From the monitor, without logging in to the server (0.2.68):** **Pause**, wait for it to empty, **Update** on the server's card, then **Resume** once its version is the new one. **Update** is `POST /v1/upgrade` with the token:
+
+```bash
+curl -s --cacert sar-cert.pem -X POST -H "Authorization: Bearer $SAR_TOKEN" https://SERVER_IP:8787/v1/upgrade
+```
+
+The server asks GitHub for the newest release; with it already here it answers `200` `{"started":false}` and does nothing. Otherwise, only while no job runs, starts or is being prepared (`409` `JOBS_RUNNING` with nothing done), it holds every new job (`503` `draining`, `/health` `upgrading` true) and runs `shutup-and-run upgrade` in a systemd unit of its own, `shutup-and-run-upgrade`, so the restart of the service does not end it: `202` `{"started":true,"version":"0.2.68","latest":"0.2.69"}`. The update is the same as at the machine, with the rollback when `/health` does not answer, and never touches the firewall or the journal's limit (`SHUTUP_AND_RUN_NO_UFW=1`, `SHUTUP_AND_RUN_NO_JOURNALD=1`). The service comes back in about a minute on the new release, or on the one before when the update fails; then `/health` has `upgrade_failed_at`, and `journalctl -u shutup-and-run-upgrade` on the server says why. A hold that is never released (an update that hangs) ends after 15 minutes. Only a Linux server that `install.sh` made a systemd service of, running as root, updates itself; anywhere else `409` `UPGRADE_UNAVAILABLE` says why. A server before 0.2.68 has no route (`404`): update it once at the machine. A pause stays after the update: resume it.
+
 A drain answers every push `503` `draining`, so the orchestrator keeps its tasks queued. A restart without a drain also keeps running containers: the service finds them again when it comes back, and only enforces their timeouts again from then on.
 
 ## Watching from your PC: `shutup-and-run monitor`

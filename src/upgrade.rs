@@ -241,6 +241,107 @@ fn tempfile_dir() -> Result<std::path::PathBuf, String> {
     Ok(dir)
 }
 
+/// The update asked through a server's API (`POST /v1/upgrade`, 0.2.68):
+/// the same `shutup-and-run upgrade`, run by systemd in a unit of its own,
+/// so the restart of the service it causes does not end it. Never the
+/// firewall or the journal's limit: those stay as the install left them.
+pub const REMOTE_UNIT: &str = "shutup-and-run-upgrade";
+/// How long a remote update holds admission at most: an update that hangs
+/// gives the machine back after this.
+pub const REMOTE_HOLD_SECS: i64 = 900;
+const SERVICE_UNIT: &str = "/etc/systemd/system/shutup-and-run.service";
+
+/// What a remote update would do here.
+#[derive(Debug, PartialEq)]
+pub enum Remote {
+    /// This machine cannot update itself, and why.
+    Unavailable(&'static str),
+    /// GitHub did not say which release is the newest.
+    Unknown(String),
+    /// This is the newest release.
+    Current(String),
+    /// This newer release exists.
+    Newer(String),
+}
+
+/// Asked before a remote update: a Linux server that `install.sh` made a
+/// systemd service of, run as root, with `systemd-run`; then the newest
+/// release. Blocking (GitHub, up to 20 seconds).
+pub fn remote_check() -> Remote {
+    if let Some(why) = remote_unavailable(
+        cfg!(target_os = "linux") && !crate::android::PHONE,
+        root(),
+        std::path::Path::new(SERVICE_UNIT).exists(),
+        || {
+            Command::new("systemd-run")
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        },
+    ) {
+        return Remote::Unavailable(why);
+    }
+    match latest() {
+        Ok(newest) if newer(&newest, env!("CARGO_PKG_VERSION")) => Remote::Newer(newest),
+        Ok(newest) => Remote::Current(newest),
+        Err(e) => Remote::Unknown(e),
+    }
+}
+
+fn remote_unavailable(
+    linux: bool,
+    root: bool,
+    unit: bool,
+    systemd_run: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    if !linux {
+        return Some(
+            "only a Linux server installed by install.sh updates itself when asked: update this one at the machine, with its install line",
+        );
+    }
+    if !unit {
+        return Some("no systemd service of install.sh here (/etc/systemd/system/shutup-and-run.service): update it at the machine");
+    }
+    if !root {
+        return Some("the service does not run as root: update it at the machine, sudo shutup-and-run upgrade");
+    }
+    if !systemd_run() {
+        return Some("systemd-run is not on this machine: update it at the machine, sudo shutup-and-run upgrade");
+    }
+    None
+}
+
+/// The program and arguments of a remote update: `exe upgrade` in the
+/// transient unit `REMOTE_UNIT`, waited for, outside the service.
+pub fn remote_command(exe: &str) -> Vec<String> {
+    [
+        "systemd-run",
+        "--unit",
+        REMOTE_UNIT,
+        "--collect",
+        "--quiet",
+        "--wait",
+        "--setenv=SHUTUP_AND_RUN_NO_UFW=1",
+        "--setenv=SHUTUP_AND_RUN_NO_JOURNALD=1",
+        exe,
+        "upgrade",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// This program's path, as `/proc/self/exe` names it: after an install
+/// replaced the file, Linux adds " (deleted)".
+pub fn this_exe() -> String {
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "/usr/local/bin/shutup-and-run".to_string());
+    exe.strip_suffix(" (deleted)").unwrap_or(&exe).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +383,40 @@ mod tests {
         ] {
             assert!(!KEPT.contains(&left), "{left}");
         }
+    }
+
+    #[test]
+    fn a_remote_update_needs_a_linux_service_of_install_sh_as_root() {
+        let ok = || true;
+        assert_eq!(remote_unavailable(true, true, true, ok), None);
+        assert!(remote_unavailable(false, true, true, ok)
+            .unwrap()
+            .contains("Linux"));
+        assert!(remote_unavailable(true, true, false, ok)
+            .unwrap()
+            .contains("systemd service"));
+        assert!(remote_unavailable(true, false, true, ok)
+            .unwrap()
+            .contains("root"));
+        assert!(remote_unavailable(true, true, true, || false)
+            .unwrap()
+            .contains("systemd-run"));
+    }
+
+    #[test]
+    fn a_remote_update_runs_in_its_own_unit_and_touches_no_firewall_or_journal() {
+        let cmd = remote_command("/usr/local/bin/shutup-and-run");
+        assert_eq!(cmd[0], "systemd-run");
+        assert!(cmd.windows(2).any(|w| w == ["--unit", REMOTE_UNIT]));
+        assert!(cmd.contains(&"--wait".to_string()));
+        assert!(cmd.contains(&"--setenv=SHUTUP_AND_RUN_NO_UFW=1".to_string()));
+        assert!(cmd.contains(&"--setenv=SHUTUP_AND_RUN_NO_JOURNALD=1".to_string()));
+        assert_eq!(
+            cmd[cmd.len() - 2..],
+            ["/usr/local/bin/shutup-and-run", "upgrade"]
+        );
+        // Both settings reach the script: `upgrade` keeps them.
+        assert!(KEPT.contains(&"SHUTUP_AND_RUN_NO_UFW"));
+        assert!(KEPT.contains(&"SHUTUP_AND_RUN_NO_JOURNALD"));
     }
 }

@@ -1775,6 +1775,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/images/pull", post(prepare_image))
         .route("/api/images/state", post(image_state))
         .route("/api/drain", post(set_drain))
+        .route("/api/upgrade", post(upgrade_server))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
         .route("/api/relays", post(save_relay))
@@ -4419,6 +4420,12 @@ struct DrainForm {
     draining: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameForm {
+    name: String,
+}
+
 /// One call to a server on the person's behalf, its answer passed on: the
 /// status and the body, which for these routes holds no secret.
 async fn relay(
@@ -4543,6 +4550,23 @@ async fn ended_jobs(State(monitor): State<Arc<Monitor>>, Json(form): Json<EndedF
 }
 
 /// `POST /v1/drain`: pause new jobs, or take them again. Running ones finish.
+/// `POST /api/upgrade` (0.2.68): `POST /v1/upgrade` on the server, its
+/// own update to the newest release, after a confirmation. The server
+/// refuses while a job runs and says when it cannot update itself.
+async fn upgrade_server(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<NameForm>,
+) -> Response {
+    relay(
+        &monitor,
+        &form.name,
+        reqwest::Method::POST,
+        "/v1/upgrade",
+        None,
+    )
+    .await
+}
+
 async fn set_drain(State(monitor): State<Arc<Monitor>>, Json(form): Json<DrainForm>) -> Response {
     relay(
         &monitor,
@@ -6159,6 +6183,43 @@ pub(crate) mod tests {
 
     /// A repeat pushed from the page: read back with the server, its
     /// request reused as it was written, stopped after a confirmation.
+    /// The page asks a server to update itself (0.2.68): the server's
+    /// answer is passed on; a PC has no such route.
+    #[tokio::test]
+    async fn it_asks_a_server_to_update_itself_and_passes_its_answer_on() {
+        let (url, _launcher, _mock) = worker_as(30, "server", "").await;
+        let (pc_url, _pc, _pc_mock) = worker(30).await;
+        let monitor = Monitor::open(&temp_dir("upgrade"), None).unwrap();
+        let app = router(monitor.clone());
+        for (name, url) in [("s1", &url), ("pc", &pc_url)] {
+            let add = json!({"name": name, "url": url, "token": TOKEN});
+            answer(&app, local("POST", "/api/servers", Some(add))).await;
+        }
+        let (_, asked) = answer(
+            &app,
+            local("POST", "/api/upgrade", Some(json!({"name": "s1"}))),
+        )
+        .await;
+        assert_eq!(
+            (&asked["ok"], &asked["status"]),
+            (&json!(false), &json!(409)),
+            "{asked}"
+        );
+        assert_eq!(asked["answer"]["code"], "UPGRADE_UNAVAILABLE");
+        let (_, pc) = answer(
+            &app,
+            local("POST", "/api/upgrade", Some(json!({"name": "pc"}))),
+        )
+        .await;
+        assert_eq!(pc["status"], 404, "{pc}");
+        let (status, _) = answer(
+            &app,
+            local("POST", "/api/upgrade", Some(json!({"name": "nope"}))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
     #[tokio::test]
     async fn a_repeat_is_shown_reused_as_written_and_stopped() {
         let (url, launcher, _mock) = worker_as(

@@ -38,7 +38,8 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
             .route("/v1/diagnostics", get(diagnostics))
             .route("/v1/repeats", get(list_repeats))
             .route("/v1/repeats/{id}", get(repeat_status).delete(stop_repeat))
-            .route("/v1/repeats/{id}/run", post(run_repeat));
+            .route("/v1/repeats/{id}/run", post(run_repeat))
+            .route("/v1/upgrade", post(upgrade));
     }
     router
         .route("/health", get(health))
@@ -138,6 +139,10 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                     .repeats_yielding(launcher.now(), launcher.demand())
                     .unwrap_or(0));
                 body["repeats_lent"] = json!(store.repeats_lent().unwrap_or(0));
+                // 0.2.68: a remote update holds admission now, and when the
+                // last one ended without ending this process.
+                body["upgrading"] = json!(launcher.upgrading());
+                body["upgrade_failed_at"] = json!(launcher.upgrade_failed_at());
             }
             (StatusCode::OK, Json(body)).into_response()
         }
@@ -604,6 +609,101 @@ async fn cleanup(State(launcher): State<Arc<Launcher>>) -> Response {
         ),
         Err(err) => error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
     }
+}
+
+/// `POST /v1/upgrade` (0.2.68, server only): this machine's own update
+/// (`shutup-and-run upgrade`), asked by the token holder. On an idle
+/// machine only; it holds admission (taken as a pause) while it runs, in
+/// a systemd unit of its own, and the service comes back on the new
+/// release, or on the one before when `install.sh` rolls back.
+async fn upgrade(State(launcher): State<Arc<Launcher>>) -> Response {
+    use crate::launcher::UpgradeHold;
+    use crate::upgrade::Remote;
+    let this = env!("CARGO_PKG_VERSION");
+    let check = tokio::task::spawn_blocking(crate::upgrade::remote_check)
+        .await
+        .unwrap_or_else(|_| Remote::Unknown("the check did not end".into()));
+    let newest = match check {
+        Remote::Unavailable(why) => {
+            return error_body(
+                StatusCode::CONFLICT,
+                why,
+                Some(json!({"code": "UPGRADE_UNAVAILABLE"})),
+            )
+        }
+        Remote::Unknown(e) => {
+            return error_body(
+                StatusCode::BAD_GATEWAY,
+                &format!("could not learn the newest release: {e}"),
+                Some(json!({"code": "UPGRADE_UNKNOWN"})),
+            )
+        }
+        Remote::Current(newest) => {
+            return (
+                StatusCode::OK,
+                Json(json!({"version": this, "latest": newest, "started": false})),
+            )
+                .into_response()
+        }
+        Remote::Newer(newest) => newest,
+    };
+    match launcher
+        .hold_for_upgrade(crate::upgrade::REMOTE_HOLD_SECS)
+        .await
+    {
+        Ok(UpgradeHold::Held) => {}
+        Ok(UpgradeHold::Busy(running)) => {
+            return error_body(
+                StatusCode::CONFLICT,
+                "jobs running",
+                Some(json!({"code": "JOBS_RUNNING", "running": running})),
+            )
+        }
+        Ok(UpgradeHold::Already) => {
+            return error_body(
+                StatusCode::CONFLICT,
+                "an update is running",
+                Some(json!({"code": "UPGRADE_RUNNING"})),
+            )
+        }
+        Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+    }
+    let args = crate::upgrade::remote_command(&crate::upgrade::this_exe());
+    let child = std::process::Command::new(&args[0])
+        .args(&args[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => {
+            launcher.release_upgrade(true);
+            return error_body(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("systemd-run: {e}"),
+                None,
+            );
+        }
+    };
+    tracing::info!(from = this, to = %newest, unit = crate::upgrade::REMOTE_UNIT, "remote update started");
+    let held = launcher.clone();
+    tokio::spawn(async move {
+        // The update restarts this service, which ends this task: getting
+        // here means it failed, or found nothing to change.
+        let status = tokio::task::spawn_blocking(move || child.wait()).await;
+        tracing::warn!(
+            ?status,
+            unit = crate::upgrade::REMOTE_UNIT,
+            "remote update ended and this release still runs: journalctl -u shutup-and-run-upgrade says why"
+        );
+        held.release_upgrade(true);
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({"version": this, "latest": newest, "started": true, "unit": crate::upgrade::REMOTE_UNIT})),
+    )
+        .into_response()
 }
 
 async fn job_status(
@@ -3864,6 +3964,84 @@ pub(crate) mod tests {
         let (status, _) = send(&pc.app, "POST", "/v1/maintenance/cleanup", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
+    /// A remote update (0.2.68) holds admission on an idle server only,
+    /// once at a time, as a pause in memory; this test machine is no
+    /// systemd service of install.sh, so the route says why it cannot.
+    #[tokio::test]
+    async fn a_remote_update_holds_an_idle_server_and_says_when_it_cannot() {
+        use crate::launcher::UpgradeHold;
+        let h = server_harness(2, "pull_policy = \"always\"");
+        let (status, body) = send(&h.app, "POST", "/v1/upgrade", None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "UPGRADE_UNAVAILABLE");
+        assert!(body["error"].as_str().unwrap().contains("at the machine"));
+
+        let (status, job) = send(&h.app, "POST", "/v1/jobs", Some(ALPINE)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        h.launcher.settled().await;
+        assert_eq!(
+            h.launcher.hold_for_upgrade(900).await.unwrap(),
+            UpgradeHold::Busy(1)
+        );
+        assert!(!h.launcher.upgrading());
+        let id = job["id"].as_str().unwrap();
+        h.mock.stop(id, 0).await;
+        h.launcher.job(id, false).await.unwrap();
+
+        assert_eq!(
+            h.launcher.hold_for_upgrade(900).await.unwrap(),
+            UpgradeHold::Held
+        );
+        assert_eq!(
+            h.launcher.hold_for_upgrade(900).await.unwrap(),
+            UpgradeHold::Already
+        );
+        let (status, refused) = send(&h.app, "POST", "/v1/jobs", Some(ALPINE)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+        let (_, health) = send(&h.app, "GET", "/health", None).await;
+        assert_eq!(
+            (&health["upgrading"], &health["draining"]),
+            (&json!(true), &json!(true))
+        );
+        assert_eq!(health["upgrade_failed_at"], Value::Null);
+        // Nothing kept: the pause in the history is not touched.
+        assert!(!h.launcher.store().draining_at(1_700_000_000).unwrap());
+
+        // It ended and this release still runs: jobs start again, and
+        // /health says when it failed.
+        h.launcher.release_upgrade(true);
+        let (_, health) = send(&h.app, "GET", "/health", None).await;
+        assert_eq!(health["upgrading"], false);
+        assert_eq!(health["upgrade_failed_at"], 1_700_000_000);
+        let (status, _) = send(&h.app, "POST", "/v1/jobs", Some(ALPINE)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+
+        // Its time passes: an update that hangs gives the server back.
+        h.launcher.settled().await;
+        let ids: Vec<String> = h
+            .launcher
+            .recent_jobs(10)
+            .unwrap()
+            .into_iter()
+            .map(|j| j.id)
+            .collect();
+        for id in &ids {
+            h.mock.stop(id, 0).await;
+            h.launcher.job(id, false).await.unwrap();
+        }
+        assert_eq!(
+            h.launcher.hold_for_upgrade(60).await.unwrap(),
+            UpgradeHold::Held
+        );
+        h.clock.set(1_700_000_061);
+        assert!(!h.launcher.upgrading());
+
+        // Only a server has the route.
+        let pc = harness(1);
+        let (status, _) = send(&pc.app, "POST", "/v1/upgrade", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
     /// A push and its `Retry-After`, raw.
     async fn push_waits(app: &Router, body: &str) -> (StatusCode, Option<String>) {
         let request = stamp(
