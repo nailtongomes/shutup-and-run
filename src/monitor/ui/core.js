@@ -41,6 +41,12 @@ export function span(secs) {
   return `${s}s`;
 }
 export const clock = (unix) => new Date(unix * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+// A time with its day when it is not today's (0.2.67: ended jobs span days).
+export function stamp(unix) {
+  const d = new Date(unix * 1000);
+  if (d.toDateString() === new Date().toDateString()) return clock(unix);
+  return d.toLocaleString(LOCALE, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
 export const when = (unix) => (unix ? new Date(unix * 1000).toLocaleString(LOCALE) : "–");
 export const iso = (unix) => (unix ? new Date(unix * 1000).toISOString() : null);
 

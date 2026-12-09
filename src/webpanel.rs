@@ -453,6 +453,11 @@ pub struct Web {
     beats_link: Mutex<BeatsLink>,
     /// Watch links of one run (`crate::watch`, 0.2.66).
     watches: Mutex<crate::watch::Watches>,
+    /// By watch link (0.2.67), in memory only: its last screen opened,
+    /// when and whether from a phone, and its screens open now (their
+    /// WebSockets).
+    watch_seen: Mutex<HashMap<String, (i64, bool)>>,
+    watching: Mutex<HashMap<String, usize>>,
 }
 
 /// Who a request is, once the gate let it through.
@@ -509,6 +514,8 @@ impl Web {
             beats: Mutex::new(crate::beats::Beats::open(dir)),
             beats_link: Mutex::new(read_beats_link(dir)),
             watches: Mutex::new(crate::watch::Watches::open(dir)),
+            watch_seen: Mutex::new(HashMap::new()),
+            watching: Mutex::new(HashMap::new()),
         });
         if bound {
             let shares = web.shares.lock().expect("shares").clone();
@@ -864,10 +871,7 @@ impl Web {
 
     /// Its client opened the view: when, and whether from a phone.
     fn saw(&self, id: &str, headers: &HeaderMap, now: i64) {
-        let phone = headers
-            .get(header::USER_AGENT)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|agent| agent.contains("Mobi") || agent.contains("Android"));
+        let phone = is_phone(headers);
         let mut seen = self.seen.lock().expect("seen");
         // At most one entry per link: the map is bounded by MAX_SHARES.
         if seen.len() >= MAX_SHARES * 2 {
@@ -995,6 +999,7 @@ fn client_job(job: &Value) -> Value {
         "id",
         "image",
         "job_key",
+        "label",
         "phase",
         "started_at",
         "cpu_ms",
@@ -1309,6 +1314,40 @@ impl Web {
     }
 }
 
+/// Whether a browser says it is a phone's.
+fn is_phone(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|agent| agent.contains("Mobi") || agent.contains("Android"))
+}
+
+/// One screen of a watch link open now: counted while it lives.
+struct Watching(Arc<Web>, String);
+
+impl Watching {
+    fn new(web: &Arc<Web>, id: &str) -> Self {
+        *web.watching
+            .lock()
+            .expect("watching")
+            .entry(id.to_string())
+            .or_insert(0) += 1;
+        Watching(web.clone(), id.to_string())
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        let mut watching = self.0.watching.lock().expect("watching");
+        if let Some(n) = watching.get_mut(&self.1) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                watching.remove(&self.1);
+            }
+        }
+    }
+}
+
 fn watch_ended_page() -> Response {
     (
         StatusCode::GONE,
@@ -1420,6 +1459,13 @@ async fn open_watch_screen(
     match web.ticket(grant) {
         Ok(url) => {
             web.note(ip, &headers, &format!("watch:{}", watch.id), "watch_opened");
+            let mut seen = web.watch_seen.lock().expect("watch seen");
+            // Bounded by the links there are.
+            if seen.len() >= crate::watch::MAX * 2 {
+                let watches = web.watches.lock().expect("watches");
+                seen.retain(|id, _| watches.by_id(id).is_some());
+            }
+            seen.insert(watch.id.clone(), (now, is_phone(&headers)));
             (StatusCode::SEE_OTHER, [(header::LOCATION, url)]).into_response()
         }
         Err(answer) => *answer,
@@ -1427,7 +1473,18 @@ async fn open_watch_screen(
 }
 
 async fn list_watches(State(web): State<Arc<Web>>) -> Response {
-    let watches = web.watches.lock().expect("watches").list();
+    let mut watches = web.watches.lock().expect("watches").list();
+    {
+        let seen = web.watch_seen.lock().expect("watch seen");
+        let watching = web.watching.lock().expect("watching");
+        for w in &mut watches {
+            let id = w["id"].as_str().unwrap_or_default().to_string();
+            if let Some((at, phone)) = seen.get(&id) {
+                w["opened"] = json!({"at": at, "phone": phone});
+            }
+            w["watching"] = json!(watching.get(&id).copied().unwrap_or(0));
+        }
+    }
     Json(json!({
         "ok": true,
         "screen": web.screens.is_some(),
@@ -3110,10 +3167,16 @@ async fn screen_pass(
         .unwrap_or("/")
         .to_string();
     let close: Option<crate::screen::Until> = websocket.then(|| {
+        // A watch link's screen is counted while its WebSocket lives.
+        let counted = match &grant.who {
+            Who::Watch(id) => Some(Watching::new(&web, id)),
+            _ => None,
+        };
         let web = web.clone();
         let grant = grant.clone();
         let mut turn = web.screens.as_ref().map(|s| s.turn.subscribe());
         let stop: crate::screen::Until = Box::pin(async move {
+            let _counted = counted;
             loop {
                 match turn.as_mut() {
                     Some(turn) => {
@@ -3807,7 +3870,7 @@ mod tests {
             "s1",
             json!({"state": "running", "slots_total": 4, "slots_used": 1, "jobs": [{
                 "id": "job-1", "image": "ghcr.io/owner/selenium-worker:1", "job_key": "k-1",
-                "concurrency_key": "secret-ish", "phase": "running", "started_at": 1700000000,
+                "label": "Robot 1", "concurrency_key": "secret-ish", "phase": "running", "started_at": 1700000000,
                 "cpu_ms": 1200, "memory_peak_bytes": 1048576, "network_bytes": 10,
                 "pull_done_bytes": null, "pull_total_bytes": null, "env": {"PASSWORD": "never"}
             }]}),
@@ -3883,6 +3946,7 @@ mod tests {
                 "id",
                 "image",
                 "job_key",
+                "label",
                 "memory_peak_bytes",
                 "phase",
                 "pull_done_bytes",
@@ -3890,6 +3954,7 @@ mod tests {
                 "started_at"
             ]
         );
+        assert_eq!(job["label"], "Robot 1", "its name, for the client (0.2.67)");
         for never in [
             "TOKEN-ONE",
             "203.0.113",
@@ -4441,6 +4506,18 @@ mod tests {
         };
         let (head, _) = raw(&shost, &get(&cookie)).await;
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        // Its screen open now: the list says when and how many (0.2.67).
+        let upgrade = format!(
+            "GET /x/{id}/websockify HTTP/1.1\r\nHost: {shost}\r\nOrigin: http://{shost}\r\n\
+             Cookie: {cookie}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: a2V5\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        let (head, mut socket) = raw(&shost, &upgrade).await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        let (_, _, listed, _) = call(&web, Call::get("/api/web/watches").cookie(&session)).await;
+        assert_eq!(listed["watches"][0]["watching"], 1, "{listed}");
+        assert!(listed["watches"][0]["opened"]["at"].is_i64(), "{listed}");
+        assert_eq!(listed["watches"][0]["opened"]["phone"], false);
 
         // A robot opening it again and again: a few tickets at once, no more.
         let mut held = 0;
@@ -4461,8 +4538,22 @@ mod tests {
         assert_eq!(status, StatusCode::GONE);
         let (head, _) = raw(&shost, &get(&cookie)).await;
         assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        use tokio::io::AsyncReadExt;
+        let mut buffer = [0u8; 64];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::timeout_at(deadline, socket.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap_or(0)
+            > 0
+        {}
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let (_, _, listed, _) = call(&web, Call::get("/api/web/watches").cookie(&session)).await;
         assert_eq!(listed["watches"][0]["state"], "ended", "{listed}");
+        assert_eq!(
+            listed["watches"][0]["watching"], 0,
+            "the screen closed: {listed}"
+        );
 
         // A wrong one counts with the wrong links.
         let (status, ..) = call(&web, Call::get(&format!("/w/{}", "0".repeat(64)))).await;

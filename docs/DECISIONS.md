@@ -1294,3 +1294,18 @@ Cost:
 - **The link is a secret in the container's env**: the script, its logs and whoever reads the env see it, and anyone with it watches the screen, a client's data included, until the run ends.
 - **It opens up to one monitor reading late** (15 seconds) after the job starts and closes up to that late after it ends.
 - **No link for n8n's pushes, nor for repeats**, until there is a reason to give n8n a credential on the panel.
+
+## A job's name from `COMPUTERNAME`; the ended list up to 2000 for a CSV (0.2.67)
+
+Context: a client's link showed a running job by its image and `job_key`, and many pushes (n8n's above all) send no key; the owner's robots already name themselves in `COMPUTERNAME`. The monitor's ended list stopped at 500, and the owner wanted more for a spreadsheet, not on the page.
+
+Decision:
+- **`label`, one variable of the env, read by the server.** At the push the server takes `COMPUTERNAME` of the request's env, keeps only letters, digits, spaces and `. _ - : # / ( ) @ +`, at most 64 characters (`launcher::job_label`), and writes it to the job's row. `GET /v1/jobs?state=running` and `state=ended` list it; the monitor shows it above the `job_key`, and a client's link shows it as the job's name, else the `job_key`. The server, not the panel, because the panel never sees the env of a push that did not go through it, and the name has to outlive a restart of the panel. Never for a managed container's run, whose env may hold its secrets. No other variable: the lists stay "never env".
+- **Up to 2000 ended jobs, on demand only.** The server's `limit` goes from 500 to 2000 (the history is indexed by `ended_at`). The monitor asks for 2000 only when **CSV** is pressed, with the card's filters, and 500 of a server before 0.2.67, saying why; the page still shows 20, 100 or 500, so the polling costs what it did.
+- **The ended card filters and sorts what it has**: a period, a reason, an image, a column's header, a key or an image clicked, and a line with the success rate, median, p90 and the highest memory peak. All in the page, from rows it already read.
+- **A watch link's last opening and its screens open now**, on `/web`, in memory only: the count follows the WebSockets of its screens, so a tab closed is no longer counted, unlike the 12-hour screen session.
+
+Cost:
+- **`COMPUTERNAME` is a name others see**: the owner's monitor, and the client of a link to that server. A script that puts something private there shows it. Older servers send no `label`; their jobs show the `job_key` as before.
+- **One CSV of 2000 is one request of perhaps a megabyte** through the relay when the server is reached that way.
+- **What `/web` says of who watches is lost at the panel's restart**, like a client link's last opening.

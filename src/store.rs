@@ -108,6 +108,9 @@ pub struct NewJob {
     /// The repeat this run belongs to (`src/repeat.rs`). None for any
     /// other job.
     pub repeat: Option<String>,
+    /// A name for people (0.2.67): `COMPUTERNAME` of the request's env,
+    /// cleaned by `launcher::job_label`. None when it named none.
+    pub label: Option<String>,
 }
 
 /// A job that has not ended, for `GET /v1/jobs?state=running`: its row and
@@ -118,6 +121,8 @@ pub struct Unfinished {
     pub concurrency_key: Option<String>,
     /// The repeat it is a run of, if any.
     pub repeat: Option<String>,
+    /// Its name for people (0.2.67), if the request gave one.
+    pub label: Option<String>,
 }
 
 /// A repeat (`src/repeat.rs`): a pushed request a server starts again
@@ -334,6 +339,7 @@ impl Store {
         // 0.2.33: NULL is no limit, or a row older than the column.
         // `concurrency_key`, 0.2.34: NULL is a job that named none.
         // `repeat`, 0.2.60: NULL is a job that is no run of a repeat.
+        // `label`, 0.2.67: NULL is a job whose request named none.
         for column in [
             "callback_state TEXT",
             "oom_killed INTEGER",
@@ -347,6 +353,7 @@ impl Store {
             "memory_limit INTEGER",
             "concurrency_key TEXT",
             "repeat TEXT",
+            "label TEXT",
         ] {
             match conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {column}"), []) {
                 Ok(_) => {}
@@ -424,8 +431,8 @@ impl Store {
             "jobs"
         };
         let result = conn.execute(
-            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key, repeat)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10
+            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key, repeat, label)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11
              WHERE COALESCE((SELECT value FROM meta WHERE key = 'mode'), 'jobs') = ?7",
             params![
                 job.id,
@@ -437,7 +444,8 @@ impl Store {
                 mode,
                 job.memory_limit,
                 job.concurrency_key,
-                job.repeat
+                job.repeat,
+                job.label
             ],
         );
         match result {
@@ -480,7 +488,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label
                  FROM jobs WHERE ended_at IS NULL ORDER BY started_at, rowid",
             )
             .map_err(sql)?;
@@ -490,6 +498,7 @@ impl Store {
                     job: map_job(row)?,
                     concurrency_key: row.get(16)?,
                     repeat: row.get(17)?,
+                    label: row.get(18)?,
                 })
             })
             .map_err(sql)?
@@ -504,7 +513,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label
                  FROM jobs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(sql)?;
@@ -514,6 +523,7 @@ impl Store {
                     job: map_job(row)?,
                     concurrency_key: row.get(16)?,
                     repeat: row.get(17)?,
+                    label: row.get(18)?,
                 })
             })
             .map_err(sql)?
@@ -554,9 +564,9 @@ impl Store {
     ) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         let result = conn.execute(
-            "INSERT INTO jobs (id, image, job_key, started_at, ended_at, exit_code, reason, callback_url)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)",
-            params![job.id, job.image, job.job_key, job.started_at, exit_code, reason, job.callback_url],
+            "INSERT INTO jobs (id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, label)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)",
+            params![job.id, job.image, job.job_key, job.started_at, exit_code, reason, job.callback_url, job.label],
         );
         match result {
             Ok(_) => Ok(()),
@@ -1791,6 +1801,7 @@ mod tests {
             memory_limit: None,
             concurrency_key: None,
             repeat: None,
+            label: None,
         }
     }
 

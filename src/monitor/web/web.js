@@ -1,5 +1,5 @@
 // The administrator's page of client links and of the access log.
-import { $, ask, esc, fill, fmt, notify, onUnauthorized, request, texts, when } from "/ui/core.js";
+import { $, ask, esc, every, fill, fmt, notify, onUnauthorized, request, texts, when } from "/ui/core.js";
 
 const T = texts("web");
 fill(T);
@@ -97,11 +97,14 @@ async function watches() {
   $("watches-no-screen").hidden = d.screen;
   if (!d.watches.length) { $("watches").innerHTML = `<p class="muted">${esc(T.watches_none)}</p>`; return; }
   const kind = { waiting: "muted", running: "ok", ended: "muted" };
-  let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_server)}</th><th>job_key</th><th>${esc(T.c_created)}</th><th>${esc(T.watch_state)}</th><th></th></tr></thead><tbody>`;
+  let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_server)}</th><th>job_key</th><th>${esc(T.c_created)}</th><th>${esc(T.watch_state)}</th><th>${esc(T.c_seen)}</th><th></th></tr></thead><tbody>`;
   for (const w of d.watches) {
     const at = w.ended || w.seen;
+    // Its last screen opened and its screens open now (0.2.67, since the panel started).
+    const opened = w.opened ? `${esc(when(w.opened.at))}<br><span class="muted">${esc(w.opened.phone ? T.seen_phone : T.seen_computer)}</span>` : `<span class="muted">${esc(T.seen_none)}</span>`;
     out += `<tr><td>${esc(w.server)}</td><td class="mono">${esc(w.job_key)}</td><td>${esc(when(w.made))}</td>
       <td><span class="small ${kind[w.state] || "muted"}">${esc(T["watch_" + w.state] ?? w.state)}</span>${at ? `<br><span class="small muted">${esc(when(at))}</span>` : ""}</td>
+      <td class="small">${opened}${w.watching ? `<br><span class="ok">${esc(fmt(T.watching_now, w.watching))}</span>` : ""}</td>
       <td class="actions">${w.state === "ended" ? "" : `<button type="button" class="small danger" data-end="${esc(w.id)}" data-key="${esc(w.job_key)}">${esc(T.watch_end)}</button>`}</td></tr>`;
   }
   $("watches").innerHTML = out + "</tbody></table></div>";
@@ -115,6 +118,8 @@ $("watches").addEventListener("click", async (e) => {
 });
 
 const reload = () => { links(); access(); analysis(); watches(); };
+// Who is watching changes by itself: the card is read again while shown.
+every(watches, 15);
 
 // Where each link stands (0.2.58): a link whose server's address or token
 // changed shows nothing until it is confirmed.

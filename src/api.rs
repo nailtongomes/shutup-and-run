@@ -699,6 +699,7 @@ async fn list_jobs(
                 "job_key": job.job_key,
                 "concurrency_key": row.concurrency_key,
                 "repeat_id": row.repeat,
+                "label": row.label,
                 "phase": if *starting { "starting" } else { "running" },
                 "started_at": job.started_at,
                 "cpu_ms": job.cpu_ms,
@@ -723,7 +724,7 @@ async fn list_jobs(
 }
 
 /// The most rows one `GET /v1/jobs?state=ended` returns, and the default.
-const ENDED_LIMIT_MAX: usize = 500;
+const ENDED_LIMIT_MAX: usize = 2000;
 const ENDED_LIMIT_DEFAULT: usize = 50;
 
 /// `GET /v1/jobs?state=ended&limit=N` (0.2.38): the jobs that ended last,
@@ -757,6 +758,7 @@ fn list_ended(launcher: &Launcher, limit: Option<&str>) -> Response {
                 "job_key": job.job_key,
                 "concurrency_key": row.concurrency_key,
                 "repeat_id": row.repeat,
+                "label": row.label,
                 "started_at": job.started_at,
                 "ended_at": job.ended_at,
                 "duration_secs": job.duration_secs(),
@@ -2695,7 +2697,7 @@ pub(crate) mod tests {
         let mut ids = Vec::new();
         for n in 0..3 {
             let body = format!(
-                r#"{{"image":"alpine","job_key":"ended-{n}","concurrency_key":"acme-{n}","env":{{"SECRET_VALUE":"fictitious-env-value"}},"command":["echo","fictitious-command"],"callback_url":"https://callback.example/fictitious"}}"#
+                r#"{{"image":"alpine","job_key":"ended-{n}","concurrency_key":"acme-{n}","env":{{"SECRET_VALUE":"fictitious-env-value","COMPUTERNAME":" robot-{n} <b> "}},"command":["echo","fictitious-command"],"callback_url":"https://callback.example/fictitious"}}"#
             );
             let (status, job) = json_of(call(post(&body, T)).await.unwrap()).await;
             assert_eq!(status, StatusCode::ACCEPTED, "{job}");
@@ -2726,6 +2728,8 @@ pub(crate) mod tests {
         assert_eq!(jobs[0]["reason"], "exited");
         assert_eq!(jobs[0]["job_key"], "ended-2");
         assert_eq!(jobs[0]["concurrency_key"], "acme-2");
+        // COMPUTERNAME of its env, cleaned, as a name for people (0.2.67).
+        assert_eq!(jobs[0]["label"], "robot-2 b");
         assert!(jobs[0]["duration_secs"].is_i64() || jobs[0]["duration_secs"].is_u64());
         let text = listed.to_string();
         for never in [
@@ -2747,7 +2751,17 @@ pub(crate) mod tests {
             ),
             (StatusCode::OK, Some(50), 3)
         );
-        for bad in ["0", "501", "x"] {
+        let (status, most) = json_of(
+            call(get_from("/v1/jobs?state=ended&limit=2000", T, ip))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            (status, most["limit"].as_u64()),
+            (StatusCode::OK, Some(2000))
+        );
+        for bad in ["0", "2001", "x"] {
             let (status, _) = json_of(
                 call(get_from(
                     &format!("/v1/jobs?state=ended&limit={bad}"),

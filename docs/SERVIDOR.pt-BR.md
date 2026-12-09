@@ -272,6 +272,10 @@ Sem senha, de propósito; o que segura são limites (60 pedidos por minuto por e
 
 O script lê `WATCH_URL` do env e manda para quem acompanha. Antes de a tarefa começar a página espera e tenta de novo sozinha; quando ela termina, o link responde que terminou e a tela aberta fecha. Precisa de `job_key` (com `{run}`, nova a cada envio), sem `repeat`, do nome das telas (`MONITOR_SCREEN_URL`) e do `screen_view` do servidor. Um envio do n8n direto ao servidor não ganha link. Quem tiver o link vê a tela até o fim, dados de cliente inclusive: trate como segredo. Em **Links de clientes e acessos** ficam os links abertos, com **Encerrar**. Detalhes em [MONITOR-WEB.md](MONITOR-WEB.md#a-link-to-watch-one-run-0266).
 
+**Nome de cada tarefa (0.2.67).** Ponha `COMPUTERNAME` no env do envio (`"env": {"COMPUTERNAME": "Robô NF 3"}`) e o servidor guarda esse valor como o nome da tarefa: o monitor mostra o nome acima da `job_key`, e o link do cliente mostra o nome, ou a `job_key` quando não há nome. Vale também para envios do n8n direto ao servidor. Só ficam letras, números, espaços e `. _ - : # / ( ) @ +`, até 64 caracteres. Nenhuma outra variável do env aparece. O cartão de links de acompanhamento mostra quando cada link abriu a tela pela última vez, de celular ou computador, e quantas telas dele estão abertas agora.
+
+**Encerradas no monitor (0.2.67).** O cartão filtra por período, motivo e imagem, ordena clicando no cabeçalho, busca ao clicar numa `job_key` ou imagem, e mostra numa linha a taxa de sucesso, a mediana, o p90 e o maior pico de memória. O botão **CSV (até 2000)** pede na hora as últimas 2000 ao servidor (500 num servidor anterior ao 0.2.67) e baixa com os filtros do cartão.
+
 ## Tarefas em outro servidor
 
 Com o compose de produção, nada a fazer: o proxy em `relay.seudominio.com:8080` atende qualquer endereço com o login de um PC (`RELAY_PROXY_FROM=any`). Um contêiner na AWS, no Google, numa VPS de outro provedor ou no seu PC usa `https://ID:SENHA@relay.seudominio.com:8080`.

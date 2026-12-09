@@ -4516,10 +4516,12 @@ struct EndedForm {
 }
 
 /// `GET /v1/jobs?state=ended&limit=N`: more of the ended jobs than the
-/// polling keeps, when the person asks for them or follows a burst.
+/// polling keeps, when the person asks for them, follows a burst or
+/// downloads the CSV (up to 2000, 0.2.67).
 async fn ended_jobs(State(monitor): State<Arc<Monitor>>, Json(form): Json<EndedForm>) -> Response {
-    if !(1..=500).contains(&form.limit) {
-        return refused(StatusCode::BAD_REQUEST, "limit is 1 to 500");
+    // A server before 0.2.67 answers 400 past 500: the page asks it 500.
+    if !(1..=2000).contains(&form.limit) {
+        return refused(StatusCode::BAD_REQUEST, "limit is 1 to 2000");
     }
     let path = format!("/v1/jobs?state=ended&limit={}", form.limit);
     relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
@@ -6315,7 +6317,7 @@ pub(crate) mod tests {
         assert_eq!(status, StatusCode::OK, "{list}");
         assert_eq!(list["answer"]["limit"], 100);
         assert_eq!(list["answer"]["jobs"][0]["id"], id);
-        let wrong = json!({"name": "s1", "limit": 501});
+        let wrong = json!({"name": "s1", "limit": 2001});
         assert_eq!(
             answer(&app, local("POST", "/api/ended", Some(wrong)))
                 .await
