@@ -3054,7 +3054,7 @@ pub(crate) mod tests {
         assert_ne!(local_hour(1_700_000_040), hour);
         let push = json!({
             "image": WORKER,
-            "env": {"QUEUE": "x", "PORTAL_PASSWORD": "fake-secret-not-real"},
+            "env": {"QUEUE": "x", "PORTAL_PASSWORD": "fake-secret-not-real", "COMPUTERNAME": " robot <7> "},
             "callback_url": "https://callback.example.com/hook",
             "job_key": "queue-x",
             "repeat": {"after_secs": 120, "night_hours": night, "night_after_secs": 900},
@@ -3092,6 +3092,9 @@ pub(crate) mod tests {
         assert_eq!(listed["repeats"][0]["state"], "running");
         assert_eq!(listed["repeats"][0]["job_key"], "queue-x");
         assert_eq!(listed["repeats"][0]["image"], WORKER);
+        // Its name, as its run's (0.2.68): COMPUTERNAME, cleaned.
+        assert_eq!(listed["repeats"][0]["label"], "robot 7");
+        assert_eq!(running["jobs"][0]["label"], "robot 7");
         let text = listed.to_string();
         for never in [
             "fake-secret-not-real",

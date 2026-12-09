@@ -259,6 +259,17 @@ async fn one(
     Ok(())
 }
 
+/// `COMPUTERNAME` of a kept request's env, cleaned as a run's
+/// (`launcher::job_label`): the one value of its env that goes out.
+fn label_of(request: &Value) -> Option<String> {
+    let env = request.get("env")?.as_object()?;
+    let env: std::collections::HashMap<String, String> = env
+        .iter()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+        .collect();
+    crate::launcher::job_label(&env)
+}
+
 /// A repeat as the API shows it: never its env, command or callback.
 /// `demand`: pushes were refused lately, so one that may gives its turn.
 pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
@@ -295,6 +306,8 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
     json!({
         "id": row.id,
         "job_key": row.job_key,
+        // Its name for people (0.2.68), from the env it keeps, as a run's.
+        "label": label_of(&request),
         "image": request.get("image"),
         "concurrency_key": request.get("concurrency_key"),
         "repeat": plan,

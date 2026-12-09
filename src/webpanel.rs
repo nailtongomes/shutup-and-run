@@ -225,6 +225,10 @@ pub struct Can {
     pub control: bool,
     /// Cancel a running job (`DELETE /v1/jobs/{id}`).
     pub cancel: bool,
+    /// What comes next (0.2.68): the server's repeats, when each starts
+    /// again, its slots in use and a pause. On unless the owner turns it
+    /// off; a link of before has it on.
+    pub upcoming: bool,
 }
 
 impl Default for Can {
@@ -234,6 +238,7 @@ impl Default for Can {
             screen: false,
             control: false,
             cancel: false,
+            upcoming: true,
         }
     }
 }
@@ -901,7 +906,7 @@ impl Web {
             .flatten()
             .map(client_job)
             .collect();
-        json!({
+        let mut state = json!({
             "now": now,
             "server": share.label_or_server(),
             "known": true,
@@ -913,7 +918,11 @@ impl Web {
             "can": share.can,
             "screen": self.screens.is_some(),
             "jobs": jobs,
-        })
+        });
+        if share.can.upcoming {
+            state["upcoming"] = client_upcoming(&reading);
+        }
+        state
     }
 
     /// What one running job printed, for a client of its server: only a job
@@ -989,6 +998,57 @@ impl Share {
             "can": self.can,
         })
     }
+}
+
+/// What comes next on a client's server (0.2.68), field by field from the
+/// last reading: its slots and a pause from `/health`, and each repeat's
+/// name, state and next start from `/v1/repeats`. Never a repeat's id,
+/// `concurrency_key`, note, failures or how its runs ended: a client sees
+/// no ended job. `backoff` (a start that failed) shows as its wait.
+fn client_upcoming(reading: &monitor::Reading) -> Value {
+    let health = reading.health.as_ref();
+    let n = |key: &str| health.and_then(|h| h.get(key)).and_then(Value::as_u64);
+    let mut place = 0;
+    let repeats: Vec<Value> = reading
+        .repeats
+        .as_ref()
+        .and_then(|r| r["repeats"].as_array())
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let state = match r["state"].as_str().unwrap_or("") {
+                "backoff" => "interval",
+                s @ ("running" | "ended" | "interval" | "waiting" | "yielding" | "lent") => s,
+                _ => "unknown",
+            };
+            // Owed slots go oldest first, as the server lists them.
+            let place = (state == "waiting").then(|| {
+                place += 1;
+                place
+            });
+            let plan = &r["repeat"];
+            json!({
+                "job_key": r["job_key"],
+                "label": r["label"],
+                "image": r["image"],
+                "state": state,
+                "place": place,
+                "next_at": if state == "running" { Value::Null } else { r["next_at"].clone() },
+                "runs": r["runs"],
+                "job": if state == "running" { r["job"].clone() } else { Value::Null },
+                "after_secs": plan["after_secs"],
+                "night_hours": plan["night_hours"],
+                "night_after_secs": plan["night_after_secs"],
+            })
+        })
+        .collect();
+    json!({
+        "slots_total": n("slots_total"),
+        "slots_used": n("slots_used"),
+        "repeats_waiting": n("repeats_waiting"),
+        "draining": health.and_then(|h| h.get("draining")).and_then(Value::as_bool),
+        "repeats": repeats,
+    })
 }
 
 /// The fields of a running job a client sees; never its env, command,
@@ -2365,6 +2425,7 @@ async fn share_permissions(
         ("screen", can.screen),
         ("control", can.control),
         ("cancel", can.cancel),
+        ("upcoming", can.upcoming),
     ]
     .iter()
     .filter(|(_, on)| *on)
@@ -2539,6 +2600,7 @@ impl Web {
                 ("screen", share.can.screen),
                 ("control", share.can.control),
                 ("cancel", share.can.cancel),
+                ("upcoming", share.can.upcoming),
             ] {
                 if on {
                     *can.entry(name).or_default() += 1;
@@ -3877,6 +3939,24 @@ mod tests {
         );
         web.monitor
             .set_reading("s2", json!({"jobs": [{"id": "other-job"}]}));
+        // What comes next (0.2.68): its slots, a pause, its repeats.
+        web.monitor.set_upcoming(
+            "s1",
+            json!({"slots_total": 4, "slots_used": 1, "repeats_waiting": 2, "draining": false, "version": "0.2.68"}),
+            json!({"repeats": [
+                {"id": "rep-secret-id", "job_key": "queue-a", "label": "Robot 1", "image": "ghcr.io/owner/selenium-worker:1",
+                 "concurrency_key": "secret-ish", "state": "running", "runs": 41, "failures": 0, "job": "job-1",
+                 "last_exit_code": 3, "last_reason": "exited", "next_at": null, "note": "never-note",
+                 "repeat": {"after_secs": 300, "night_hours": "23-04", "night_after_secs": 900}},
+                {"id": "rep-2", "job_key": "queue-b", "label": null, "image": "ghcr.io/owner/selenium-worker:1",
+                 "state": "waiting", "runs": 3, "failures": 0, "job": "old-job", "next_at": 1700000100,
+                 "repeat": {"after_secs": 60}},
+                {"id": "rep-3", "job_key": "queue-c", "state": "backoff", "runs": 2, "failures": 4,
+                 "next_at": 1700000900, "repeat": {"after_secs": 60}},
+                {"id": "rep-4", "job_key": "queue-d", "state": "waiting", "runs": 1, "next_at": 1700000200,
+                 "repeat": {"after_secs": 60}}
+            ]}),
+        );
         let (status, _, made, _) = call(
             &web,
             Call::post(
@@ -3932,10 +4012,57 @@ mod tests {
                 "ok_at",
                 "poll_secs",
                 "screen",
-                "server"
+                "server",
+                "upcoming"
             ]
         );
         assert_eq!(state["server"], "Client A");
+        let up = &state["upcoming"];
+        assert_eq!(
+            (
+                &up["slots_total"],
+                &up["slots_used"],
+                &up["repeats_waiting"],
+                &up["draining"]
+            ),
+            (&json!(4), &json!(1), &json!(2), &json!(false))
+        );
+        let reps = up["repeats"].as_array().unwrap();
+        let mut keys: Vec<&str> = reps[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "after_secs",
+                "image",
+                "job",
+                "job_key",
+                "label",
+                "next_at",
+                "night_after_secs",
+                "night_hours",
+                "place",
+                "runs",
+                "state"
+            ]
+        );
+        assert_eq!(
+            (&reps[0]["state"], &reps[0]["job"]),
+            (&json!("running"), &json!("job-1"))
+        );
+        // Waiting: its place for the next slot; its last run is not named.
+        assert_eq!(
+            (&reps[1]["place"], &reps[1]["job"]),
+            (&json!(1), &Value::Null)
+        );
+        // A start that failed is shown as its wait, never as a failure.
+        assert_eq!(reps[2]["state"], "interval");
+        assert_eq!(reps[3]["place"], 2);
         let job = state["jobs"][0].as_object().unwrap();
         let mut keys: Vec<&str> = job.keys().map(String::as_str).collect();
         keys.sort_unstable();
@@ -3962,9 +4089,30 @@ mod tests {
             "other-job",
             "secret-ish",
             "never",
+            "rep-secret-id",
+            "old-job",
+            "failures",
+            "last_exit_code",
+            "exited",
+            "0.2.68",
         ] {
             assert!(!text.contains(never), "{never} in {text}");
         }
+        // Turned off on /web: nothing of what comes next.
+        let share_id = made["share"]["id"].as_str().unwrap();
+        let (status, ..) = call(
+            &web,
+            Call::post(
+                "/api/web/shares/permissions",
+                json!({"id": share_id, "can": {"logs": true, "upcoming": false}}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, state, _) = call(&web, Call::get("/view/api/state").cookie(&view)).await;
+        assert!(state.get("upcoming").is_none(), "{state}");
+        assert_eq!(state["can"]["upcoming"], false);
         // The link opens nothing of the administrator's.
         for path in [
             "/api/state",
@@ -4140,7 +4288,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{made}");
         assert_eq!(
             made["share"]["can"],
-            json!({"logs": true, "screen": true, "control": false, "cancel": false})
+            json!({"logs": true, "screen": true, "control": false, "cancel": false, "upcoming": true})
         );
         let share = made["share"]["id"].as_str().unwrap().to_string();
         let (_, headers, ..) = call(&web, Call::get(made["path"].as_str().unwrap())).await;
@@ -4357,7 +4505,7 @@ mod tests {
             format!("screen_opened:s1/{job}:watch"),
             format!("screen_opened:s1/{job}:control"),
             format!("cancel:{job}"),
-            format!("link_permissions:{share}:logs+cancel"),
+            format!("link_permissions:{share}:logs+cancel+upcoming"),
             "screen_refused".to_string(),
         ] {
             assert!(whats.contains(&want), "{want} not in {whats:?}");

@@ -249,6 +249,7 @@
       & tr { display: flex; flex-direction: column; border-bottom: 1px solid var(--line); padding: 8px 0; }
       & td { display: flex; justify-content: space-between; gap: 12px; border: 0; padding: 3px 0; white-space: normal; overflow-wrap: anywhere; }
       & td[data-label]::before { content: attr(data-label); color: var(--muted); font: 12px var(--sans); flex: none; }
+      & td[data-label] > div { text-align: right; }
       & td.actions { justify-content: flex-start; flex-wrap: wrap; gap: 6px; padding-top: 6px; order: 9; }
       & td.actions > * + * { margin-left: 0; }
       & td.actions button { min-height: 40px; padding: 0 14px; }

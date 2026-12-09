@@ -1309,3 +1309,18 @@ Cost:
 - **`COMPUTERNAME` is a name others see**: the owner's monitor, and the client of a link to that server. A script that puts something private there shows it. Older servers send no `label`; their jobs show the `job_key` as before.
 - **One CSV of 2000 is one request of perhaps a megabyte** through the relay when the server is reached that way.
 - **What `/web` says of who watches is lost at the panel's restart**, like a client link's last opening.
+
+## What comes next, on a client's link (0.2.68)
+
+Context: a client who opens `/view` saw only what runs now. The owner's servers run most work as repeats, and the client's question was "when does the next one start?" and "why is mine not running?". The panel already reads the answers every 15 seconds: `/health` (slots, repeats waiting, a pause) and `GET /v1/repeats` (each repeat's state and next start).
+
+Decision:
+- **A card of the server's repeats on `/view`, and a summary line**, built field by field on the panel (`webpanel::client_upcoming`) from the readings it already takes: no new call to a server. Each repeat's `job_key`, its name (`label`: `COMPUTERNAME` of the env the server keeps, cleaned as a job's, added to `GET /v1/repeats`), image, state, place among those waiting (the server gives the next slot to the oldest), next start, interval, night interval and runs. The countdown runs in the browser on the panel's clock and is put right at each reading.
+- **Nothing of how a run ended.** A client sees no ended job: not a repeat's `failures`, `last_exit_code` or `last_reason`, and `backoff` (its container could not be created) shows as `interval`. Not its id, `concurrency_key` or `note` (the server's free text).
+- **A permission of the link, on by default** (`Can.upcoming`), so a link made before sees it and the owner can hide it from one client. The pause notice and the slots go with it.
+- **A browser notice when a job starts or leaves the list**, asked for on the page, from the list the page already reads; it does not say how a job ended.
+- **No time for a job pushed by n8n**: the server keeps no queue, so only repeats have a next start.
+
+Cost:
+- **A client sees how busy its server is** (slots in use and total, repeats waiting) and the names and images of every repeat on it, not only its own: a server shared by two clients shows each the other's repeats. Untick **see the next runs** for such a link.
+- **Up to 15 seconds late**, like the rest of the page; "any moment now" covers the gap between a countdown's end and the reading that shows the run.

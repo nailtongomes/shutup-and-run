@@ -38,10 +38,12 @@ def running(server):
         ][: 2 + min(busy, 2)]
     else:
         rows = [("e91c03f6a5d2", "scrape-prices-77", "shop-sync", "ghcr.io/example/scraper:3.1", 140, 22_000, 380 * MIB)]
+    names = {"invoice-1042": "Robot NF 1", "invoice-1043": "Robot NF 2", "report-weekly": "Weekly report"}
     return [
         {
             "id": f"{job_id}5e6f7a8b9c0d1e2f",
             "job_key": key,
+            "label": names.get(key),
             "concurrency_key": ckey,
             "image": image,
             "phase": "running",
@@ -54,13 +56,15 @@ def running(server):
 
 
 def repeats(server):
-    """Server one keeps two filing queues in repetition (0.2.60)."""
+    """Server one keeps filing queues in repetition (0.2.60): one runs now
+    (the first job), one waits its interval, one is owed a slot, one gives
+    its turn (0.2.63); each has a name (0.2.68)."""
     if server != 0:
         return []
     now = int(time.time())
     plan = {"after_secs": 300, "night_hours": "23-04", "night_after_secs": 1800}
-    one = lambda rid, key, state, runs, job, ended_ago, nxt: {  # noqa: E731
-        "id": rid, "job_key": key, "image": IMAGE, "concurrency_key": key,
+    one = lambda rid, key, state, runs, job, ended_ago, nxt, label=None: {  # noqa: E731
+        "id": rid, "job_key": key, "label": label, "image": IMAGE, "concurrency_key": key,
         "repeat": plan, "created_at": now - 2 * 86400, "state": state, "runs": runs,
         "failures": 0, "job": job, "last_started_at": now - ended_ago - 41,
         "last_ended_at": None if state == "running" else now - ended_ago,
@@ -69,8 +73,10 @@ def repeats(server):
         "next_at": None if state == "running" else now + nxt, "note": None,
     }
     return [
-        one("r1d4e8a0c2f6b9e3", "queue-x", "interval", 412, "9d2e4f6a8b0c1d3e5f7a9b1c", 95, 230),
-        one("r7b3c5d9e1f0a2c4", "queue-y", "interval", 398, "3c5e7a9b1d2f4e6a8c0b2d4f", 210, 140),
+        one("r0a2c4e6f8b1d3f5", "invoice-1042", "running", 87, "7f3a9c21d0e45e6f7a8b9c0d1e2f", 0, 0, "Robot NF 1"),
+        one("r1d4e8a0c2f6b9e3", "queue-x", "interval", 412, "9d2e4f6a8b0c1d3e5f7a9b1c", 95, 230, "Filing queue X"),
+        one("r9c1e3a5b7d0f2a4", "queue-z", "waiting", 51, "5b7d9f1a3c5e7a9b1d3f5a7c", 30, -5, "Filing queue Z"),
+        one("r2e4a6c8d0f1b3d5", "inbox-sync", "yielding", 1203, "1a3c5e7a9b1d3f5a7c9e1b3d", 60, -20, "Inbox sync"),
     ]
 
 
@@ -113,7 +119,7 @@ def health(server):
         "mode": "jobs",
         "version": "0.2.47",
         "repeats": len(repeats(server)),
-        "repeats_waiting": 0,
+        "repeats_waiting": 1 if server == 0 else 0,
         "machine": {
             "profile": "server",
             "cpus": 8 if server == 0 else 4,
