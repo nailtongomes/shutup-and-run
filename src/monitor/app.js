@@ -122,7 +122,7 @@ function overview(servers) {
     const ended = (s.ended && s.ended.jobs) || [];
     const bad = ended.filter(isBad).length;
     if (s.health) { used += h.slots_used || 0; total += h.slots_total || 0; running += jobs; }
-    const st = s.code ? T.codes[s.code] || s.code : !s.health ? T.first : h.draining ? T.draining : T.accepting;
+    const st = s.code ? T.codes[s.code] || s.code : !s.health ? T.first : h.upgrading ? T.upgrading : h.draining ? T.draining : T.accepting;
     return `<tr><td><button type="button" class="link" data-select="${esc(s.name)}"><span class="dot ${level(s)}"></span>${esc(s.name)}</button></td>
       <td class="${s.code ? "bad" : h.draining ? "warn" : ""}">${esc(st)}</td>
       <td>${s.health ? esc(`${h.slots_used}/${h.slots_total}`) : "–"}</td><td>${s.health ? esc(jobs) : "–"}</td>
@@ -159,7 +159,7 @@ function detail(s) {
   out += `<div class="tiles">`;
   const freeLine = fmt(T.free, h.slots_free) + (h.repeats_waiting ? " · " + fmt(T.repeats_waiting, h.repeats_waiting) : "");
   out += tile(T.slots, `${h.slots_used}/${h.slots_total}`, freeLine, bar(h.slots_used, h.slots_total, null, h.slots_free === 0 ? "warn" : "ok"));
-  out += tile(T.state, h.draining ? T.draining : T.accepting, `${fmt(T.profile, m.profile ?? "–")} · ${fmt(T.mode, h.mode ?? "–")}`, "", h.draining ? "warn" : "ok");
+  out += tile(T.state, h.upgrading ? T.upgrading : h.draining ? T.draining : T.accepting, `${fmt(T.profile, m.profile ?? "–")} · ${fmt(T.mode, h.mode ?? "–")}`, "", h.draining ? "warn" : "ok");
   out += tile(T.load, m.load1 != null ? Number(m.load1).toFixed(2) : "–", fmt(T.cpus, m.cpus ?? "–"), "", m.load1 > m.cpus ? "warn" : "");
   const memLow = m.min_free_memory_bytes && m.memory_available_bytes < m.min_free_memory_bytes;
   out += tile(T.memory, bytes(m.memory_available_bytes), fmt(T.min_total, bytes(m.min_free_memory_bytes), bytes(m.memory_total_bytes)),
@@ -579,10 +579,12 @@ function serverCard(s) {
     <dt>${esc(T.checked)}</dt><dd>${s.checked_at ? esc(clock(s.checked_at)) : "–"}</dd>
     <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd>
     ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>` : ""}
+    ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(T.upgrade_failed, clock(s.health.upgrade_failed_at)))}</dd>` : ""}
     ${s.health ? hostLines(s.diagnostics) : ""}</dl>
     <div class="row"><button type="button" data-edit="${esc(s.name)}">${esc(T.edit)}</button>
     <button type="button" data-share="${esc(s.name)}">${esc(T.share)}</button>
     ${s.health ? `<button type="button" data-drain="${s.health.draining ? "false" : "true"}">${esc(s.health.draining ? T.resume : T.pause)}</button>` : ""}
+    ${s.health && s.health.machine?.profile === "server" ? `<button type="button" data-upgrade="1"${atLeast(s.health.version, state.version) ? "" : ' class="primary"'} title="${esc(T.upgrade_title)}">${esc(T.upgrade)}</button>` : ""}
     <button type="button" class="danger" data-remove="${esc(s.name)}">${esc(T.remove)}</button></div></div>`;
 }
 
@@ -670,6 +672,20 @@ document.addEventListener("click", async (event) => {
     if (!(await ask({ text: fmt(draining ? T.confirm_pause : T.confirm_resume, selected), ok: draining ? T.pause : T.resume }))) return;
     const r = await call("/api/drain", { name: selected, draining });
     flash(r.ok ? fmt(draining ? T.paused_ok : T.resumed_ok, selected) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
+    setTimeout(refresh, 800);
+  } else if (d.upgrade) {
+    // 0.2.68: the server updates itself, on an idle machine only.
+    if (!(await ask({ text: fmt(T.confirm_upgrade, selected), ok: T.upgrade }))) return;
+    el.disabled = true;
+    const r = await call("/api/upgrade", { name: selected });
+    const a = r.data.answer || {};
+    if (r.ok && a.started) flash(fmt(T.upgrade_started, selected, a.version, a.latest));
+    else if (r.ok) flash(fmt(T.upgrade_current, selected, a.latest));
+    // A server before 0.2.68 has no such route.
+    else if ([404, 405, 501].includes(r.data.status)) flash(fmt(T.upgrade_old, selected), "warn");
+    else if (a.code === "JOBS_RUNNING") flash(fmt(T.upgrade_busy, selected, a.running), "warn");
+    else flash([a.error || (r.data.error !== "null" && r.data.error) || `HTTP ${r.data.status}`, r.data.hint].filter(Boolean).join(" — "), "bad");
+    el.disabled = false;
     setTimeout(refresh, 800);
   } else if (d.kvRemove) {
     if (!(await ask({ text: fmt(T.kv_confirm_remove, d.kvRemove), ok: T.do_remove, danger: true }))) return;

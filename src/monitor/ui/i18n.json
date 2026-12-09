@@ -523,7 +523,16 @@
    "csv_ended_title": "Asks the server for its last {} ended jobs now, with these filters, and downloads them",
    "csv_ended_done": "CSV: {} of the last {} ended jobs, with the filters.",
    "csv_ended_old": "CSV: {} of the last {} ended jobs. This server lists 500 at most: update it (shur upgrade) for 2000.",
-   "csv_failed": "The server did not answer the list."
+   "csv_failed": "The server did not answer the list.",
+   "upgrade": "Update",
+   "upgrade_title": "The server updates itself to the newest release (sudo shutup-and-run upgrade), on an idle machine only.",
+   "confirm_upgrade": "Update {} to the newest release? Only while no job runs: pause it first and wait for it to empty. New jobs are refused while it updates; the service restarts and answers again in about a minute, on the new release, or on this one if the update fails.",
+   "upgrade_started": "{} is updating from {} to {}: it answers again in about a minute.",
+   "upgrade_current": "{} already runs the newest release ({}).",
+   "upgrade_old": "{} is older than 0.2.68 and cannot update itself when asked: update it once at the machine (sudo shutup-and-run upgrade).",
+   "upgrade_busy": "{} has {} job(s) running or starting: pause it, wait for it to empty, then update.",
+   "upgrade_failed": "the last update asked at {} did not complete: journalctl -u shutup-and-run-upgrade on the server says why",
+   "upgrading": "Updating"
   },
   "web": {
    "back": "← Monitor",
@@ -1288,7 +1297,16 @@
    "csv_ended_title": "Pede agora ao servidor as últimas {} encerradas, com estes filtros, e baixa",
    "csv_ended_done": "CSV: {} das últimas {} encerradas, com os filtros.",
    "csv_ended_old": "CSV: {} das últimas {} encerradas. Este servidor lista no máximo 500: atualize-o (shur upgrade) para 2000.",
-   "csv_failed": "O servidor não respondeu a lista."
+   "csv_failed": "O servidor não respondeu a lista.",
+   "upgrade": "Atualizar",
+   "upgrade_title": "O servidor se atualiza para a versão mais nova (sudo shutup-and-run upgrade), só com a máquina ociosa.",
+   "confirm_upgrade": "Atualizar {} para a versão mais nova? Só sem tarefas rodando: pause antes e espere esvaziar. Tarefas novas são recusadas enquanto atualiza; o serviço reinicia e volta a responder em cerca de um minuto, na versão nova, ou nesta se a atualização falhar.",
+   "upgrade_started": "{} está atualizando de {} para {}: volta a responder em cerca de um minuto.",
+   "upgrade_current": "{} já roda a versão mais nova ({}).",
+   "upgrade_old": "{} é anterior à 0.2.68 e não se atualiza a pedido: atualize uma vez na máquina (sudo shutup-and-run upgrade).",
+   "upgrade_busy": "{} tem {} tarefa(s) rodando ou começando: pause, espere esvaziar e atualize.",
+   "upgrade_failed": "a atualização pedida às {} não terminou: journalctl -u shutup-and-run-upgrade no servidor diz por quê",
+   "upgrading": "Atualizando"
   },
   "web": {
    "back": "← Monitor",

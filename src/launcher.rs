@@ -70,6 +70,17 @@ pub fn job_label(env: &HashMap<String, String>) -> Option<String> {
     (!kept.is_empty()).then_some(kept)
 }
 
+/// What `Launcher::hold_for_upgrade` found (0.2.68).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpgradeHold {
+    /// Held: no job starts until the update ends or its time passes.
+    Held,
+    /// Jobs running, starting or being prepared: nothing held.
+    Busy(usize),
+    /// A remote update holds it already.
+    Already,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slots {
     pub total: usize,
@@ -342,6 +353,14 @@ pub struct Launcher {
     /// is less than `repeat::DEMAND_SECS` ago, an idle repeat with `yield`
     /// gives its turn. Memory only: a restart forgets it.
     demand_at: std::sync::atomic::AtomicI64,
+    /// Until when a remote update holds admission (0.2.68,
+    /// `upgrade::remote`): no job starts while it runs. Memory only: the
+    /// update ends this process, and one that fails or finds nothing to do
+    /// gives it back.
+    upgrading_until: std::sync::atomic::AtomicI64,
+    /// When the last remote update ended without ending this process (it
+    /// failed, or changed nothing): 0 for none. Memory only.
+    upgrade_failed_at: std::sync::atomic::AtomicI64,
     /// Jobs answered with 202 whose image is still being pulled. They hold a
     /// slot. This set is memory only: after a restart such a row has no
     /// container and reconcile closes it.
@@ -472,6 +491,8 @@ impl Launcher {
             managed_pass: Mutex::new(()),
             managed_changed: tokio::sync::Notify::new(),
             demand_at: std::sync::atomic::AtomicI64::new(i64::MIN / 2),
+            upgrading_until: std::sync::atomic::AtomicI64::new(0),
+            upgrade_failed_at: std::sync::atomic::AtomicI64::new(0),
             starting: Mutex::new(HashSet::new()),
             poll_error: std::sync::Mutex::new(None),
             last_poll: std::sync::Mutex::new(None),
@@ -556,9 +577,58 @@ impl Launcher {
     }
 
     pub fn draining(&self) -> Result<bool, LaunchError> {
+        if self.upgrading() {
+            return Ok(true);
+        }
         self.store
             .draining_at(self.clock.now_unix() as i64)
             .map_err(store_err)
+    }
+
+    /// A remote update holds admission now (0.2.68): taken as a pause.
+    pub fn upgrading(&self) -> bool {
+        self.now()
+            < self
+                .upgrading_until
+                .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Holds admission for a remote update, on an idle machine only: the
+    /// number of jobs running, starting or being prepared otherwise, with
+    /// nothing held. In the slot lock, so no job starts between the look
+    /// and the hold.
+    pub async fn hold_for_upgrade(&self, secs: i64) -> Result<UpgradeHold, LaunchError> {
+        let _guard = self.slots.lock().await;
+        if self.upgrading() {
+            return Ok(UpgradeHold::Already);
+        }
+        let busy = self.used_slots().await? + self.preparing();
+        if busy > 0 {
+            return Ok(UpgradeHold::Busy(busy));
+        }
+        self.upgrading_until
+            .store(self.now() + secs, std::sync::atomic::Ordering::Relaxed);
+        tracing::info!(secs, "remote update: no job starts until it ends");
+        Ok(UpgradeHold::Held)
+    }
+
+    /// The update ended without ending this process (it failed, or changed
+    /// nothing): jobs start again, and `/health` says when.
+    pub fn release_upgrade(&self, failed: bool) {
+        self.upgrading_until
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        if failed {
+            self.upgrade_failed_at
+                .store(self.now(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// When the last remote update ended without ending this process.
+    pub fn upgrade_failed_at(&self) -> Option<i64> {
+        let at = self
+            .upgrade_failed_at
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (at > 0).then_some(at)
     }
 
     pub fn set_draining(&self, draining: bool) -> Result<bool, LaunchError> {

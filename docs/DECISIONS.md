@@ -1324,3 +1324,21 @@ Decision:
 Cost:
 - **A client sees how busy its server is** (slots in use and total, repeats waiting) and the names and images of every repeat on it, not only its own: a server shared by two clients shows each the other's repeats. Untick **see the next runs** for such a link.
 - **Up to 15 seconds late**, like the rest of the page; "any moment now" covers the gap between a countdown's end and the reading that shows the run.
+
+## A server updates itself when asked (0.2.68)
+
+Context: the owner updated each server by logging in to it and running `sudo shutup-and-run upgrade`. He asked for the web panel to send a signal that makes the binary update itself.
+
+Decision:
+- **`POST /v1/upgrade` on the server, with its token, and a button on the monitor's server card**, which the web panel has too (the administrator's; never a client's link). No push from the panel to an agent and no channel of its own: the monitor already writes to a server with its token after a confirmation, and this is one more such write.
+- **The request chooses nothing.** It runs the same `shutup-and-run upgrade` as at the machine: `install.sh` from `main` and the newest release, with its checks and its rollback. No version, URL, script or flag in the request, so the token cannot make a server run anything but the project's own release.
+- **On an idle machine only**, checked in the slot lock (`409` `JOBS_RUNNING`, as the cleanup), and new jobs are held (`503` `draining`) until the service restarts, in memory: the restart ends the hold; an update that fails or hangs gives it back (at most 15 minutes) and `/health` says when it failed. Running containers would survive a restart, but a job starting at that moment would not, and a client's job is worth more than an update now.
+- **In a systemd unit of its own** (`systemd-run --unit shutup-and-run-upgrade --wait`): `install.sh` restarts the service, which ends every process in its cgroup; the transient unit is outside it. Its output is in `journalctl -u shutup-and-run-upgrade`.
+- **Never the firewall or the journal's limit**: `SHUTUP_AND_RUN_NO_UFW=1` and `SHUTUP_AND_RUN_NO_JOURNALD=1`, so an update asked from afar does not open the API's port to the world on a machine whose install was told not to.
+- **Only a Linux server that `install.sh` made a systemd service of, run as root**; a Windows server, a PC or a hand-made service answers `409` `UPGRADE_UNAVAILABLE` and is updated at the machine.
+
+Cost:
+- **Whoever holds a server's token can restart it onto the newest release**, at a moment of their choosing, while it is idle. The token already lets them run any allowlisted image; this adds a restart, not a new program.
+- **The update trusts GitHub and `main` as the install line does**; a bad release reaches every server updated from the monitor as it would from the machine, and the rollback covers only a service that does not answer.
+- **A server before 0.2.68 has no route**: each is updated once at the machine.
+
