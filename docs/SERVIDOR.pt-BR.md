@@ -249,6 +249,17 @@ Com cloudflared na frente do Caddy (túnel → Caddy → painel), ponha no topo 
 
 Os servidores pelo relay (`https://RELAY:7000/s/ID`) funcionam igual; um servidor que você alcança por um IP da sua rede não responde daqui, e precisa de um reach antes (**+ Novo servidor**). Se o container não alcançar o endereço público do próprio relay, descomente o `extra_hosts` do compose com o nome do relay. Você também assume o controle de uma tarefa pelo painel (**Assumir controle**), na mesma tela, ao mesmo tempo que o cliente se ele puder. Tamanho: cerca de 15 a 30 MiB e poucos por cento de um núcleo para 32 servidores e 200 clientes olhando ([SIZING.md](SIZING.md#the-web-panel)); o compose reserva 256 MiB.
 
+**Sinais de vida (0.2.65).** Para scripts em máquinas que você não controla (um contêiner em outro lugar, a VM Windows de um cliente, uma tarefa agendada), uma linha no fim do script chama a rota pública `/beat` do painel, e a página **Sinais de vida** (`/beats`) mostra, por script e máquina, quando deu sinal pela última vez, a hora e a contagem de cada evento, o estado (em dia, atrasado, silencioso, falhou) e a origem:
+
+```bash
+curl -fsS -m 10 "https://monitor.seudominio/beat?script=coleta-nf&machine=$(hostname)&event=cadastro&count=12"
+```
+```powershell
+Invoke-RestMethod -TimeoutSec 10 "https://monitor.seudominio/beat?script=coleta-nf&machine=$env:COMPUTERNAME&event=cadastro&count=12"
+```
+
+Sem senha, de propósito; o que segura são limites (60 pedidos por minuto por endereço, um sinal a cada 10 s por script, 20 scripts novos por hora por endereço, 1000 no total) e nenhum texto livre. O que fica 45 dias sem sinal é esquecido. Em `/beats`, **Ligar** faz um link secreto `/b/...` com tudo em JSON, por nome e sem endereços, para um fluxo do n8n ou uma IA. Detalhes em [MONITOR-WEB.md](MONITOR-WEB.md#signs-of-life-from-scripts-elsewhere-0265).
+
 ## Tarefas em outro servidor
 
 Com o compose de produção, nada a fazer: o proxy em `relay.seudominio.com:8080` atende qualquer endereço com o login de um PC (`RELAY_PROXY_FROM=any`). Um contêiner na AWS, no Google, numa VPS de outro provedor ou no seu PC usa `https://ID:SENHA@relay.seudominio.com:8080`.

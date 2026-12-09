@@ -6,6 +6,7 @@ pub mod analysis;
 pub mod android;
 pub mod api;
 pub mod auth;
+pub mod beats;
 pub mod bollard_rt;
 pub mod bytesize;
 pub mod callback;

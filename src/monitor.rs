@@ -1876,7 +1876,7 @@ pub(crate) const ASSETS: [&str; 4] = ["/style.css", "/ui/core.js", "/ui/theme.js
 async fn page(State(monitor): State<Arc<Monitor>>) -> Html<String> {
     let lang = if pt() { "pt" } else { "en" };
     let web = if monitor.is_web() {
-        r#"<a id="web-link" href="/web"></a>"#
+        r#"<a id="web-link" href="/web"></a> <a id="beats-link" href="/beats"></a>"#
     } else {
         ""
     };
@@ -6769,7 +6769,7 @@ pub(crate) mod tests {
     fn every_text_a_page_names_is_in_i18n_json_in_both_languages() {
         let all: Value = serde_json::from_str(include_str!("monitor/ui/i18n.json")).unwrap();
         same_shape("", &all["en"], &all["pt"]);
-        let pages: [(&str, &[&str]); 6] = [
+        let pages: [(&str, &[&str]); 7] = [
             ("common", &[include_str!("monitor/ui/core.js")]),
             (
                 "monitor",
@@ -6804,6 +6804,13 @@ pub(crate) mod tests {
                 &[
                     include_str!("monitor/secrets.js"),
                     include_str!("monitor/secrets.html"),
+                ],
+            ),
+            (
+                "beats",
+                &[
+                    include_str!("monitor/web/beats.js"),
+                    include_str!("monitor/web/beats.html"),
                 ],
             ),
         ];

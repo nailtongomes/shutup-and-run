@@ -104,14 +104,46 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: 127.0.0.1:${sport}" -H 
 [[ $(call POST /api/web/shares/rotate "$admin" "{\"id\":\"$id\"}") == 200 ]] || fail "rotating"
 [[ $(call GET /view/api/state "$view") == 401 ]] || fail "the rotated link still opens the view"
 
+# Signs of life (0.2.65): a public route, with no cookie and no origin;
+# only the administrator reads them, and the beats link once it is on.
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/beat?script=ci-script&machine=ci-vm&event=done&count=3")
+[[ $code == 200 ]] || fail "a sign of life was $code"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  --data '{"script":"ci-ps","machine":"WIN-01","ok":false}' "$base/beat")
+[[ $code == 200 ]] || fail "a sign of life in JSON was $code"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/beat?script=ci-script&machine=ci-vm&note=free-text")
+[[ $code == 400 ]] || fail "a sign with free text was $code"
+[[ $(call GET /api/web/beats) == 401 ]] || fail "the signs without a session"
+[[ $(call GET /api/web/beats "$admin") == 200 ]] || fail "the signs: $(cat "$work/body")"
+python3 - "$work/body" <<'PY'
+import json, sys
+page = json.load(open(sys.argv[1]))
+beats = {b["script"]: b for b in page["beats"]}
+assert set(beats) == {"ci-script", "ci-ps"}, beats
+assert beats["ci-ps"]["state"] == "failed", beats
+assert beats["ci-script"]["events"]["done"]["count"] == 3, beats
+assert page["link"]["on"] is False, page
+PY
+[[ $(call POST /api/web/beats/link "$admin" '{"on":true}') == 200 ]] || fail "turning the beats link on"
+beats_link=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["link"]["path"])' "$work/body")
+[[ $(call GET "$beats_link") == 200 ]] || fail "the beats link"
+python3 - "$work/body" <<'PY'
+import json, sys
+feed = json.load(open(sys.argv[1]))
+assert {b["machine"] for b in feed["beats"]} == {"ci-vm", "WIN-01"}, feed
+assert all("from" not in b for b in feed["beats"]), feed
+PY
+
 [[ $(call GET /api/web/access "$admin") == 200 ]] || fail "the access log"
-python3 - "$work/body" "$credential" "${link#/v/}" <<'PY'
+python3 - "$work/body" "$credential" "${link#/v/}" "${beats_link#/b/}" <<'PY'
 import json, sys
 log = json.load(open(sys.argv[1]))
 whats = [e["what"] for e in log["entries"]]
-for want in ("login", "login_refused", "link_opened", "view", "screen_refused"):
+for want in ("login", "login_refused", "link_opened", "view", "screen_refused", "beats_link_opened"):
     assert want in whats, (want, whats)
+assert "beat_new ci-script (ci-vm)" in whats, whats
 text = json.dumps(log)
 assert sys.argv[2] not in text and sys.argv[3] not in text, "a secret in the access log"
+assert sys.argv[4] not in text, "the beats link's secret in the access log"
 PY
-echo "ok: the web panel's image (credential, link, client view, permissions, screens' name, rotation, access log)"
+echo "ok: the web panel's image (credential, link, client view, permissions, screens' name, rotation, signs of life, access log)"

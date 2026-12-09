@@ -1,4 +1,4 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61; signs of life 0.2.65)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
@@ -132,6 +132,7 @@ A server can keep answering while something else eats it: a Selenium Grid left o
 | `OBSERVE_SERVER_RESTARTED`, `OBSERVE_VERSION_CHANGED` | The counters of `/metrics` started over; `/health` names another release. |
 | `OBSERVE_RELAY_FLAGS`, `OBSERVE_PC_PUBLIC_JOINED` | A relay flags a PC (mail ports, unusual ports, many users) or addresses with wrong logins; a PC of the public invitation waits for approval. |
 | `OBSERVE_PANEL_WRONG_TRIES`, `OBSERVE_PANEL_NEW_ADDRESS` | Ten wrong credentials, links or tickets in 24 hours; a sign-in from an address not seen in the last 30 days. |
+| `OBSERVE_BEAT_SILENT`, `OBSERVE_BEAT_LATE`, `OBSERVE_BEAT_FAILED` | A script of [Signs of life](#signs-of-life-from-scripts-elsewhere-0265) silent (10 of its usual intervals, and an hour; a week before one is learned), late (3 of them, and a minute), or whose last sign said `ok=false`. Its script and machine are shown on the panel, never in the analysis link. |
 | `MONITOR_*` | A server's or relay's warning that lasts: the certificate at once, a wrong token at once, no answer after 5 minutes. |
 
 - **Acknowledge** marks a line as known (a service of yours on that host, an image you meant to run). It stays on the list, quiet, until it ends; if it comes back later it is new. A warning also comes once as a browser notice, when notices are on.
@@ -165,6 +166,39 @@ A server's jobs pushed with `repeat` come back by themselves after each run ([SE
 
 **Secrets**, in the monitor's header, is a page of its own with every Value of the store (`{{kv.NAME}}`) and every server's token, hidden. **Show** asks once per visit and shows one; it hides again after a minute. **Copy** copies one; **Copy all as JSON** copies every server (URL and token) and every Value, for n8n or another orchestrator. Without showing anything, each value says its length and is marked when it has a space at an end or a line break: the usual paste gone wrong, the reason a job got a value you did not mean. Each one shown is a line in the monitor's log with its name, never its value; on the web panel the access log has each request too. It is the administrator's: a client's link never reaches it.
 
+### Signs of life from scripts elsewhere (0.2.65)
+
+For scripts on machines the panel does not run (a container somewhere, a client's Windows VM, a scheduled task) whose only question is "did it run, and did it get anything?". The script calls the panel's public `/beat` when it runs; **Signs of life** (`/beats`, in the monitor's header) shows one line per script and machine: when it was last heard, the last time of each event with its count, its state, and the address it came from.
+
+```bash
+# Linux or a container
+curl -fsS -m 10 "https://monitor.example.com/beat?script=nf-import&machine=$(hostname)&event=done&count=12&ok=true"
+```
+```powershell
+# Windows, at the end of the script or in a scheduled task
+Invoke-RestMethod -TimeoutSec 10 "https://monitor.example.com/beat?script=nf-import&machine=$env:COMPUTERNAME&event=done&count=12"
+```
+
+The same fields go in a `POST /beat` as JSON (`{"script": "nf-import", "machine": "PC-01", "event": "done", "count": 12, "ok": true}`, an n8n HTTP Request) or as a form. The answer is `200 ok`.
+
+| Field | |
+|---|---|
+| `script`, `machine` | Required. 1 to 64 letters, digits, spaces, `.`, `_` or `-`. Together they name the line. |
+| `event` | `ping` when missing; `start`, `done`, `record`, as you like (32 at most). The last 8 kinds are kept. |
+| `count` | A whole number: how many it captured, sent, read. |
+| `ok` | `true` or `false` (`1`/`0`). A last sign with `false` makes the line **Failed**. |
+
+Nothing else: an unknown field, a log line or a message is refused (`400`). The page keeps, per line, the last sign of each event, the last 20 signs, and the starts of its last runs (signs a minute or more apart), from which it learns the usual interval: **Late** past 3 of them (and a minute), **Silent** past 10 (and at least an hour), or after a week while it is still learning. Silent first, then late, failed and on time. A silent or failed line also goes to the **Observation** card and, when notices are on, to the browser. **Remove** takes a line away (it comes back as new if it sends again); one not heard for 45 days is forgotten by itself.
+
+It is kept in `beats.json` next to `monitor.json` (mode 600), written at most every 30 seconds while signs come. The route has no password, on purpose: any script can call it without a secret to keep. What holds it is limits, each answered `429` with `Retry-After`:
+
+- 60 requests a minute per address, one sign every 10 seconds per script and machine, 20 new scripts an hour per address, 1000 lines in all (past that a new one gets `503`, the known ones keep coming), a body of 2 KiB;
+- the access log has each new script (`beat_new SCRIPT (MACHINE)`) and an address's first refusal of a minute (`beat_limited`), never each sign.
+
+Anyone who learns the panel's address can send a sign under any name, so a sign is a report, not proof: the address of each line is on the page to tell yours from a stranger's.
+
+**The beats link (n8n, AI).** On `/beats`, **Turn on** makes `https://monitor.example.com/b/SECRET` (256 random bits), which answers every line as JSON, by script and machine, without the senders' addresses, with a note on how to read it. An n8n Schedule Trigger and an HTTP Request on it are enough to consolidate, alert or hand it to an AI. Off until you turn it on, since it names your scripts and machines; **New link** stops the old one at once; every visit is in the access log (`beats_link_opened`, and `beats_link_refused` for a wrong one, which counts with the wrong links). The analysis link counts the lines by state (`panel.beats`) and never names one.
+
 ### A job's screen
 
 The job needs noVNC on its port 6080 and the server `screen_view` on (a server's default, 0.2.49), as for the monitor on your PC. When the client presses **Watch screen** (or **Open screen**, with control), or you press **Take control**:
@@ -192,6 +226,7 @@ Several people can look at the same job at once, and you and a client can contro
   - A visitor from the Internet cannot choose the address that is logged.
 - **A job's log is whole.** A link that shows logs shows everything its server's running jobs print, and their `job_key` and image. Give a client a link to a server whose jobs are theirs only, until links can be narrowed to some `job_key`s.
 - **Observation reads, never writes.** It is made from the readings the panel already takes; it adds no call to a server or relay and changes nothing on them. Its evidence is numbers, versions and the relay's own flag names: no process name, log line or other text a host or a job wrote, so nothing in it can be read as an instruction by the AI you give it to.
+- **`/beat` is public.** It takes only names of a few plain characters, a number and true or false, never text a script wrote, and it changes nothing but its own list. Its limits are per address; the page shows each line's address. A sign never acts: no cancel, no push, no call anywhere. The beats link is off until you turn it on.
 - **The analysis link is public for its day.** Whoever has it reads the counts above, and nothing of a name, an address or a client. Today's secret is the HMAC-SHA256 of the date under a 256-bit key, so a link of one day says nothing of the next. **Rotate now** if one went where it should not; every visit is in the access log.
 - **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.
 

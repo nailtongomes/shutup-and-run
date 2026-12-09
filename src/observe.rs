@@ -36,6 +36,11 @@ pub const RELAY_FLAGS: &str = "OBSERVE_RELAY_FLAGS";
 pub const PC_PUBLIC_JOINED: &str = "OBSERVE_PC_PUBLIC_JOINED";
 pub const PANEL_WRONG_TRIES: &str = "OBSERVE_PANEL_WRONG_TRIES";
 pub const PANEL_NEW_ADDRESS: &str = "OBSERVE_PANEL_NEW_ADDRESS";
+/// Signs of life (`crate::beats`, 0.2.65): a script not heard for many of
+/// its usual intervals, a few of them, or whose last sign said it failed.
+pub const BEAT_SILENT: &str = "OBSERVE_BEAT_SILENT";
+pub const BEAT_LATE: &str = "OBSERVE_BEAT_LATE";
+pub const BEAT_FAILED: &str = "OBSERVE_BEAT_FAILED";
 
 pub const CRITICAL: &str = "critical";
 pub const WARNING: &str = "warning";

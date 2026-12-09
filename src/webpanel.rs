@@ -93,6 +93,9 @@ const ANALYSIS_FILE: &str = "web-analysis.json";
 /// One answer of the analysis link serves the next ones this long: the
 /// servers are asked their ended jobs at most once a minute through it.
 const ANALYSIS_CACHE: Duration = Duration::from_secs(60);
+/// The beats link's secret, and whether it is off (0.2.65): off until the
+/// administrator turns it on, since it names scripts and machines.
+const BEATS_LINK_FILE: &str = "web-beats.json";
 
 // ---------------------------------------------------------------------------
 // Files
@@ -141,6 +144,44 @@ fn read_analysis(dir: &Path, now: i64) -> Result<AnalysisFile, String> {
     let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
     write_private(dir, ANALYSIS_FILE, &text)?;
     Ok(file)
+}
+
+/// The beats link (`/b/SECRET`, 0.2.65): every script's signs by name, for
+/// the owner's n8n or AI. Kept as is, like the analysis key, so `/beats`
+/// can show it to the administrator.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BeatsLink {
+    #[serde(default)]
+    secret: String,
+    #[serde(default = "yes")]
+    off: bool,
+    #[serde(default)]
+    since: i64,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The beats link's file: off with no secret when it is missing or does
+/// not read.
+fn read_beats_link(dir: &Path) -> BeatsLink {
+    let off = BeatsLink {
+        secret: String::new(),
+        off: true,
+        since: 0,
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join(BEATS_LINK_FILE)) else {
+        return off;
+    };
+    match serde_json::from_str::<BeatsLink>(&text) {
+        Ok(link) if link.secret.is_empty() || link.secret.len() == 64 => link,
+        _ => {
+            tracing::warn!("web panel: {BEATS_LINK_FILE} unreadable: the beats link is off");
+            off
+        }
+    }
 }
 
 /// One client's link: the server it shows, and the SHA-256 of its secret.
@@ -404,6 +445,9 @@ pub struct Web {
     /// By link: when its client last opened the view, and whether from a
     /// phone (0.2.62). In memory only: since the panel started.
     seen: Mutex<HashMap<String, (i64, bool)>>,
+    /// Signs of life (`crate::beats`, 0.2.65).
+    beats: Mutex<crate::beats::Beats>,
+    beats_link: Mutex<BeatsLink>,
 }
 
 /// Who a request is, once the gate let it through.
@@ -457,6 +501,8 @@ impl Web {
             analysis_cache: Mutex::new(None),
             started: now,
             seen: Mutex::new(HashMap::new()),
+            beats: Mutex::new(crate::beats::Beats::open(dir)),
+            beats_link: Mutex::new(read_beats_link(dir)),
         });
         if bound {
             let shares = web.shares.lock().expect("shares").clone();
@@ -477,7 +523,11 @@ impl Web {
         let weak = Arc::downgrade(&web);
         let _ = monitor.panel_findings.set(Box::new(move |now: i64| {
             weak.upgrade()
-                .map(|web| crate::observe::panel(&web.access_tail(), now))
+                .map(|web| {
+                    let mut found = crate::observe::panel(&web.access_tail(), now);
+                    found.extend(web.beats.lock().expect("beats").findings(now));
+                    found
+                })
                 .unwrap_or_default()
         }));
         Ok(web)
@@ -1156,6 +1206,24 @@ pub fn router(web: Arc<Web>) -> Router {
             get(analysis_info).post(analysis_switch),
         )
         .route("/api/web/analysis/rotate", post(analysis_rotate))
+        .route(
+            "/beat",
+            get(take_beat)
+                .post(take_beat)
+                .layer(axum::extract::DefaultBodyLimit::max(crate::beats::MAX_BODY)),
+        )
+        .route("/beats", get(beats_page))
+        .route(
+            "/beats.js",
+            get(|h: HeaderMap| async move {
+                monitor::static_file(&h, JS, include_str!("monitor/web/beats.js"))
+            }),
+        )
+        .route("/api/web/beats", get(beats_list))
+        .route("/api/web/beats/remove", post(beats_remove))
+        .route("/api/web/beats/link", post(beats_link_switch))
+        .route("/api/web/beats/link/rotate", post(beats_link_rotate))
+        .route("/b/{secret}", get(open_beats))
         .with_state(web.clone());
     panel
         .fallback_service(admin_monitor)
@@ -1176,16 +1244,22 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             return StatusCode::NOT_FOUND.into_response();
         }
     }
+    request.extensions_mut().insert(ip);
+    if path == "/beat" {
+        // Signs of life (0.2.65): public, from scripts on other machines,
+        // held by its own limits (`crate::beats`), never logged in.
+        return next.run(request).await;
+    }
     if method == Method::POST && !own_origin(request.headers()) {
         return refused(StatusCode::FORBIDDEN, "not from this panel's page");
     }
-    request.extensions_mut().insert(ip);
     let public = matches!(
         path.as_str(),
         "/login" | "/login.js" | "/view.js" | "/api/web/login"
     ) || monitor::ASSETS.contains(&path.as_str())
         || path.starts_with("/v/")
-        || path.starts_with("/a/");
+        || path.starts_with("/a/")
+        || path.starts_with("/b/");
     if public {
         return next.run(request).await;
     }
@@ -1214,7 +1288,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         return next.run(request).await;
     }
     let Some(key) = web.admin_session(request.headers(), now) else {
-        if method == Method::GET && (path == "/" || path == "/web" || path == "/secrets") {
+        if method == Method::GET && matches!(path.as_str(), "/" | "/web" | "/secrets" | "/beats") {
             return Redirect::to("/login").into_response();
         }
         return refused(
@@ -1222,7 +1296,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             "sign in with the credential at /login",
         );
     };
-    if (method == Method::GET && (path == "/" || path == "/web" || path == "/secrets"))
+    if (method == Method::GET && matches!(path.as_str(), "/" | "/web" | "/secrets" | "/beats"))
         || method == Method::POST
     {
         let what = if method == Method::POST {
@@ -2135,8 +2209,12 @@ impl Web {
             .filter_map(|e| e["ip"].as_str())
             .collect();
         let (findings, base) = self.monitor.observed();
-        let observation =
-            analysis::observation(&p, &findings, &crate::observe::panel(&entries, now), &base);
+        let (beats, mut panel) = {
+            let beats = self.beats.lock().expect("beats");
+            (beats.counts(now), beats.findings(now))
+        };
+        panel.extend(crate::observe::panel(&entries, now));
+        let observation = analysis::observation(&p, &findings, &panel, &base);
         json!({
             "about": analysis::ABOUT,
             "generated_at": now,
@@ -2157,6 +2235,7 @@ impl Web {
                 },
                 "access_24h": analysis::access_counts(&entries, since),
                 "wrong_addresses_24h": wrong.len(),
+                "beats": beats,
             },
             "servers": servers,
             "relays": relays,
@@ -2250,6 +2329,280 @@ async fn analysis_rotate(State(web): State<Arc<Web>>) -> Response {
     }
     Json(web.analysis_public(now)).into_response()
 }
+
+// ---------------------------------------------------------------------------
+// Signs of life (0.2.65, `crate::beats`)
+//
+// `/beat` is public: a script elsewhere sends its name, its machine's and,
+// if it likes, an event, a count and whether it went well, in the query,
+// a JSON body or a form. Its limits are its only gate. `/beats` shows them
+// to the administrator, with the sender's address; `/b/SECRET`, off until
+// the administrator turns it on, gives them by name, without addresses, to
+// the owner's n8n or AI.
+
+impl Web {
+    /// Forgets what was not heard for `beats::PURGE_DAYS` and writes the
+    /// file when it is due (or now, with `force`).
+    fn keep_beats(&self, now: i64, force: bool) {
+        let mut beats = self.beats.lock().expect("beats");
+        let purged = beats.purge(now);
+        if purged > 0 {
+            tracing::info!(
+                "web panel: {purged} scripts not heard for {} days forgotten",
+                crate::beats::PURGE_DAYS
+            );
+        }
+        if let Err(e) = beats.save(now, force) {
+            tracing::warn!("web panel: {e}");
+        }
+    }
+
+    fn beats_link_public(&self) -> Value {
+        let link = self.beats_link.lock().expect("beats link").clone();
+        let on = !link.off && !link.secret.is_empty();
+        json!({
+            "on": on,
+            "path": on.then(|| format!("/b/{}", link.secret)),
+            "since": link.since,
+        })
+    }
+
+    fn save_beats_link(&self, link: BeatsLink) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(&link).map_err(|e| e.to_string())? + "\n";
+        write_private(&self.dir, BEATS_LINK_FILE, &text)?;
+        *self.beats_link.lock().expect("beats link") = link;
+        Ok(())
+    }
+}
+
+fn beat_refused(refusal: &crate::beats::Refused) -> Response {
+    use crate::beats::Refused;
+    let status = match refusal {
+        Refused::Full => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::TOO_MANY_REQUESTS,
+    };
+    let mut response = refused(status, refusal.reason());
+    if let Some(secs) = refusal.retry_after() {
+        if let Ok(value) = HeaderValue::from_str(&secs.max(1).to_string()) {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+    }
+    response
+}
+
+/// The fields of a sign: the query's, then the body's (JSON or a form).
+fn beat_fields(query: Option<&str>, body: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let mut fields: Vec<(String, String)> = match query {
+        Some(q) => {
+            serde_urlencoded::from_str(q).map_err(|_| "the query does not read".to_string())?
+        }
+        None => Vec::new(),
+    };
+    let text = body.trim_ascii();
+    if text.starts_with(b"{") {
+        fields.extend(crate::beats::json_fields(text)?);
+    } else if !text.is_empty() {
+        let form: Vec<(String, String)> = serde_urlencoded::from_bytes(text)
+            .map_err(|_| "the body is neither JSON nor a form".to_string())?;
+        fields.extend(form);
+    }
+    Ok(fields)
+}
+
+/// `GET` or `POST /beat`: one sign of life.
+async fn take_beat(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> Response {
+    let now = crate::status::now_unix();
+    let admitted = {
+        let mut beats = web.beats.lock().expect("beats");
+        beats
+            .admit(ip, now)
+            .map_err(|refusal| (beats.first_refusal(ip), refusal))
+    };
+    if let Err((first, refusal)) = admitted {
+        // Once per address and minute: a flood does not fill the log.
+        if first {
+            web.note(ip, &headers, "beat", "beat_limited");
+        }
+        return beat_refused(&refusal);
+    }
+    let beat = match beat_fields(uri.query(), &body).and_then(|f| crate::beats::parse(&f)) {
+        Ok(beat) => beat,
+        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+    };
+    let taken = web.beats.lock().expect("beats").take(ip, &beat, now);
+    match taken {
+        Ok(new) => {
+            if new {
+                web.note(
+                    ip,
+                    &headers,
+                    "beat",
+                    &format!("beat_new {} ({})", beat.script, beat.machine),
+                );
+            }
+            (
+                [
+                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                "ok\n",
+            )
+                .into_response()
+        }
+        Err(refusal) => beat_refused(&refusal),
+    }
+}
+
+async fn beats_page(headers: HeaderMap) -> Html<String> {
+    let lang = if crate::hints::lang() == crate::hints::Lang::Pt {
+        "pt"
+    } else {
+        lang_of(&headers)
+    };
+    Html(monitor::shell(
+        lang,
+        "shutup-and-run monitor: signs of life",
+        "/beats.js",
+        include_str!("monitor/web/beats.html"),
+    ))
+}
+
+async fn beats_list(State(web): State<Arc<Web>>) -> Response {
+    use crate::beats;
+    let now = crate::status::now_unix();
+    let list = web.beats.lock().expect("beats").list(now, true);
+    Json(json!({
+        "ok": true,
+        "now": now,
+        "beats": list,
+        "link": web.beats_link_public(),
+        "limits": {
+            "purge_days": beats::PURGE_DAYS,
+            "max_sources": beats::MAX_SOURCES,
+            "per_minute": beats::PER_MINUTE,
+            "new_per_hour": beats::NEW_PER_HOUR,
+            "min_gap_secs": beats::MIN_GAP_SECS,
+            "recent": beats::RECENT,
+        },
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BeatName {
+    script: String,
+    machine: String,
+}
+
+async fn beats_remove(State(web): State<Arc<Web>>, Json(form): Json<BeatName>) -> Response {
+    let removed = web
+        .beats
+        .lock()
+        .expect("beats")
+        .remove(&form.script, &form.machine);
+    web.keep_beats(crate::status::now_unix(), true);
+    Json(json!({"ok": true, "removed": removed})).into_response()
+}
+
+/// On (a secret made the first time) or off.
+async fn beats_link_switch(
+    State(web): State<Arc<Web>>,
+    Json(form): Json<AnalysisSwitch>,
+) -> Response {
+    let mut link = web.beats_link.lock().expect("beats link").clone();
+    if form.on && link.secret.is_empty() {
+        match random_hex(32) {
+            Ok(secret) => link.secret = secret,
+            Err(e) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e),
+        }
+        link.since = crate::status::now_unix();
+    }
+    link.off = !form.on;
+    if let Err(e) = web.save_beats_link(link) {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(json!({"ok": true, "link": web.beats_link_public()})).into_response()
+}
+
+/// A new secret: the old link stops now.
+async fn beats_link_rotate(State(web): State<Arc<Web>>) -> Response {
+    let off = web.beats_link.lock().expect("beats link").off;
+    let secret = match random_hex(32) {
+        Ok(secret) => secret,
+        Err(e) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let link = BeatsLink {
+        secret,
+        off,
+        since: crate::status::now_unix(),
+    };
+    if let Err(e) = web.save_beats_link(link) {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(json!({"ok": true, "link": web.beats_link_public()})).into_response()
+}
+
+/// `/b/SECRET`: every script's signs, by name, without addresses.
+async fn open_beats(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    headers: HeaderMap,
+    UrlPath(secret): UrlPath<String>,
+) -> Response {
+    let now = crate::status::now_unix();
+    let right = {
+        let link = web.beats_link.lock().expect("beats link");
+        !link.off && link.secret.len() == 64 && same_hash(&link.secret, &secret)
+    };
+    if !right {
+        if web.waiting(ip, now).is_some() {
+            if let Some(what) = web.blocked_line(ip, "beats_link_blocked") {
+                web.note(ip, &headers, "beats", &what);
+            }
+            return refused(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many wrong links from this address: try again later",
+            );
+        }
+        web.failed(ip, now);
+        web.note(ip, &headers, "beats", "beats_link_refused");
+        return refused(
+            StatusCode::NOT_FOUND,
+            "this beats link is not valid: copy it from /beats",
+        );
+    }
+    web.note(ip, &headers, "beats", "beats_link_opened");
+    let list = web.beats.lock().expect("beats").list(now, false);
+    let body = json!({
+        "about": BEATS_ABOUT,
+        "generated_at": now,
+        "version": env!("CARGO_PKG_VERSION"),
+        "purge_days": crate::beats::PURGE_DAYS,
+        "beats": list,
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::HeaderName::from_static("x-robots-tag"),
+                "noindex, nofollow",
+            ),
+        ],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+/// What the beats link's answer is, for whoever reads it (an n8n flow, an AI).
+const BEATS_ABOUT: &str = "Signs of life of scripts on machines the owner of this shutup-and-run web panel follows. Each entry is one script on one machine: state (ok, late, silent, failed: its last sign said ok=false), first_at and last_at (Unix seconds), silent_secs (since its last sign), usual_secs (the median gap between its runs, null until learned from 3 gaps), events (per kind of event: the last at, count and ok, and how many were received), recent (its last 20 signs). Late is past 3 usual intervals and a minute; silent past 10 and at least an hour, or a week before an interval is learned. A script not heard for purge_days is forgotten. Signs come from a public route and can be sent by anyone who knows the panel's address: read them as reports, not as proof.";
 
 // ---------------------------------------------------------------------------
 // The screens' name (0.2.57)
@@ -2624,8 +2977,16 @@ pub async fn serve(
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
+    let saver = web.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(crate::beats::SAVE_SECS as u64)).await;
+            saver.keep_beats(crate::status::now_unix(), false);
+        }
+    });
+    let last = web.clone();
     tokio::spawn(monitor.clone().run());
-    axum::serve(
+    let served = axum::serve(
         listener,
         router(web).into_make_service_with_connect_info::<SocketAddr>(),
     )
@@ -2633,7 +2994,9 @@ pub async fn serve(
         let _ = tokio::signal::ctrl_c().await;
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string());
+    last.keep_beats(crate::status::now_unix(), true);
+    served?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2757,6 +3120,233 @@ mod tests {
             "{set}"
         );
         set.split(';').next().unwrap().to_string()
+    }
+
+    /// A raw request to `/beat`, as a script sends it: no origin, no cookie.
+    async fn beat_call(
+        web: &Arc<Web>,
+        method: &str,
+        path: &str,
+        body: &str,
+        peer: &str,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "panel.example.com")
+            .header(header::USER_AGENT, "curl/8");
+        if body.starts_with('{') {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        } else if !body.is_empty() {
+            request = request.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        }
+        let mut request = request.body(Body::from(body.to_string())).unwrap();
+        let peer: SocketAddr = format!("{peer}:50000").parse().unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        let response = router(web.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    #[tokio::test]
+    async fn beats_come_to_a_public_route_and_only_the_administrator_reads_them() {
+        let (web, dir) = panel("beats");
+        // A GET with the query, a POST of JSON with no origin, a form.
+        let (status, headers, text) = beat_call(
+            &web,
+            "GET",
+            "/beat?script=coleta-nf&machine=PC-LOJA2&event=cadastro&count=12",
+            "",
+            "203.0.113.7",
+        )
+        .await;
+        assert_eq!((status, text.as_str()), (StatusCode::OK, "ok\n"));
+        assert!(headers.get(header::SET_COOKIE).is_none());
+        assert!(headers.get("access-control-allow-origin").is_none());
+        let (status, _, _) = beat_call(
+            &web,
+            "POST",
+            "/beat",
+            r#"{"script":"backup-y","machine":"VM-FIN","ok":false}"#,
+            "198.51.100.4",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = beat_call(
+            &web,
+            "POST",
+            "/beat",
+            "script=ps1&machine=WIN-01&event=inicio",
+            "198.51.100.4",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        // Free text, a field it does not know, a body too big.
+        let (status, _, text) = beat_call(
+            &web,
+            "GET",
+            "/beat?script=x&machine=y&note=hello",
+            "",
+            "203.0.113.7",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        let big = format!(r#"{{"script":"{}"}}"#, "a".repeat(3000));
+        let (status, _, _) = beat_call(&web, "POST", "/beat", &big, "203.0.113.7").await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        // The same script again at once: wait.
+        let (status, headers, _) = beat_call(
+            &web,
+            "GET",
+            "/beat?script=coleta-nf&machine=PC-LOJA2",
+            "",
+            "203.0.113.7",
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.get(header::RETRY_AFTER).is_some());
+
+        // Without a session nothing is read; the page sends to /login.
+        let (status, _, _, _) = call(&web, Call::get("/api/web/beats")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, headers, _, _) = call(&web, Call::get("/beats")).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers.get(header::LOCATION).unwrap(), "/login");
+
+        let cookie = admin(&web).await;
+        let (status, _, page, _) = call(&web, Call::get("/api/web/beats").cookie(&cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        let beats = page["beats"].as_array().unwrap();
+        assert_eq!(beats.len(), 3);
+        assert_eq!(beats[0]["state"], "failed");
+        let nf = beats.iter().find(|b| b["script"] == "coleta-nf").unwrap();
+        assert_eq!(nf["from"], "203.0.113.7");
+        assert_eq!(nf["events"]["cadastro"]["count"], 12);
+        assert_eq!(page["link"]["on"], false);
+        let (status, _, html, _) = call(&web, Call::get("/beats").cookie(&cookie)).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+
+        // The Observation card names the one that failed, on the page only.
+        let found = web.monitor.observation(crate::hints::Lang::En);
+        let failed = found["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == crate::observe::BEAT_FAILED)
+            .unwrap();
+        assert_eq!(failed["detail"]["script"], "backup-y");
+
+        // The access log: a new script, never every sign.
+        let log = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert_eq!(log.matches("beat_new").count(), 3, "{log}");
+
+        // Removed, it is gone; the file is written at once.
+        let (status, _, removed, _) = call(
+            &web,
+            Call::post(
+                "/api/web/beats/remove",
+                json!({"script": "ps1", "machine": "WIN-01"}),
+            )
+            .cookie(&cookie),
+        )
+        .await;
+        assert_eq!(
+            (status, removed["removed"].as_bool()),
+            (StatusCode::OK, Some(true))
+        );
+        let file = std::fs::read_to_string(dir.join(crate::beats::FILE)).unwrap();
+        assert!(file.contains("backup-y") && !file.contains("WIN-01"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_beats_link_is_off_until_turned_on_and_gives_names_without_addresses() {
+        let (web, dir) = panel("beats-link");
+        beat_call(
+            &web,
+            "GET",
+            "/beat?script=coleta-nf&machine=PC-LOJA2&count=3",
+            "",
+            "203.0.113.7",
+        )
+        .await;
+        let wrong = format!("/b/{}", "0".repeat(64));
+        let (status, _, _, _) = call(&web, Call::get(&wrong)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let cookie = admin(&web).await;
+        let (status, _, on, _) = call(
+            &web,
+            Call::post("/api/web/beats/link", json!({"on": true})).cookie(&cookie),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let path = on["link"]["path"].as_str().unwrap().to_string();
+        assert!(path.starts_with("/b/") && path.len() == 3 + 64);
+        let (status, headers, feed, _) = call(&web, Call::get(&path)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+        assert_eq!(feed["beats"][0]["script"], "coleta-nf");
+        assert_eq!(feed["beats"][0]["machine"], "PC-LOJA2");
+        assert!(!feed.to_string().contains("203.0.113.7"));
+        assert!(feed["about"].as_str().unwrap().contains("public route"));
+
+        // The analysis link counts them, and never names them.
+        let key = web.analysis_key().unwrap();
+        let analysis = web.analysis(&key, 0, crate::status::now_unix()).await;
+        assert_eq!(analysis["panel"]["beats"]["total"], 1);
+        let text = analysis.to_string();
+        assert!(!text.contains("coleta-nf") && !text.contains("PC-LOJA2"));
+
+        // A new secret stops the old one; off stops it all.
+        let (_, _, rotated, _) = call(
+            &web,
+            Call::post("/api/web/beats/link/rotate", json!({})).cookie(&cookie),
+        )
+        .await;
+        let new_path = rotated["link"]["path"].as_str().unwrap().to_string();
+        assert_ne!(new_path, path);
+        assert_eq!(call(&web, Call::get(&path)).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&web, Call::get(&new_path)).await.0, StatusCode::OK);
+        call(
+            &web,
+            Call::post("/api/web/beats/link", json!({"on": false})).cookie(&cookie),
+        )
+        .await;
+        assert_eq!(
+            call(&web, Call::get(&new_path)).await.0,
+            StatusCode::NOT_FOUND
+        );
+        let log = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert!(log.contains("beats_link_refused") && log.contains("beats_link_opened"));
+        assert!(!log.contains(&new_path[3..]), "the secret is never logged");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn beats_from_one_address_are_held_past_the_minute_limit() {
+        let (web, dir) = panel("beats-rate");
+        let mut last = StatusCode::OK;
+        for i in 0..=crate::beats::PER_MINUTE {
+            let path = format!("/beat?script=s{}&machine=m", i % 5);
+            last = beat_call(&web, "GET", &path, "", "203.0.113.9").await.0;
+        }
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+        // Another address is not held.
+        let (status, _, _) = beat_call(
+            &web,
+            "GET",
+            "/beat?script=other&machine=m",
+            "",
+            "198.51.100.9",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let log = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert_eq!(log.matches("beat_limited").count(), 1, "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn admin(web: &Arc<Web>) -> String {
