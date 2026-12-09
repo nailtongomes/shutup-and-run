@@ -45,6 +45,7 @@ pub mod store;
 pub mod tls;
 pub mod upgrade;
 pub mod viewonly;
+pub mod watch;
 pub mod webpanel;
 pub mod wsl;
 
