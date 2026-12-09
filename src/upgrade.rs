@@ -297,7 +297,9 @@ fn remote_unavailable(
     systemd_run: impl FnOnce() -> bool,
 ) -> Option<&'static str> {
     if !linux {
-        return Some("only a Linux server installed by install.sh updates itself when asked");
+        return Some(
+            "only a Linux server installed by install.sh updates itself when asked: update this one at the machine, with its install line",
+        );
     }
     if !unit {
         return Some("no systemd service of install.sh here (/etc/systemd/system/shutup-and-run.service): update it at the machine");
