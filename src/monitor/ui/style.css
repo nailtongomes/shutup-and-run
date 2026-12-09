@@ -166,6 +166,7 @@
   th { color: var(--muted); font-weight: 600; font-size: 12px; position: sticky; top: 0; background: var(--card); }
   tbody tr:hover { background: var(--sunken); }
   td.wrap { white-space: normal; }
+  pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; padding: 8px 10px; background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; }
   #observe-list td.wrap { min-width: 14em; }
   td.actions { white-space: nowrap; }
   td.actions > * + * { margin-left: 4px; }

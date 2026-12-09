@@ -1261,3 +1261,20 @@ Cost:
 - **A Docker that does not answer costs one more call** on the path of a push that would have been refused anyway.
 - **A WAL truncated at each stopped repeat** is a write the size of the WAL; stopping a repeat is rare.
 - **The pid in a busy process's subject** makes a restarted process a new line, which a person acknowledges again.
+
+## Signs of life: a public route on the web panel (0.2.65)
+
+Context: the owner follows scripts on machines he does not run (a container elsewhere, a client's Windows VM, a scheduled task) and only needs to know whether each one ran, when, and whether it got anything. He asked for a route without a secret, held by limits, a page that says who went silent, a purge, and a way for n8n or an AI to read it.
+
+Decision:
+- **`/beat` on the web panel, no secret.** A script sends `script`, `machine` and, if it likes, `event`, `count` and `ok`, by `GET` with a query or by `POST` with JSON or a form; the panel keeps, per script and machine, the last sign of each event (8 kinds), the last 20 signs and its last run starts (`src/beats.rs`, `beats.json`, mode 600, written at most every 30 seconds). A secret per script would be one more thing to keep on a machine the owner does not control, for little: the signs name nothing secret and act on nothing.
+- **What holds it is limits and shape, not trust.** 60 requests a minute per address, one sign every 10 seconds per script and machine, 20 new names an hour per address, 1000 lines, 2 KiB; names of letters, digits, spaces, `.`, `_` and `-`, a number, true or false, and no other field: no log line, message or free text, so nothing in it can carry a script's output or be read as an instruction by an AI. The access log has new names and an address's first refusal of a minute, never each sign.
+- **The usual interval is learned, not configured.** The median gap between run starts (signs a minute or more apart), once there are three; late past 3 of them and a minute, silent past 10 and an hour, or a week while still learning. One setting less per script, and a script that runs at 08:00 and 17:00 still reads right after a few days.
+- **It shows and tells, never acts.** `/beats` for the administrator, with each line's address; silent, late and failed lines in the Observation card (`OBSERVE_BEAT_*`, the names in `detail`, on the panel only) and the browser's notices. A line not heard for 45 days is forgotten.
+- **For n8n or an AI, a link to read, not a webhook.** `/b/SECRET` (256 bits, off until turned on, rotated or turned off on `/beats`) answers every line by name, without addresses; the analysis link only counts them by state. The monitor still opens no connection but to its servers and relays: a webhook would be its first, with a retry policy to choose, and an n8n Schedule Trigger on the link does the same.
+
+Cost:
+- **Anyone who knows the panel's address can send signs under any name**, and fill the list up to its limit from many addresses. The addresses on the page tell them apart, **Remove** takes a line away, and the purge clears the rest; a sign is a report, not proof.
+- **A late or silent alarm comes as late as the page reads it**: there is no push, and the browser notice needs the monitor's page open.
+- **A script whose runs are irregular** (sometimes hourly, sometimes daily) may read late when it is not; the median keeps a few outliers from moving it.
+- **The beats link names scripts and machines**, unlike the analysis link: who has it reads them. It is off by default, and every visit is logged.

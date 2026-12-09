@@ -1,6 +1,6 @@
 [package]
 name = "shutup-and-run"
-version = "0.2.64"
+version = "0.2.65"
 edition = "2021"
 description = "Start allowlisted containers on one machine, up to a fixed number of slots."
 license = "MIT"
@@ -24,6 +24,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # 1.0.157: RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
 serde_json = "1.0.157"
+serde_urlencoded = "0.7"
 sha2 = "0.11"
 subtle = "2"
 thiserror = "2"

@@ -1377,6 +1377,7 @@ document.querySelector("#import-label span").textContent = T.import;
 $("docs-link").textContent = T.docs;
 $("docs-link").href = "/docs?lang=" + LANG;
 if ($("web-link")) $("web-link").textContent = T.web_link;
+if ($("beats-link")) $("beats-link").textContent = T.beats_link;
 $("secrets-link").textContent = T.secrets_link;
 // ---- relays of internet sharing: their PCs, a new PC, the env for containers
 

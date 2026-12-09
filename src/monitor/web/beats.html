@@ -1,0 +1,37 @@
+<header class="top">
+  <h1>shutup-and-run <span class="muted">monitor</span></h1>
+  <nav><a href="/" data-t="back"></a> <a href="/web" data-t="links_page"></a> <span class="prefs" data-prefs></span> <span class="version">v{{VERSION}}</span></nav>
+</header>
+<main>
+<section class="card">
+  <h2 data-t="title"></h2>
+  <p class="small muted" id="lead"></p>
+  <div class="row">
+    <label class="small"><span data-t="filter"></span> <input id="filter" type="search" maxlength="64"></label>
+    <span id="counts" class="small"></span>
+  </div>
+  <div id="beats"></div>
+</section>
+<section class="card">
+  <h2 data-t="send"></h2>
+  <p class="small muted" data-t="send_lead"></p>
+  <div id="how"></div>
+  <p class="small muted" id="limits"></p>
+</section>
+<section class="card">
+  <h2 data-t="link"></h2>
+  <p class="small muted" data-t="link_lead"></p>
+  <div id="link-on" hidden>
+    <p><input id="link-url" class="mono wide" readonly></p>
+    <div class="row">
+      <button id="link-copy" type="button" class="small primary" data-t="copy"></button>
+      <button id="link-rotate" type="button" class="small danger" data-t="rotate"></button>
+      <button id="link-off" type="button" class="small" data-t="turn_off"></button>
+    </div>
+  </div>
+  <div id="link-off-box" hidden>
+    <p class="small muted" data-t="link_is_off"></p>
+    <button id="link-on-btn" type="button" class="small primary" data-t="turn_on"></button>
+  </div>
+</section>
+</main>
