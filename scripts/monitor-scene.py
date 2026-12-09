@@ -75,7 +75,6 @@ def repeats(server):
     return [
         one("r0a2c4e6f8b1d3f5", "invoice-1042", "running", 87, "7f3a9c21d0e45e6f7a8b9c0d1e2f", 0, 0, "Robot NF 1"),
         one("r1d4e8a0c2f6b9e3", "queue-x", "interval", 412, "9d2e4f6a8b0c1d3e5f7a9b1c", 95, 230, "Filing queue X"),
-        one("r7b3c5d9e1f0a2c4", "queue-y", "interval", 398, "3c5e7a9b1d2f4e6a8c0b2d4f", 210, 140),
         one("r9c1e3a5b7d0f2a4", "queue-z", "waiting", 51, "5b7d9f1a3c5e7a9b1d3f5a7c", 30, -5, "Filing queue Z"),
         one("r2e4a6c8d0f1b3d5", "inbox-sync", "yielding", 1203, "1a3c5e7a9b1d3f5a7c9e1b3d", 60, -20, "Inbox sync"),
     ]
