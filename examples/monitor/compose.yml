@@ -24,7 +24,7 @@
 services:
   monitor:
     # This release. To update: change the version, `docker compose up -d`.
-    image: ghcr.io/nailtongomes/shutup-and-run-monitor:0.2.68
+    image: ghcr.io/nailtongomes/shutup-and-run-monitor:0.3.0
     command:
       - --listen=0.0.0.0:8789
       - --dir=/data
