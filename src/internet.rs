@@ -1051,13 +1051,18 @@ fn hold_now(
     }
 }
 
-/// The worker's status file says it is paused, and is fresh.
+/// The worker's status file says it is paused, and is fresh. A server's
+/// pause is not this PC's person stepping in: it is the operator's drain,
+/// usually remote (`POST /v1/drain`), and nothing remote pauses internet
+/// sharing; the connection of a server's machine is what carries its work
+/// elsewhere while it takes none (0.3.1, docs/RECEITA-VM-CLIENTE.pt-BR.md).
 fn worker_paused(path: &Path, now: i64) -> bool {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .is_some_and(|doc| {
             doc["state"] == "draining"
+                && doc["limits"]["profile"] != crate::config::PROFILE_SERVER
                 && !crate::status::is_stale(doc["updated_at"].as_str().unwrap_or(""), now)
         })
 }
@@ -2836,6 +2841,13 @@ mod tests {
             "WORKER_PAUSED"
         );
         let doc = json!({"state": "idle", "updated_at": crate::status::unix_to_iso(now)});
+        std::fs::write(&path, doc.to_string()).unwrap();
+        if !cfg!(windows) {
+            assert_eq!(hold_now(&s, Some(&path), None, None, now, 0), None);
+        }
+        // A server drained by its operator still lends its connection.
+        let doc = json!({"state": "draining", "limits": {"profile": "server"},
+            "updated_at": crate::status::unix_to_iso(now)});
         std::fs::write(&path, doc.to_string()).unwrap();
         if !cfg!(windows) {
             assert_eq!(hold_now(&s, Some(&path), None, None, now, 0), None);

@@ -1361,3 +1361,17 @@ Cost:
 - **A client with `advance` can make its repeats jump the line** of its server's pushes, once per run: on a server shared by two clients, one can delay the other's pushes. The owner ticks it per link.
 - **`runs_today` is a count over the history at each `GET /v1/repeats`**, one indexed query per repeat; a server whose clock is UTC turns its day at 21:00 in Brazil.
 - **`{watch}` in a command, which passed before, is now refused** (`400` from the panel before sending): a script that read the link from its command line reads it from its env.
+
+## A client's machine as a server, in a VM, with its connection (0.3.1)
+
+Context: a new kind of client lends a machine to run its own tasks, and its home connection with it. The owner pushes and repeats on it from the monitor, gives the client a link of the web panel, and, when its VM has no free slot or is down, runs the same task on another server of his through that client's connection. He protects his scripts and their values his own way, and asked for a recipe that a person or an AI agent with SSH can follow in one go.
+
+Decision:
+- **A recipe, not a new mode** ([RECEITA-VM-CLIENTE.pt-BR.md](RECEITA-VM-CLIENTE.pt-BR.md)): a Multipass VM (one command on Windows, macOS and Linux) is a server reached through the relay (`reach`, nothing open on the machine), and the machine itself lends its connection (internet sharing, outside the VM wherever there is a binary for the host: Windows and Linux; inside it on macOS). Everything it uses already exists: **+ New server**, **+ New PC**, the client's link, **Env for containers**.
+- **A server's line carries that server's own token** (`relay::server_token`, HMAC-SHA256 of a fixed text and its id under the operator's token): it joins as that id only. With the servers' token of 0.2.50, any id joins, so a machine that is not the owner's could take the id of one of his servers while it is away (a restart) and read the requests meant for it, that server's token in `Authorization` included. The relay still takes the servers' token, so the lines already installed keep working; the monitor makes only the new kind.
+- **A server's pause does not hold its machine's connection**: internet sharing waits for a worker's `draining` when `status.json` names another profile than `server`. A worker's pause is the person at the PC; a server's is the operator's drain, usually remote, and nothing remote pauses internet sharing (AGENTS.md). Pausing the client's server to move its work elsewhere is when its connection is needed.
+
+Cost:
+- **The client's machine is not the owner's, and it runs the owner's work**: whoever administers it reads the images, scripts, env and that server's token. This is the one server of the project that is not assumed trusted; the token per id keeps it to its own server, and the owner chose to protect the rest outside the project.
+- **A relay before 0.3.1 refuses the new lines** (`REACH_REFUSED`): the relay is updated before the monitor.
+- **The recipe's Multipass and start-at-boot steps are not run by CI**; they were written from Multipass's own commands, and the agent's report says whether the VM came back after a restart.
