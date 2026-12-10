@@ -229,6 +229,10 @@ pub struct Can {
     /// again, its slots in use and a pause. On unless the owner turns it
     /// off; a link of before has it on.
     pub upcoming: bool,
+    /// Start a waiting repeat early (0.3.0, `POST /v1/repeats/{id}/run`):
+    /// the one write of a link besides its cancel. Off unless the owner
+    /// ticks it; implies `upcoming`, where its button is.
+    pub advance: bool,
 }
 
 impl Default for Can {
@@ -239,6 +243,7 @@ impl Default for Can {
             control: false,
             cancel: false,
             upcoming: true,
+            advance: false,
         }
     }
 }
@@ -246,6 +251,7 @@ impl Default for Can {
 impl Can {
     fn normal(mut self) -> Self {
         self.screen |= self.control;
+        self.upcoming |= self.advance;
         self
     }
 }
@@ -1000,9 +1006,16 @@ impl Share {
     }
 }
 
+/// A repeat as a client's link names it (0.3.0): a hash of its id, so the
+/// link can ask to start it early without the id.
+fn repeat_ref(id: &str) -> String {
+    sha256_hex(&format!("repeat:{id}"))[..16].to_string()
+}
+
 /// What comes next on a client's server (0.2.68), field by field from the
 /// last reading: its slots and a pause from `/health`, and each repeat's
-/// name, state and next start from `/v1/repeats`. Never a repeat's id,
+/// name, state and next start from `/v1/repeats`. Never a repeat's id
+/// (`ref` is a hash of it, 0.3.0),
 /// `concurrency_key`, note, failures or how its runs ended: a client sees
 /// no ended job. `backoff` (a start that failed) shows as its wait.
 fn client_upcoming(reading: &monitor::Reading) -> Value {
@@ -1028,13 +1041,15 @@ fn client_upcoming(reading: &monitor::Reading) -> Value {
             });
             let plan = &r["repeat"];
             json!({
+                "ref": r["id"].as_str().map(repeat_ref),
                 "job_key": r["job_key"],
                 "label": r["label"],
                 "image": r["image"],
                 "state": state,
                 "place": place,
                 "next_at": if state == "running" { Value::Null } else { r["next_at"].clone() },
-                "runs": r["runs"],
+                // 0.3.0: today's, back to 0 at midnight on the server.
+                "runs_today": r["runs_today"],
                 "job": if state == "running" { r["job"].clone() } else { Value::Null },
                 "after_secs": plan["after_secs"],
                 "night_hours": plan["night_hours"],
@@ -1602,6 +1617,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/view/api/log/{id}", get(view_log))
         .route("/view/api/screen", post(view_screen))
         .route("/view/api/cancel", post(view_cancel))
+        .route("/view/api/advance", post(view_advance))
         .route("/api/screen", post(admin_screen))
         .route("/web", get(web_page))
         .route("/api/web/shares", get(list_shares).post(new_share))
@@ -2089,6 +2105,67 @@ async fn view_screen(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepeatRef {
+    #[serde(rename = "ref")]
+    key: String,
+}
+
+/// `POST /view/api/advance` (0.3.0): `POST /v1/repeats/{id}/run` on the
+/// link's server, when the link allows it, for a repeat the last reading
+/// lists there and that is not running: its wait ends and it is owed the
+/// next slot. Nothing that runs is stopped.
+async fn view_advance(
+    State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
+    axum::Extension(visitor): axum::Extension<Visitor>,
+    headers: HeaderMap,
+    Json(form): Json<RepeatRef>,
+) -> Response {
+    let Visitor::Client(share) = visitor else {
+        return refused(StatusCode::UNAUTHORIZED, "a client's link only");
+    };
+    if !share.can.advance {
+        return refused(
+            StatusCode::FORBIDDEN,
+            "this link does not allow starting a repeat early",
+        );
+    }
+    let found = web
+        .monitor
+        .last_reading(&share.server)
+        .and_then(|r| r.repeats)
+        .and_then(|r| r["repeats"].as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| r["id"].as_str().map(repeat_ref).as_deref() == Some(form.key.as_str()));
+    let Some(repeat) = found else {
+        return refused(StatusCode::NOT_FOUND, "no such repeat on this server");
+    };
+    if matches!(repeat["state"].as_str(), Some("running" | "ended")) {
+        return refused(StatusCode::CONFLICT, "it is running now");
+    }
+    let id = repeat["id"].as_str().unwrap_or_default();
+    web.note(
+        ip,
+        &headers,
+        &format!("link:{}", share.id),
+        &format!("advance:{}", form.key),
+    );
+    let status = web.monitor.run_repeat_now(&share.server, id).await;
+    if (200..300).contains(&status) {
+        Json(json!({"ok": true})).into_response()
+    } else {
+        // The server's words are the administrator's: the client gets the
+        // status only.
+        refused(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            "the server did not start it early",
+        )
+    }
+}
+
 /// `POST /view/api/cancel`: `DELETE /v1/jobs/{id}` on the link's server,
 /// when the link allows it.
 async fn view_cancel(
@@ -2426,6 +2503,7 @@ async fn share_permissions(
         ("control", can.control),
         ("cancel", can.cancel),
         ("upcoming", can.upcoming),
+        ("advance", can.advance),
     ]
     .iter()
     .filter(|(_, on)| *on)
@@ -2601,6 +2679,7 @@ impl Web {
                 ("control", share.can.control),
                 ("cancel", share.can.cancel),
                 ("upcoming", share.can.upcoming),
+                ("advance", share.can.advance),
             ] {
                 if on {
                     *can.entry(name).or_default() += 1;
@@ -3945,7 +4024,7 @@ mod tests {
             json!({"slots_total": 4, "slots_used": 1, "repeats_waiting": 2, "draining": false, "version": "0.2.68"}),
             json!({"repeats": [
                 {"id": "rep-secret-id", "job_key": "queue-a", "label": "Robot 1", "image": "ghcr.io/owner/selenium-worker:1",
-                 "concurrency_key": "secret-ish", "state": "running", "runs": 41, "failures": 0, "job": "job-1",
+                 "concurrency_key": "secret-ish", "state": "running", "runs": 41, "runs_today": 7, "failures": 0, "job": "job-1",
                  "last_exit_code": 3, "last_reason": "exited", "next_at": null, "note": "never-note",
                  "repeat": {"after_secs": 300, "night_hours": "23-04", "night_after_secs": 900}},
                 {"id": "rep-2", "job_key": "queue-b", "label": null, "image": "ghcr.io/owner/selenium-worker:1",
@@ -4047,10 +4126,14 @@ mod tests {
                 "night_after_secs",
                 "night_hours",
                 "place",
-                "runs",
+                "ref",
+                "runs_today",
                 "state"
             ]
         );
+        // Today's runs (0.3.0), never the count since it was made.
+        assert_eq!(reps[0]["runs_today"], 7);
+        assert_eq!(reps[0]["ref"], repeat_ref("rep-secret-id").as_str());
         assert_eq!(
             (&reps[0]["state"], &reps[0]["job"]),
             (&json!("running"), &json!("job-1"))
@@ -4098,8 +4181,39 @@ mod tests {
         ] {
             assert!(!text.contains(never), "{never} in {text}");
         }
-        // Turned off on /web: nothing of what comes next.
+        // Starting a repeat early (0.3.0): not without the tick; then only a
+        // repeat of its server that is not running.
+        let advance =
+            |key: &str| Call::post("/view/api/advance", json!({"ref": key})).cookie(&view);
+        let waiting = repeat_ref("rep-2");
+        assert_eq!(call(&web, advance(&waiting)).await.0, StatusCode::FORBIDDEN);
         let share_id = made["share"]["id"].as_str().unwrap();
+        let (status, ..) = call(
+            &web,
+            Call::post(
+                "/api/web/shares/permissions",
+                json!({"id": share_id, "can": {"logs": true, "upcoming": false, "advance": true}}),
+            )
+            .cookie(&session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, state, _) = call(&web, Call::get("/view/api/state").cookie(&view)).await;
+        assert_eq!(
+            state["can"]["upcoming"], true,
+            "advance shows what comes next"
+        );
+        assert_eq!(state["can"]["advance"], true);
+        for (key, want) in [
+            ("rep-2".to_string(), StatusCode::NOT_FOUND),
+            (repeat_ref("rep-secret-id"), StatusCode::CONFLICT),
+            (repeat_ref("rep-of-another-server"), StatusCode::NOT_FOUND),
+        ] {
+            let (status, _, answer, _) = call(&web, advance(&key)).await;
+            assert_eq!(status, want, "{key}: {answer}");
+            assert!(answer.get("paused").is_none(), "{answer}");
+        }
+        // Turned off on /web: nothing of what comes next.
         let (status, ..) = call(
             &web,
             Call::post(
@@ -4288,7 +4402,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{made}");
         assert_eq!(
             made["share"]["can"],
-            json!({"logs": true, "screen": true, "control": false, "cancel": false, "upcoming": true})
+            json!({"logs": true, "screen": true, "control": false, "cancel": false, "upcoming": true, "advance": false})
         );
         let share = made["share"]["id"].as_str().unwrap().to_string();
         let (_, headers, ..) = call(&web, Call::get(made["path"].as_str().unwrap())).await;
@@ -4559,7 +4673,15 @@ mod tests {
                 json!({"image": "alpine", "job_key": "r-{run}", "env": {"W": "{watch}"}, "repeat": {"after_secs": 60}}),
                 "repeat",
             ),
-            (json!({"image": "alpine", "job_key": "r-{watch}"}), "env"),
+            (
+                json!({"image": "alpine", "job_key": "r-{watch}"}),
+                "env only",
+            ),
+            // 0.3.0: nor in the command, which ps and docker inspect show.
+            (
+                json!({"image": "alpine", "job_key": "r-1", "command": ["sh", "-c", "echo {watch}"]}),
+                "not in the command",
+            ),
         ] {
             let (status, _, answer, _) = push(request).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");

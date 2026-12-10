@@ -192,6 +192,11 @@
           "description": "Runs started, the first included.",
           "type": "integer"
         },
+        "runs_today": {
+          "description": "0.3.0. Runs started since midnight on the server's clock (the clock of night_hours): the number people read, back to 0 each day.",
+          "type": "integer",
+          "minimum": 0
+        },
         "failures": {
           "description": "Runs in a row whose container could not be created.",
           "type": "integer"

@@ -1,0 +1,26 @@
+# Releases and versions
+
+A release is a new `version` in `Cargo.toml` reaching `main`: the `release` workflow builds the binaries, creates the tag `v<version>` and publishes them with the images. `scripts/bump.sh X.Y.Z` changes the version everywhere it is named. Nobody pushes a tag by hand, and the owner decides when there is a release.
+
+## Phases
+
+| Versions | Phase | What it means |
+|---|---|---|
+| `0.1.x` to `0.2.68` | alpha | Anything could change from one release to the next. |
+| `0.3.0` and on | **beta** | In production on the owner's servers. The contract and the configs hold within a minor line. |
+| `1.0.0` | stable | When the owner says so. From then, plain semantic versioning. |
+
+## Within the beta
+
+- **`0.3.x`, a patch:** features and fixes that keep [the integration contract](INTEGRATION-CONTRACT.md), its schemas and every config working. A field may be added to an answer; none is removed or changes meaning. Servers, the monitor and PCs of one minor line work together in any mix, and an older server keeps answering a newer monitor.
+- **`0.4.0`, a minor:** a change that breaks something of the above, or an update that must happen in an order (servers before the monitor, for instance). Its news on the site and its release say what to do.
+- **The release's name on GitHub carries the phase:** `v0.3.0 (beta)`. The tag stays `v0.3.0`. It is never marked a pre-release on GitHub: `install.sh`, `install.ps1` and `shutup-and-run upgrade` follow GitHub's latest release, which skips pre-releases.
+- **A version names one release only.** A fix after a release is the next patch, never the same version again.
+
+## What every release has
+
+- The binaries for Linux (x86_64 and aarch64, static), Windows (x86_64) and Android (aarch64), and `SHA256SUMS`.
+- The images `ghcr.io/nailtongomes/shutup-and-run`, `-relay` and `-monitor`, at the release's version and `latest`.
+- A line on the project's page (`site/`) for a change a person would notice.
+
+Only the three newest releases are kept on GitHub; an older one goes with its tag.

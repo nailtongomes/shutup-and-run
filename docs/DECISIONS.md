@@ -1342,3 +1342,22 @@ Cost:
 - **The update trusts GitHub and `main` as the install line does**; a bad release reaches every server updated from the monitor as it would from the machine, and the rollback covers only a service that does not answer.
 - **A server before 0.2.68 has no route**: each is updated once at the machine.
 
+
+## Beta, and what the client and the administrator may do from the panel (0.3.0)
+
+Context: the owner's servers run the project in production, and he asked for a new way to number releases now that it leaves the alpha. He also asked for: taking control of a job from its log's window on the administrator's panel; today's runs of a repeat instead of a count that grows without end; a client who may start a repeat early from `/view`; `{watch}` kept out of a command line; an observation when servers run different versions of one image; a next step for each way a job ends; and acknowledging a server's findings at once.
+
+Decision:
+- **Beta from 0.3.0** ([RELEASES.md](RELEASES.md)): a patch (`0.3.x`) keeps the contract and the configs; a break is the next minor. The phase goes in the release's name on GitHub (`v0.3.0 (beta)`), never as a pre-release, because the installers and `upgrade` follow GitHub's latest release, which skips pre-releases. The version itself stays `X.Y.Z`: `bump.sh`, the images' tags and every comparison of versions read three numbers.
+- **`runs_today` beside `runs`** in a repeat: the runs started since midnight on the server's clock (`repeat::local_midnight`, the clock of `night_hours`), counted from the job rows (`jobs.repeat`, with an index) at each listing. `runs` stays in the contract and keeps feeding the jitter; the pages show today's.
+- **A client starts a repeat early only when its link has `advance`**, off by default and implying `upcoming`: `/view/api/advance` with a hash of the repeat's id (`ref`), never the id, for a repeat the last reading lists on the link's server and that is not running; the panel sends `POST /v1/repeats/{id}/run` and gives the client the status only. It is the second write a link has, after its cancel, and in the access log as `advance:REF`.
+- **Take control in the log's window** of the administrator (the monitor and the panel), with the same confirmation and the same `/api/screen` as the job's row; not on `/view`, as the owner asked.
+- **`{watch}` in `env` only**: a link in the command is in `ps` and `docker inspect` of the server for anyone on the host.
+- **`OBSERVE_IMAGE_VERSIONS_DIFFER`** from what the monitor already reads: the full image of each family's newest job per server (`Family::image` in `observe.json`), said after 30 minutes on the servers in the minority. The images go in `detail`, so the analysis link keeps numbers only.
+- **A next step per end reason** in the monitor's texts (the ended list's reason, the log's window) and one line of `about` in the analysis link, made from the reasons the server already gives.
+- **Acknowledge a server's findings at once, but not a critical one**, which keeps its own confirmation.
+
+Cost:
+- **A client with `advance` can make its repeats jump the line** of its server's pushes, once per run: on a server shared by two clients, one can delay the other's pushes. The owner ticks it per link.
+- **`runs_today` is a count over the history at each `GET /v1/repeats`**, one indexed query per repeat; a server whose clock is UTC turns its day at 21:00 in Brazil.
+- **`{watch}` in a command, which passed before, is now refused** (`400` from the panel before sending): a script that read the link from its command line reads it from its env.

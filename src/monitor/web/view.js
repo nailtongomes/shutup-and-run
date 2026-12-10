@@ -80,7 +80,7 @@ async function state() {
     let name = j.label ? `<b>${esc(j.label)}</b>${j.job_key ? `<div class="muted small mono">${esc(j.job_key)}</div>` : ""}` : `<span class="mono">${esc(j.job_key ?? "–")}</span>`;
     // A run of a repeat (0.2.68): it comes back by itself.
     const rep = repeats.find((x) => x.job && x.job === j.id);
-    if (rep) name += `<div class="small muted">${esc(fmt(T.repeats_every, every_(rep), rep.runs ?? "–"))}</div>`;
+    if (rep) name += `<div class="small muted">${esc(fmt(T.repeats_every, every_(rep), rep.runs_today ?? "–"))}</div>`;
     out += `<tr><td class="actions">${buttons}</td><td ${l("name")}><div>${name}</div></td><td class="mono" ${l("job")} title="${id}">${esc(String(j.id).slice(0, 12))}</td>
       <td class="mono" ${l("image")}>${esc(j.image)}</td><td ${l("phase")}>${esc(phase)}</td><td ${l("time")}>${j.started_at ? esc(span(s.now - j.started_at)) : "–"}</td>
       <td ${l("cpu")}>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td ${l("mem")}>${esc(bytes(j.memory_peak_bytes))}</td></tr>`;
@@ -132,10 +132,10 @@ function upcoming(u, jobs) {
   const rank = { running: 0, ended: 1, waiting: 2, lent: 3, yielding: 4, interval: 5 };
   const sorted = [...reps].sort((a, b) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9) || (a.place ?? 0) - (b.place ?? 0) || (a.next_at ?? 0) - (b.next_at ?? 0));
   const l = (key) => `data-label="${esc(T[key])}"`;
-  let out = `<div class="table-wrap"><table class="cards"><thead><tr><th>${esc(T.name)}</th><th>${esc(T.u_state)}</th><th>${esc(T.u_next)}</th><th>${esc(T.u_every)}</th><th>${esc(T.u_runs)}</th></tr></thead><tbody>`;
+  let out = `<div class="table-wrap"><table class="cards"><thead><tr><th>${esc(T.name)}</th><th>${esc(T.u_state)}</th><th>${esc(T.u_next)}</th><th>${esc(T.u_every)}</th><th>${esc(T.u_runs)}</th>${can.advance ? "<th></th>" : ""}</tr></thead><tbody>`;
   for (const r of sorted) {
     const name = r.label ? `<b>${esc(r.label)}</b>${r.job_key ? `<div class="muted small mono">${esc(r.job_key)}</div>` : ""}` : `<span class="mono">${esc(r.job_key ?? "–")}</span>`;
-    out += `<tr><td ${l("name")}><div>${name}</div></td><td ${l("u_state")}>${stateOf(r)}</td><td ${l("u_next")}>${nextOf(r)}</td><td ${l("u_every")}>${esc(every_(r))}</td><td ${l("u_runs")}>${esc(r.runs ?? "–")}</td></tr>`;
+    out += `<tr><td ${l("name")}><div>${name}</div></td><td ${l("u_state")}>${stateOf(r)}</td><td ${l("u_next")}>${nextOf(r)}</td><td ${l("u_every")}>${esc(every_(r))}</td><td ${l("u_runs")}>${esc(r.runs_today ?? "–")}</td>${can.advance ? `<td class="actions">${r.ref && (r.state === "interval" || r.state === "yielding") ? `<button type="button" class="small" data-advance="${esc(r.ref)}" data-name="${esc(r.label || r.job_key || "")}">${esc(T.advance)}</button>` : ""}</td>` : ""}</tr>`;
   }
   $("upcoming").innerHTML = out + "</tbody></table></div>";
   tick();
@@ -197,7 +197,7 @@ async function log() {
 async function post(path, body) {
   const r = await request(path, { body });
   if (r.status === 401) { notify(T.gone, "bad"); lost(); return null; }
-  if (r.status === 409) { notify(T.paused, "warn"); state(); return null; }
+  if (r.status === 409 && r.data.paused) { notify(T.paused, "warn"); state(); return null; }
   if (!r.ok) { notify(r.data.error, "bad"); return null; }
   return r.data;
 }
@@ -227,6 +227,16 @@ $("jobs").addEventListener("click", async (e) => {
   $("log").textContent = "…";
   $("log-card").hidden = false;
   log();
+});
+// Start a repeat early (0.3.0): its wait ends and it takes the next free
+// slot; nothing that runs is stopped.
+$("upcoming").addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-advance]");
+  if (!el) return;
+  const name = el.dataset.name || "–";
+  if (!(await ask({ text: fmt(T.confirm_advance, name), ok: T.advance, cancel: T.keep }))) return;
+  el.disabled = true;
+  if (await post("/view/api/advance", { ref: el.dataset.advance })) { notify(fmt(T.advanced, name)); setTimeout(state, 1500); } else el.disabled = false;
 });
 $("log-close").addEventListener("click", () => { open = null; $("log-card").hidden = true; });
 
