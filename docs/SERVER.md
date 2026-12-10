@@ -218,10 +218,16 @@ A server behind a client's VPN or NAT, or one you would rather not open at all, 
 
 What to know:
 
-- **The token in the line is the servers' token,** made by the monitor from the relay's operator token (HMAC-SHA256 of a fixed text, `relay::servers_token`). The PCs' token is not enough, and a public invitation never makes a server: a client's PC cannot stand in for one of your servers. A server's secret is never given by `GET /pcs/ID/secret`.
+- **The token in the line is that server's own** (0.3.1), made by the monitor from the relay's operator token (HMAC-SHA256 of a fixed text and the server's id, `relay::server_token`): it joins as that id and no other, so a line given to a machine that is not yours cannot take the id of another server while it is away and read the requests, its token included, meant for it. The lines of 0.2.50 to 0.3.0 carry the servers' token (`relay::servers_token`, any id), which the relay still takes: keep those on your own machines, or make the server again with **+ New server**. A relay before 0.3.1 refuses the new lines (`REACH_REFUSED`): update the relay before the monitor. The PCs' token is not enough, and a public invitation never makes a server: a client's PC cannot stand in for one of your servers. A server's secret is never given by `GET /pcs/ID/secret`.
 - **The relay sees the requests:** it holds the certificate, so it reads the path, the body and the server's token on the way. It is yours, as the monitor is. A relay with `--plain` answers this route on loopback and private addresses only.
 - **One request per connection** (`Connection: close`), or one WebSocket (a job's screen). Each one the server dials again at once; a burst of the monitor waits for those a round trip. `GET /pcs` lists servers under `servers`, apart from the PCs, and they are no proxy. **Suspend** on the monitor (`POST /pcs/ID/suspend`) answers `403` for the server until **Release**.
 - **The address of whoever asks** comes from the relay (it sends it before the request), so three wrong tokens ban that address as on a server reached directly. A route that is not connected answers `503` with `Retry-After: 10`.
+
+### A client's machine as a server, in a VM (0.3.1)
+
+A client who lends a machine to run their own tasks, and its home connection too: a Linux VM on it (Multipass on Windows, macOS or Linux) is a server reached through the relay, as above, and the machine itself lends its connection through internet sharing. You push and repeat on it from the monitor, the client follows it on a link of the web panel, and when it has no free slot (or is down) the same task runs on another of your servers with `HTTPS_PROXY` through that client's connection. The steps, for a person or an AI agent with SSH, are one recipe: [RECEITA-VM-CLIENTE.pt-BR.md](RECEITA-VM-CLIENTE.pt-BR.md).
+
+What it costs: the machine is the client's. Whoever administers it can read what runs in the VM: the image, its scripts, every job's env and the server's token. Protect the scripts and the values in them your own way; the server's own token (above) keeps the line from reaching any other server, and a pause of the server (`POST /v1/drain`) does not stop its connection (0.3.1: internet sharing waits for a worker's pause, never a server's, which is remote).
 
 ### The status page
 

@@ -12,8 +12,10 @@
 //! answers loopback only. One request per connection, or one upgrade (a
 //! job's screen); a new connection takes the place of each one taken.
 //!
-//! The token is the relay's servers' token (`relay::servers_token`), not the
-//! PCs': a client's PC cannot stand in for a server. The relay sees the
+//! The token is the relay's token of this server (`relay::server_token`,
+//! 0.3.1; the servers' token of earlier lines still joins), not the PCs': a
+//! client's PC cannot stand in for a server, and a server's line joins as
+//! its own id only. The relay sees the
 //! requests (it holds the certificate); it is the operator's.
 
 use crate::internet::{read_line, read_until_capped, take_line, HELLO, REPLY_TIMEOUT};

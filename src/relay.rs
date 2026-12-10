@@ -516,6 +516,13 @@ impl Relay {
         self.admin_token().map(servers_token)
     }
 
+    /// The token of the one server `id` (0.3.1, `server_token`): what the
+    /// monitor puts in a new server's line, so a machine that is not the
+    /// operator's (a client's VM) can join as its own id and no other.
+    fn server_token(&self, id: &str) -> Option<String> {
+        self.admin_token().map(|admin| server_token(admin, id))
+    }
+
     /// The connection as the relay speaks on it: TLS when it has a
     /// certificate and `tls` is asked, plain otherwise. `None` when the
     /// handshake failed (said at most once a minute).
@@ -1040,11 +1047,24 @@ fn pool_state(id: &str, pool: &mut Pool, now: u64) -> serde_json::Value {
 }
 
 /// The servers' token of a relay whose operator token is `admin`: HMAC-SHA256
-/// of a fixed text, in hex. The monitor, which holds `admin`, computes the
-/// same for a server's install line.
+/// of a fixed text, in hex. Any server id joins with it: the lines of 0.2.50
+/// to 0.3.0, on the operator's own machines.
 pub(crate) fn servers_token(admin: &str) -> String {
+    hmac_hex(admin, b"shutup-and-run servers 1")
+}
+
+/// The token of one server (0.3.1): HMAC-SHA256 of a fixed text and its id.
+/// It joins as that id only, so a server on a machine that is not the
+/// operator's cannot take the id of another one that is away and read the
+/// requests, tokens included, meant for it. The monitor, which holds
+/// `admin`, computes it for a new server's line.
+pub(crate) fn server_token(admin: &str, id: &str) -> String {
+    hmac_hex(admin, format!("shutup-and-run server 1 {id}").as_bytes())
+}
+
+fn hmac_hex(admin: &str, text: &[u8]) -> String {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, admin.as_bytes());
-    let tag = ring::hmac::sign(&key, b"shutup-and-run servers 1");
+    let tag = ring::hmac::sign(&key, text);
     tag.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -1185,8 +1205,11 @@ fn admitted(relay: &Relay, hello: &str) -> Result<(String, String, Hello, bool),
     let token = relay
         .servers_token()
         .ok_or("this relay takes no servers: it has no operator token")?;
-    let (id, secret, about) =
-        greeting(hello, Some(&token)).map_err(|_| "wrong or missing servers' token")?;
+    let (id, _, _) = greeting(hello, None)?;
+    let own = relay.server_token(&id).unwrap_or_default();
+    let (id, secret, about) = greeting(hello, Some(&own))
+        .or_else(|_| greeting(hello, Some(&token)))
+        .map_err(|_| "wrong or missing servers' token")?;
     Ok((id, secret, about, false))
 }
 
@@ -3845,5 +3868,25 @@ mod tests {
         assert!(admitted(&public, &format!("SAR2 vm-3 {SECRET} v=0.2.50,k=server")).is_err());
         let open = Relay::new(0, None);
         assert!(admitted(&open, &hello(&servers)).is_err());
+    }
+
+    #[test]
+    fn a_server_token_joins_as_its_own_id_only() {
+        let relay = Relay::new(0, Some("pcs-token-0123456789".into()));
+        let own = server_token("pcs-token-0123456789", "cli-vm-1");
+        assert_ne!(own, servers_token("pcs-token-0123456789"));
+        let hello = |id: &str| format!("SAR2 {id} {SECRET} {own} v=0.3.1,k=server");
+        let (id, _, about, _) = admitted(&relay, &hello("cli-vm-1")).unwrap();
+        assert_eq!(id, "cli-vm-1");
+        assert!(about.server);
+        // Not another server's id, and never a PC.
+        assert_eq!(
+            admitted(&relay, &hello("vm-3")).unwrap_err(),
+            "wrong or missing servers' token"
+        );
+        assert!(admitted(&relay, &format!("SAR2 cli-vm-1 {SECRET} {own} v=0.3.1")).is_err());
+        // Under another operator token it is nothing.
+        let other = Relay::new(0, Some("another-token-0123456789".into()));
+        assert!(admitted(&other, &hello("cli-vm-1")).is_err());
     }
 }
