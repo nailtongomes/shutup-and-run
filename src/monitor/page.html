@@ -58,11 +58,17 @@
   <div class="row">
     <label><span class="muted small" data-t="push_count"></span> <input id="push-count" type="number" min="1" max="500" value="1"></label>
     <button type="button" id="push-repeat"></button>
+    <button type="button" id="push-cron"></button>
     <button type="button" id="push-check"></button>
     <button type="button" id="push-send" class="primary"></button>
     <button type="button" id="copy-curl"></button>
     <button type="button" id="copy-n8n"></button>
     <a id="push-docs" href="/docs#push"></a>
+  </div>
+  <div id="cron-box" hidden>
+    <p class="muted small" data-t="cron_lead"></p>
+    <div class="row" id="cron-presets"></div>
+    <p class="small" id="cron-preview"></p>
   </div>
   <div id="push-checks"></div>
   <div id="copy-box" hidden>

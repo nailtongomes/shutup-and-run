@@ -139,6 +139,10 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                     .repeats_yielding(launcher.now(), launcher.demand())
                     .unwrap_or(0));
                 body["repeats_lent"] = json!(store.repeats_lent().unwrap_or(0));
+                // 0.3.1: of `repeats`, those with a schedule (`cron`), and
+                // the clock it is read on: its offset from UTC now.
+                body["repeats_scheduled"] = json!(store.repeats_scheduled().unwrap_or(0));
+                body["utc_offset_secs"] = json!(crate::lending::offset_secs(None, launcher.now()));
                 // 0.2.68: a remote update holds admission now, and when the
                 // last one ended without ending this process.
                 body["upgrading"] = json!(launcher.upgrading());
@@ -241,10 +245,6 @@ async fn create_job(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Respo
     }
 }
 
-fn err_text(limit: usize) -> String {
-    LaunchError::RepeatsFull { limit }.to_string()
-}
-
 fn bad_request(message: &str) -> Response {
     error_body(
         StatusCode::BAD_REQUEST,
@@ -293,6 +293,34 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
     let id = crate::launcher::random_id();
     let stored = value.to_string();
     let plan_text = serde_json::to_string(&plan).unwrap_or_default();
+    // 0.3.1: a schedule starts nothing now. It is kept with its first
+    // start, `201` with the repeat; when that comes it is owed a slot.
+    if let Some(cron) = plan.schedule() {
+        let now = launcher.now();
+        let row = crate::store::RepeatRow {
+            id: id.clone(),
+            job_key: key.clone(),
+            request: stored,
+            plan: plan_text,
+            created_at: now,
+            runs: 0,
+            failures: 0,
+            last_job: None,
+            accounted_job: None,
+            next_at: crate::repeat::next_scheduled(&cron, now),
+            note: None,
+            lent_to: None,
+            may_yield: false,
+        };
+        return match launcher.schedule_repeat(request, row).await {
+            Ok(row) => {
+                tracing::info!(repeat = %id, next_at = row.next_at, "scheduled repeat created");
+                let view = crate::repeat::view(store, &row, now, launcher.demand());
+                (StatusCode::CREATED, Json(view)).into_response()
+            }
+            Err(err) => refusal(err),
+        };
+    }
     let repeating = crate::launcher::Repeating::New {
         id: &id,
         job_key: key.as_deref(),
@@ -328,6 +356,8 @@ async fn list_repeats(State(launcher): State<Arc<Launcher>>) -> Response {
                 "waiting": store.repeats_waiting(now, demand).unwrap_or(0),
                 "yielding": store.repeats_yielding(now, demand).unwrap_or(0),
                 "lent": store.repeats_lent().unwrap_or(0),
+                "scheduled": store.repeats_scheduled().unwrap_or(0),
+                "scheduled_limit": crate::repeat::MAX_SCHEDULED,
                 "repeats": repeats,
             }))
             .into_response()
@@ -456,9 +486,9 @@ fn refusal(err: LaunchError) -> Response {
             }
             body(StatusCode::TOO_MANY_REQUESTS, "no free slots", Some(extra))
         }
-        LaunchError::RepeatsFull { limit } => body(
+        LaunchError::RepeatsFull { limit, scheduled } => body(
             StatusCode::CONFLICT,
-            &err_text(limit),
+            &LaunchError::RepeatsFull { limit, scheduled }.to_string(),
             Some(json!({"code": "REPEATS_FULL", "limit": limit})),
         ),
         LaunchError::Draining => body(
@@ -3140,6 +3170,183 @@ pub(crate) mod tests {
 
     /// The owner's case: a worker that finds nothing to do ends in 40
     /// seconds, and comes back by itself after its wait; pushes take the
+    /// 0.3.1: a repeat with `cron` starts nothing when pushed and takes
+    /// no slot until its time; then it is owed the next free one, runs, and
+    /// waits for the schedule's next time. A start missed while the server
+    /// was not running is skipped after `repeat::MISSED_SECS`.
+    #[tokio::test]
+    async fn a_scheduled_repeat_takes_no_slot_until_its_time() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let cron = crate::cron::Cron::parse("*/10 * * * *").unwrap();
+        let now = h.launcher.now();
+        let push = json!({
+            "image": WORKER,
+            "env": {"PORTAL_PASSWORD": "fake-secret-not-real"},
+            "job_key": "nightly",
+            "repeat": {"cron": "*/10 * * * *"},
+        })
+        .to_string();
+        let (status, made) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        let first = crate::repeat::next_scheduled(&cron, now);
+        assert_eq!(
+            (
+                made["state"].as_str(),
+                made["runs"].as_i64(),
+                made["next_at"].as_i64(),
+                made["job"].as_str()
+            ),
+            (Some("interval"), Some(0), Some(first), None),
+            "{made}"
+        );
+        assert_eq!(made["repeat"], json!({"cron": "*/10 * * * *"}));
+        assert!(!made.to_string().contains("fake-secret-not-real"));
+        assert!(h.mock.specs().await.is_empty(), "nothing started");
+        // The same key again is that repeat.
+        let (status, again) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
+        assert_eq!((status, &again["id"]), (StatusCode::OK, &made["id"]));
+        let (_, health) = send(&h.app, "GET", "/health", None).await;
+        assert_eq!(
+            (
+                health["repeats"].as_u64(),
+                health["repeats_scheduled"].as_u64(),
+                health["slots_free"].as_u64()
+            ),
+            (Some(1), Some(1), Some(2))
+        );
+        // Before its time both slots are the pushes'.
+        for i in 0..2 {
+            let body = json!({"image": WORKER, "job_key": format!("push-{i}")}).to_string();
+            let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        }
+        started(&h, 2).await;
+
+        // Its time: no slot, so it waits and the next one is reserved.
+        h.clock.set(first as u64);
+        crate::repeat::pass(&h.launcher).await;
+        assert_eq!(repeats(&h).await["repeats"][0]["state"], "waiting");
+        let push0 = h.launcher.store().get_by_key("push-0").unwrap().unwrap().id;
+        h.mock.stop(&push0, 0).await;
+        h.launcher.job(&push0, false).await.unwrap();
+        let late = json!({"image": WORKER, "job_key": "push-late"}).to_string();
+        let (status, refused) = send(&h.app, "POST", "/v1/jobs", Some(&late)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+        crate::repeat::pass(&h.launcher).await;
+        started(&h, 3).await;
+        let view = &repeats(&h).await["repeats"][0];
+        assert_eq!(
+            (view["state"].as_str(), view["runs"].as_i64()),
+            (Some("running"), Some(1))
+        );
+        assert!(h
+            .mock
+            .specs()
+            .await
+            .pop()
+            .unwrap()
+            .env
+            .contains(&"PORTAL_PASSWORD=fake-secret-not-real".to_string()));
+
+        // It ends: next is the schedule's next time, no jitter.
+        let run = view["job"].as_str().unwrap().to_string();
+        h.clock.set(first as u64 + 30);
+        h.mock.stop(&run, 0).await;
+        crate::repeat::pass(&h.launcher).await;
+        let view = &repeats(&h).await["repeats"][0];
+        let second = crate::repeat::next_scheduled(&cron, first + 30);
+        assert_eq!(second - first, 600);
+        assert_eq!(
+            (view["state"].as_str(), view["next_at"].as_i64()),
+            (Some("interval"), Some(second))
+        );
+
+        // The server was off at its time and came back two hours later:
+        // that start is skipped, the next one kept.
+        let back = second + 2 * 3600;
+        h.clock.set(back as u64);
+        h.launcher.set_started_at(back);
+        crate::repeat::pass(&h.launcher).await;
+        let view = &repeats(&h).await["repeats"][0];
+        assert_eq!(
+            (
+                view["state"].as_str(),
+                view["runs"].as_i64(),
+                view["next_at"].as_i64()
+            ),
+            (
+                Some("interval"),
+                Some(1),
+                Some(crate::repeat::next_scheduled(&cron, back))
+            ),
+            "{view}"
+        );
+        assert!(view["note"].as_str().unwrap().contains("skipped"));
+        // Within the hour, it is made up.
+        let due = view["next_at"].as_i64().unwrap();
+        h.clock.set(due as u64 + 600);
+        h.launcher.set_started_at(due + 300);
+        crate::repeat::pass(&h.launcher).await;
+        assert_eq!(repeats(&h).await["repeats"][0]["state"], "running");
+
+        // What is not a schedule is refused, and nothing is kept.
+        for (plan, says) in [
+            (
+                json!({"cron": "0 23 * * 1-5", "after_secs": 60}),
+                "not both",
+            ),
+            (json!({"cron": "0 25 * * *"}), "hour"),
+            (
+                json!({"cron": "0 23 * * *", "yield": true}),
+                "go with after_secs",
+            ),
+            (json!({}), "after_secs or cron"),
+        ] {
+            let body = json!({"image": WORKER, "repeat": plan}).to_string();
+            let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+            assert!(answer["error"].as_str().unwrap().contains(says), "{answer}");
+        }
+        assert_eq!(repeats(&h).await["repeats"].as_array().unwrap().len(), 1);
+    }
+
+    /// Two repeats with a wait fill a server of two slots; a schedule
+    /// does not count against that, and the waits' limit stays.
+    #[tokio::test]
+    async fn schedules_are_not_held_to_one_repeat_per_slot() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        for i in 0..3 {
+            let body = json!({"image": WORKER, "job_key": format!("cron-{i}"),
+                              "repeat": {"cron": "@daily"}})
+            .to_string();
+            let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+        }
+        for i in 0..2 {
+            let body = json!({"image": WORKER, "job_key": format!("wait-{i}"),
+                              "repeat": {"after_secs": 60}})
+            .to_string();
+            let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        }
+        let body = json!({"image": WORKER, "repeat": {"after_secs": 60}}).to_string();
+        let (status, answer) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+        assert_eq!(
+            (status, answer["code"].as_str()),
+            (StatusCode::CONFLICT, Some("REPEATS_FULL"))
+        );
+        let listed = repeats(&h).await;
+        assert_eq!(
+            (
+                listed["scheduled"].as_u64(),
+                listed["repeats"].as_array().unwrap().len()
+            ),
+            (Some(3), 5)
+        );
+    }
+
     /// free slots meanwhile, and wait behind it once it is due.
     #[tokio::test]
     async fn a_repeat_comes_back_after_its_wait_and_is_owed_the_next_slot() {

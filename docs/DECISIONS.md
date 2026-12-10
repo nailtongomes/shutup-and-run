@@ -1375,3 +1375,20 @@ Cost:
 - **The client's machine is not the owner's, and it runs the owner's work**: whoever administers it reads the images, scripts, env and that server's token. This is the one server of the project that is not assumed trusted; the token per id keeps it to its own server, and the owner chose to protect the rest outside the project.
 - **A relay before 0.3.1 refuses the new lines** (`REACH_REFUSED`): the relay is updated before the monitor.
 - **The recipe's Multipass and start-at-boot steps are not run by CI**; they were written from Multipass's own commands, and the agent's report says whether the VM came back after a restart.
+
+## A repeat at set times: `repeat.cron` (0.3.1)
+
+Context: some of the owner's jobs only need to run at night, or on some days of the week. A repeat with `after_secs` holds its slot for good (one per slot, owed the next one after each wait), so a job that runs once a night cost a slot all day. He asked for a cron expression on the repeat, a slot reserved at its time and free the rest of the day, so one server can carry many such jobs at different times, and shortcuts in the monitor for the usual ones. AGENTS.md said a repeat was not a schedule; the owner changed that.
+
+Decision:
+- **`cron` in place of `after_secs`, in the same `repeat`** (`src/cron.rs`, the five fields of cron with ranges, lists, steps, names and the `@` shorthands; no crate). It is still a repeat: the same row, `job_key`, list, **Start now**, stop, and admission through `Launcher::admit`. What changes is when it is due: made with no run (`201`, nothing checked against the slots), due at its next time, and after a run, the next time after that run's end.
+- **The slot is reserved at its time, not before**: when due it is owed the next free slot like a repeat due again (`repeats_waiting`, pushes `429`). Between its times it counts nowhere, so schedules are not held to one per slot: `repeat::MAX_SCHEDULED` (200) only keeps a server's history small.
+- **The server's clock**, as `night_hours`, with its offset on `/health` (`utc_offset_secs`) so the monitor can show the next starts on that clock before the push, read by the server's own parser (`POST /api/cron`): no second copy of the rule in the page.
+- **No catching up**: the times a run went past are skipped (never two runs of one schedule at once). A time missed while the server was not running (before this process started) is made up within an hour and skipped after: a night's job should not run at noon because the server was off at night. A time that passed while it waited for a slot is never skipped: that wait is the reservation.
+- **No jitter**: a schedule is asked to run at a time.
+- `after_secs`, `night_*` and `yield` do not go with `cron`: the schedule says when, and giving its turn belongs to repeats that hold a slot.
+
+Cost:
+- **Many schedules at one time wait for each other**: ten at 23:00 on four slots run four, then the next as slots free, and pushes are refused until the last has started. Spread them over the minutes, or the servers.
+- **A Linux server often runs on UTC**: `0 22 * * *` there is 19:00 in Brasília. The monitor shows the next starts on the server's clock, and SERVER.md says how to set its zone.
+- **A server before 0.3.1 refuses `cron`** (`400`, unknown field); the monitor says so before the push.

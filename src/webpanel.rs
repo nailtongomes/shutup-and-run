@@ -1054,6 +1054,8 @@ fn client_upcoming(reading: &monitor::Reading) -> Value {
                 "after_secs": plan["after_secs"],
                 "night_hours": plan["night_hours"],
                 "night_after_secs": plan["night_after_secs"],
+                // 0.3.1: a schedule, read on the server's clock.
+                "cron": plan["cron"],
             })
         })
         .collect();
@@ -4118,6 +4120,7 @@ mod tests {
             keys,
             [
                 "after_secs",
+                "cron",
                 "image",
                 "job",
                 "job_key",

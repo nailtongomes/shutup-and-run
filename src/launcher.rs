@@ -136,9 +136,14 @@ pub enum LaunchError {
         /// Repeats owed the next free slots before any push.
         waiting: usize,
     },
-    /// A server keeps at most `max_slots` repeats.
-    #[error("this server already has {limit} repeats, one per slot: stop one first")]
-    RepeatsFull { limit: usize },
+    /// A server keeps at most `max_slots` repeats with a wait, and
+    /// `repeat::MAX_SCHEDULED` with a schedule (0.3.1).
+    #[error("{}", if *scheduled {
+        format!("this server already has {limit} scheduled repeats: stop one first")
+    } else {
+        format!("this server already has {limit} repeats, one per slot: stop one first")
+    })]
+    RepeatsFull { limit: usize, scheduled: bool },
     #[error("draining")]
     Draining,
     /// The machine is short of memory or disk right now. Nothing was stored.
@@ -353,6 +358,10 @@ pub struct Launcher {
     /// is less than `repeat::DEMAND_SECS` ago, an idle repeat with `yield`
     /// gives its turn. Memory only: a restart forgets it.
     demand_at: std::sync::atomic::AtomicI64,
+    /// When this process started (0.3.1): a scheduled repeat's start
+    /// before it, missed while the server was not running, is made up only
+    /// within `repeat::MISSED_SECS`.
+    started_at: std::sync::atomic::AtomicI64,
     /// Until when a remote update holds admission (0.2.68,
     /// `upgrade::remote`): no job starts while it runs. Memory only: the
     /// update ends this process, and one that fails or finds nothing to do
@@ -466,6 +475,7 @@ impl Launcher {
         machine: Option<Arc<Store>>,
     ) -> Result<Arc<Self>, StoreError> {
         let store = Arc::new(Store::open(&settings.history_path)?);
+        let started_at = clock.now_unix() as i64;
         Ok(Arc::new(Self {
             safety_store: machine.unwrap_or_else(|| store.clone()),
             latch: std::sync::Mutex::new(crate::safety::Latch::new()),
@@ -491,6 +501,7 @@ impl Launcher {
             managed_pass: Mutex::new(()),
             managed_changed: tokio::sync::Notify::new(),
             demand_at: std::sync::atomic::AtomicI64::new(i64::MIN / 2),
+            started_at: std::sync::atomic::AtomicI64::new(started_at),
             upgrading_until: std::sync::atomic::AtomicI64::new(0),
             upgrade_failed_at: std::sync::atomic::AtomicI64::new(0),
             starting: Mutex::new(HashSet::new()),
@@ -514,6 +525,18 @@ impl Launcher {
 
     pub(crate) fn now(&self) -> i64 {
         self.clock.now_unix() as i64
+    }
+
+    /// When this process started.
+    pub(crate) fn started_at(&self) -> i64 {
+        self.started_at.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A test's restart of this process at `at`.
+    #[cfg(test)]
+    pub(crate) fn set_started_at(&self, at: i64) {
+        self.started_at
+            .store(at, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether pushes were refused for lack of a slot in the last
@@ -1606,6 +1629,52 @@ impl Launcher {
         }
     }
 
+    /// A push with `repeat.cron` (0.3.1): checked like a push, its image
+    /// there, and kept with its first start at the schedule's next time.
+    /// Nothing starts now and no slot is taken: when it is due, the pass
+    /// starts it like any repeat, owed the next free slot.
+    pub async fn schedule_repeat(
+        self: &Arc<Self>,
+        req: LaunchRequest,
+        row: crate::store::RepeatRow,
+    ) -> Result<crate::store::RepeatRow, LaunchError> {
+        let outcome = self.schedule_checked(req, row).await;
+        if let Err(err) = &outcome {
+            self.count_refusal(err);
+        }
+        outcome
+    }
+
+    async fn schedule_checked(
+        self: &Arc<Self>,
+        req: LaunchRequest,
+        row: crate::store::RepeatRow,
+    ) -> Result<crate::store::RepeatRow, LaunchError> {
+        let Checked { spec, .. } = check_request(req, &self.settings, JobSource::Push)?;
+        if self.settings.pull_policy == PullPolicy::Never && !self.image_here(&spec.image).await {
+            self.runtime.running_ids().await.map_err(unavailable)?;
+            return Err(LaunchError::ImageNotPresent(spec.image));
+        }
+        let _guard = self.slots.lock().await;
+        if self.managed_mode()? {
+            return Err(LaunchError::ManagedMode);
+        }
+        let limit = crate::repeat::MAX_SCHEDULED;
+        if self.store.repeats_scheduled().map_err(store_err)? >= limit {
+            return Err(LaunchError::RepeatsFull {
+                limit,
+                scheduled: true,
+            });
+        }
+        match self.store.insert_repeat(&row) {
+            Ok(()) => Ok(row),
+            Err(StoreError::Conflict) => Err(LaunchError::Unavailable(
+                "a repeat with this job_key was created at the same moment: send it again".into(),
+            )),
+            Err(err) => Err(store_err(err)),
+        }
+    }
+
     /// Repeats owed a slot now. 0 on a history that cannot be read: the
     /// admission that follows reads it again and says so.
     fn repeats_waiting(&self) -> Result<usize, LaunchError> {
@@ -1683,8 +1752,13 @@ impl Launcher {
             },
             Some(Repeating::New { .. }) => {
                 let limit = self.settings.max_slots;
-                if self.store.repeat_count().map_err(store_err)? >= limit {
-                    return Err(LaunchError::RepeatsFull { limit });
+                let waits = self.store.repeat_count().map_err(store_err)?
+                    - self.store.repeats_scheduled().map_err(store_err)?;
+                if waits >= limit {
+                    return Err(LaunchError::RepeatsFull {
+                        limit,
+                        scheduled: false,
+                    });
                 }
             }
             None => {}

@@ -105,18 +105,21 @@
       "pattern": "^https?://\\S+$"
     },
     "repeat": {
-      "description": "0.2.60, POST /v1/jobs on a server (resource_profile \"server\") only; anywhere else, and in a poll task or a manifest, it is refused. The job comes back by itself: when a run ends, for any reason, the server starts this same request again after after_secs (night_after_secs when the run ended inside night_hours, on the server's clock), plus up to a fifth more at random. A run whose container could not be created waits 30 s, doubling to 15 min. A repeat due again has the next free slot: while one waits, a push is refused 429 no_slots, unless it has yield (0.2.63) and gives its turn. job_key names the repeat, not a run: sent again, it answers 200 with that repeat (GET /v1/repeats/{id}) and starts nothing. At most max_slots repeats per server (409 REPEATS_FULL). The server keeps the request, env included, in its history until DELETE /v1/repeats/{id}; it never shows it.",
+      "description": "0.2.60, POST /v1/jobs on a server (resource_profile \"server\") only; anywhere else, and in a poll task or a manifest, it is refused. The job comes back by itself: when a run ends, for any reason, the server starts this same request again after after_secs (night_after_secs when the run ended inside night_hours, on the server's clock), plus up to a fifth more at random. A run whose container could not be created waits 30 s, doubling to 15 min. A repeat due again has the next free slot: while one waits, a push is refused 429 no_slots, unless it has yield (0.2.63) and gives its turn. job_key names the repeat, not a run: sent again, it answers 200 with that repeat (GET /v1/repeats/{id}) and starts nothing. At most max_slots repeats with after_secs per server (409 REPEATS_FULL). 0.3.1: with cron instead of after_secs it is a schedule: the push starts nothing and answers 201 with the repeat (job-result.schema.json#/$defs/repeat); it takes no slot until its time, when it is owed the next free one like a repeat due again; after each run it waits for the schedule's next time. At most 200 schedules per server, apart from the max_slots repeats with a wait. The server keeps the request, env included, in its history until DELETE /v1/repeats/{id}; it never shows it.",
       "type": "object",
-      "required": [
-        "after_secs"
-      ],
       "additionalProperties": false,
       "properties": {
         "after_secs": {
-          "description": "The wait after a run ends.",
+          "description": "The wait after a run ends. Either this or cron.",
           "type": "integer",
           "minimum": 30,
           "maximum": 86400
+        },
+        "cron": {
+          "description": "0.3.1. When it runs, as a cron expression read on the server's clock (GET /health utc_offset_secs): five fields, minute hour day-of-month month day-of-week, each *, a number, a range a-b, a list a,b or a step /n; months and days may be named (jan, mon), Sunday is 0 or 7; when both day fields are restricted a day matches either. @hourly, @daily, @midnight, @weekly, @monthly, @yearly, @annually. Seconds, years, L, W, # and ? are refused. The times a run went past are not made up (never two runs at once); a time missed while the server was not running is made up within an hour of it and skipped after. No jitter. Goes without after_secs, night_hours, night_after_secs and yield. A server before 0.3.1 refuses it (400).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
         },
         "night_hours": {
           "description": "Windows like lend_hours: \"23-04\", \"mon-fri 22-06\". Goes with night_after_secs.",
@@ -142,7 +145,48 @@
         "night_after_secs": [
           "night_hours"
         ]
-      }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "after_secs"
+          ],
+          "not": {
+            "required": [
+              "cron"
+            ]
+          }
+        },
+        {
+          "required": [
+            "cron"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "after_secs"
+                ]
+              },
+              {
+                "required": [
+                  "night_hours"
+                ]
+              },
+              {
+                "required": [
+                  "night_after_secs"
+                ]
+              },
+              {
+                "required": [
+                  "yield"
+                ]
+              }
+            ]
+          }
+        }
+      ]
     }
   },
   "$defs": {

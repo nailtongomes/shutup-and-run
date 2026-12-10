@@ -459,11 +459,29 @@ On a server of 8 slots: two such pushes for system X (`queue-x-copy-1`, `-2`), t
 - **Who gets a slot.** A repeat in its wait leaves its slot to anyone: a push takes it. A repeat due again with no slot waits, and the next slot that frees is its: until it starts, every push is `429` `no_slots` (with `repeats_waiting` in the body), and `/health`'s `slots_free` leaves it out. Memory, `concurrency_key`, `max_starting` and a pause hold a repeat as they hold a push; it is tried again every 10 seconds, and `GET /v1/repeats` says why in `note`.
 - **Giving the turn: `"yield": true` (0.2.63).** When every slot holds a repeat that finds nothing to do, the orchestrator's pushes are all refused although nothing works. A repeat with `yield` gives its slot to them: when it is due, its last run ended by itself in under 90 seconds, and a push was refused `429` `no_slots` in the last 5 minutes, it does not start (`state` `yielding`), and the orchestrator's next try takes the slot. That job holds the repeat's turn (`lent`, `lent_to` its id); when it ends the repeat is owed the next slot again and runs once, so its queue is looked at between two borrowed jobs, before it may give its turn again. With no push in 5 minutes it starts as before. A run of 90 seconds or more (it found work) keeps the turn. Nothing that runs is stopped. On 8 slots, mark four of the eight repeats with `yield`: the other four keep watching their queues whatever comes. `/health` says `repeats_yielding` and `repeats_lent`.
 - **Start now.** `POST /v1/repeats/ID/run` (0.2.63; **Start now** in the monitor) ends a repeat's wait, whatever it is (interval, backoff, given or lent turn): it takes the next free slot before any push. A repeat whose run has not ended is `409` `REPEAT_RUNNING`.
-- **At most `max_slots` repeats.** One more is `409` `REPEATS_FULL`.
+- **At most `max_slots` repeats.** One more is `409` `REPEATS_FULL`. Schedules (`cron`, below) are not counted.
 - **`job_key` is the repeat's.** Pushing the same request again (an orchestrator making sure its repeats are there) answers `200` with the repeat and starts nothing, whatever the new body says: a changed `env` or `repeat` is not taken. To change one (a password that rotates), `DELETE /v1/repeats/{id}` and push it again. The runs have no `job_key`; each has its own `id`, row and callback.
 - **Stop.** `DELETE /v1/repeats/ID` ends the run and the repeat, and deletes the request it kept (env included: it is in the history, root, mode 600, while the repeat lives, and never shown). `DELETE /v1/jobs/ID` on one run only ends that run: the repeat starts it again after its wait. A restart of the service interrupts the run (`interrupted`, as any job) and the repeat goes on.
 - **See.** `GET /v1/repeats`: each one's state (`running`, `interval`, `waiting` for a slot, `backoff`, `yielding`, `lent`), runs, last end and next start, and its name (`label`, 0.2.68: `COMPUTERNAME` of its env, as a job's). The monitor shows them under the server, with **Stop repeating**; a client's link of the web panel shows when each starts again ([MONITOR-WEB.md](MONITOR-WEB.md)).
 - **Cleanup.** The automatic cleanup waits for 30 idle minutes inside `cleanup_hours`, which a server that always has repeats running never gets. Run it by hand: pause (`POST /v1/drain` with the body `{"draining":true}`; without a body it is `400`), wait for the runs to end, `POST /v1/maintenance/cleanup`, resume (`{"draining":false}`).
+
+## Jobs at set times: `repeat.cron` (0.3.1)
+
+A job that only runs at night, or on some days, should not hold a slot the rest of the time. Push it once with `repeat.cron` instead of `after_secs`:
+
+```bash
+curl -sS https://SERVER:8787/v1/jobs -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"image": "ghcr.io/you/report:1.0", "job_key": "nightly-report",
+  "repeat": {"cron": "0 22 * * 1-5"}}'
+```
+
+- **It starts nothing now and takes no slot until its time** (`201` with the repeat, `runs` 0, `next_at` its first time). The server's slots stay free for pushes, repeats with a wait and other schedules: put as many schedules on a server as you want (up to 200), at different times, beside its `max_slots` repeats with a wait.
+- **At its time the next free slot is reserved for it**: it starts at once if a slot is free, or takes the first that frees, before any push (pushes are `429` `no_slots` meanwhile). Several schedules due together take the slots in the order they were made.
+- **After the run it waits for the next time.** The times a long run went past are skipped (never two runs of one schedule at once); no jitter. A time missed while the server was off is made up when it is back within an hour, and skipped after: a night's job does not run at noon.
+- **The server's clock.** `/health` says its offset (`utc_offset_secs`); many Linux servers run on UTC, where `0 22 * * *` is 19:00 in Brasília. Set the server's zone (`timedatectl set-timezone America/Sao_Paulo`, then restart the service) or write the hours in UTC.
+- **The expression** is cron's five fields: `minute hour day-of-month month day-of-week`, with `*`, numbers, ranges, lists and steps (`*/15 22-23,0-5 * * *`: every 15 minutes from 22:00 to 05:59), names (`mon-fri`, `jan`) and `@daily`, `@weekly`, `@monthly`. Anything else is `400` with why.
+- **Everything else is a repeat's**: the same `job_key`, **Start now** (`POST /v1/repeats/ID/run`), **Stop repeating** (`DELETE /v1/repeats/ID`), `GET /v1/repeats`. `after_secs`, `night_*` and `yield` do not go with `cron`.
+- **In the monitor**, **+ Schedule (cron)** in the push form has shortcuts (every night 23:00, weeknights 22:00, weekend 02:00, Mon/Wed/Fri 20:00, weekdays 08:00, every 15 minutes at night, every hour, every 15 minutes, the 1st of the month) and shows the next five starts on the server's clock before you push.
 
 ## The host itself: `diagnostics` (0.2.61)
 
