@@ -370,6 +370,12 @@ impl Store {
                 Err(err) => return Err(sql(err)),
             }
         }
+        // 0.3.0: a repeat's runs of today, counted on each listing.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS jobs_repeat ON jobs(repeat, started_at)",
+            [],
+        )
+        .map_err(sql)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1094,6 +1100,18 @@ impl Store {
             .map_err(sql)?;
         let rows = stmt.query_map([], map_repeat).map_err(sql)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// How many runs of a repeat started at `since` or later (0.3.0:
+    /// `runs_today`, from the local midnight).
+    pub fn repeat_runs_since(&self, id: &str, since: i64) -> Result<i64, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE repeat = ?1 AND started_at >= ?2",
+            rusqlite::params![id, since],
+            |row| row.get(0),
+        )
+        .map_err(sql)
     }
 
     pub fn repeat(&self, id: &str) -> Result<Option<RepeatRow>, StoreError> {

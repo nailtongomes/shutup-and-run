@@ -451,6 +451,7 @@
     "OBSERVE_JOB_OVERRUNNING": "Job running far longer than usual",
     "OBSERVE_JOB_NETWORK_UNUSUAL": "Job with unusual network traffic",
     "OBSERVE_IMAGE_FAMILY_NEW": "Image never seen on this server",
+    "OBSERVE_IMAGE_VERSIONS_DIFFER": "Another version of an image than the other servers",
     "OBSERVE_SERVER_RESTARTED": "Server restarted",
     "OBSERVE_VERSION_CHANGED": "Server version changed",
     "OBSERVE_RELAY_FLAGS": "Relay flags unusual use",
@@ -479,7 +480,7 @@
    "repeat_wait": "Wait",
    "repeat_state": "State",
    "repeat_next": "Next",
-   "repeat_runs": "Runs",
+   "repeat_runs": "Runs today",
    "repeat_last": "Last end",
    "repeat_failures": "failed to start {}×",
    "repeat_states": {
@@ -532,7 +533,15 @@
    "upgrade_old": "{} is older than 0.2.68 and cannot update itself when asked: update it once at the machine (sudo shutup-and-run upgrade).",
    "upgrade_busy": "{} has {} job(s) running or starting: pause it, wait for it to empty, then update.",
    "upgrade_failed": "the last update asked at {} did not complete: journalctl -u shutup-and-run-upgrade on the server says why",
-   "upgrading": "Updating"
+   "upgrading": "Updating",
+   "observe_ack_server": "Acknowledge {} ({})",
+   "observe_confirm_ack_server": "Acknowledge the {} open findings of {}? Each stays quiet until it ends; a critical one is not included.",
+   "end_hint_timeout_kill": "It ran past its timeout_secs: if it was stuck, read its log; if this image now takes longer, give its requests a timeout that fits.",
+   "end_hint_oom": "It used all the memory it was given: give its requests more memory, or make the robot use less.",
+   "end_hint_start_failed": "No container ran: check that its image is prepared on the server (Prepare image) and that Docker answers there.",
+   "end_hint_interrupted": "The server, Docker or the machine stopped under it: see the server's restarts. It is not run again.",
+   "end_hint_launcher_kill": "Cancelled on request: on the monitor, from a client's link, or by DELETE /v1/jobs.",
+   "end_hint_exit": "The robot itself ended with exit code {}: its log says why."
   },
   "web": {
    "back": "← Monitor",
@@ -622,7 +631,8 @@
    "watch_end": "End",
    "confirm_watch_end": "End the watch link of {}? Whoever watches with it loses the screen at once.",
    "watching_now": "{} screen(s) open now",
-   "p_upcoming": "see the next runs"
+   "p_upcoming": "see the next runs",
+   "p_advance": "start a repeat early"
   },
   "view": {
    "jobs": "Running jobs",
@@ -667,7 +677,7 @@
    "u_state": "Now",
    "u_next": "Next start",
    "u_every": "Every",
-   "u_runs": "Runs",
+   "u_runs": "Runs today",
    "st_running": "running now",
    "st_ended": "just ended",
    "st_interval": "waiting its interval",
@@ -683,7 +693,7 @@
    "next_lent": "when the job holding its turn ends",
    "in_at": "in {} ({})",
    "every_night": "{} ({} h: {})",
-   "repeats_every": "comes back every {} · run #{}",
+   "repeats_every": "comes back every {} · {} runs today",
    "sum_running": "{} running",
    "sum_waiting": "{} waiting for a slot",
    "sum_next": "next at {}",
@@ -694,7 +704,10 @@
    "alerts_on": "This browser will notify you when a job starts or leaves the list.",
    "alerts_denied": "The browser did not allow notices for this site.",
    "n_started": "{} started",
-   "n_left": "{} left the list"
+   "n_left": "{} left the list",
+   "advance": "Start now",
+   "confirm_advance": "Start {} now? Its wait ends and it takes the next free slot; nothing that runs is stopped.",
+   "advanced": "{} starts at the next free slot."
   },
   "login": {
    "title": "Sign in",
@@ -1225,6 +1238,7 @@
     "OBSERVE_JOB_OVERRUNNING": "Job rodando muito mais que o normal",
     "OBSERVE_JOB_NETWORK_UNUSUAL": "Job com tráfego de rede fora do normal",
     "OBSERVE_IMAGE_FAMILY_NEW": "Imagem nunca vista neste servidor",
+    "OBSERVE_IMAGE_VERSIONS_DIFFER": "Outra versão de uma imagem que os outros servidores rodam",
     "OBSERVE_SERVER_RESTARTED": "Servidor reiniciou",
     "OBSERVE_VERSION_CHANGED": "Versão do servidor mudou",
     "OBSERVE_RELAY_FLAGS": "Relay marca uso incomum",
@@ -1253,7 +1267,7 @@
    "repeat_wait": "Intervalo",
    "repeat_state": "Estado",
    "repeat_next": "Próxima",
-   "repeat_runs": "Voltas",
+   "repeat_runs": "Voltas hoje",
    "repeat_last": "Último fim",
    "repeat_failures": "não subiu {}×",
    "repeat_states": {
@@ -1306,7 +1320,15 @@
    "upgrade_old": "{} é anterior à 0.2.68 e não se atualiza a pedido: atualize uma vez na máquina (sudo shutup-and-run upgrade).",
    "upgrade_busy": "{} tem {} tarefa(s) rodando ou começando: pause, espere esvaziar e atualize.",
    "upgrade_failed": "a atualização pedida às {} não terminou: journalctl -u shutup-and-run-upgrade no servidor diz por quê",
-   "upgrading": "Atualizando"
+   "upgrading": "Atualizando",
+   "observe_ack_server": "Reconhecer {} ({})",
+   "observe_confirm_ack_server": "Reconhecer os {} achados abertos de {}? Cada um fica quieto até acabar; os críticos não entram.",
+   "end_hint_timeout_kill": "Passou do timeout_secs: se travou, leia o log; se esta imagem agora demora mais, dê às requisições um timeout que caiba.",
+   "end_hint_oom": "Usou toda a memória que tinha: dê mais memória às requisições, ou faça o robô usar menos.",
+   "end_hint_start_failed": "Nenhum contêiner rodou: confira se a imagem está preparada no servidor (Preparar imagem) e se o Docker responde lá.",
+   "end_hint_interrupted": "O servidor, o Docker ou a máquina parou durante ela: veja os reinícios do servidor. Ela não roda de novo.",
+   "end_hint_launcher_kill": "Cancelada a pedido: no monitor, pelo link de um cliente, ou por DELETE /v1/jobs.",
+   "end_hint_exit": "O próprio robô terminou com código {}: o log diz por quê."
   },
   "web": {
    "back": "← Monitor",
@@ -1396,7 +1418,8 @@
    "watch_end": "Encerrar",
    "confirm_watch_end": "Encerrar o link de acompanhamento de {}? Quem estiver vendo perde a tela na hora.",
    "watching_now": "{} tela(s) aberta(s) agora",
-   "p_upcoming": "ver as próximas execuções"
+   "p_upcoming": "ver as próximas execuções",
+   "p_advance": "antecipar uma repetição"
   },
   "view": {
    "jobs": "Tarefas em execução",
@@ -1441,7 +1464,7 @@
    "u_state": "Agora",
    "u_next": "Próxima subida",
    "u_every": "A cada",
-   "u_runs": "Execuções",
+   "u_runs": "Execuções hoje",
    "st_running": "rodando agora",
    "st_ended": "acabou de terminar",
    "st_interval": "no intervalo",
@@ -1457,7 +1480,7 @@
    "next_lent": "quando a tarefa que pegou a vez terminar",
    "in_at": "em {} ({})",
    "every_night": "{} ({} h: {})",
-   "repeats_every": "volta a cada {} · execução nº {}",
+   "repeats_every": "volta a cada {} · {} execuções hoje",
    "sum_running": "{} rodando",
    "sum_waiting": "{} aguardando vaga",
    "sum_next": "próxima às {}",
@@ -1468,7 +1491,10 @@
    "alerts_on": "Este navegador vai avisar quando uma tarefa começar ou sair da lista.",
    "alerts_denied": "O navegador não permitiu avisos para este site.",
    "n_started": "{} começou",
-   "n_left": "{} saiu da lista"
+   "n_left": "{} saiu da lista",
+   "advance": "Antecipar",
+   "confirm_advance": "Antecipar {}? A espera acaba e ela pega a próxima vaga livre; nada que esteja rodando é parado.",
+   "advanced": "{} começa na próxima vaga livre."
   },
   "login": {
    "title": "Entrar",

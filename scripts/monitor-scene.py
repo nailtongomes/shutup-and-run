@@ -65,7 +65,7 @@ def repeats(server):
     plan = {"after_secs": 300, "night_hours": "23-04", "night_after_secs": 1800}
     one = lambda rid, key, state, runs, job, ended_ago, nxt, label=None: {  # noqa: E731
         "id": rid, "job_key": key, "label": label, "image": IMAGE, "concurrency_key": key,
-        "repeat": plan, "created_at": now - 2 * 86400, "state": state, "runs": runs,
+        "repeat": plan, "created_at": now - 2 * 86400, "state": state, "runs": runs, "runs_today": runs % 40,
         "failures": 0, "job": job, "last_started_at": now - ended_ago - 41,
         "last_ended_at": None if state == "running" else now - ended_ago,
         "last_exit_code": None if state == "running" else 0,
@@ -245,6 +245,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/v1/jobs?state=ended"):
             limit = int(path.rsplit("limit=", 1)[-1]) if "limit=" in path else 50
             return self.send({"state": "ended", "jobs": ended(limit) if n == 0 else ended(limit)[:6]})
+        # A job's log (0.3.0): a running job of the list, a few lines.
+        if path.startswith("/v1/jobs/") and "logs=true" in path:
+            job = path.split("/")[3].split("?")[0]
+            run = next((j for j in running(n) if j["id"] == job), None)
+            return self.send({"id": job, "status": "running" if run else "exited",
+                              "reason": None if run else "exited", "exit_code": None if run else 0,
+                              "logs": "portal: signed in\nqueue: 14 documents\nnf 3141: saved\n"})
         # A job's screen (the web panel's pictures): a page in place of
         # noVNC's, no WebSocket.
         if path.startswith("/v1/jobs/") and "/screen" in path:

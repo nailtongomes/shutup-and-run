@@ -53,6 +53,7 @@ jobs:
     outputs:
       tag: ${{ steps.read.outputs.tag }}
       release: ${{ steps.read.outputs.release }}
+      name: ${{ steps.read.outputs.name }}
     steps:
       - uses: actions/checkout@v7
       - id: read
@@ -62,6 +63,15 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           tag="v${version}"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          # The phase in the release's name (docs/RELEASES.md): 0.3.0 on
+          # is beta until 1.0.0. The tag stays plain, and the release is
+          # never a pre-release: the installers follow the latest one.
+          IFS=. read -r major minor _ <<< "${version}"
+          if (( major == 0 && minor >= 3 )); then
+            echo "name=${tag} (beta)" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${tag}" >> "$GITHUB_OUTPUT"
+          fi
           if [[ "${GITHUB_REF_TYPE}" == tag && "${GITHUB_REF_NAME}" != "${tag}" ]]; then
             echo "tag ${GITHUB_REF_NAME} is not the version in Cargo.toml (${version})" >&2
             exit 1
@@ -184,6 +194,8 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.version.outputs.tag }}
+          name: ${{ needs.version.outputs.name }}
+          prerelease: false
           target_commitish: ${{ github.sha }}
           files: |
             dist/shutup-and-run-x86_64-unknown-linux-musl

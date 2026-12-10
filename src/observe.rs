@@ -30,6 +30,7 @@ pub const JOB_CPU_SUSTAINED: &str = "OBSERVE_JOB_CPU_SUSTAINED";
 pub const JOB_OVERRUNNING: &str = "OBSERVE_JOB_OVERRUNNING";
 pub const JOB_NETWORK_UNUSUAL: &str = "OBSERVE_JOB_NETWORK_UNUSUAL";
 pub const IMAGE_FAMILY_NEW: &str = "OBSERVE_IMAGE_FAMILY_NEW";
+pub const IMAGE_VERSIONS_DIFFER: &str = "OBSERVE_IMAGE_VERSIONS_DIFFER";
 pub const SERVER_RESTARTED: &str = "OBSERVE_SERVER_RESTARTED";
 pub const VERSION_CHANGED: &str = "OBSERVE_VERSION_CHANGED";
 pub const RELAY_FLAGS: &str = "OBSERVE_RELAY_FLAGS";
@@ -61,6 +62,11 @@ pub const LEARNING_SECS: i64 = 86_400;
 const NEW_FAMILY_SECS: i64 = 86_400;
 const VERSION_SECS: i64 = 86_400;
 const RESTART_SECS: i64 = 3_600;
+/// 0.3.0: a family's image counts on a server while it ran there in this,
+/// and two versions are said once they have lasted this (an update goes
+/// server by server).
+const IMAGE_SEEN_SECS: i64 = 86_400;
+const VERSIONS_DIFFER_SECS: i64 = 30 * 60;
 /// Ended jobs kept per family, the fewest to compare with, families kept.
 const FAMILY_SAMPLES: usize = 50;
 const FAMILY_MIN: usize = 5;
@@ -213,6 +219,9 @@ struct Family {
     duration_secs: VecDeque<f64>,
     cpu_cores: VecDeque<f64>,
     network_bytes: VecDeque<f64>,
+    /// 0.3.0: the full image (its tag or digest) of its newest job, for
+    /// `OBSERVE_IMAGE_VERSIONS_DIFFER`. On the page only.
+    image: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -340,6 +349,7 @@ impl Observer {
         for r in state["relays"].as_array().into_iter().flatten() {
             relay(r, &mut candidates);
         }
+        versions_differ(&self.kept.servers, now, &mut candidates);
         // A server taken off the list takes its base with it.
         let before = self.kept.servers.len();
         self.kept.servers.retain(|name, _| names.contains(name));
@@ -702,6 +712,28 @@ impl Observer {
         };
         f.acknowledged = true;
         self.kept.acks.insert(key.to_string(), f.since);
+        self.cap_and_save()
+    }
+
+    /// Every open finding of one server at once (0.3.0), for a noise the
+    /// person knows; never a critical one, which is acknowledged one by
+    /// one. How many it acknowledged.
+    pub fn acknowledge_server(&mut self, server: &str) -> Result<usize, String> {
+        let mut done = 0;
+        for f in self.findings.iter_mut().filter(|f| {
+            f.server.as_deref() == Some(server) && !f.acknowledged && f.severity != CRITICAL
+        }) {
+            f.acknowledged = true;
+            self.kept.acks.insert(f.key.clone(), f.since);
+            done += 1;
+        }
+        if done == 0 {
+            return Err("no open finding of that server to acknowledge".to_string());
+        }
+        self.cap_and_save().map(|()| done)
+    }
+
+    fn cap_and_save(&mut self) -> Result<(), String> {
         while self.kept.acks.len() > MAX_ACKS {
             let oldest = self
                 .kept
@@ -883,7 +915,54 @@ fn remember<'a>(kept: &'a mut KeptServer, image: &str, now: i64) -> &'a mut Fami
         ..Family::default()
     });
     f.last_seen = now;
+    f.image = Some(image.to_string());
     f
+}
+
+/// One family on servers with different images of it (0.3.0): said on the
+/// servers whose image fewer of them run (on all of them in a tie), with
+/// the images on the page only. A family seen on one server says nothing.
+fn versions_differ(kept: &BTreeMap<String, KeptServer>, now: i64, out: &mut Vec<Candidate>) {
+    let mut by_family: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
+    for (server, k) in kept {
+        for (family, f) in &k.families {
+            if let Some(image) = f
+                .image
+                .as_deref()
+                .filter(|_| now - f.last_seen < IMAGE_SEEN_SECS)
+            {
+                by_family.entry(family).or_default().insert(server, image);
+            }
+        }
+    }
+    for (family, on) in by_family {
+        let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+        for image in on.values() {
+            *count.entry(image).or_default() += 1;
+        }
+        if count.len() < 2 {
+            continue;
+        }
+        let most = count.values().copied().max().unwrap_or(0);
+        let tie = count.values().filter(|n| **n == most).count() == count.len();
+        for (server, image) in &on {
+            if count[image] == most && !tie {
+                continue;
+            }
+            let others: Vec<&str> = count.keys().copied().filter(|i| i != image).collect();
+            out.push(
+                candidate(
+                    IMAGE_VERSIONS_DIFFER,
+                    NOTICE,
+                    json!({"versions": count.len(), "servers": on.len(), "servers_on_this": count[image]}),
+                )
+                .on_server(server, family)
+                .family(family)
+                .detail(json!({"image": image, "others": others}))
+                .after(VERSIONS_DIFFER_SECS),
+            );
+        }
+    }
 }
 
 fn hour_row(h: &Hour) -> Value {
@@ -1571,5 +1650,91 @@ mod tests {
         assert!(panel(&entries[1..], now)
             .iter()
             .all(|f| f.code != PANEL_NEW_ADDRESS));
+    }
+
+    #[test]
+    fn one_image_on_servers_at_two_versions_is_said_on_the_fewer() {
+        let d = dir("versions");
+        let mut o = Observer::open(&d);
+        let t0 = 1_800_000_000;
+        let on = |name: &str, image: &str| {
+            let mut s = server(
+                0.1,
+                json!([{"id": format!("j-{name}"), "image": image, "phase": "running", "started_at": t0}]),
+                json!([]),
+            );
+            s["name"] = json!(name);
+            s
+        };
+        let servers = vec![
+            on("a", "ghcr.io/acme/robot:2"),
+            on("b", "ghcr.io/acme/robot:2"),
+            on("c", "ghcr.io/acme/robot:1"),
+        ];
+        o.tick(&state(servers.clone()), t0);
+        assert!(
+            !codes(&o).contains(&IMAGE_VERSIONS_DIFFER),
+            "an update goes server by server"
+        );
+        o.tick(&state(servers.clone()), t0 + VERSIONS_DIFFER_SECS + 1);
+        let said: Vec<&Finding> = o
+            .findings()
+            .iter()
+            .filter(|f| f.code == IMAGE_VERSIONS_DIFFER)
+            .collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].server.as_deref(), Some("c"));
+        assert_eq!(said[0].family.as_deref(), Some("ghcr.io/acme/robot"));
+        assert_eq!(
+            said[0].evidence,
+            json!({"versions": 2, "servers": 3, "servers_on_this": 1})
+        );
+        assert_eq!(said[0].detail["image"], "ghcr.io/acme/robot:1");
+        // Numbers only in the evidence: the images stay on the page.
+        assert!(!said[0].evidence.to_string().contains("robot"));
+        // All on one version: it ends.
+        let same = vec![
+            on("a", "ghcr.io/acme/robot:2"),
+            on("b", "ghcr.io/acme/robot:2"),
+            on("c", "ghcr.io/acme/robot:2"),
+        ];
+        o.tick(&state(same), t0 + VERSIONS_DIFFER_SECS + 30);
+        assert!(!codes(&o).contains(&IMAGE_VERSIONS_DIFFER));
+    }
+
+    #[test]
+    fn a_servers_findings_are_acknowledged_at_once_but_a_critical_one() {
+        let d = dir("ack-server");
+        let mut o = Observer::open(&d);
+        let mut f = |key: &str, server: &str, severity: &'static str| {
+            let mut c = candidate(VERSION_CHANGED, severity, json!({}))
+                .on_server(server, key)
+                .finding;
+            c.since = 1;
+            o.findings.push(c);
+        };
+        f("1", "a", NOTICE);
+        f("2", "a", WARNING);
+        f("3", "a", CRITICAL);
+        f("4", "b", NOTICE);
+        assert_eq!(o.acknowledge_server("a"), Ok(2));
+        let acked: Vec<(&str, bool)> = o
+            .findings()
+            .iter()
+            .map(|f| (f.severity, f.acknowledged))
+            .collect();
+        assert_eq!(
+            acked,
+            [
+                (NOTICE, true),
+                (WARNING, true),
+                (CRITICAL, false),
+                (NOTICE, false)
+            ]
+        );
+        assert!(
+            o.acknowledge_server("a").is_err(),
+            "nothing left but the critical one"
+        );
     }
 }

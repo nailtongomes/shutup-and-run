@@ -260,7 +260,7 @@ Invoke-RestMethod -TimeoutSec 10 "https://monitor.seudominio/beat?script=coleta-
 
 Sem senha, de propósito; o que segura são limites (60 pedidos por minuto por endereço, um sinal a cada 10 s por script, 20 scripts novos por hora por endereço, 1000 no total) e nenhum texto livre. O que fica 45 dias sem sinal é esquecido. Em `/beats`, **Ligar** faz um link secreto `/b/...` com tudo em JSON, por nome e sem endereços, para um fluxo do n8n ou uma IA. Detalhes em [MONITOR-WEB.md](MONITOR-WEB.md#signs-of-life-from-scripts-elsewhere-0265).
 
-**Link para acompanhar uma execução (0.2.66).** Para quem acompanha uma execução de um robô com tela (o `rpa-worker-selenium`), sem fazer link de cliente: ponha `{watch}` no env de um envio feito pelo painel, e cada tarefa recebe um link só dela, `https://monitor.seudominio/w/...`, que mostra a tela, só leitura, enquanto ela roda.
+**Link para acompanhar uma execução (0.2.66).** Para quem acompanha uma execução de um robô com tela (o `rpa-worker-selenium`), sem fazer link de cliente: ponha `{watch}` no env de um envio feito pelo painel (só no env, 0.3.0: no `command` ele apareceria em `ps` e `docker inspect`), e cada tarefa recebe um link só dela, `https://monitor.seudominio/w/...`, que mostra a tela, só leitura, enquanto ela roda.
 
 ```json
 {

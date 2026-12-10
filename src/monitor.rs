@@ -1757,6 +1757,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .merge(assets())
         .route("/api/state", get(state))
         .route("/api/observe/ack", post(acknowledge))
+        .route("/api/observe/ack-server", post(acknowledge_server))
         .route("/api/servers", post(save_server))
         .route("/api/servers/remove", post(remove_server))
         .route("/api/servers/retry", post(retry_server))
@@ -2087,6 +2088,29 @@ async fn acknowledge(State(monitor): State<Arc<Monitor>>, Json(form): Json<AckFo
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AckServerForm {
+    server: String,
+}
+
+/// Every open finding of one server but a critical one, after the page's
+/// confirmation (0.3.0, `Observer::acknowledge_server`).
+async fn acknowledge_server(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<AckServerForm>,
+) -> Response {
+    let done = monitor
+        .observe
+        .lock()
+        .expect("observe")
+        .acknowledge_server(&form.server);
+    match done {
+        Ok(n) => Json(json!({"ok": true, "acknowledged": n})).into_response(),
+        Err(e) => refused(StatusCode::CONFLICT, e),
+    }
+}
+
 fn refused(status: StatusCode, error: impl Into<String>) -> Response {
     (status, Json(json!({"ok": false, "error": error.into()}))).into_response()
 }
@@ -2329,6 +2353,43 @@ impl Monitor {
     /// Cancel, and a web panel's link allowed to cancel.
     pub(crate) async fn cancel_job(&self, name: &str, id: &str) -> Response {
         cancel_on(self, name, id).await
+    }
+
+    /// `POST /v1/repeats/{id}/run` on the server named `name` for a web
+    /// panel's link allowed to start a repeat early (0.3.0): the server's
+    /// status only, its words are the administrator's. A `401` or `403`
+    /// stops that server's calls, as any of the monitor's.
+    pub(crate) async fn run_repeat_now(&self, name: &str, id: &str) -> u16 {
+        if !job_id_ok(id) {
+            return 400;
+        }
+        let Some(server) = self.server(name) else {
+            return 404;
+        };
+        if self.stopped(&server.name).is_some() {
+            return 503;
+        }
+        let seen = Arc::new(Mutex::new(None));
+        let Ok(client) = client(&server.url, &server.fingerprint, seen.clone()) else {
+            return 502;
+        };
+        let path = format!("/v1/repeats/{id}/run");
+        let answer = send(&client, &server, reqwest::Method::POST, &path, None, &seen).await;
+        self.wake.notify_one();
+        match answer {
+            Ok((status, _, body)) => {
+                let code = match status {
+                    401 => Some(TOKEN_REJECTED),
+                    403 if serde_json::from_slice::<Value>(&body).is_err() => Some(BANNED),
+                    _ => None,
+                };
+                if let Some(code) = code {
+                    self.mark(&server.name, code, path);
+                }
+                status
+            }
+            Err(_) => 502,
+        }
     }
 }
 
@@ -2752,8 +2813,17 @@ fn watch_checked(request: &Value, on_panel: bool) -> Result<bool, String> {
                 .to_string(),
         );
     }
-    if mentions(&request["job_key"], WATCH) {
-        return Err("{watch} goes in env, not in the job_key".to_string());
+    // 0.3.0: in env only. A command line shows in `ps` and `docker
+    // inspect` on the server, and whoever has the link watches the screen.
+    if let Some((field, _)) = request
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(field, value)| *field != "env" && mentions(value, WATCH))
+    {
+        return Err(format!(
+            "{{watch}} goes in env only, not in the {field}: a command line shows in ps and docker inspect"
+        ));
     }
     if request.get("repeat").is_some() {
         return Err(
@@ -6291,6 +6361,13 @@ pub(crate) mod tests {
             "{s1}"
         );
         assert_eq!(s1["repeats"]["repeats"][0]["repeat"]["yield"], true);
+        // Today's runs (0.3.0): the first, started at the push.
+        assert_eq!(s1["repeats"]["repeats"][0]["runs_today"], 1, "{s1}");
+        // A client's link allowed to start one early (0.3.0) gets the
+        // server's status: this one runs, so 409; a bad id is not sent.
+        assert_eq!(monitor.run_repeat_now("s1", &repeat).await, 409);
+        assert_eq!(monitor.run_repeat_now("s1", "../x").await, 400);
+        assert_eq!(monitor.run_repeat_now("nope", &repeat).await, 404);
         assert_eq!(s1["repeats"]["yielding"], 0, "0.2.63 counts them");
 
         // Reuse gives the request as written: the value's name, not the value.

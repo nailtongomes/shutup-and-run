@@ -270,6 +270,14 @@ fn label_of(request: &Value) -> Option<String> {
     crate::launcher::job_label(&env)
 }
 
+/// The last midnight on this machine's clock (`lending::offset_secs`, the
+/// clock of `night_hours`), in Unix seconds.
+pub fn local_midnight(now: i64) -> i64 {
+    let offset = crate::lending::offset_secs(None, now);
+    let local = now + offset;
+    local - local.rem_euclid(86_400) - offset
+}
+
 /// A repeat as the API shows it: never its env, command or callback.
 /// `demand`: pushes were refused lately, so one that may gives its turn.
 pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
@@ -314,6 +322,9 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
         "created_at": row.created_at,
         "state": state,
         "runs": row.runs,
+        // 0.3.0: the runs started since midnight on this machine's clock,
+        // the number people read; `runs` keeps counting for the jitter.
+        "runs_today": store.repeat_runs_since(&row.id, local_midnight(now)).unwrap_or(0),
         "failures": row.failures,
         "job": last.as_ref().map(|job| job.id.clone()),
         "last_started_at": last.as_ref().map(|job| job.started_at),
@@ -329,6 +340,17 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn todays_runs_count_from_the_local_midnight() {
+        let now = 1_796_906_431;
+        let midnight = local_midnight(now);
+        let offset = crate::lending::offset_secs(None, now);
+        assert!(midnight <= now && now - midnight < 86_400);
+        assert_eq!((midnight + offset).rem_euclid(86_400), 0);
+        assert_eq!(local_midnight(midnight), midnight, "at midnight, that one");
+        assert_eq!(local_midnight(midnight - 1), midnight - 86_400);
+    }
 
     #[test]
     fn a_plan_is_checked_and_the_night_has_its_own_wait() {

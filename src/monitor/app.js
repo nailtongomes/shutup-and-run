@@ -207,7 +207,7 @@ function repeatsCard(s) {
       <td class="mono">${esc(r.job_key ?? "–")}</td><td class="mono">${esc(r.image ?? "–")}</td>
       <td class="small">${repeatWait(r.repeat)}</td>
       <td class="${cls}">${esc(st)}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}${lent}${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
-      <td>${esc(r.state === "running" ? "–" : next)}</td><td>${esc(r.runs)}</td><td class="small">${last}</td>
+      <td>${esc(r.state === "running" ? "–" : next)}</td><td>${esc(r.runs_today ?? "–")}</td><td class="small">${last}</td>
       <td class="actions">${runNow}<button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
         <button type="button" class="small danger" data-stop-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.stop_repeat)}</button></td></tr>`;
   }
@@ -354,6 +354,12 @@ function jobsCard(s) {
 // ---- ended jobs: the polled 20, or more on request; filtered here
 
 const isBad = (j) => j.reason !== "exited" || j.exit_code !== 0;
+// 0.3.0: what an ending means and the next step, for one that went wrong.
+function endHint(j) {
+  if (j.oom_killed) return T.end_hint_oom;
+  if (j.reason === "exited") return j.exit_code ? fmt(T.end_hint_exit, j.exit_code) : "";
+  return T["end_hint_" + j.reason] || "";
+}
 const outcome = (j) => [j.reason ?? "–", j.oom_killed ? "OOM" : null, j.exit_code != null ? `${T.exit} ${j.exit_code}` : null].filter(Boolean).join(" · ");
 const PERIODS = ["all", "h1", "today", "h24"];
 const endedPrefs = {
@@ -479,7 +485,7 @@ function renderEnded(s) {
   for (const j of jobs) {
     out += `<tr><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}</td>
       <td class="mono">${named(j, true)}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
-      <td class="mono"><button type="button" class="cell" data-find="${esc(j.image)}">${esc(j.image)}</button></td><td class="${isBad(j) ? "warn" : "ok"}">${esc(j.reason ?? "–")}${j.oom_killed ? " (OOM)" : ""}</td>
+      <td class="mono"><button type="button" class="cell" data-find="${esc(j.image)}">${esc(j.image)}</button></td><td class="${isBad(j) ? "warn" : "ok"}" title="${esc(endHint(j))}">${esc(j.reason ?? "–")}${j.oom_killed ? " (OOM)" : ""}</td>
       <td class="${j.exit_code === 0 ? "" : "warn"}">${esc(j.exit_code ?? "–")}</td>
       <td title="${esc(when(j.ended_at))}">${j.ended_at ? esc(stamp(j.ended_at)) : "–"}</td><td>${j.duration_secs != null ? esc(span(j.duration_secs)) : "–"}</td>
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td>${esc(bytes(j.memory_peak_bytes))}</td>
@@ -1373,7 +1379,12 @@ function renderObserve() {
       <td class="small">${esc(fmt(T.observe_since, span(Math.max(0, state.now - f.since))))}</td>
       <td class="small wrap">${esc(evidenceText(f.evidence))}${detailText(f.detail) ? `<br><span class="mono" title="${esc(T.observe_names)}">${esc(detailText(f.detail))}</span>` : ""}<br><span class="muted">${esc(f.hint || "")}</span></td>
       <td class="actions">${f.acknowledged ? `<span class="small muted">${esc(T.observe_acked)}</span>` : f.ackable === false ? "" : `<button type="button" class="small" data-ack="${esc(f.key)}">${esc(T.observe_ack)}</button>`}</td></tr>`).join("");
-  $("observe-list").innerHTML = (list.length ? `<div class="table-wrap"><table><thead><tr><th>${esc(T.observe_severity)}</th><th>${esc(T.observe_what)}</th>
+  // 0.3.0: a server's open findings at once, but a critical one.
+  const bulk = {};
+  for (const f of open) if (f.server && f.severity !== "critical" && f.ackable !== false) bulk[f.server] = (bulk[f.server] || 0) + 1;
+  const bulkRow = Object.entries(bulk).filter(([, n]) => n > 1)
+    .map(([name, n]) => `<button type="button" class="small" data-ack-server="${esc(name)}" data-n="${n}">${esc(fmt(T.observe_ack_server, name, n))}</button>`).join(" ");
+  $("observe-list").innerHTML = (bulkRow ? `<p class="row">${bulkRow}</p>` : "") + (list.length ? `<div class="table-wrap"><table><thead><tr><th>${esc(T.observe_severity)}</th><th>${esc(T.observe_what)}</th>
     <th>${esc(T.observe_where)}</th><th>${esc(T.observe_when)}</th><th>${esc(T.observe_evidence)}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : "")
     + learning.map((l) => `<p class="muted small">${esc(l)}</p>`).join("")
     + `<p class="muted small">${esc(T.observe_limits)}</p>`;
@@ -1390,6 +1401,15 @@ function observeAlerts(open) {
   }
   observeSeen = keys;
 }
+document.addEventListener("click", async (event) => {
+  const el = event.target.closest("button[data-ack-server]");
+  if (!el) return;
+  const name = el.dataset.ackServer;
+  if (!(await ask({ text: fmt(T.observe_confirm_ack_server, el.dataset.n, name), ok: T.observe_ack }))) return;
+  const r = await call("/api/observe/ack-server", { server: name });
+  if (!r.ok) flash(r.data.error, "bad");
+  refresh();
+});
 document.addEventListener("click", async (event) => {
   const el = event.target.closest("button[data-ack]");
   if (!el) return;
@@ -1430,6 +1450,7 @@ async function openLog(id, server, quiet) {
     $("log-meta").textContent = "…";
     $("log-filter").value = "";
     $("log-count").textContent = "";
+    $("log-screen").hidden = true;
     logRaw = "";
     pre.textContent = "";
     if (!$("log-dialog").open) $("log-dialog").showModal();
@@ -1438,12 +1459,16 @@ async function openLog(id, server, quiet) {
   logBusy = true;
   const r = await call("/api/log", logFor);
   logBusy = false;
-  if (!r.ok) { $("log-meta").textContent = [r.data.status, r.data.error, r.data.hint].filter(Boolean).join(" — "); stopLive(); $("log-live").checked = false; return; }
+  if (!r.ok) { $("log-meta").textContent = [r.data.status, r.data.error, r.data.hint].filter(Boolean).join(" — "); $("log-screen").hidden = true; stopLive(); $("log-live").checked = false; return; }
   const job = r.data.answer || {};
   const running = job.status === "running";
   let meta = fmt(T.log_meta, logFor.name, [job.reason || (running ? T.running : job.status), job.exit_code != null ? `${T.exit} ${job.exit_code}` : null].filter(Boolean).join(" · "));
+  const hint = running ? "" : endHint(job);
+  if (hint) meta += " — " + hint;
   if (!running && $("log-live").checked) { $("log-live").checked = false; stopLive(); meta += " · " + T.log_ended_now; }
   $("log-live").disabled = !running;
+  // Take control from the log, as from the job's row (0.3.0).
+  $("log-screen").hidden = !running || !!(state && state.web && !state.web_screen);
   $("log-meta").textContent = meta;
   logRaw = job.logs || "";
   paintLog();
@@ -1460,6 +1485,13 @@ $("log-live").addEventListener("change", () => {
 });
 $("log-dialog").addEventListener("close", () => { stopLive(); $("log-live").checked = false; });
 $("log-refresh").addEventListener("click", () => logFor && openLog(logFor.id, logFor.name, true));
+$("log-screen").addEventListener("click", async (e) => {
+  if (!logFor) return;
+  const { id, name } = logFor;
+  const el = e.currentTarget;
+  if (!(await ask({ text: fmt(T.confirm_screen, String(id).slice(0, 12), name), ok: T.take_control }))) return;
+  takeScreen(name, id, el);
+});
 $("log-close").addEventListener("click", () => $("log-dialog").close());
 $("log-filter").addEventListener("input", paintLog);
 $("log-first-error").addEventListener("click", () => {
@@ -1848,7 +1880,7 @@ $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("relays-docs").href = "/docs?lang=" + LANG + "#relays";
 $("push-request").value = JSON.stringify(EXAMPLE, null, 2);
-for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv_ended"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
+for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv_ended"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-screen", "take_control"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;
