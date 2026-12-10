@@ -5471,8 +5471,14 @@ pub(crate) mod tests {
         assert!(linux.contains(made["lines"]["reach"].as_str().unwrap()));
         assert_eq!(reach.url(), format!("https://{address}/s/vm-3"));
         // The token of this server only (0.3.1), never the one any id takes.
-        assert!(linux.contains(&crate::relay::server_token(admin, "vm-3")), "{linux}");
-        assert!(!linux.contains(&crate::relay::servers_token(admin)), "{linux}");
+        assert!(
+            linux.contains(&crate::relay::server_token(admin, "vm-3")),
+            "{linux}"
+        );
+        assert!(
+            !linux.contains(&crate::relay::servers_token(admin)),
+            "{linux}"
+        );
         let added = monitor.book.lock().unwrap().servers[0].clone();
         assert_eq!(added.url, format!("https://{address}/s/vm-3"));
         assert_eq!(added.fingerprint, pin);
