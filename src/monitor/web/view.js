@@ -89,9 +89,10 @@ async function state() {
   return true;
 }
 
-/** "5 min", or "5 min; 23–04 h, 15 min" with a night. */
+/** "5 min", or "5 min; 23–04 h, 15 min" with a night, or a schedule (0.3.1). */
 function every_(r) {
   const m = (secs) => (secs >= 3600 && secs % 3600 === 0 ? `${secs / 3600} h` : secs >= 60 ? `${Math.round(secs / 60)} min` : `${secs} s`);
+  if (r.cron) return fmt(T.every_cron, r.cron);
   if (!r.after_secs) return "–";
   return r.night_hours && r.night_after_secs ? fmt(T.every_night, m(r.after_secs), r.night_hours, m(r.night_after_secs)) : m(r.after_secs);
 }

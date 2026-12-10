@@ -1,0 +1,13 @@
+{
+  "image": "ghcr.io/you/worker:1.4.2",
+  "job_key": "nightly-report",
+  "env": {
+    "QUEUE_URL": "https://queue.example.com/system-x",
+    "QUEUE_TOKEN": "REPLACE_WITH_QUEUE_TOKEN"
+  },
+  "timeout_secs": 7200,
+  "memory": "1g",
+  "repeat": {
+    "cron": "0 22 * * 1-5"
+  }
+}

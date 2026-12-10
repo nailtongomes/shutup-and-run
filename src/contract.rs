@@ -81,6 +81,8 @@ const JOB_EXAMPLES: &[(&str, &str)] = &[
 const SCRIPT_EXAMPLE: (&str, &str) = example!("job-request.script.json");
 /// A job a server starts again by itself (0.2.60).
 const REPEAT_EXAMPLE: (&str, &str) = example!("job-request.repeat.json");
+/// A job a server starts at set times (0.3.1).
+const CRON_EXAMPLE: (&str, &str) = example!("job-request.cron.json");
 const POLL_ANSWER_EXAMPLES: &[(&str, &str)] = &[
     example!("poll-response.task.json"),
     example!("poll-response.bare-task.json"),
@@ -440,6 +442,76 @@ async fn a_server_repeats_the_example_and_shows_the_repeat_as_documented() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(stopped["stopped"], true);
+}
+
+// 1b. A schedule (`repeat.cron`, 0.3.1): the push makes it with no run,
+// `201` with the repeat as documented, and the schema and the server
+// refuse the same mixtures.
+#[tokio::test]
+async fn a_server_schedules_the_example_as_documented() {
+    let request = schema("job-request.schema.json");
+    let view = schema("job-result.schema.json#/$defs/repeat");
+    let (name, text) = CRON_EXAMPLE;
+    let body = parse(text, name);
+    assert_valid(&request, &body, name);
+    let m = machine(
+        2,
+        "pull_policy = \"missing\"",
+        &[
+            ("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server"),
+            ("SHUTUP_AND_RUN_MAX_JOB_MEMORY", "1g"),
+            ("SHUTUP_AND_RUN_MIN_FREE_MEMORY", "0"),
+            ("SHUTUP_AND_RUN_MIN_FREE_DISK", "0"),
+        ],
+    );
+    let (status, made) = push(&m.app, text).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_valid(&view, &made, name);
+    assert_eq!(made["repeat"], body["repeat"]);
+    assert_eq!(
+        (made["runs"].as_i64(), made["job"].as_str()),
+        (Some(0), None)
+    );
+    assert!(!made.to_string().contains("REPLACE_WITH_QUEUE_TOKEN"));
+    let (status, again) = push(&m.app, text).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_valid(&view, &again, "the schedule of a job_key");
+    let (_, health) = call(&m.app, "GET", "/health", Some(TOKEN), Vec::new()).await;
+    assert_eq!(health["repeats_scheduled"], 1, "{health}");
+    assert!(health["utc_offset_secs"].is_i64(), "{health}");
+
+    for (plan, says) in [
+        (
+            json!({"cron": "0 22 * * 1-5", "after_secs": 60}),
+            "not both",
+        ),
+        (
+            json!({"cron": "0 22 * * 1-5", "yield": true}),
+            "go with after_secs",
+        ),
+        (
+            json!({"cron": "0 22 * * 1-5", "night_hours": "23-04", "night_after_secs": 600}),
+            "go with after_secs",
+        ),
+        (json!({}), "after_secs or cron"),
+    ] {
+        let mut bad = body.clone();
+        bad["repeat"] = plan;
+        bad["job_key"] = json!("another");
+        assert!(!request.is_valid(&bad), "the schema refuses it too: {bad}");
+        let (status, refused) = push(&m.app, &bad.to_string()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains(says),
+            "{refused}"
+        );
+    }
+    // A wrong expression: the schema takes any text, the server says why.
+    let mut bad = body.clone();
+    bad["repeat"] = json!({"cron": "0 22 * *"});
+    let (status, refused) = push(&m.app, &bad.to_string()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("five fields"));
 }
 
 // 1c. A server's diagnostics of its host answer as documented; a machine

@@ -1765,6 +1765,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/cancel", post(cancel))
         .route("/api/repeats/stop", post(stop_repeat))
         .route("/api/repeats/run", post(run_repeat))
+        .route("/api/cron", post(cron_preview))
         .route("/api/reuse", post(reuse))
         .route("/api/push", post(push))
         .route("/api/local/tasks", post(local_tasks))
@@ -2406,6 +2407,44 @@ async fn stop_repeat(
     delete_on(&monitor, &form.name, &format!("/v1/repeats/{}", form.id)).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CronForm {
+    cron: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// `POST /api/cron` (0.3.1): a schedule read by the server's own parser
+/// (`src/cron.rs`), and its next five starts, on the clock of the server
+/// named when its last `/health` says it (`utc_offset_secs`), else on this
+/// PC's. Asks nothing of the server.
+async fn cron_preview(State(monitor): State<Arc<Monitor>>, Json(form): Json<CronForm>) -> Response {
+    let cron = match crate::cron::Cron::parse(&form.cron) {
+        Ok(cron) => cron,
+        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+    };
+    let server = form
+        .name
+        .as_deref()
+        .and_then(|name| monitor.last_reading(name))
+        .and_then(|r| r.health)
+        .and_then(|h| h["utc_offset_secs"].as_i64());
+    let offset = |at: i64| server.unwrap_or_else(|| crate::lending::offset_secs(None, at));
+    let mut at = crate::status::now_unix();
+    let mut next = Vec::new();
+    while next.len() < 5 {
+        match cron.next_after(at, offset) {
+            Some(t) => {
+                next.push(json!({"at": t, "offset_secs": offset(t)}));
+                at = t;
+            }
+            None => break,
+        }
+    }
+    Json(json!({"ok": true, "next": next, "server_clock": server.is_some()})).into_response()
+}
+
 /// `POST /api/repeats/run` (0.2.63): `POST /v1/repeats/{id}/run` on the
 /// server named `name`, after the page's confirmation: its wait ends and
 /// it is owed the next slot. Nothing that runs is stopped.
@@ -3043,7 +3082,8 @@ async fn push_one(
             out.repeat_id = text("repeat_id");
             // A `200` for a repeat's job_key is the repeat itself: its id,
             // and its run, if one runs.
-            if status == 200 && answer.get("runs").is_some() {
+            // A `201` (0.3.1) is a schedule made: no run yet.
+            if (status == 200 || status == 201) && answer.get("runs").is_some() {
                 out.repeat_id = out.id.take();
                 out.id = text("job").filter(|_| answer["state"] == "running");
             }
@@ -3200,6 +3240,8 @@ async fn push(
         "sent": all.len(),
         "accepted": count(202),
         "already_there": count(200),
+        // 0.3.1: schedules made (`repeat.cron`), none started yet.
+        "scheduled": count(201),
         // Of those, the ones whose job had already ended: that job_key ran.
         "already_ended": all.iter().filter(|p| p.job_status.as_deref() == Some("exited")).count(),
         "run": run,
@@ -6299,6 +6341,71 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// 0.3.1: a schedule pushed from the page is made (`201`), named in the
+    /// summary and kept for Reuse; its next starts are read by the
+    /// server's parser on the server's clock.
+    #[tokio::test]
+    async fn a_schedule_is_pushed_and_its_next_starts_are_shown() {
+        let (url, _launcher, mock) = worker_as(
+            30,
+            "server",
+            "pull_policy = \"missing\"\nmax_job_memory = \"100m\"",
+        )
+        .await;
+        let dir = temp_dir("cron");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let add = json!({"name": "s1", "url": url, "token": TOKEN});
+        answer(&app, local("POST", "/api/servers", Some(add))).await;
+        let request = json!({
+            "image": "alpine",
+            "job_key": "nightly-{i}",
+            "repeat": {"cron": "0 23 * * 1-5"},
+        });
+        let burst = json!({"name": "s1", "request": request, "count": 2});
+        let (status, body) = answer(&app, local("POST", "/api/push", Some(burst))).await;
+        assert_eq!(
+            (status, body["scheduled"].clone(), body["accepted"].clone()),
+            (StatusCode::OK, json!(2), json!(0)),
+            "{body}"
+        );
+        assert!(body["jobs"][0]["repeat_id"].is_string(), "{body}");
+        assert_eq!(body["jobs"][0]["id"], Value::Null, "no run yet");
+        assert!(mock.specs().await.is_empty());
+        let sent = monitor.sent_with("s1", body["jobs"][1]["repeat_id"].as_str().unwrap());
+        assert_eq!(sent.unwrap().request["repeat"]["cron"], "0 23 * * 1-5");
+
+        // Before a reading: this PC's clock. After: the server's.
+        let ask = json!({"cron": "0 23 * * 1-5", "name": "s1"});
+        let (_, before) = answer(&app, local("POST", "/api/cron", Some(ask.clone()))).await;
+        assert_eq!(before["server_clock"], false, "{before}");
+        monitor.poll_all().await;
+        let (status, after) = answer(&app, local("POST", "/api/cron", Some(ask))).await;
+        assert_eq!(
+            (status, &after["server_clock"]),
+            (StatusCode::OK, &json!(true))
+        );
+        let next = after["next"].as_array().unwrap();
+        assert_eq!(next.len(), 5);
+        for n in next {
+            let local = n["at"].as_i64().unwrap() + n["offset_secs"].as_i64().unwrap();
+            assert_eq!(local.rem_euclid(86_400), 23 * 3600, "{n}");
+            let weekday = (local.div_euclid(86_400) + 3).rem_euclid(7);
+            assert!(weekday < 5, "Monday to Friday: {n}");
+        }
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        let s1 = &state["servers"][0];
+        assert_eq!(s1["health"]["repeats_scheduled"], 2, "{s1}");
+        assert_eq!(s1["repeats"]["scheduled"], 2, "{s1}");
+        let bad = json!({"cron": "0 25 * * *"});
+        let (status, refused) = answer(&app, local("POST", "/api/cron", Some(bad))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            refused["error"].as_str().unwrap().contains("hour"),
+            "{refused}"
+        );
     }
 
     #[tokio::test]

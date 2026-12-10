@@ -180,6 +180,7 @@ function detail(s) {
 
 function repeatWait(p) {
   if (!p) return "–";
+  if (p.cron) return `${esc(fmt(T.repeat_cron, ""))}<code>${esc(p.cron)}</code><div class="muted">${esc(T.cron_server_clock)}</div>`;
   const day = esc(fmt(T.repeat_every, span(p.after_secs)));
   const gives = p.yield ? `<div class="muted">↺ ${esc(T.repeat_yields)}</div>` : "";
   if (!p.night_hours) return day + gives;
@@ -189,7 +190,10 @@ function repeatsCard(s) {
   const list = (s.repeats && s.repeats.repeats) || [];
   if (!list.length) return "";
   const turns = [s.repeats.yielding ? fmt(T.repeats_yielding, s.repeats.yielding) : "", s.repeats.lent ? fmt(T.repeats_lent, s.repeats.lent) : ""].filter(Boolean).join(" · ");
-  let out = `<div class="card"><h2>${esc(T.repeats_title)} <span class="muted">${list.length}/${esc(s.repeats.limit ?? "–")}${turns ? " · " + esc(turns) : ""}</span></h2>
+  // 0.3.1: schedules are not held to one per slot; the count is the waits'.
+  const sched = s.repeats.scheduled || 0;
+  const counts = `${list.length - sched}/${s.repeats.limit ?? "–"}${sched ? " · " + fmt(T.repeats_scheduled, sched) : ""}`;
+  let out = `<div class="card"><h2>${esc(T.repeats_title)} <span class="muted">${esc(counts)}${turns ? " · " + esc(turns) : ""}</span></h2>
     <p class="muted small">${esc(T.repeats_lead)}</p><div class="table-wrap"><table><thead><tr>
     <th>${esc(T.id)}</th><th>${esc(T.job_key)}</th><th>${esc(T.image)}</th><th>${esc(T.repeat_wait)}</th>
     <th>${esc(T.repeat_state)}</th><th>${esc(T.repeat_next)}</th><th>${esc(T.repeat_runs)}</th><th>${esc(T.repeat_last)}</th><th></th></tr></thead><tbody>`;
@@ -253,19 +257,72 @@ async function reuse(id, repeat) {
 // The push form's + Repeat: adds or takes away `repeat` in the request.
 const REPEAT_EXAMPLE = { after_secs: 300, night_hours: "23-04", night_after_secs: 1800, yield: false };
 function pushRequest() { try { return JSON.parse($("push-request").value); } catch (_) { return null; } }
+const scheduled = (r) => !!(r && r.repeat && typeof r.repeat.cron === "string");
 function repeatButton() {
   const r = pushRequest();
-  $("push-repeat").textContent = r && r.repeat ? T.push_repeat_off : T.push_repeat;
+  $("push-repeat").textContent = r && r.repeat && !scheduled(r) ? T.push_repeat_off : T.push_repeat;
+  $("push-cron").textContent = scheduled(r) ? T.push_cron_off : T.push_cron;
+  if (scheduled(r)) $("cron-box").hidden = false;
+  cronPreview();
+}
+function setRequest(r) {
+  $("push-request").value = JSON.stringify(r, null, 2);
+  repeatButton();
 }
 $("push-repeat").addEventListener("click", () => {
   const r = pushRequest();
   if (!r || typeof r !== "object") return;
-  if (r.repeat) delete r.repeat; else r.repeat = { ...REPEAT_EXAMPLE };
-  $("push-request").value = JSON.stringify(r, null, 2);
-  repeatButton();
+  if (r.repeat && !scheduled(r)) delete r.repeat; else r.repeat = { ...REPEAT_EXAMPLE };
+  $("cron-box").hidden = true;
+  setRequest(r);
   note("tpl-note", r.repeat ? T.push_repeat_note : "", "muted");
 });
 $("push-request").addEventListener("input", repeatButton);
+
+// The push form's + Schedule (0.3.1): `repeat.cron`, from a shortcut or
+// written by hand, with its next starts read by the server's own parser.
+const CRON_PRESETS = [
+  ["nightly", "0 23 * * *"], ["weeknights", "0 22 * * 1-5"], ["weekend", "0 2 * * 6,0"],
+  ["mwf", "0 20 * * 1,3,5"], ["workdays", "0 8 * * 1-5"], ["night15", "*/15 22-23,0-5 * * *"],
+  ["hourly", "0 * * * *"], ["quarter", "*/15 * * * *"], ["monthly", "0 3 1 * *"],
+];
+$("cron-presets").innerHTML = CRON_PRESETS.map(([k, expr]) =>
+  `<button type="button" class="small" data-cron="${esc(expr)}" title="${esc(expr)}">${esc(T.cron_presets[k] || k)}</button>`).join("");
+$("cron-presets").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-cron]");
+  const r = pushRequest();
+  if (!b || !r || typeof r !== "object") return;
+  r.repeat = { cron: b.dataset.cron };
+  setRequest(r);
+});
+$("push-cron").addEventListener("click", () => {
+  const r = pushRequest();
+  if (scheduled(r)) {
+    delete r.repeat;
+    $("cron-box").hidden = true;
+    setRequest(r);
+    return;
+  }
+  $("cron-box").hidden = !$("cron-box").hidden;
+  cronPreview();
+});
+const CRON_DAY = new Intl.DateTimeFormat(LANG === "pt" ? "pt-BR" : "en", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+let cronAsked = "";
+async function cronPreview() {
+  const r = pushRequest();
+  const out = $("cron-preview");
+  if (!scheduled(r)) { cronAsked = ""; out.textContent = ""; return; }
+  const expr = r.repeat.cron;
+  const asked = `${selected}\n${expr}`;
+  if (asked === cronAsked) return;
+  cronAsked = asked;
+  const a = await call("/api/cron", { cron: expr, name: selected || null });
+  if (cronAsked !== asked) return;
+  if (!a.ok) { out.className = "small bad"; out.textContent = a.data.error || ""; return; }
+  out.className = "small";
+  const times = a.data.next.map((n) => CRON_DAY.format(new Date((n.at + n.offset_secs) * 1000)));
+  out.textContent = `${fmt(T.cron_next, times.join(" · "))} (${a.data.server_clock ? T.cron_server_clock : T.cron_local_clock})`;
+}
 
 function tile(label, value, sub, extra, cls) {
   return `<div class="tile"><div class="label">${esc(label)}</div><div class="value ${cls || ""}">${esc(value)}</div><div class="sub">${esc(sub || "")}</div>${extra || ""}</div>`;
@@ -902,10 +959,13 @@ async function preflight(request, count, s) {
   if (h.draining) add("bad", T.check_paused, `<button type="button" class="small" data-drain="false">${esc(T.fix_resume)}</button>`);
   const sh = h.machine && h.machine.shortage;
   if (sh) add("bad", fmt(T.check_short, sh.resource));
-  if (request.repeat) {
+  if (request.repeat && typeof request.repeat.cron === "string") {
+    if (h.repeats_scheduled === undefined) add("bad", T.check_cron_old);
+    else add("ok", fmt(T.check_cron, h.repeats_scheduled, 200));
+  } else if (request.repeat) {
     if (h.repeats === undefined) add("bad", T.check_repeat_old);
-    else if (h.repeats + count > h.slots_total) add("warn", fmt(T.check_repeat_full, count, h.slots_total, h.repeats));
-    else add("ok", fmt(T.check_repeat, count, h.repeats, h.slots_total));
+    else if (h.repeats - (h.repeats_scheduled || 0) + count > h.slots_total) add("warn", fmt(T.check_repeat_full, count, h.slots_total, h.repeats - (h.repeats_scheduled || 0)));
+    else add("ok", fmt(T.check_repeat, count, h.repeats - (h.repeats_scheduled || 0), h.slots_total));
   }
   const free = h.slots_free ?? 0, total = h.slots_total ?? 0;
   if (free >= count) add("ok", fmt(T.check_fit, count, free, total));
@@ -981,8 +1041,9 @@ async function sendBurst() {
   const d = r.data;
   const key = typeof request.job_key === "string" ? request.job_key : null;
   const hasRun = JSON.stringify(request).includes("{run}");
-  let html = `<p class="${d.accepted || d.already_there ? "ok" : "warn"}">${esc(fmt(T.push_done, d.sent, d.asked, d.accepted, d.already_there))}</p>`;
+  let html = `<p class="${d.accepted || d.already_there || d.scheduled ? "ok" : "warn"}">${esc(fmt(T.push_done, d.sent, d.asked, d.accepted, d.already_there))}</p>`;
   if (hasRun && d.run) html += `<p class="muted small">${esc(fmt(T.run_label, d.run))}</p>`;
+  if (d.scheduled) html += `<p class="ok">${esc(fmt(T.push_scheduled, d.scheduled))}</p>`;
   if (d.already_ended) {
     const ran = d.jobs.filter((j) => j.job_status === "exited").slice(0, 5)
       .map((j) => `${j.job_key ?? j.id} (${outcome({ reason: j.job_reason, exit_code: j.exit_code })}${j.ended_at ? ", " + span(state.now - j.ended_at) : ""})`);
@@ -1880,7 +1941,7 @@ $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("relays-docs").href = "/docs?lang=" + LANG + "#relays";
 $("push-request").value = JSON.stringify(EXAMPLE, null, 2);
-for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv_ended"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-screen", "take_control"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
+for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"], ["push-cron", "push_cron"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv_ended"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-screen", "take_control"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;

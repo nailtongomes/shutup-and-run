@@ -1145,6 +1145,19 @@ impl Store {
         .map_err(sql)
     }
 
+    /// The repeats with a schedule (`cron`, 0.3.1): they take no slot until
+    /// they are due, so the limit of one per slot is not theirs.
+    pub fn repeats_scheduled(&self) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row(
+            "SELECT COUNT(*) FROM repeats WHERE json_extract(plan, '$.cron') IS NOT NULL",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n.max(0) as usize)
+        .map_err(sql)
+    }
+
     /// The repeats whose next start is due, that have no run and whose
     /// turn no job holds: each is owed the next free slot, before any
     /// push. While pushes are refused (`demand`), one that may give its

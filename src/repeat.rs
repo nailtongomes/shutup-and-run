@@ -38,12 +38,25 @@ pub const IDLE_RUN_SECS: i64 = 90;
 /// `yield` keep giving their turn: an orchestrator that sends every few
 /// minutes finds the slot on its next send.
 pub const DEMAND_SECS: i64 = 300;
+/// A scheduled start missed while the server was not running is made up
+/// when it comes back within this much of it, and skipped after (0.3.1):
+/// a night's job does not run at noon because the server was off.
+pub const MISSED_SECS: i64 = 3600;
+/// The most scheduled repeats (`cron`) a server keeps. They take no slot
+/// until they are due, so they are not held to `max_slots`.
+pub const MAX_SCHEDULED: usize = 200;
 
 /// `repeat` in a push.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
-    pub after_secs: u64,
+    /// The wait after a run ends. Either this or `cron`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_secs: Option<u64>,
+    /// 0.3.1: when it is due, on the server's clock (`src/cron.rs`), in
+    /// place of a wait. Made without a run: it takes no slot until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub night_hours: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,8 +80,22 @@ impl Plan {
         let wrong = |name: &str| {
             format!("repeat.{name} must be {MIN_AFTER_SECS} to {MAX_AFTER_SECS} seconds")
         };
-        if !range.contains(&self.after_secs) {
-            return Err(wrong("after_secs"));
+        if let Some(text) = &self.cron {
+            if self.after_secs.is_some() {
+                return Err("repeat: after_secs or cron, not both".to_string());
+            }
+            if self.night_hours.is_some() || self.night_after_secs.is_some() || self.yields {
+                return Err(
+                    "repeat.cron says when it runs: night_hours, night_after_secs and yield go with after_secs"
+                        .to_string(),
+                );
+            }
+            return crate::cron::Cron::parse(text).map(|_| ());
+        }
+        match self.after_secs {
+            None => return Err("repeat needs after_secs or cron".to_string()),
+            Some(secs) if !range.contains(&secs) => return Err(wrong("after_secs")),
+            Some(_) => {}
         }
         match (&self.night_hours, self.night_after_secs) {
             (None, None) => Ok(()),
@@ -99,9 +126,22 @@ impl Plan {
             {
                 secs
             }
-            _ => self.after_secs,
+            _ => self.after_secs.unwrap_or(MIN_AFTER_SECS),
         }
     }
+
+    /// Its schedule, when it has one.
+    pub fn schedule(&self) -> Option<crate::cron::Cron> {
+        self.cron
+            .as_deref()
+            .and_then(|text| crate::cron::Cron::parse(text).ok())
+    }
+}
+
+/// The next start of a schedule after `after`, on this machine's clock.
+pub fn next_scheduled(cron: &crate::cron::Cron, after: i64) -> i64 {
+    cron.next_after(after, |at| crate::lending::offset_secs(None, at))
+        .unwrap_or(NOT_DUE)
 }
 
 /// Up to `JITTER_PERCENT` of `wait`, the same for the same repeat and run.
@@ -124,6 +164,11 @@ fn account(row: &RepeatRow, plan: &Plan, job: Option<&JobRecord>, now: i64) -> (
             ended + crate::managed::backoff_secs(failures),
             false,
         );
+    }
+    // A schedule's next start after this run ended: the ones it ran over
+    // are not made up (never two runs at once), no jitter, never idle.
+    if let Some(cron) = plan.schedule() {
+        return (0, next_scheduled(&cron, ended), false);
     }
     let idle = job.is_some_and(|job| {
         job.reason.as_deref() == Some(crate::REASON_EXITED)
@@ -208,6 +253,18 @@ async fn one(
     }
     if next_at > now {
         return Ok(());
+    }
+    if let Some(cron) = plan.schedule() {
+        if next_at < launcher.started_at() && now - next_at > MISSED_SECS {
+            let next = next_scheduled(&cron, now);
+            tracing::info!(repeat = %row.id, missed = next_at, next, "scheduled start missed while the server was not running: skipped");
+            store.repeat_deferred(
+                &row.id,
+                "skipped a start missed while the server was not running",
+                Some((failures, next)),
+            )?;
+            return Ok(());
+        }
     }
     if may_yield && launcher.demand() {
         let why = "gives its turn: pushes were refused for lack of a slot";
