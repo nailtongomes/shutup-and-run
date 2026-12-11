@@ -1,3 +1,4 @@
+import { requestJson } from "/ui/net.js";
 // shutup-and-run monitor: what every page shares (the monitor, the web
 // panel's sign-in, links and client view). The texts, a few formats, the
 // requests, the notices, the confirmations, the language and the theme.
@@ -64,14 +65,9 @@ export async function request(path, { method, body } = {}) {
     options.headers = { "content-type": "application/json" };
     options.body = JSON.stringify(body);
   }
-  let response;
-  try { response = await fetch(path, options); } catch { return { ok: false, status: 0, data: { error: C.offline }, text: "" }; }
-  const text = await response.text();
-  let data;
-  try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
-  if (!response.ok && !data.error) data.error = `${response.status} ${response.statusText}`.trim();
-  if (response.status === 401 && unauthorized) unauthorized();
-  return { ok: response.ok && data.ok !== false, status: response.status, data, response, text };
+  const result = await requestJson(path, options, C);
+  if (result.status === 401 && unauthorized) unauthorized();
+  return result;
 }
 
 /**

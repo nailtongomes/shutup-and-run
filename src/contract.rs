@@ -1613,3 +1613,20 @@ async fn a_canceled_job_and_a_busy_concurrency_key_match_the_contract() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed["jobs"], json!([]));
 }
+
+#[test]
+fn image_identity_and_repeat_stop_examples_match_the_additive_contract() {
+    let result = schema("job-result.schema.json");
+    let job: Value = serde_json::from_str(include_str!(
+        "../docs/schemas/examples/job-result.image-id.json"
+    ))
+    .unwrap();
+    assert_valid(&result, &job, "actual image identity");
+    let stop: Value =
+        serde_json::from_str(include_str!("../docs/schemas/examples/repeat-stop.json")).unwrap();
+    assert_valid(
+        &schema("job-result.schema.json#/$defs/repeat-stop"),
+        &stop,
+        "repeat stop",
+    );
+}

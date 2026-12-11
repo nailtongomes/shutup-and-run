@@ -23,6 +23,8 @@ struct Inner {
     specs: Vec<StartSpec>,
     fail_list: bool,
     fail_start: bool,
+    fail_kill: bool,
+    digest: Option<String>,
     exit_on_start: Option<i64>,
     oom_on_start: bool,
     oom: std::collections::HashSet<String>,
@@ -63,6 +65,8 @@ impl MockRuntime {
                 specs: Vec::new(),
                 fail_list: false,
                 fail_start: false,
+                fail_kill: false,
+                digest: None,
                 exit_on_start: None,
                 oom_on_start: false,
                 oom: std::collections::HashSet::new(),
@@ -183,6 +187,12 @@ impl MockRuntime {
         self.stop_unseen(id, code).await
     }
 
+    pub async fn fail_kill(&self, yes: bool) {
+        self.inner.lock().await.fail_kill = yes;
+    }
+    pub async fn set_image_id(&self, digest: &str) {
+        self.inner.lock().await.digest = Some(digest.into());
+    }
     pub async fn fail_start(&self, yes: bool) {
         self.inner.lock().await.fail_start = yes;
     }
@@ -292,6 +302,9 @@ impl Runtime for MockRuntime {
             }))
     }
 
+    async fn image_id(&self, _id: &str) -> Result<Option<String>, RuntimeError> {
+        Ok(self.inner.lock().await.digest.clone())
+    }
     async fn inspect(&self, id: &str) -> Result<Inspected, RuntimeError> {
         let inner = self.inner.lock().await;
         if inner.running.contains_key(id) {
@@ -320,6 +333,9 @@ impl Runtime for MockRuntime {
 
     async fn kill(&self, id: &str) -> Result<(), RuntimeError> {
         let mut inner = self.inner.lock().await;
+        if inner.fail_kill {
+            return Err(RuntimeError::new("kill failed"));
+        }
         inner.running.remove(id);
         inner.stopped.insert(id.to_string(), 137);
         inner.killed.push(id.to_string());

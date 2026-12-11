@@ -10,6 +10,7 @@ use std::sync::Mutex;
 pub struct JobRecord {
     pub id: String,
     pub image: String,
+    pub image_id: Option<String>,
     pub job_key: Option<String>,
     pub started_at: i64,
     pub ended_at: Option<i64>,
@@ -354,6 +355,7 @@ impl Store {
             "concurrency_key TEXT",
             "repeat TEXT",
             "label TEXT",
+            "image_id TEXT",
         ] {
             match conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {column}"), []) {
                 Ok(_) => {}
@@ -398,7 +400,7 @@ impl Store {
 
     pub fn get(&self, id: &str) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
-        conn.query_row("SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total FROM jobs WHERE id = ?1", [id], map_job)
+        conn.query_row("SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs WHERE id = ?1", [id], map_job)
             .optional()
             .map_err(sql)
     }
@@ -407,7 +409,7 @@ impl Store {
     pub fn last_job(&self) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT 1",
             [],
             map_job,
         )
@@ -418,7 +420,7 @@ impl Store {
     pub fn get_by_key(&self, key: &str) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total FROM jobs WHERE job_key = ?1",
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs WHERE job_key = ?1",
             [key],
             map_job,
         )
@@ -494,7 +496,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id
                  FROM jobs WHERE ended_at IS NULL ORDER BY started_at, rowid",
             )
             .map_err(sql)?;
@@ -519,7 +521,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id
                  FROM jobs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(sql)?;
@@ -603,12 +605,32 @@ impl Store {
             return Ok(None);
         }
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total FROM jobs WHERE id = ?1",
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs WHERE id = ?1",
             [id],
             map_job,
         )
         .optional()
         .map_err(sql)
+    }
+
+    /// Latest run remains in history after its repeat is removed: a retried
+    /// cancellation must also finish stopping that same run.
+    pub fn repeat_last_job(&self, id: &str) -> Result<Option<String>, StoreError> {
+        self.conn.lock().expect("sqlite").query_row(
+            "SELECT id FROM jobs WHERE repeat = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            [id], |row| row.get(0)).optional().map_err(sql)
+    }
+
+    pub fn set_image_id(&self, id: &str, image_id: &str) -> Result<(), StoreError> {
+        self.conn
+            .lock()
+            .expect("sqlite")
+            .execute(
+                "UPDATE jobs SET image_id = ?2 WHERE id = ?1",
+                params![id, image_id],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     /// `delivered` once the callback was answered with 2xx, `failed` when
@@ -628,7 +650,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id
                  FROM jobs WHERE callback_state = 'pending' AND ended_at BETWEEN ?1 AND ?2",
             )
             .map_err(sql)?;
@@ -724,7 +746,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id
                  FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(sql)?;
@@ -1508,7 +1530,7 @@ impl Store {
     pub fn managed_last(&self, name: &str) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id
              FROM jobs WHERE managed = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
             [name],
             map_job,
@@ -1685,6 +1707,7 @@ fn map_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRecord> {
     Ok(JobRecord {
         id: row.get(0)?,
         image: row.get(1)?,
+        image_id: row.get("image_id")?,
         job_key: row.get(2)?,
         started_at: row.get(3)?,
         ended_at: row.get(4)?,
@@ -1773,6 +1796,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Store::open(&path.join("jobs.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn image_identity_migration_preserves_history_and_survives_reopen() {
+        let store = temp_store();
+        store
+            .insert_running(&job("old", Some("stable-key"), 10))
+            .unwrap();
+        store
+            .finish("old", 20, Some(0), REASON_EXITED, "original logs")
+            .unwrap();
+        let path = {
+            let conn = store.conn.lock().unwrap();
+            conn.execute("ALTER TABLE jobs DROP COLUMN image_id", [])
+                .unwrap();
+            conn.path().unwrap().to_string()
+        };
+        drop(store);
+        let store = Store::open(Path::new(&path)).unwrap();
+        let before = store.get_by_key("stable-key").unwrap().unwrap();
+        assert!(before.image_id.is_none());
+        assert_eq!(before.logs.as_deref(), Some("original logs"));
+        let digest = format!("sha256:{}", "b".repeat(64));
+        store.set_image_id("old", &digest).unwrap();
+        drop(store);
+        let store = Store::open(Path::new(&path)).unwrap();
+        let after = store.get("old").unwrap().unwrap();
+        assert_eq!(after.image_id.as_deref(), Some(digest.as_str()));
+        assert_eq!(after.exit_code, before.exit_code);
+        assert_eq!(after.logs, before.logs);
     }
 
     /// #116: the history's three files are 600 from the first start, and a

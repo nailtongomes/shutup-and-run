@@ -49,6 +49,11 @@ const GENERIC: (&str, &str) = (
 
 /// Code, English, Portuguese.
 pub const CATALOG: &[(&str, &str, &str)] = &[
+    ("HTTP_ERROR", "Check the response status and task state before retrying; keep request_id and CF-Ray for diagnosis.", "Confira o status da resposta e o estado da tarefa antes de tentar de novo; guarde request_id e CF-Ray para diagnóstico."),
+    ("HTTP_INVALID_RESPONSE", "The intermediary did not return valid JSON. Check the task state before repeating a write.", "O intermediário não retornou JSON válido. Confira o estado da tarefa antes de repetir uma escrita."),
+    ("HTTP_NETWORK_ERROR", "Check connectivity and the task state. A lost connection does not confirm the operation failed.", "Confira a conexão e o estado da tarefa. Uma conexão perdida não confirma que a operação falhou."),
+    ("HTTP_TIMEOUT", "Check the task state before trying again. The operation may have completed after the connection timed out.", "Confira o estado da tarefa antes de tentar de novo. A operação pode ter terminado após o timeout da conexão."),
+
     // The command line itself.
     ("USAGE", "Wrong command line. Run `shutup-and-run --help` and copy the command from there.", "Linha de comando errada. Rode `shutup-and-run --help` e copie o comando de lá."),
     ("INVALID_VALUE", "Nothing was written. Run `shutup-and-run config keys`, then set the key again with a valid value.", "Nada foi gravado. Rode `shutup-and-run config keys` e defina a chave de novo com um valor válido."),

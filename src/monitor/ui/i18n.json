@@ -10,7 +10,8 @@
    "theme_dark": "☾ Dark",
    "theme_title": "Theme: {} (click to change; kept in this browser)",
    "lang_other": "PT",
-   "lang_title": "Português (kept in this browser)"
+   "lang_title": "Português (kept in this browser)",
+   "unknown": "Check the server state before trying again."
   },
   "monitor": {
    "add": "+ Add server",
@@ -563,7 +564,27 @@
    "end_hint_start_failed": "No container ran: check that its image is prepared on the server (Prepare image) and that Docker answers there.",
    "end_hint_interrupted": "The server, Docker or the machine stopped under it: see the server's restarts. It is not run again.",
    "end_hint_launcher_kill": "Cancelled on request: on the monitor, from a client's link, or by DELETE /v1/jobs.",
-   "end_hint_exit": "The robot itself ended with exit code {}: its log says why."
+   "end_hint_exit": "The robot itself ended with exit code {}: its log says why.",
+   "required_env": "Required environment (JSON: name → allow empty; e.g. {\"API_KEY\":false})",
+   "required_invalid": "Invalid JSON or required environment specification.",
+   "required_missing": "Required environment variable {} is missing or empty.",
+   "preflight_failed": "Resolve the failed checks before sending.",
+   "execution_summary": "Server: {} | Image: {} | CPU: {} | Memory: {} | Timeout: {}",
+   "execution_env": "Environment names: {}",
+   "execution_refs": "Stored values to resolve: {}",
+   "execution_proxy": "Proxy variables configured: {} (configuration only; not a network test)",
+   "execution_once": "One execution; no repeat.",
+   "env_check": "Verify environment in container",
+   "env_check_confirm": "Run an environment diagnostic?\n\nStarts one short container on the selected server using this image and the first copy’s resolved environment. The image must have python3. No repeat or callback is sent. Values are compared byte for byte; no values are displayed. This tests delivery, not whether an external API accepts the key.",
+   "env_check_pending": "Diagnostic running. Job:",
+   "env_check_equal": "identical",
+   "env_check_missing": "missing",
+   "env_check_different": "different",
+   "env_check_expired": "No result confirmed yet. Inspect the diagnostic job before submitting another check.",
+   "repeat_confirmed": "Repeat removed and its execution ended.",
+   "repeat_removed_only": "Repeat removed. Its execution has not been confirmed ended; refresh before trying again.",
+   "repeat_unknown": "Cancellation outcome unknown. Check the server state before trying again.",
+   "env_check_read": "Check result again"
   },
   "web": {
    "back": "← Monitor",
@@ -820,7 +841,8 @@
    "theme_dark": "☾ Escuro",
    "theme_title": "Tema: {} (clique para mudar; fica neste navegador)",
    "lang_other": "EN",
-   "lang_title": "English (fica neste navegador)"
+   "lang_title": "English (fica neste navegador)",
+   "unknown": "Consulte o estado do servidor antes de tentar de novo."
   },
   "monitor": {
    "add": "+ Adicionar servidor",
@@ -1373,7 +1395,27 @@
    "end_hint_start_failed": "Nenhum contêiner rodou: confira se a imagem está preparada no servidor (Preparar imagem) e se o Docker responde lá.",
    "end_hint_interrupted": "O servidor, o Docker ou a máquina parou durante ela: veja os reinícios do servidor. Ela não roda de novo.",
    "end_hint_launcher_kill": "Cancelada a pedido: no monitor, pelo link de um cliente, ou por DELETE /v1/jobs.",
-   "end_hint_exit": "O próprio robô terminou com código {}: o log diz por quê."
+   "end_hint_exit": "O próprio robô terminou com código {}: o log diz por quê.",
+   "required_env": "Ambiente obrigatório (JSON: nome → permite vazio; ex.: {\"API_KEY\":false})",
+   "required_invalid": "JSON ou especificação de ambiente obrigatório inválido.",
+   "required_missing": "A variável obrigatória {} está ausente ou vazia.",
+   "preflight_failed": "Resolva as verificações que falharam antes de enviar.",
+   "execution_summary": "Servidor: {} | Imagem: {} | CPU: {} | Memória: {} | Timeout: {}",
+   "execution_env": "Nomes das variáveis: {}",
+   "execution_refs": "Valores cadastrados a resolver: {}",
+   "execution_proxy": "Variáveis de proxy configuradas: {} (somente configuração; sem teste de rede)",
+   "execution_once": "Execução única; sem repetição.",
+   "env_check": "Verificar ambiente no contêiner",
+   "env_check_confirm": "Executar diagnóstico de ambiente?\n\nInicia um contêiner curto no servidor selecionado usando esta imagem e o ambiente resolvido da primeira cópia. A imagem precisa ter python3. Não envia repetição nem callback. Compara os valores byte a byte sem exibi-los. Verifica a entrega, não se uma API externa aceita a chave.",
+   "env_check_pending": "Diagnóstico em execução. Tarefa:",
+   "env_check_equal": "idêntico",
+   "env_check_missing": "ausente",
+   "env_check_different": "diferente",
+   "env_check_expired": "Resultado ainda não confirmado. Consulte a tarefa de diagnóstico antes de enviar outro teste.",
+   "repeat_confirmed": "Repetição removida e execução encerrada.",
+   "repeat_removed_only": "Repetição removida. O fim da execução ainda não foi confirmado; atualize antes de tentar de novo.",
+   "repeat_unknown": "Resultado do cancelamento desconhecido. Consulte o estado do servidor antes de tentar de novo.",
+   "env_check_read": "Consultar resultado novamente"
   },
   "web": {
    "back": "← Monitor",

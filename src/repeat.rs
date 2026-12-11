@@ -485,6 +485,7 @@ mod tests {
             may_yield: false,
         };
         let run = |secs: i64, reason: &str| JobRecord {
+            image_id: None,
             id: "j".into(),
             image: "worker".into(),
             job_key: None,

@@ -2034,6 +2034,11 @@ impl Launcher {
                     }
                     Ok(()) => match self.runtime.start(&id, &spec).await {
                         Ok(()) => {
+                            if let Ok(Some(digest)) = self.runtime.image_id(&id).await {
+                                if let Err(err) = self.store.set_image_id(&id, &digest) {
+                                    tracing::warn!(%id, error = %err, "could not record image identity");
+                                }
+                            }
                             let mut counters = self.counters.lock().expect("counters");
                             counters.starts += 1;
                             counters.start_secs += accepted.elapsed().as_secs_f64();

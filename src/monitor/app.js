@@ -248,6 +248,7 @@ async function reuse(id, repeat) {
   }
   $("push-request").value = JSON.stringify(request, null, 2);
   $("push-count").value = count;
+  $("required-env").value = JSON.stringify(r.ok && r.data.found ? r.data.required_env || {} : {}, null, 2);
   repeatButton();
   $("push-card").open = true;
   note("tpl-note", text, cls);
@@ -396,7 +397,7 @@ function jobsCard(s) {
     if (j.pull_total_bytes) phase += " · " + fmt(T.pull, `${Math.round((100 * (j.pull_done_bytes || 0)) / j.pull_total_bytes)}%`);
     out += `<tr><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}${j.repeat_id ? ` <span class="tag" title="${esc(j.repeat_id)}">↻ ${esc(T.repeat_tag)}</span>` : ""}</td>
       <td class="mono">${named(j, false)}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
-      <td class="mono">${esc(j.image)}</td><td>${esc(phase)}</td>
+      <td class="mono">${esc(j.image)}${j.image_id ? `<div class="small muted" title="${esc(j.image_id)}">${esc(j.image_id.slice(0, 19))}…</div>` : ""}</td><td>${esc(phase)}</td>
       <td>${j.started_at ? esc(span(state.now - j.started_at)) : "–"}</td>
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td>
       <td>${esc(bytes(j.memory_peak_bytes))}</td>
@@ -542,7 +543,7 @@ function renderEnded(s) {
   for (const j of jobs) {
     out += `<tr><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}</td>
       <td class="mono">${named(j, true)}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
-      <td class="mono"><button type="button" class="cell" data-find="${esc(j.image)}">${esc(j.image)}</button></td><td class="${isBad(j) ? "warn" : "ok"}" title="${esc(endHint(j))}">${esc(j.reason ?? "–")}${j.oom_killed ? " (OOM)" : ""}</td>
+      <td class="mono"><button type="button" class="cell" data-find="${esc(j.image)}">${esc(j.image)}</button>${j.image_id ? `<div class="small muted" title="${esc(j.image_id)}">${esc(j.image_id.slice(0, 19))}…</div>` : ""}</td><td class="${isBad(j) ? "warn" : "ok"}" title="${esc(endHint(j))}">${esc(j.reason ?? "–")}${j.oom_killed ? " (OOM)" : ""}</td>
       <td class="${j.exit_code === 0 ? "" : "warn"}">${esc(j.exit_code ?? "–")}</td>
       <td title="${esc(when(j.ended_at))}">${j.ended_at ? esc(stamp(j.ended_at)) : "–"}</td><td>${j.duration_secs != null ? esc(span(j.duration_secs)) : "–"}</td>
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td>${esc(bytes(j.memory_peak_bytes))}</td>
@@ -667,9 +668,15 @@ document.addEventListener("click", async (event) => {
     setTimeout(refresh, 1500);
   } else if (d.stopRepeat) {
     if (!(await ask({ text: fmt(T.confirm_stop_repeat, String(d.stopRepeat).slice(0, 12), d.key || "–", selected), ok: T.stop_repeat, cancel: T.keep, danger: true }))) return;
+    const server = selected;
     el.disabled = true;
-    const r = await call("/api/repeats/stop", { name: selected, id: d.stopRepeat });
-    flash(r.ok ? fmt(T.repeat_stopped, String(d.stopRepeat).slice(0, 12)) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
+    const r = await call("/api/repeats/stop", { name: server, id: d.stopRepeat });
+    // A transport failure does not mean DELETE failed. Only read back state.
+    const check = await call("/api/repeats/check", { name: server, id: d.stopRepeat });
+    const confirmed = check.ok && check.data.repeat_removed === true && check.data.job_ended === true;
+    const message = confirmed ? T.repeat_confirmed : check.ok && check.data.repeat_removed === true ? T.repeat_removed_only : T.repeat_unknown;
+    flash(message + (!r.ok ? confirmed ? ` [${r.data.request_id || r.status}]` : ` ${r.data.error || ""}` : ""), confirmed ? "ok" : "warn");
+    el.disabled = false;
     setTimeout(refresh, 1500);
   } else if (d.runRepeat) {
     if (!(await ask({ text: fmt(T.confirm_run_repeat, String(d.runRepeat).slice(0, 12), d.key || "–", selected), ok: T.run_repeat, cancel: T.keep }))) return;
@@ -951,6 +958,14 @@ const EXAMPLE = {
 async function preflight(request, count, s) {
   const out = [];
   const add = (cls, text, fix) => out.push({ cls, text, fix });
+  try {
+    const required = requiredEnv();
+    if (!required || Array.isArray(required) || typeof required !== "object" || Object.values(required).some((v) => typeof v !== "boolean")) throw new Error();
+    for (const [name, allowEmpty] of Object.entries(required)) {
+      const value = request.env?.[name];
+      if (typeof value !== "string" || (!allowEmpty && value === "")) add("bad", fmt(T.required_missing, name));
+    }
+  } catch { add("bad", T.required_invalid); }
   const missing = [...new Set([...JSON.stringify(request).matchAll(KV_REF)].map((m) => m[1]))].filter((n) => !(state.kv || []).includes(n));
   if (missing.length) add("bad", fmt(T.check_kv, missing.join(", ")));
   if (s.code) { add("bad", fmt(T.check_down, T.codes[s.code] || s.code)); return out; }
@@ -1030,12 +1045,20 @@ async function sendBurst() {
   const checks = target ? await preflight(request, count, target) : [];
   $("push-send").disabled = false;
   renderChecks(checks, selected);
-  const lines = checks.map((c) => `${MARK[c.cls]} ${c.text}`).join("\n");
+  let required_env;
+  try { required_env = requiredEnv(); } catch { out.textContent = T.required_invalid; return; }
+  if (checks.some((c) => c.cls === "bad")) { out.textContent = T.preflight_failed; return; }
+  const summary = [fmt(T.execution_summary, selected, request.image || "–", request.cpu || "default", request.memory || "default", request.timeout_secs || "default"),
+    fmt(T.execution_env, Object.keys(request.env || {}).join(", ") || "–"),
+    fmt(T.execution_refs, [...new Set([...JSON.stringify(request).matchAll(KV_REF)].map((m) => m[1]))].join(", ") || "–"),
+    fmt(T.execution_proxy, Object.keys(request.env || {}).filter((n) => /^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|EGRESS_PROXY_URL)$/i.test(n)).join(", ") || "–"),
+    request.repeat ? JSON.stringify(request.repeat) : T.execution_once];
+  const lines = [...summary, ...checks.map((c) => `${MARK[c.cls]} ${c.text}`)].join("\n");
   if (!(await ask({ text: fmt(T.confirm_push, count, selected), details: lines, ok: T.push_send }))) return;
   const server = selected;
   $("push-send").disabled = true;
   out.innerHTML = `<p class="muted">${esc(T.pushing)}</p>`;
-  const r = await call("/api/push", { name: server, request, count });
+  const r = await call("/api/push", { name: server, request, count, required_env });
   $("push-send").disabled = false;
   if (!r.ok) { out.innerHTML = `<p class="bad">${esc([r.data.error, r.data.hint].filter(Boolean).join(" — "))}</p>`; return; }
   const d = r.data;
@@ -1185,6 +1208,7 @@ $("local-list").addEventListener("change", async (event) => {
   const r = await call("/api/local/task", { name });
   if (!r.ok) { note.className = "small bad"; note.textContent = r.data.error; return; }
   $("push-request").value = JSON.stringify(r.data.request, null, 2);
+  $("required-env").value = "{}";
   const missing = r.data.missing || [];
   note.className = missing.length ? "small warn" : "small ok";
   note.textContent = fmt(T.local_loaded_plain, name) + (missing.length ? " " + fmt(T.local_missing, missing.join(", ")) : "");
@@ -1193,6 +1217,7 @@ $("local-list").addEventListener("change", async (event) => {
 // ---- templates
 
 let templateNames = "";
+function requiredEnv() { return JSON.parse($("required-env").value || "{}"); }
 function renderTemplates() {
   const names = JSON.stringify((state.templates || []).map((t) => t.name));
   if (names === templateNames) return;
@@ -1209,6 +1234,7 @@ $("tpl-load").addEventListener("click", () => {
   const t = (state.templates || []).find((x) => x.name === $("tpl-list").value);
   if (!t) return;
   $("push-request").value = JSON.stringify(t.request, null, 2);
+  $("required-env").value = JSON.stringify(t.required_env || {}, null, 2);
   $("push-count").value = t.count || 1;
   repeatButton();
   note("tpl-note", t.server && t.server !== selected ? fmt(T.tpl_loaded_server, t.name, t.server) : fmt(T.tpl_loaded, t.name), "ok");
@@ -1219,7 +1245,9 @@ $("tpl-save").addEventListener("click", async () => {
   try { request = JSON.parse($("push-request").value); } catch (e) { note("tpl-note", fmt(T.bad_json, e.message), "bad"); return; }
   const name = await ask({ title: T.tpl_name.replace(/:\s*$/, ""), input: { value: $("tpl-list").value || "" }, ok: T.save });
   if (!name) return;
-  const r = await call("/api/templates", { name, request, count: Number($("push-count").value) || 1, server: selected || null });
+  let required_env;
+  try { required_env = requiredEnv(); } catch { note("tpl-note", T.required_invalid, "bad"); return; }
+  const r = await call("/api/templates", { name, required_env, request, count: Number($("push-count").value) || 1, server: selected || null });
   note("tpl-note", r.ok ? fmt(T.tpl_saved, r.data.name) : r.data.error, r.ok ? "ok" : "bad");
   await refresh();
   if (r.ok) $("tpl-list").value = r.data.name;
@@ -1530,7 +1558,7 @@ async function openLog(id, server, quiet) {
   $("log-live").disabled = !running;
   // Take control from the log, as from the job's row (0.3.0).
   $("log-screen").hidden = !running || !!(state && state.web && !state.web_screen);
-  $("log-meta").textContent = meta;
+  $("log-meta").textContent = meta + (job.image_id ? ` | ${job.image_id}` : "");
   logRaw = job.logs || "";
   paintLog();
   if (!quiet || atEnd) pre.scrollTop = pre.scrollHeight;
@@ -1949,3 +1977,44 @@ $("ended-limit").value = String(endedPrefs.limit);
 paintNotify();
 document.querySelectorAll("[data-t]").forEach((el) => { el.textContent = T[el.dataset.t]; });
 every(refresh, 5);
+
+let lastEnvCheck = null;
+async function readEnvCheck() {
+  if (!lastEnvCheck) return;
+  const {name, id} = lastEnvCheck;
+  $("env-check").disabled = true;
+  $("env-check-read").disabled = true;
+  try {
+    for (let i = 0; i < 60; i++) {
+      const r = await call("/api/env/result", {name, id});
+      if (!r.ok) { note("env-check-result", `${r.data.error} [${id}]`, "bad"); return; }
+      if (r.data.state === "complete") {
+        const rows = r.data.variables;
+        note("env-check-result", `${name}: ` + rows.map((v) => `${v.name}: ${T["env_check_" + v.state]}`).join("; "), rows.every((v) => v.state === "equal") ? "ok" : "bad");
+        $("env-check-read").hidden = true;
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    note("env-check-result", `${T.env_check_expired} [${id}]`, "warn");
+  } finally {
+    $("env-check").disabled = false;
+    $("env-check-read").disabled = false;
+  }
+}
+$("env-check-read").addEventListener("click", readEnvCheck);
+$("env-check").addEventListener("click", async () => {
+  let request;
+  try { request = JSON.parse($("push-request").value); } catch { note("env-check-result", T.required_invalid, "bad"); return; }
+  const name = selected;
+  if (!(await ask({text: T.env_check_confirm, details: `${name} — ${request.image || "–"}`, ok: T.env_check}))) return;
+  $("env-check").disabled = true;
+  try {
+    const started = await call("/api/env/check", {name, request});
+    if (!started.ok) { note("env-check-result", started.data.error, "bad"); return; }
+    lastEnvCheck = {name, id: started.data.id};
+    $("env-check-read").hidden = false;
+    note("env-check-result", `${T.env_check_pending} ${name}: ${started.data.id}`, "muted");
+    await readEnvCheck();
+  } finally { $("env-check").disabled = false; }
+});

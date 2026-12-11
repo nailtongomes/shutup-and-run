@@ -91,6 +91,11 @@
     "repeat": {
       "description": "0.2.60. The 202 of a push with repeat: the repeat as the server keeps it.",
       "$ref": "job-request.schema.json#/properties/repeat"
+    },
+    "image_id": {
+      "description": "Optional immutable Docker image configuration digest actually used by this container (0.3.2). Recorded after start; absent for old history or unavailable inspection. Not a registry manifest digest. Never added to callbacks.",
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
     }
   },
   "$defs": {
@@ -124,8 +129,17 @@
         }
       },
       "not": {
-        "required": [
-          "logs"
+        "anyOf": [
+          {
+            "required": [
+              "logs"
+            ]
+          },
+          {
+            "required": [
+              "image_id"
+            ]
+          }
         ]
       }
     },
@@ -252,6 +266,37 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "repeat-stop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "stopped",
+        "job_stopped",
+        "job_ended",
+        "already_removed"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "stopped": {
+          "const": true
+        },
+        "job_stopped": {
+          "type": "boolean"
+        },
+        "job_ended": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "already_removed": {
+          "type": "boolean"
         }
       }
     }
