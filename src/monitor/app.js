@@ -1,3 +1,4 @@
+import { environmentDelta, editOutcome } from "/ui/repeat-env.js";
 // shutup-and-run monitor: the page. It talks only to this process
 // (/api/...), which talks to the servers. No library, nothing from outside.
 import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, request, span, stamp, store, texts, when } from "/ui/core.js";
@@ -23,6 +24,8 @@ function csv(rows, cols) {
   return [cols.join(","), ...rows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\r\n") + "\r\n";
 }
 let state = null;
+let stateReceivedAt = performance.now();
+function stale(s) { return !s.ok_at || !s.health || s.stale || (state.now + (performance.now() - stateReceivedAt) / 1000 - s.ok_at > 45); }
 let selected = store.get("monitor.selected");
 let editing = null;
 
@@ -58,7 +61,7 @@ const flash = (text, cls) => notify(text, cls || "ok");
 
 async function refresh() {
   const r = await request("/api/state?lang=" + LANG);
-  if (r.ok) { state = r.data; dismiss("local_down"); }
+  if (r.ok) { state = r.data; stateReceivedAt = performance.now(); dismiss("local_down"); }
   else if (r.status === 0) notify(T.local_down, "bad", { key: "local_down" });
   render();
   if (state) fetchExtra();
@@ -67,6 +70,7 @@ async function refresh() {
 function level(s) {
   if (s.code) return "bad";
   if (!s.health) return "";
+  if (stale(s)) return "warn";
   if (s.health.draining || (s.health.machine && s.health.machine.shortage)) return "warn";
   return "ok";
 }
@@ -78,6 +82,8 @@ function render() {
   $("screen-bar").innerHTML = sc ? `${esc(fmt(T.screen_bar, String(sc.id).slice(0, 12), sc.name))}
     <button type="button" class="small" data-screen-open="1">${esc(T.screen_open)}</button>
     <button type="button" class="small danger" data-screen-close="1">${esc(T.screen_close)}</button>` : "";
+  const searchFocus = document.activeElement?.id === "repeat-search";
+  const searchSelection = searchFocus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const servers = state.servers || [];
   if (!servers.some((s) => s.name === selected)) selected = servers.length ? servers[0].name : null;
   $("servers").innerHTML = servers.map((s) => {
@@ -107,6 +113,11 @@ function render() {
   renderKv();
   renderObserve();
   renderRelays();
+  filterRepeats();
+  if (searchFocus && $("repeat-search")) {
+    $("repeat-search").focus({preventScroll:true});
+    $("repeat-search").setSelectionRange(...searchSelection);
+  }
   renderTemplates();
   updateTrack();
   alerts();
@@ -121,15 +132,15 @@ function overview(servers) {
     const jobs = ((s.jobs && s.jobs.jobs) || []).length;
     const ended = (s.ended && s.ended.jobs) || [];
     const bad = ended.filter(isBad).length;
-    if (s.health) { used += h.slots_used || 0; total += h.slots_total || 0; running += jobs; }
-    const st = s.code ? T.codes[s.code] || s.code : !s.health ? T.first : h.upgrading ? T.upgrading : h.draining ? T.draining : T.accepting;
+    if (s.health && !stale(s)) { used += h.slots_used || 0; total += h.slots_total || 0; running += jobs; }
+    const st = s.code ? T.codes[s.code] || s.code : !s.health ? T.first : stale(s) ? T.stale_data : h.upgrading ? T.upgrading : h.draining ? T.draining : T.accepting;
     return `<tr><td><button type="button" class="link" data-select="${esc(s.name)}"><span class="dot ${level(s)}"></span>${esc(s.name)}</button></td>
-      <td class="${s.code ? "bad" : h.draining ? "warn" : ""}">${esc(st)}</td>
+      <td class="${s.code ? "bad" : stale(s) || h.draining ? "warn" : ""}">${esc(st)}</td>
       <td>${s.health ? esc(`${h.slots_used}/${h.slots_total}`) : "–"}</td><td>${s.health ? esc(jobs) : "–"}</td>
       <td class="${bad ? "warn" : ""}">${s.ended ? esc(`${bad}/${ended.length}`) : "–"}</td>
       <td>${esc(bytes(m.memory_available_bytes))}</td><td>${esc(bytes(m.disk_free_bytes))}</td></tr>`;
   }).join("");
-  return `<h2>${esc(T.overview)}</h2><div class="table-wrap"><table><thead><tr><th>${esc(T.server)}</th><th>${esc(T.state)}</th>
+  return `<h2>${esc(T.overview)}</h2><p class="small muted">${esc(T.fresh_totals)}</p><div class="table-wrap"><table><thead><tr><th>${esc(T.server)}</th><th>${esc(T.state)}</th>
     <th>${esc(T.slots)}</th><th>${esc(T.ov_running)}</th><th>${esc(T.ov_failed)}</th><th>${esc(T.memory)}</th><th>${esc(T.disk)}</th></tr></thead>
     <tbody>${rows}<tr class="total"><td>${esc(T.ov_total)}</td><td></td><td>${esc(`${used}/${total}`)}</td><td>${esc(running)}</td><td></td><td></td><td></td></tr></tbody></table></div>`;
 }
@@ -149,6 +160,7 @@ function detail(s) {
     }
     out += `</div>`;
   }
+  out += `<p class="small ${stale(s) ? "warn" : "muted"}">${esc(s.ok_at ? fmt(T.last_success, when(s.ok_at)) : T.never_answered)} · ${esc(s.checked_at ? fmt(T.last_checked, when(s.checked_at)) : T.never_answered)}${stale(s) && s.health ? " · " + esc(T.stale_data) : ""}</p>`;
   const h = s.health;
   if (!h) return out + (s.code ? "" : `<div class="card empty muted">${esc(T.first)}</div>`) + serverCard(s);
   const m = h.machine || {};
@@ -159,7 +171,7 @@ function detail(s) {
   out += `<div class="tiles">`;
   const freeLine = fmt(T.free, h.slots_free) + (h.repeats_waiting ? " · " + fmt(T.repeats_waiting, h.repeats_waiting) : "");
   out += tile(T.slots, `${h.slots_used}/${h.slots_total}`, freeLine, bar(h.slots_used, h.slots_total, null, h.slots_free === 0 ? "warn" : "ok"));
-  out += tile(T.state, h.upgrading ? T.upgrading : h.draining ? T.draining : T.accepting, `${fmt(T.profile, m.profile ?? "–")} · ${fmt(T.mode, h.mode ?? "–")}`, "", h.draining ? "warn" : "ok");
+  out += tile(T.state, stale(s) ? T.stale_data : h.upgrading ? T.upgrading : h.draining ? T.draining : T.accepting, `${fmt(T.profile, m.profile ?? "–")} · ${fmt(T.mode, h.mode ?? "–")}`, "", stale(s) || h.draining ? "warn" : "ok");
   out += tile(T.load, m.load1 != null ? Number(m.load1).toFixed(2) : "–", fmt(T.cpus, m.cpus ?? "–"), "", m.load1 > m.cpus ? "warn" : "");
   const memLow = m.min_free_memory_bytes && m.memory_available_bytes < m.min_free_memory_bytes;
   out += tile(T.memory, bytes(m.memory_available_bytes), fmt(T.min_total, bytes(m.min_free_memory_bytes), bytes(m.memory_total_bytes)),
@@ -193,8 +205,10 @@ function repeatsCard(s) {
   // 0.3.1: schedules are not held to one per slot; the count is the waits'.
   const sched = s.repeats.scheduled || 0;
   const counts = `${list.length - sched}/${s.repeats.limit ?? "–"}${sched ? " · " + fmt(T.repeats_scheduled, sched) : ""}`;
-  let out = `<div class="card"><h2>${esc(T.repeats_title)} <span class="muted">${esc(counts)}${turns ? " · " + esc(turns) : ""}</span></h2>
-    <p class="muted small">${esc(T.repeats_lead)}</p><div class="table-wrap"><table><thead><tr>
+  let out = `<div class="card" id="repeats-card"><h2>${esc(T.repeats_title)} <span class="muted">${esc(counts)}${turns ? " · " + esc(turns) : ""}</span></h2>
+    <p class="muted small">${esc(T.repeats_lead)}</p>
+    <label class="small">${esc(T.repeat_search)} <input id="repeat-search" type="search" autocomplete="off" value="${esc(repeatSearch)}"></label>
+    <div class="table-wrap"><table><thead><tr>
     <th>${esc(T.id)}</th><th>${esc(T.job_key)}</th><th>${esc(T.image)}</th><th>${esc(T.repeat_wait)}</th>
     <th>${esc(T.repeat_state)}</th><th>${esc(T.repeat_next)}</th><th>${esc(T.repeat_runs)}</th><th>${esc(T.repeat_last)}</th><th></th></tr></thead><tbody>`;
   for (const r of list) {
@@ -207,12 +221,12 @@ function repeatsCard(s) {
       ? `<button type="button" class="small" data-run-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.run_repeat)}</button>` : "";
     const last = r.last_ended_at ? `${esc(clock(r.last_ended_at))}<div class="muted">${esc(outcome({ reason: r.last_reason, exit_code: r.last_exit_code }))}</div>` : "–";
     const next = r.next_at ? (r.next_at <= state.now ? T.repeat_states.waiting : `${clock(r.next_at)} (${span(r.next_at - state.now)})`) : "–";
-    out += `<tr><td class="mono" title="${esc(r.id)}">${esc(String(r.id).slice(0, 12))}</td>
+    out += `<tr data-repeat-row data-search="${esc([s.name,r.id,r.job_key,r.label,r.image,st,r.repeat?.cron].filter(Boolean).join(" ").toLowerCase())}"><td class="mono" title="${esc(r.id)}">${esc(String(r.id).slice(0, 12))}</td>
       <td class="mono">${esc(r.job_key ?? "–")}</td><td class="mono">${esc(r.image ?? "–")}</td>
       <td class="small">${repeatWait(r.repeat)}</td>
       <td class="${cls}">${esc(st)}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}${lent}${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
       <td>${esc(r.state === "running" ? "–" : next)}</td><td>${esc(r.runs_today ?? "–")}</td><td class="small">${last}</td>
-      <td class="actions">${runNow}<button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
+      <td class="actions">${r.revision !== undefined ? `<button type="button" class="small" data-edit-repeat="${esc(r.id)}">${esc(T.repeat_edit)}</button>` : ""}${runNow}<button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
         <button type="button" class="small danger" data-stop-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.stop_repeat)}</button></td></tr>`;
   }
   return out + `</tbody></table></div></div>`;
@@ -247,6 +261,8 @@ async function reuse(id, repeat) {
     cls = "warn";
   }
   $("push-request").value = JSON.stringify(request, null, 2);
+  const currentRepeat = ((s.repeats && s.repeats.repeats) || []).find((r) => r.id === repeat);
+  if (currentRepeat?.revision > 0) { text += " " + T.reuse_edited; cls = "warn"; }
   $("push-count").value = count;
   $("required-env").value = JSON.stringify(r.ok && r.data.found ? r.data.required_env || {} : {}, null, 2);
   repeatButton();
@@ -678,6 +694,8 @@ document.addEventListener("click", async (event) => {
     flash(message + (!r.ok ? confirmed ? ` [${r.data.request_id || r.status}]` : ` ${r.data.error || ""}` : ""), confirmed ? "ok" : "warn");
     el.disabled = false;
     setTimeout(refresh, 1500);
+  } else if (d.editRepeat) {
+    await openRepeatEnvironment(selected, d.editRepeat);
   } else if (d.runRepeat) {
     if (!(await ask({ text: fmt(T.confirm_run_repeat, String(d.runRepeat).slice(0, 12), d.key || "–", selected), ok: T.run_repeat, cancel: T.keep }))) return;
     el.disabled = true;
@@ -1216,6 +1234,9 @@ $("local-list").addEventListener("change", async (event) => {
 
 // ---- templates
 
+let repeatSearch = "";
+function filterRepeats() { for (const row of document.querySelectorAll("[data-repeat-row]")) row.hidden = !row.dataset.search.includes(repeatSearch.toLowerCase().trim()); }
+document.addEventListener("input", (event) => { if (event.target.id === "repeat-search") { repeatSearch = event.target.value; filterRepeats(); } });
 let templateNames = "";
 function requiredEnv() { return JSON.parse($("required-env").value || "{}"); }
 function renderTemplates() {
@@ -2017,4 +2038,120 @@ $("env-check").addEventListener("click", async () => {
     note("env-check-result", `${T.env_check_pending} ${name}: ${started.data.id}`, "muted");
     await readEnvCheck();
   } finally { $("env-check").disabled = false; }
+});
+
+let repeatEditor = null;
+function lockRepeatEditor(e) {
+  if (repeatEditor !== e) return;
+  const locked = e.busy || !!e.pending || !e.binding;
+  for (const row of $("repeat-env-rows").children) {
+    const action = row.querySelector("select");
+    action.disabled = locked;
+    row.querySelector("[data-json]").disabled = locked;
+    row.querySelector("textarea").disabled = locked || action.value !== "set";
+  }
+  $("repeat-env-add").disabled = locked;
+  $("repeat-env-name").disabled = locked;
+  $("repeat-env-save").disabled = locked;
+}
+function repeatRows() {
+  return [...$("repeat-env-rows").children].map(row => ({name: row.dataset.name,
+    mode: row.querySelector("select").value, text: row.querySelector("textarea").value,
+    json: row.querySelector("[data-json]").checked}));
+}
+function addRepeatRow(name, fresh = false) {
+  const row = document.createElement("div");
+  row.className = "card"; row.dataset.name = name;
+  row.innerHTML = `<div class="row"><code>${esc(name)}</code><select aria-label="${esc(T.repeat_env_action)}">
+    <option value="keep">${esc(T.repeat_env_keep)}</option><option value="set">${esc(T.repeat_env_set)}</option><option value="remove">${esc(T.repeat_env_remove)}</option></select>
+    <label class="small"><input type="checkbox" data-json> ${esc(T.repeat_env_json)}</label></div>
+    <textarea rows="2" spellcheck="false" autocomplete="off" aria-label="${esc(T.repeat_env_value)}" disabled></textarea>`;
+  const action = row.querySelector("select"), value = row.querySelector("textarea");
+  action.value = fresh ? "set" : "keep"; value.disabled = !fresh;
+  action.addEventListener("change", () => { value.disabled = action.value !== "set"; });
+  $("repeat-env-rows").append(row);
+}
+function fillRepeatEditor(e, data) {
+  e.revision = data.environment.revision; e.binding = data.binding; e.pending = null;
+  $("repeat-env-target").textContent = `${e.name} · ${data.server_url || ""} · ${e.id} · ${T.repeat_env_revision} ${e.revision}`;
+  $("repeat-env-rows").replaceChildren();
+  for (const name of data.environment.names) addRepeatRow(name);
+  $("repeat-env-check").hidden = true;
+  $("repeat-env-save").disabled = false;
+}
+async function loadRepeatEditor(e) {
+  lockRepeatEditor(e);
+  $("repeat-env-save").disabled = true;
+  const r = await call("/api/repeats/environment", {name:e.name,id:e.id});
+  if (repeatEditor !== e) return;
+  if (!r.ok) { note("repeat-env-note", r.data.error, "bad"); return; }
+  if (e.binding && e.binding !== r.data.binding) { note("repeat-env-note", T.repeat_env_target_changed, "bad"); return; }
+  fillRepeatEditor(e,r.data); lockRepeatEditor(e);
+  note("repeat-env-note",T.repeat_edit_help,"muted");
+}
+async function openRepeatEnvironment(name,id) {
+  const e = {name,id,binding:null,pending:null,busy:false}; repeatEditor = e;
+  $("repeat-env-rows").replaceChildren(); $("repeat-env-name").value = "";
+  $("repeat-env-target").textContent = `${name} · ${id}`;
+  $("repeat-env-note").textContent = "";
+  $("repeat-env-check").hidden = true;
+  $("repeat-env-dialog").showModal();
+  await loadRepeatEditor(e);
+}
+async function checkRepeatEdit(e) {
+  const r = await call("/api/repeats/environment", {name:e.name,id:e.id});
+  if (repeatEditor !== e) return;
+  if (!r.ok) { note("repeat-env-note", `${T.repeat_env_unknown} ${r.data.error || ""}`, "warn"); return; }
+  if (r.data.binding !== e.binding) { note("repeat-env-note",T.repeat_env_target_changed,"bad"); return; }
+  const outcome = editOutcome(r.data.environment,e.pending);
+  if (outcome === "confirmed") {
+    fillRepeatEditor(e,r.data);
+    note("repeat-env-note",fmt(T.repeat_env_saved,e.revision),"ok");
+    refresh();
+  } else note("repeat-env-note",outcome === "conflict" ? T.repeat_env_conflict : T.repeat_env_unknown,"warn");
+}
+$("repeat-env-add").addEventListener("click",()=>{
+  if (!repeatEditor || repeatEditor.busy || repeatEditor.pending) return;
+  const name = $("repeat-env-name").value.trim();
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,255}$/.test(name) || repeatRows().some(r=>r.name===name)) { note("repeat-env-note",T.repeat_env_invalid,"bad"); return; }
+  addRepeatRow(name,true); $("repeat-env-name").value="";
+});
+$("repeat-env-save").addEventListener("click",async()=>{
+  const e=repeatEditor;
+  if (!e || e.busy || e.pending || !e.binding) return;
+  let delta;
+  try { delta=environmentDelta(repeatRows()); } catch { note("repeat-env-note",T.repeat_env_invalid,"bad"); return; }
+  const details=[`${e.name} · ${e.id} · ${T.repeat_env_revision} ${e.revision}`,
+    ...Object.entries(delta.set).map(([n,v])=>`${T.repeat_env_set}: ${n}${v === "" ? ` (${T.repeat_env_empty})` : ""}`),
+    ...delta.remove.map(n=>`${T.repeat_env_remove}: ${n}`)].join("\n");
+  e.busy=true; lockRepeatEditor(e);
+  try {
+    if (!(await ask({text:T.repeat_env_confirm,details,ok:T.save}))) return;
+    if (repeatEditor !== e) return;
+    const pending={revision:e.revision,edit_id:crypto.randomUUID()};
+    e.pending=pending; $("repeat-env-save").disabled=true;
+    $("repeat-env-check").hidden=false;
+    const r=await call("/api/repeats/environment/save",{name:e.name,id:e.id,binding:e.binding,patch:{...pending,...delta}});
+    if (repeatEditor !== e) return;
+    if (r.ok && r.data.binding === e.binding && editOutcome(r.data.environment,pending) === "confirmed") {
+      fillRepeatEditor(e,r.data); note("repeat-env-note",fmt(T.repeat_env_saved,e.revision),"ok"); refresh();
+    } else if ([400,413,422].includes(r.status) && r.data.outcome === "refused") {
+      e.pending=null; $("repeat-env-save").disabled=false; $("repeat-env-check").hidden=true;
+      note("repeat-env-note",r.data.error,"bad");
+    } else await checkRepeatEdit(e); // Only a read follows an uncertain write.
+  } finally { e.busy=false; lockRepeatEditor(e); }
+});
+$("repeat-env-check").addEventListener("click",async()=>{
+  const e=repeatEditor; if (!e || e.busy || !e.pending) return;
+  e.busy=true; try { await checkRepeatEdit(e); } finally { e.busy=false; lockRepeatEditor(e); }
+});
+$("repeat-env-reload").addEventListener("click",async()=>{
+  const e=repeatEditor; if (!e || e.busy) return;
+  e.busy=true; lockRepeatEditor(e);
+  try { if (await ask({text:T.repeat_env_reload_confirm,ok:T.repeat_env_reload,danger:true})) await loadRepeatEditor(e); }
+  finally { e.busy=false; lockRepeatEditor(e); }
+});
+$("repeat-env-close").addEventListener("click",()=>$("repeat-env-dialog").close());
+$("repeat-env-dialog").addEventListener("close",()=>{
+  repeatEditor=null; $("repeat-env-rows").replaceChildren(); $("repeat-env-name").value="";
 });

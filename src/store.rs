@@ -131,6 +131,8 @@ pub struct Unfinished {
 /// history, and goes when the repeat is stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepeatRow {
+    pub env_revision: i64,
+    pub env_edit_id: Option<String>,
     pub id: String,
     pub job_key: Option<String>,
     pub request: String,
@@ -158,7 +160,7 @@ pub struct RepeatRow {
 const YIELDING: &str = "?2 AND r.may_yield = 1 AND r.lent_to IS NULL AND r.next_at <= ?1
    AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = r.last_job AND j.ended_at IS NULL)";
 
-const REPEAT_COLUMNS: &str = "id, job_key, request, plan, created_at, runs, failures, last_job, accounted_job, next_at, note, lent_to, may_yield";
+const REPEAT_COLUMNS: &str = "id, job_key, request, plan, created_at, runs, failures, last_job, accounted_job, next_at, note, lent_to, may_yield, env_revision, env_edit_id";
 
 fn map_repeat(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepeatRow> {
     Ok(RepeatRow {
@@ -175,6 +177,8 @@ fn map_repeat(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepeatRow> {
         note: row.get(10)?,
         lent_to: row.get(11)?,
         may_yield: row.get::<_, i64>(12)? != 0,
+        env_revision: row.get(13)?,
+        env_edit_id: row.get(14)?,
     })
 }
 
@@ -365,7 +369,12 @@ impl Store {
         }
         // `lent_to` and `may_yield`, 0.2.63: a repeat of 0.2.60 never gave
         // its turn.
-        for column in ["lent_to TEXT", "may_yield INTEGER NOT NULL DEFAULT 0"] {
+        for column in [
+            "lent_to TEXT",
+            "may_yield INTEGER NOT NULL DEFAULT 0",
+            "env_revision INTEGER NOT NULL DEFAULT 0",
+            "env_edit_id TEXT",
+        ] {
             match conn.execute(&format!("ALTER TABLE repeats ADD COLUMN {column}"), []) {
                 Ok(_) => {}
                 Err(err) if err.to_string().contains("duplicate column") => {}
@@ -1086,7 +1095,7 @@ impl Store {
     pub fn insert_repeat(&self, row: &RepeatRow) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.execute(
-            &format!("INSERT INTO repeats ({REPEAT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"),
+            &format!("INSERT INTO repeats ({REPEAT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"),
             params![
                 row.id,
                 row.job_key,
@@ -1100,7 +1109,9 @@ impl Store {
                 row.next_at,
                 row.note,
                 row.lent_to,
-                row.may_yield as i64
+                row.may_yield as i64,
+                row.env_revision,
+                row.env_edit_id
             ],
         )
         .map(|_| ())
@@ -1145,6 +1156,20 @@ impl Store {
         )
         .optional()
         .map_err(sql)
+    }
+
+    /// Only the request and edit metadata change; scheduler bookkeeping is
+    /// preserved. SQLite's single UPDATE is the compare-and-swap boundary.
+    pub fn edit_repeat_env(
+        &self,
+        id: &str,
+        revision: i64,
+        request: &str,
+        edit_id: &str,
+    ) -> Result<bool, StoreError> {
+        self.conn.lock().expect("sqlite").execute(
+            "UPDATE repeats SET request = ?3, env_revision = env_revision + 1, env_edit_id = ?4 WHERE id = ?1 AND env_revision = ?2",
+            params![id, revision, request, edit_id]).map(|n| n == 1).map_err(sql)
     }
 
     pub fn repeat_by_key(&self, key: &str) -> Result<Option<RepeatRow>, StoreError> {
@@ -1842,6 +1867,8 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let secret = "fake-queue-secret-not-real-0123456789";
         let row = RepeatRow {
+            env_revision: 0,
+            env_edit_id: None,
             id: "r1".into(),
             job_key: Some("queue-x".into()),
             request: serde_json::json!({"image": "alpine", "env": {"QUEUE_TOKEN": secret}})
@@ -1961,5 +1988,36 @@ mod tests {
         }
         let store = Store::open(&path).unwrap();
         assert!(store.draining().unwrap());
+    }
+    #[test]
+    fn legacy_repeat_migration_and_edit_revision_survive_reopen_without_scheduler_changes() {
+        let path =
+            std::env::temp_dir().join(format!("shur-env-migration-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE repeats (id TEXT PRIMARY KEY,job_key TEXT UNIQUE,request TEXT NOT NULL,plan TEXT NOT NULL,created_at INTEGER NOT NULL,runs INTEGER NOT NULL,failures INTEGER NOT NULL,last_job TEXT,accounted_job TEXT,next_at INTEGER NOT NULL,note TEXT,lent_to TEXT,may_yield INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO repeats VALUES ('legacy','stable-key','{\"image\":\"alpine\",\"env\":{\"KEY\":\"old\"}}','{\"after_secs\":60}',10,7,2,'job-a','job-b',99,'waiting',NULL,1);").unwrap();
+        drop(db);
+        let store = Store::open(&path).unwrap();
+        let before = store.repeat("legacy").unwrap().unwrap();
+        assert_eq!(before.env_revision, 0);
+        assert_eq!(before.env_edit_id, None);
+        let updated = before.request.replace("old", "new");
+        assert!(store
+            .edit_repeat_env("legacy", 0, &updated, "edit-a")
+            .unwrap());
+        assert!(!store.edit_repeat_env("legacy", 0, "{}", "edit-b").unwrap());
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let mut after = store.repeat("legacy").unwrap().unwrap();
+        assert_eq!(after.env_revision, 1);
+        assert_eq!(after.env_edit_id.as_deref(), Some("edit-a"));
+        assert_eq!(after.request, updated);
+        after.request = before.request.clone();
+        after.env_revision = 0;
+        after.env_edit_id = None;
+        assert_eq!(after, before);
+        drop(store);
+        let _ = std::fs::remove_file(path);
     }
 }

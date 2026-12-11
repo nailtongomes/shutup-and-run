@@ -1415,3 +1415,22 @@ Image identity is the actual container's Docker configuration digest, rather
 than the current target of a mutable tag; NULL explicitly means unmeasured.
 One nullable history column preserves old rows and keeps the measurement
 useful after the container is removed. Callbacks and public views stay narrow.
+
+## Environment-only edits of repeats (unreleased)
+
+The owner needs to rotate credentials without deleting interval or cron tasks.
+Store the existing launch request with two additive SQLite columns: an edit
+revision (legacy rows start at zero) and the last edit ID. A scheduler lock plus
+an atomic revision comparison changes only that request and those columns.
+Scheduler bookkeeping does not advance the edit revision; running containers
+are immutable. Names-only metadata plus explicit set/remove operations avoids
+loading old secrets into the browser or confusing an untouched blank with an
+empty replacement. The cost is an explicit reload after competing edits and no
+full secret-value editor. Last-edit identity permits read-only reconciliation
+of a lost reply without blindly resubmitting a mutation. Request reuse still
+uses the original pushed request and warns if the recurring environment changed.
+
+Read worker state in bounded groups of four with a per-worker time budget,
+applying results as they finish. The scope is roughly twenty connected machines;
+there is no shared queue or external coordination. Cached readings older than
+45 seconds are visibly stale, with separate last-check and last-success times.

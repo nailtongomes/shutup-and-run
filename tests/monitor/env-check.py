@@ -32,6 +32,7 @@ def main():
     panel = f'http://127.0.0.1:{panel_port}'
     token = secrets.token_hex(24)
     jobs = []
+    repeats = []
     processes = []
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -106,11 +107,37 @@ def main():
                 status, _ = request(panel, '/api/push', {'name': 'test', 'required_env': {'KEY': False}, 'request': {'image': image}})
                 assert status == 400
                 # Stop a repeat; a repeated DELETE must not start/cancel extra work.
-                status, repeat = request(worker, '/v1/jobs', {'image': image, 'command': ['python3', '-c', 'import time;time.sleep(60)'], 'repeat': {'after_secs': 60}})
-                assert status == 202
+                status, repeat = request(worker, '/v1/jobs', {'image': image, 'command': ['python3', '-c', 'import time;time.sleep(12)'], 'env': {'API_KEY': 'old-key', 'KEEP': 'kept', 'OLD': 'remove-me'}, 'repeat': {'after_secs': 30}})
+                assert status == 202, 'recurring job refused: ' + str(repeat)
                 jobs.append(repeat['id'])
                 rid = repeat['repeat_id']
+                repeats.append(rid)
                 wait_for(lambda: request(worker, '/v1/jobs?state=running')[1]['jobs'])
+                def container_env(job_id):
+                    read = subprocess.run(['docker', 'inspect', '--format', '{{json .Config.Env}}', 'shutup-and-run-' + job_id], capture_output=True, text=True, check=False)
+                    if read.returncode:
+                        return None
+                    return dict(pair.split('=', 1) for pair in json.loads(read.stdout))
+                first = wait_for(lambda: container_env(repeat['id']))
+                assert first['API_KEY'] == 'old-key'
+                _, metadata = request(panel, '/api/repeats/environment', {'name': 'test', 'id': rid})
+                status, saved = request(panel, '/api/repeats/environment/save', {'name': 'test', 'id': rid,
+                    'binding': metadata['binding'], 'patch': {'revision': 0, 'edit_id': 'docker-exact-edit',
+                        'set': {'API_KEY': '{{kv.KEY}}', 'EMPTY': ''}, 'remove': ['OLD']}})
+                assert status == 200 and saved['environment']['revision'] == 1
+                assert 'old-key' not in json.dumps(saved) and value not in json.dumps(saved)
+                assert container_env(repeat['id'])['API_KEY'] == 'old-key', 'running container was changed'
+                def next_execution():
+                    _, current = request(worker, '/v1/repeats/' + rid)
+                    if current.get('state') == 'running' and current.get('job') != repeat['id']:
+                        return current['job']
+                    return None
+                next_job = wait_for(next_execution)
+                jobs.append(next_job)
+                delivered = wait_for(lambda: container_env(next_job))
+                assert delivered['API_KEY'] == value and delivered['EMPTY'] == ''
+                assert delivered['KEEP'] == 'kept' and 'OLD' not in delivered
+                print('PASS: edited recurring env reaches next real container exactly; active container and untouched keys preserved')
                 status, stopped = request(panel, '/api/repeats/stop', {'name': 'test', 'id': rid})
                 assert status == 200 and stopped['ok']
                 status, again = request(worker, '/v1/repeats/' + rid, method='DELETE')
@@ -122,6 +149,11 @@ def main():
                 assert request(worker, '/v1/repeats')[1]['repeats'] == []
                 print('PASS: required env rejects before dispatch; repeat cancellation is confirmed and repeatable')
             finally:
+                for repeat_id in repeats:
+                    try:
+                        request(worker, '/v1/repeats/' + repeat_id, method='DELETE')
+                    except (OSError, ValueError):
+                        pass
                 for job in jobs:
                     subprocess.run(['docker', 'rm', '-f', 'shutup-and-run-' + job], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
                 for process in reversed(processes):

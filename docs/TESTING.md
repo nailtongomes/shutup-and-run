@@ -385,3 +385,21 @@ It starts the documented scene and a disposable monitor on ports 18895 and
 and re-reads an interrupted environment diagnostic without launching a second
 job. The fixture stops its own processes. CI runs all three checks; its browser
 uses pinned Playwright tooling in RUNNER_TEMP and the runner's installed Chrome.
+
+## Recurring environment edits and fleet polling (unreleased)
+
+Rust regressions cover legacy SQLite migration and reopen, atomic revision
+conflicts, exact replay, invalid edits with no partial change, metadata schemas,
+active interval/cron bookkeeping, next-run delivery, monitor KV resolution and
+worker identity changes. Twenty loopback workers exercise the four-worker bound
+and publication before a slow worker finishes. Optional-route authentication
+failures stop polling that machine immediately.
+
+`node --test tests/monitor/net.mjs tests/monitor/repeat-env.mjs` checks safe
+transport and pure edit deltas (keep, empty, remove, Unicode, CRLF and own edit-ID
+reconciliation). The desktop/mobile EN/PT browser suite checks the favicon,
+repeat filtering, secret-free previews, locked pending drafts, lost `502` replies
+and competing edits without a second write. `tests/monitor/env-check.py` uses
+real Docker to assert that an active container keeps its old values and its next
+execution receives exact edited values, preserves untouched keys and removes
+only explicitly deleted keys. Fixtures contain demonstration values only.

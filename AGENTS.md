@@ -111,3 +111,18 @@ The scratch image is the Dockerfile with the musl binary copied to `./shutup-and
 - Prefer a smaller patch. A shortcut in code is marked `// shortcut: <limit>, <when to upgrade>`.
 - A choice a later reader would second-guess goes in `docs/DECISIONS.md`: context, the decision, and what it costs.
 - A release is a new `version` in `Cargo.toml` reaching `main`: the `release` workflow builds, creates the tag `v<version>` and publishes. `scripts/bump.sh X.Y.Z` changes it everywhere it is named (`Cargo.toml`, `Cargo.lock`, the example compose files' images). Nobody pushes a tag by hand. So a version bump is the release: bump only when the owner asked for one. Since 0.3.0 the project is in beta ([docs/RELEASES.md](docs/RELEASES.md)): `0.3.x` adds and fixes without breaking the contract or a config, a break is the next minor (`0.4.0`), and the release's name on GitHub says the phase; it is never marked a pre-release, since `install.sh` and `upgrade` follow the latest release. `install.sh` on `main` is what that release's one-line install fetches.
+
+## Recurring environment edits (owner-approved, unreleased)
+
+`src/repeat_env.rs` and `src/monitor/repeat_edit.rs` add authenticated server-only
+GET `/v1/repeats/{id}/environment` (names and edit metadata only) and PATCH
+`/v1/repeats/{id}` (revision, unique edit ID, disjoint set/remove). Preserve all
+scheduler bookkeeping and running containers. Use the existing scheduler lock
+and store CAS; the next run consumes the edited request. Never return existing
+values. Normal repeat listings expose only the additive revision. Monitor edit
+routes are administrator-only and bind writes to the worker identity. Resolve
+stored-value references only for explicit new values; never update pushed.json
+with edited secrets. On uncertain writes, read the revision and edit ID; never
+automatically resend. The browser's blank Keep is distinct from explicit empty
+Replace and Remove. Keep contract schemas, migration, actual-container and
+EN/PT desktop/mobile browser regressions aligned with this behavior.

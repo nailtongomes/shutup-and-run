@@ -64,7 +64,7 @@ def repeats(server):
     now = int(time.time())
     plan = {"after_secs": 300, "night_hours": "23-04", "night_after_secs": 1800}
     one = lambda rid, key, state, runs, job, ended_ago, nxt, label=None: {  # noqa: E731
-        "id": rid, "job_key": key, "label": label, "image": IMAGE, "concurrency_key": key,
+        "id": rid, "revision": 0, "job_key": key, "label": label, "image": IMAGE, "concurrency_key": key,
         "repeat": plan, "created_at": now - 2 * 86400, "state": state, "runs": runs, "runs_today": runs % 40,
         "failures": 0, "job": job, "last_started_at": now - ended_ago - 41,
         "last_ended_at": None if state == "running" else now - ended_ago,

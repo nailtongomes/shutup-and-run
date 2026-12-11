@@ -1630,3 +1630,22 @@ fn image_identity_and_repeat_stop_examples_match_the_additive_contract() {
         "repeat stop",
     );
 }
+
+pub(crate) fn check_value_schema(reference: &str, value: &Value) {
+    assert_valid(&schema(reference), value, reference);
+}
+#[test]
+fn environment_edit_examples_are_private_and_match_the_contract() {
+    let patch: Value = serde_json::from_str(include_str!(
+        "../docs/schemas/examples/repeat-env-patch.json"
+    ))
+    .unwrap();
+    check_value_schema("job-result.schema.json#/$defs/repeat-env-patch", &patch);
+    let mut meta: Value = serde_json::from_str(include_str!(
+        "../docs/schemas/examples/repeat-environment.json"
+    ))
+    .unwrap();
+    check_value_schema("job-result.schema.json#/$defs/repeat-environment", &meta);
+    meta["values"] = json!({"API_KEY":"must-never-be-returned"});
+    assert!(!schema("job-result.schema.json#/$defs/repeat-environment").is_valid(&meta));
+}

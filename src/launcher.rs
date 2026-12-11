@@ -1880,6 +1880,8 @@ impl Launcher {
         }) = repeat
         {
             let row = crate::store::RepeatRow {
+                env_revision: 0,
+                env_edit_id: None,
                 id: repeat_id.to_string(),
                 job_key: repeat_key.map(str::to_string),
                 request: request.to_string(),
@@ -2707,7 +2709,7 @@ fn resolve_timeout(requested: Option<u64>, settings: &Settings) -> Result<u64, L
     Ok(timeout)
 }
 
-fn validate_env(env: HashMap<String, String>) -> Result<Vec<String>, LaunchError> {
+pub(crate) fn validate_env(env: HashMap<String, String>) -> Result<Vec<String>, LaunchError> {
     if env.len() > 128 {
         return Err(LaunchError::BadRequest(
             "env accepts at most 128 variables".into(),
