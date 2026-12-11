@@ -668,10 +668,11 @@ document.addEventListener("click", async (event) => {
     setTimeout(refresh, 1500);
   } else if (d.stopRepeat) {
     if (!(await ask({ text: fmt(T.confirm_stop_repeat, String(d.stopRepeat).slice(0, 12), d.key || "–", selected), ok: T.stop_repeat, cancel: T.keep, danger: true }))) return;
+    const server = selected;
     el.disabled = true;
-    const r = await call("/api/repeats/stop", { name: selected, id: d.stopRepeat });
+    const r = await call("/api/repeats/stop", { name: server, id: d.stopRepeat });
     // A transport failure does not mean DELETE failed. Only read back state.
-    const check = await call("/api/repeats/check", { name: selected, id: d.stopRepeat });
+    const check = await call("/api/repeats/check", { name: server, id: d.stopRepeat });
     const confirmed = check.ok && check.data.repeat_removed === true && check.data.job_ended === true;
     const message = confirmed ? T.repeat_confirmed : check.ok && check.data.repeat_removed === true ? T.repeat_removed_only : T.repeat_unknown;
     flash(message + (!r.ok ? confirmed ? ` [${r.data.request_id || r.status}]` : ` ${r.data.error || ""}` : ""), confirmed ? "ok" : "warn");

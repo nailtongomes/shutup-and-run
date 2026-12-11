@@ -494,6 +494,13 @@ jobs:
       - name: exact environment delivery through monitor and Docker
         timeout-minutes: 5
         run: python3 tests/monitor/env-check.py target/release/shutup-and-run
+      - name: monitor browser regressions (desktop and mobile, EN/PT)
+        timeout-minutes: 5
+        run: |
+          npm install --prefix "$RUNNER_TEMP/monitor-browser" --no-audit --no-fund playwright@1.62.1
+          export NODE_PATH="$RUNNER_TEMP/monitor-browser/node_modules"
+          export CHROMIUM="$(command -v google-chrome)"
+          python3 tests/monitor/browser-fixture.py target/release/shutup-and-run
       # Pull mode end to end: the mock poll URL offers tasks, this worker
       # runs them and calls back, and one task that hangs is killed.
       - name: poll cycle against the mock

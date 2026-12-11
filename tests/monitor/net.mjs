@@ -35,6 +35,13 @@ test('null, arrays, and disconnected response bodies are failures', async () => 
   }
   globalThis.fetch=async()=>({text:async()=>{throw new Error('reset');}});
   assert.equal((await requestJson('/api/state')).data.code,'HTTP_NETWORK_ERROR');
+  for (const status of [200,502]) {
+    globalThis.fetch=async()=>({status,headers:new Headers({'cf-ray':'interrupted-ray'}),text:async()=>{throw new Error('reset');}});
+    const r=await requestJson('/api/cancel',{method:'POST'});
+    assert.equal(r.status,status); assert.equal(r.data.cf_ray,'interrupted-ray');
+    assert.equal(r.data.outcome,'unknown'); assert.equal(r.data.safe_to_retry,false);
+    assert.equal(r.data.retryable,true);
+  }
 });
 test('network and timeout failures have an unknown outcome', async () => {
   globalThis.fetch=async()=>{throw new Error('offline');};

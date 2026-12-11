@@ -9,7 +9,7 @@ export async function requestJson(path, options = {}, messages = {}) {
     const ray = response?.headers?.get("cf-ray");
     return { ok: false, status, data: {
       ok: false, code, error: `${code}${status ? ` (${status})` : ""}. ${unknown} [${id}${ray ? `; ${ray}` : ""}]`,
-      request_id: id, cf_ray: ray || null, retryable: status === 0 || status === 429 || status >= 500,
+      request_id: id, cf_ray: ray || null, retryable: status === 0 || status === 429 || status >= 500 || code === "HTTP_NETWORK_ERROR" || code === "HTTP_TIMEOUT",
       safe_to_retry: (options.method || "GET") === "GET", outcome: "unknown",
     }, text: "" };
   };
@@ -27,6 +27,6 @@ export async function requestJson(path, options = {}, messages = {}) {
     if (typeof data.error === "string") data.error = data.error.slice(0, 500);
     if (!response.ok) data.error = `${data.error} [${data.request_id}${data.cf_ray ? `; ${data.cf_ray}` : ""}]`;
     return { ok: response.ok && data.ok !== false, status: response.status, data, response, text: "" };
-  } catch { return failure(controller.signal.aborted ? "HTTP_TIMEOUT" : "HTTP_NETWORK_ERROR"); }
+  } catch { return failure(controller.signal.aborted ? "HTTP_TIMEOUT" : "HTTP_NETWORK_ERROR", response?.status || 0); }
   finally { clearTimeout(timer); }
 }
