@@ -11,6 +11,7 @@
 # a demonstration token). No Docker. It waits five minutes so the charts of
 # the last 30 minutes have a line (SCREENSHOTS_WAIT, in seconds, to change it).
 #
+# Set CHROMIUM to use an installed Chromium executable.
 # Needs python3 and node with the playwright package and its Chromium, like
 # scripts/screenshots.sh. Pillow, when python3 has it, makes the files smaller.
 set -euo pipefail
@@ -77,7 +78,7 @@ mkdir -p "$OUT"
 OUT=$OUT URL="http://127.0.0.1:$PORT/" node - <<'EOF'
 const { chromium } = require("playwright");
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
   for (const lang of ["en", "pt"]) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, colorScheme: "light" });
     await context.addInitScript((l) => {

@@ -23,6 +23,9 @@
 //! changes the token or asks again, so a wrong token never reaches the
 //! server's ban (`auth_failures`); a `403` (this PC is banned) stops it too.
 
+#[path = "monitor/env_check.rs"]
+mod env_check;
+
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -202,10 +205,51 @@ impl std::fmt::Debug for Book {
     }
 }
 
+/// Optional template contract: `true` explicitly permits an empty value.
+/// The names go to the panel; values never do.
+pub type RequiredEnv = BTreeMap<String, bool>;
+fn required_env_checked(required: &RequiredEnv) -> Result<(), String> {
+    if required.len() > 100
+        || required.keys().any(|n| {
+            n.is_empty()
+                || n.len() > 128
+                || !n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                || n.as_bytes()[0].is_ascii_digit()
+        })
+    {
+        return Err("required_env: at most 100 valid environment variable names".into());
+    }
+    Ok(())
+}
+fn require_env(request: &Value, required: &RequiredEnv) -> Result<(), String> {
+    required_env_checked(required)?;
+    for (name, allow_empty) in required {
+        let value = request
+            .get("env")
+            .and_then(|e| e.get(name))
+            .and_then(Value::as_str);
+        match value {
+            None => return Err(format!("required environment variable {name} is missing")),
+            Some("") if !allow_empty => {
+                return Err(format!("required environment variable {name} is empty"))
+            }
+            Some(value) if value.contains("{{") => {
+                return Err(format!(
+                    "required environment variable {name} has an unresolved reference"
+                ))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// A burst kept by name: its request, its count and, if any, its server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_env: RequiredEnv,
     pub name: String,
     pub request: Value,
     #[serde(default = "one")]
@@ -449,6 +493,7 @@ fn kv_checked(name: &str, value: &str) -> Result<(), String> {
 
 impl Template {
     fn checked(mut self) -> Result<Template, String> {
+        required_env_checked(&self.required_env)?;
         self.name = self.name.trim().to_string();
         let name_ok = (1..=60).contains(&self.name.chars().count())
             && self
@@ -726,7 +771,8 @@ async fn send(
 ) -> Result<(u16, Option<u64>, Vec<u8>), Fail> {
     let mut request = client
         .request(method, format!("{}{path}", server.url))
-        .bearer_auth(&server.token);
+        .bearer_auth(&server.token)
+        .header("x-request-id", crate::request_id::current());
     if let Some(json) = json {
         request = request.json(json);
     }
@@ -740,6 +786,16 @@ async fn send(
         .get(header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
+    if status >= 400 {
+        crate::request_id::upstream(
+            status,
+            retry_after,
+            response
+                .headers()
+                .get("cf-ray")
+                .and_then(|v| v.to_str().ok()),
+        );
+    }
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -811,7 +867,10 @@ fn error_text(body: &[u8]) -> String {
     serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
-        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_string())
+        .filter(|text| !text.contains('<'))
+        .unwrap_or_else(|| {
+            "upstream returned an invalid response; check the task state before retrying".into()
+        })
         .chars()
         .take(200)
         .collect()
@@ -1105,6 +1164,7 @@ pub struct Monitor {
     observe: Mutex<crate::observe::Observer>,
     /// The bursts this monitor sent, newest last (`SENT_FILE`).
     sent: Mutex<Vec<Sent>>,
+    probes: Mutex<HashMap<String, env_check::Pending>>,
     /// The web panel's own findings, from its access log (0.2.59).
     pub(crate) panel_findings: std::sync::OnceLock<PanelFindings>,
     /// The web panel's watch links of one run (`{watch}`, 0.2.66): set
@@ -1266,6 +1326,7 @@ impl Monitor {
             relays_seen: Mutex::new(HashMap::new()),
             wake: tokio::sync::Notify::new(),
             log,
+            probes: Mutex::new(HashMap::new()),
             screen: Mutex::new(None),
             screen_turn: tokio::sync::watch::channel(0).0,
             screen_port: std::sync::OnceLock::new(),
@@ -1282,6 +1343,7 @@ impl Monitor {
 
     /// Reads every server that is not stopped, all at once.
     pub async fn poll_all(&self) {
+        env_check::expire(self);
         let started = crate::status::now_unix();
         let (servers, plan): (Vec<Server>, Vec<(bool, Before)>) = {
             let book = self.book.lock().expect("book");
@@ -1764,10 +1826,13 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/fingerprint", post(read_fingerprint))
         .route("/api/cancel", post(cancel))
         .route("/api/repeats/stop", post(stop_repeat))
+        .route("/api/repeats/check", post(check_repeat))
         .route("/api/repeats/run", post(run_repeat))
         .route("/api/cron", post(cron_preview))
         .route("/api/reuse", post(reuse))
         .route("/api/push", post(push))
+        .route("/api/env/check", post(env_check::start))
+        .route("/api/env/result", post(env_check::result))
         .route("/api/local/tasks", post(local_tasks))
         .route("/api/local/task", post(local_task))
         .route("/api/kv", post(set_kv))
@@ -1798,6 +1863,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
             post(import).layer(DefaultBodyLimit::max(SNAPSHOT_MAX_BYTES)),
         )
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(axum::middleware::from_fn(crate::request_id::correlate))
 }
 
 /// The page runs only its own script and talks only to this process, so a
@@ -1898,6 +1964,7 @@ pub(crate) fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
             ),
         )
         .route("/ui/core.js", asset(JS, include_str!("monitor/ui/core.js")))
+        .route("/ui/net.js", asset(JS, include_str!("monitor/ui/net.js")))
         .route(
             "/ui/theme.js",
             asset(JS, include_str!("monitor/ui/theme.js")),
@@ -1906,7 +1973,13 @@ pub(crate) fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
 }
 
 /// Every asset `assets` serves: the web panel lets them through its gate.
-pub(crate) const ASSETS: [&str; 4] = ["/style.css", "/ui/core.js", "/ui/theme.js", "/ui/i18n.js"];
+pub(crate) const ASSETS: [&str; 5] = [
+    "/ui/net.js",
+    "/style.css",
+    "/ui/core.js",
+    "/ui/theme.js",
+    "/ui/i18n.js",
+];
 
 async fn page(State(monitor): State<Arc<Monitor>>) -> Html<String> {
     let lang = if pt() { "pt" } else { "en" };
@@ -2262,6 +2335,8 @@ pub const MAX_SENT: usize = 100;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sent {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_env: RequiredEnv,
     pub server: String,
     pub at: i64,
     pub request: Value,
@@ -2331,6 +2406,7 @@ async fn reuse(State(monitor): State<Arc<Monitor>>, Json(form): Json<ReuseForm>)
             "at": sent.at,
             "request": sent.request,
             "count": sent.count,
+            "required_env": sent.required_env,
         }))
         .into_response(),
         None => Json(json!({"ok": true, "found": false})).into_response(),
@@ -2392,6 +2468,89 @@ impl Monitor {
             Err(_) => 502,
         }
     }
+}
+
+/// Read authoritative state after an uncertain cancellation; never resend DELETE.
+async fn check_repeat(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<CancelForm>,
+) -> Response {
+    if !job_id_ok(&form.id) {
+        return refused(StatusCode::BAD_REQUEST, "not a repeat id");
+    }
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(StatusCode::NOT_FOUND, "unknown server");
+    };
+    if let Some(response) = monitor.stopped(&form.name) {
+        return response;
+    }
+    let seen = Arc::new(Mutex::new(None));
+    let client = match client(&server.url, &server.fingerprint, seen.clone()) {
+        Ok(c) => c,
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let answer = send(
+        &client,
+        &server,
+        reqwest::Method::GET,
+        &format!("/v1/repeats/{}", form.id),
+        None,
+        &seen,
+    )
+    .await;
+    let removed = match answer {
+        Ok((404, _, body))
+            if serde_json::from_slice::<Value>(&body)
+                .ok()
+                .is_some_and(|v| v["error"] == "no such repeat") =>
+        {
+            Some(true)
+        }
+        Ok((200, _, body))
+            if serde_json::from_slice::<Value>(&body)
+                .ok()
+                .is_some_and(|v| v["id"] == form.id) =>
+        {
+            Some(false)
+        }
+        Ok((status @ (401 | 403), _, _)) => {
+            monitor.mark(
+                &form.name,
+                if status == 401 {
+                    TOKEN_REJECTED
+                } else {
+                    BANNED
+                },
+                "repeat state".into(),
+            );
+            return refused(
+                StatusCode::BAD_GATEWAY,
+                "authentication stopped; cancellation outcome unknown",
+            );
+        }
+        _ => None,
+    };
+    let jobs = call(
+        &client,
+        &server,
+        reqwest::Method::GET,
+        "/v1/jobs?state=running",
+        &seen,
+    )
+    .await;
+    let job_ended = match jobs {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
+            v["jobs"]
+                .as_array()
+                .map(|rows| !rows.iter().any(|r| r["repeat_id"] == form.id))
+        }),
+        Err(Fail::Stop(code, detail)) => {
+            monitor.mark(&form.name, code, detail);
+            None
+        }
+        _ => None,
+    };
+    Json(json!({"ok":true, "repeat_removed":removed, "job_ended":job_ended})).into_response()
 }
 
 /// `POST /api/repeats/stop`: `DELETE /v1/repeats/{id}` on the server
@@ -2782,6 +2941,8 @@ async fn screen_proxy(State(monitor): State<Arc<Monitor>>, request: Request) -> 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PushForm {
+    #[serde(default)]
+    required_env: RequiredEnv,
     name: String,
     /// A request as `POST /v1/jobs` takes it. Every `{i}` in it becomes the
     /// job's number, 1 to `count`.
@@ -3128,7 +3289,9 @@ async fn push(
     // The values go into the request here and nowhere else: not the log,
     // not the answer, not a template.
     let kv = monitor.book.lock().expect("book").kv.clone();
-    if let Err(e) = with_kv(&form.request, &kv) {
+    if let Err(e) = with_kv(&numbered(&form.request, 1, "preview"), &kv)
+        .and_then(|request| require_env(&request, &form.required_env))
+    {
         return refused(StatusCode::BAD_REQUEST, e);
     }
     let links = monitor.watch_links.get().map(|w| &**w);
@@ -3188,6 +3351,7 @@ async fn push(
         .collect();
     if !ids.is_empty() {
         monitor.note_sent(Sent {
+            required_env: form.required_env.clone(),
             server: server.name.clone(),
             at: crate::status::now_unix(),
             request: form.request.clone(),
@@ -5078,6 +5242,7 @@ pub(crate) mod tests {
                 book.kv.insert("INTERNET_B".into(), secret.into());
                 for (name, on) in [("a-nightly", "client-a"), ("b-nightly", "client-b")] {
                     book.templates.push(Template {
+                        required_env: BTreeMap::new(),
                         name: name.into(),
                         request: json!({"image": "alpine"}),
                         count: 1,
@@ -5172,6 +5337,7 @@ pub(crate) mod tests {
                     .push(server("s1", "http://127.0.0.1:9", TOKEN).checked()?);
                 book.kv.insert("API_TOKEN".into(), secret.into());
                 book.templates.push(Template {
+                    required_env: BTreeMap::new(),
                     name: "nightly".into(),
                     request: json!({"image": "alpine", "job_key": "n-{i}"}),
                     count: 2,
@@ -5913,6 +6079,235 @@ pub(crate) mod tests {
             .await
         });
         (url, launcher, mock)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn environment_check_uses_real_python_and_the_normal_kv_path_without_disclosing_values() {
+        let (url, launcher, mock) = worker_as(30, "server", "pull_policy = \"missing\"").await;
+        let dir = temp_dir("env-check");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        answer(
+            &app,
+            local(
+                "POST",
+                "/api/servers",
+                Some(json!({"name":"s1","url":url,"token":TOKEN})),
+            ),
+        )
+        .await;
+        let secret = " \"ação\\$=\r\n{i}{run} ";
+        answer(
+            &app,
+            local(
+                "POST",
+                "/api/kv",
+                Some(json!({"name":"KEY","value":secret})),
+            ),
+        )
+        .await;
+        let request = json!({"image":"alpine", "env":{"API_KEY":"{{kv.KEY}}", "EMPTY":"", "EQUALS":"a=b=c", "COPY":"{i}"}, "repeat":{"after_secs":60}, "callback_url":"https://callback.example.com/secret"});
+        let (status, start) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/env/check",
+                Some(json!({"name":"s1","request":request})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{start}");
+        let id = start["id"].as_str().unwrap();
+        launcher.settled().await;
+        let spec = mock.specs().await.pop().unwrap();
+        assert!(
+            spec.env.iter().any(|v| v == &format!("API_KEY={secret}")),
+            "stored values are not numbered or trimmed"
+        );
+        assert!(spec.env.iter().any(|v| v == "COPY=1"));
+        let command = spec.command.as_ref().unwrap();
+        let mut child = std::process::Command::new(&command[0]);
+        child.args(&command[1..]);
+        for pair in &spec.env {
+            let (name, value) = pair.split_once('=').unwrap();
+            child.env(name, value);
+        }
+        let output = child.output().unwrap();
+        assert!(output.status.success());
+        let logs = String::from_utf8(output.stdout).unwrap();
+        assert!(!logs.contains(secret));
+        mock.set_output(id, &logs).await;
+        mock.stop(id, 0).await;
+        launcher.reap_once().await.unwrap();
+        let (_, result) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/env/result",
+                Some(json!({"name":"s1","id":id})),
+            ),
+        )
+        .await;
+        assert_eq!(result["state"], "complete", "{result}");
+        assert!(result["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["state"] == "equal"));
+        assert!(!result.to_string().contains(secret));
+        assert_eq!(launcher.store().repeat_count().unwrap(), 0);
+        assert!(launcher
+            .store()
+            .get(id)
+            .unwrap()
+            .unwrap()
+            .callback_url
+            .is_none());
+        assert!(
+            !dir.join(SENT_FILE).exists(),
+            "diagnostic values are not saved as a pushed request"
+        );
+        let result = answer(
+            &app,
+            local(
+                "POST",
+                "/api/env/result",
+                Some(json!({"name":"other","id":id})),
+            ),
+        )
+        .await;
+        assert_eq!(result.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn required_env_is_checked_on_resolved_values_before_any_job_is_sent() {
+        let (url, launcher, mock) = worker_as(30, "server", "pull_policy = \"missing\"").await;
+        let monitor = Monitor::open(&temp_dir("required-env"), None).unwrap();
+        let app = router(monitor.clone());
+        answer(
+            &app,
+            local(
+                "POST",
+                "/api/servers",
+                Some(json!({"name":"s1","url":url,"token":TOKEN})),
+            ),
+        )
+        .await;
+        let mut push =
+            json!({"name":"s1","required_env":{"KEY":false},"request":{"image":"alpine","env":{}}});
+        for value in [
+            Value::Null,
+            json!(""),
+            json!("{{kv.MISSING}}"),
+            json!("{{ $json.missing }}"),
+        ] {
+            push["request"]["env"]["KEY"] = value;
+            let (status, _) = answer(&app, local("POST", "/api/push", Some(push.clone()))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(mock.start_count().await, 0);
+        push["required_env"]["KEY"] = json!(true);
+        push["request"]["env"]["KEY"] = json!("");
+        let (_, out) = answer(&app, local("POST", "/api/push", Some(push))).await;
+        assert_eq!(out["accepted"], 1, "{out}");
+        launcher.settled().await;
+        assert!(mock.specs().await[0].env.iter().any(|v| v == "KEY="));
+        let old: Template =
+            serde_json::from_value(json!({"name":"old","request":{"image":"alpine"}})).unwrap();
+        assert!(old.required_env.is_empty());
+    }
+
+    #[tokio::test]
+    async fn proxy_errors_are_structured_and_cancellation_readback_is_independent() {
+        use axum::routing::{delete, get};
+        let ids = Arc::new(Mutex::new(Vec::new()));
+        let saved = ids.clone();
+        let malformed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mode = malformed.clone();
+        let upstream = Router::new()
+            .route(
+                "/v1/repeats/{id}",
+                delete(move |headers: HeaderMap| {
+                    let saved = saved.clone();
+                    async move {
+                        saved
+                            .lock()
+                            .unwrap()
+                            .push(headers["x-request-id"].to_str().unwrap().to_string());
+                        (
+                            StatusCode::BAD_GATEWAY,
+                            [("cf-ray", "test-ray"), ("retry-after", "10")],
+                            "<html>Cloudflare failure</html>",
+                        )
+                    }
+                })
+                .get(move || {
+                    let mode = mode.clone();
+                    async move {
+                        if mode.load(std::sync::atomic::Ordering::Relaxed) {
+                            (
+                                StatusCode::NOT_FOUND,
+                                "<html>proxy has no such route</html>",
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({"error":"no such repeat"})),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route("/v1/jobs", get(|| async { Json(json!({"jobs":[]})) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, upstream).await.unwrap();
+        });
+        let monitor = Monitor::open(&temp_dir("html-error"), None).unwrap();
+        let app = router(monitor);
+        answer(
+            &app,
+            local(
+                "POST",
+                "/api/servers",
+                Some(json!({"name":"s1","url":url,"token":TOKEN})),
+            ),
+        )
+        .await;
+        let form = json!({"name":"s1","id":"a".repeat(32)});
+        let (status, out) =
+            answer(&app, local("POST", "/api/repeats/stop", Some(form.clone()))).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(out["upstream_status"], 502);
+        assert_eq!(out["cf_ray"], "test-ray");
+        assert_eq!(out["retry_after"], 10);
+        assert_eq!(out["safe_to_retry"], false);
+        assert_eq!(out["outcome"], "unknown");
+        assert!(!out.to_string().contains("<html>"));
+        assert_eq!(out["request_id"], ids.lock().unwrap()[0]);
+        let (_, check) = answer(
+            &app,
+            local("POST", "/api/repeats/check", Some(form.clone())),
+        )
+        .await;
+        assert_eq!(check["repeat_removed"], true);
+        assert_eq!(check["job_ended"], true);
+        malformed.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (_, unknown) = answer(&app, local("POST", "/api/repeats/check", Some(form))).await;
+        assert_eq!(
+            unknown["repeat_removed"],
+            Value::Null,
+            "proxy HTML 404 is not a worker confirmation"
+        );
+        assert_eq!(
+            ids.lock().unwrap().len(),
+            1,
+            "state reads never resend cancellation"
+        );
     }
 
     fn local(method: &str, uri: &str, body: Option<Value>) -> axum::http::Request<Body> {

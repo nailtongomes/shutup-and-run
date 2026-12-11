@@ -674,3 +674,34 @@ What an orchestrator may rely on, and what `src/contract.rs` fails on if it chan
 - No `schema_version`, no register call, no new required field.
 
 A release that has to break one of these says so in [DECISIONS.md](DECISIONS.md) first. The poll body's `version` is there so that a server can treat releases differently for as long as it must.
+
+## 0.3.2: diagnostics and repeat cancellation
+
+See [the agent/n8n workflow](AGENT-WORKFLOW.md) for admission, delivery,
+callbacks, safe recovery and panel-only environment diagnostics.
+
+`GET /v1/jobs/{id}` can add `image_id` after start, an immutable Docker image
+configuration digest (`sha256:` and 64 hex characters), measured on the
+container. Running/ended lists also expose it (`null` when unmeasured).
+It is not a registry manifest digest. No callback, poll or public analysis
+payload is expanded. Old SQLite rows migrate with NULL and retain their data.
+
+`DELETE /v1/repeats/{id}` is repeatable: it removes the definition under the
+scheduler lock, then attempts to stop its latest run, recovered from normal
+history if an earlier DELETE already removed the definition. It answers 200
+for an already absent id, without creating anything. The response is
+`job-result.schema.json#/$defs/repeat-stop`:
+
+```json
+{"id":"0123456789abcdef0123456789abcdef","stopped":true,"job_stopped":true,"job_ended":true,"already_removed":false}
+```
+
+`stopped` concerns future repetitions; `job_stopped` means this call requested
+termination; `job_ended` is a separate confirmation (boolean or null when not
+known). A job still starting may not have ended yet. A failure ending the run
+does not restore the repeat. GET on an absent repeat still answers 404.
+A lost DELETE response is not evidence the operation failed.
+
+An optional validated `X-Request-ID` is forwarded by the panel and echoed by
+the worker. The worker's refusal bodies and authentication behavior remain
+unchanged. Header values are diagnostic references, never authorization.

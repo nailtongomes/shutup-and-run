@@ -619,3 +619,5 @@ MIT license. More reading:
 - [docs/SIZING.md](docs/SIZING.md): RAM and CPU for the launcher process.
 - [CONTRIBUTING.md](CONTRIBUTING.md).
 - [AGENTS.md](AGENTS.md): notes for an AI coding agent.
+
+[Agent and n8n execution workflow, environment delivery checks and uncertain cancellation](docs/AGENT-WORKFLOW.md).

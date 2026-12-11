@@ -221,6 +221,14 @@ impl Runtime for BollardRuntime {
         Ok(())
     }
 
+    async fn image_id(&self, id: &str) -> Result<Option<String>, RuntimeError> {
+        self.docker
+            .inspect_container(&container_ref(id), None::<InspectContainerOptions>)
+            .await
+            .map(|info| info.image)
+            .map_err(docker_err)
+    }
+
     async fn inspect(&self, id: &str) -> Result<Inspected, RuntimeError> {
         match self
             .docker

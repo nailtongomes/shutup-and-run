@@ -70,6 +70,11 @@
     <div class="row" id="cron-presets"></div>
     <p class="small" id="cron-preview"></p>
   </div>
+  <label class="block"><span class="small muted" data-t="required_env"></span>
+    <textarea id="required-env" rows="2" spellcheck="false" autocomplete="off">{}</textarea></label>
+  <button type="button" id="env-check" data-t="env_check"></button>
+  <button type="button" id="env-check-read" data-t="env_check_read" hidden></button>
+  <p id="env-check-result" class="small" aria-live="polite"></p>
   <div id="push-checks"></div>
   <div id="copy-box" hidden>
     <p class="muted small" id="copy-note"></p>

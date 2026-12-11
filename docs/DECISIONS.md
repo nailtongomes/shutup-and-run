@@ -1392,3 +1392,26 @@ Cost:
 - **Many schedules at one time wait for each other**: ten at 23:00 on four slots run four, then the next as slots free, and pushes are refused until the last has started. Spread them over the minutes, or the servers.
 - **A Linux server often runs on UTC**: `0 22 * * *` there is 19:00 in Brasília. The monitor shows the next starts on the server's clock, and SERVER.md says how to set its zone.
 - **A server before 0.3.1 refuses `cron`** (`400`, unknown field); the monitor says so before the push.
+
+## 0.3.2 — Verify delivery through an ordinary job; reconcile writes
+
+The owner requested environment delivery diagnostics, resilient cancellation
+and templates for humans and agents. A diagnostic is a normal allowlisted,
+resource-limited Linux job with a fixed Python command, not host exec or an
+endpoint that reveals container environment. It uses an ephemeral HMAC key;
+only expected fingerprints remain in monitor memory for five minutes. This
+requires a compatible prepared image, consumes a slot, and trusts that image.
+No value or stable key fingerprint goes to a result or analysis link.
+
+A proxy error cannot say whether a write happened. The browser displays a
+bounded transport error and independently reads repeat/running-job state;
+it never automatically resends DELETE. An explicit repeat DELETE can recover
+its latest run from existing history after its definition was removed. No
+second database or retry queue is added. Worker error bodies stay compatible,
+especially the empty banned 403. Correlation uses headers, with structured
+metadata on panel errors only.
+
+Image identity is the actual container's Docker configuration digest, rather
+than the current target of a mutable tag; NULL explicitly means unmeasured.
+One nullable history column preserves old rows and keeps the measurement
+useful after the container is removed. Callbacks and public views stay narrow.

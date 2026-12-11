@@ -14,6 +14,7 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: node --test tests/monitor/net.mjs
       - run: cargo test --locked
       - run: shellcheck scripts/*.sh tests/poll-mock/*.sh tests/internet/*.sh tests/screen/*.sh tests/server/*.sh
       # The allowlist install.sh writes, read back as JSON and TOML, with this
@@ -490,6 +491,9 @@ jobs:
       - name: acceptance, then smoke.sh against the same instance
         timeout-minutes: 30
         run: sudo SHUTUP_AND_RUN_SMOKE=1 bash scripts/accept.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
+      - name: exact environment delivery through monitor and Docker
+        timeout-minutes: 5
+        run: python3 tests/monitor/env-check.py target/release/shutup-and-run
       # Pull mode end to end: the mock poll URL offers tasks, this worker
       # runs them and calls back, and one task that hangs is killed.
       - name: poll cycle against the mock

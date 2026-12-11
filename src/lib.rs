@@ -37,6 +37,7 @@ pub mod reach;
 pub mod registry;
 pub mod relay;
 pub mod repeat;
+pub mod request_id;
 pub mod resources;
 pub mod runtime;
 pub mod safety;

@@ -51,6 +51,9 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
         .merge(crate::screen::api_routes())
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(launcher.clone(), require_auth))
+        .layer(axum::middleware::from_fn(
+            crate::request_id::correlate_worker,
+        ))
         .with_state(launcher)
 }
 
@@ -385,18 +388,26 @@ async fn repeat_status(State(launcher): State<Arc<Launcher>>, Path(id): Path<Str
 /// (as `DELETE /v1/jobs/{id}` ends it). The request it kept is deleted.
 async fn stop_repeat(State(launcher): State<Arc<Launcher>>, Path(id): Path<String>) -> Response {
     let store = launcher.store();
+    // Read under the scheduler's lock: its last run may change while waiting.
+    let one = launcher.managed_pass.lock().await;
     let row = match store.repeat(&id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return error_body(StatusCode::NOT_FOUND, "no such repeat", None),
+        Ok(row) => row,
         Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
     };
-    // Under the pass's lock, so it cannot start a run of it meanwhile.
-    let one = launcher.managed_pass.lock().await;
+    let job = match row
+        .as_ref()
+        .and_then(|r| r.last_job.clone())
+        .map(|id| Ok(Some(id)))
+        .unwrap_or_else(|| store.repeat_last_job(&id))
+    {
+        Ok(job) => job,
+        Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+    };
     if let Err(err) = store.delete_repeat(&id) {
         return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None);
     }
     drop(one);
-    let job_stopped = match row.last_job.as_deref() {
+    let job_stopped = match job.as_deref() {
         Some(job) => match launcher.stop(job).await {
             Ok(stopped) => stopped,
             Err(err) => {
@@ -406,8 +417,12 @@ async fn stop_repeat(State(launcher): State<Arc<Launcher>>, Path(id): Path<Strin
         },
         None => false,
     };
+    let job_ended = match job.as_deref() {
+        None => Some(true),
+        Some(id) => store.get(id).ok().flatten().map(|j| j.is_finished()),
+    };
     tracing::info!(repeat = %id, job_stopped, "repeat stopped");
-    Json(json!({"id": id, "stopped": true, "job_stopped": job_stopped})).into_response()
+    Json(json!({"id": id, "stopped": true, "job_stopped": job_stopped, "job_ended": job_ended, "already_removed": row.is_none()})).into_response()
 }
 
 /// `POST /v1/repeats/{id}/run` (0.2.63): its wait ends now, whatever it
@@ -826,6 +841,7 @@ async fn list_jobs(
             json!({
                 "id": job.id,
                 "image": job.image,
+                "image_id": job.image_id,
                 "job_key": job.job_key,
                 "concurrency_key": row.concurrency_key,
                 "repeat_id": row.repeat,
@@ -885,6 +901,7 @@ fn list_ended(launcher: &Launcher, limit: Option<&str>) -> Response {
             json!({
                 "id": job.id,
                 "image": job.image,
+                "image_id": job.image_id,
                 "job_key": job.job_key,
                 "concurrency_key": row.concurrency_key,
                 "repeat_id": row.repeat,
@@ -933,6 +950,9 @@ fn job_json(job: &JobRecord, with_logs: bool) -> Value {
         "reason": job.reason,
         "duration_secs": job.duration_secs(),
     });
+    if let Some(digest) = &job.image_id {
+        body["image_id"] = json!(digest);
+    }
     if job.oom_killed {
         body["oom_killed"] = Value::Bool(true);
     }
@@ -3347,6 +3367,62 @@ pub(crate) mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn repeat_cancellation_can_finish_a_run_after_the_first_stop_failed() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let push = json!({"image": WORKER, "repeat": {"after_secs": 120}}).to_string();
+        let (_, body) = send(&h.app, "POST", "/v1/jobs", Some(&push)).await;
+        let repeat = body["repeat_id"].as_str().unwrap();
+        started(&h, 1).await;
+        h.mock.fail_kill(true).await;
+        let path = format!("/v1/repeats/{repeat}");
+        let (_, first) = send(&h.app, "DELETE", &path, None).await;
+        assert_eq!(first["stopped"], true);
+        assert_eq!(first["job_stopped"], false);
+        assert_eq!(first["job_ended"], false);
+        assert_eq!(repeats(&h).await["repeats"], json!([]));
+        h.mock.fail_kill(false).await;
+        let (_, second) = send(&h.app, "DELETE", &path, None).await;
+        assert_eq!(second["already_removed"], true);
+        assert_eq!(second["job_ended"], true);
+        assert_eq!(h.mock.start_count().await, 1);
+        let count = h.mock.killed().await.len();
+        send(&h.app, "DELETE", &path, None).await;
+        assert_eq!(h.mock.killed().await.len(), count);
+    }
+
+    #[tokio::test]
+    async fn image_identity_is_recorded_and_listed_without_changing_callbacks() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let digest = format!("sha256:{}", "a".repeat(64));
+        h.mock.set_image_id(&digest).await;
+        let (_, body) = send(
+            &h.app,
+            "POST",
+            "/v1/jobs",
+            Some(&json!({"image": WORKER}).to_string()),
+        )
+        .await;
+        let id = body["id"].as_str().unwrap();
+        started(&h, 1).await;
+        // The image inspection happens immediately after start, before settling.
+        h.launcher.settled().await;
+        let record = h.launcher.store().get(id).unwrap().unwrap();
+        assert_eq!(record.image_id.as_deref(), Some(digest.as_str()));
+        let (_, status) = send(&h.app, "GET", &format!("/v1/jobs/{id}"), None).await;
+        assert_eq!(status["image_id"], digest);
+        let (_, running) = send(&h.app, "GET", "/v1/jobs?state=running", None).await;
+        assert_eq!(running["jobs"][0]["image_id"], digest);
+        assert!(crate::launcher::callback_body(&record)
+            .get("image_id")
+            .is_none());
+        send(&h.app, "DELETE", &format!("/v1/jobs/{id}"), None).await;
+        let (_, ended) = send(&h.app, "GET", "/v1/jobs?state=ended", None).await;
+        assert_eq!(ended["jobs"][0]["image_id"], digest);
+    }
+
     /// free slots meanwhile, and wait behind it once it is due.
     #[tokio::test]
     async fn a_repeat_comes_back_after_its_wait_and_is_owed_the_next_slot() {
@@ -3505,8 +3581,10 @@ pub(crate) mod tests {
         assert_eq!(stopped["job_stopped"], true);
         assert!(h.mock.killed().await.contains(&run3));
         assert_eq!(repeats(&h).await["repeats"], json!([]));
-        let (status, _) = send(&h.app, "DELETE", &format!("/v1/repeats/{repeat}"), None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, again) = send(&h.app, "DELETE", &format!("/v1/repeats/{repeat}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again["already_removed"], true);
+        assert_eq!(again["job_ended"], true);
         h.clock.set(next as u64 + 3600);
         crate::repeat::pass(&h.launcher).await;
         assert_eq!(h.mock.start_count().await, 5, "nothing after a stop");
