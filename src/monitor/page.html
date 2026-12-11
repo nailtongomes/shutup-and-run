@@ -267,3 +267,18 @@
     </div>
   </form>
 </dialog>
+
+<dialog id="repeat-env-dialog" class="wide">
+  <h2 data-t="repeat_edit"></h2>
+  <p id="repeat-env-target" class="mono"></p>
+  <p class="small muted" data-t="repeat_edit_help"></p>
+  <div id="repeat-env-rows"></div>
+  <div class="row"><input id="repeat-env-name" class="mono" autocomplete="off" spellcheck="false" aria-label="Environment name"><button type="button" id="repeat-env-add" data-t="repeat_env_add"></button></div>
+  <p id="repeat-env-note" class="small" aria-live="polite"></p>
+  <div class="row">
+    <button type="button" id="repeat-env-save" class="primary" data-t="save"></button>
+    <button type="button" id="repeat-env-check" hidden data-t="repeat_env_check"></button>
+    <button type="button" id="repeat-env-reload" data-t="repeat_env_reload"></button>
+    <button type="button" id="repeat-env-close" data-t="close"></button>
+  </div>
+</dialog>

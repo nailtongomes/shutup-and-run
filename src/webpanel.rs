@@ -4413,6 +4413,19 @@ mod tests {
         let (_, _, state, _) = call(&web, Call::get("/view/api/state").cookie(&view)).await;
         assert_eq!(state["screen"], true);
         assert_eq!(state["can"]["control"], false);
+        // Environment names and edits belong only to the administrator.
+        for path in ["/api/repeats/environment", "/api/repeats/environment/save"] {
+            for request in [
+                Call::post(path, json!({})),
+                Call::post(path, json!({})).cookie(&view),
+            ] {
+                assert_eq!(
+                    call(&web, request).await.0,
+                    StatusCode::UNAUTHORIZED,
+                    "{path}"
+                );
+            }
+        }
 
         // Not allowed: cancelling, and a job that is not running there.
         let (status, ..) = call(

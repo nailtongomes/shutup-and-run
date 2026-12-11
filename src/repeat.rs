@@ -370,6 +370,7 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
     };
     json!({
         "id": row.id,
+        "revision": row.env_revision,
         "job_key": row.job_key,
         // Its name for people (0.2.68), from the env it keeps, as a run's.
         "label": label_of(&request),
@@ -470,6 +471,8 @@ mod tests {
         assert!(err.contains("repeat:"), "{err}");
 
         let row = RepeatRow {
+            env_revision: 0,
+            env_edit_id: None,
             id: "r".into(),
             job_key: None,
             request: "{}".into(),

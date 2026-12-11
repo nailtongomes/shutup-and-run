@@ -37,7 +37,13 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
             .route("/v1/maintenance/cleanup", post(cleanup))
             .route("/v1/diagnostics", get(diagnostics))
             .route("/v1/repeats", get(list_repeats))
-            .route("/v1/repeats/{id}", get(repeat_status).delete(stop_repeat))
+            .route(
+                "/v1/repeats/{id}",
+                get(repeat_status)
+                    .delete(stop_repeat)
+                    .patch(edit_repeat_env),
+            )
+            .route("/v1/repeats/{id}/environment", get(repeat_environment))
             .route("/v1/repeats/{id}/run", post(run_repeat))
             .route("/v1/upgrade", post(upgrade));
     }
@@ -301,6 +307,8 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
     if let Some(cron) = plan.schedule() {
         let now = launcher.now();
         let row = crate::store::RepeatRow {
+            env_revision: 0,
+            env_edit_id: None,
             id: id.clone(),
             job_key: key.clone(),
             request: stored,
@@ -381,6 +389,90 @@ async fn repeat_status(State(launcher): State<Arc<Launcher>>, Path(id): Path<Str
         .into_response(),
         Ok(None) => error_body(StatusCode::NOT_FOUND, "no such repeat", None),
         Err(err) => error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
+    }
+}
+
+fn environment_reply(row: &crate::store::RepeatRow) -> Response {
+    let mut response = Json(crate::repeat_env::metadata(row)).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Names and edit revision only: never the saved values.
+async fn repeat_environment(
+    State(launcher): State<Arc<Launcher>>,
+    Path(id): Path<String>,
+) -> Response {
+    match launcher.store().repeat(&id) {
+        Ok(Some(row)) => environment_reply(&row),
+        Ok(None) => error_body(StatusCode::NOT_FOUND, "no such repeat", None),
+        Err(_) => error_body(StatusCode::BAD_GATEWAY, "repeat history unavailable", None),
+    }
+}
+
+async fn edit_repeat_env(
+    State(launcher): State<Arc<Launcher>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let patch: crate::repeat_env::Patch = match serde_json::from_slice(&body) {
+        Ok(patch) => patch,
+        Err(_) => return bad_request("invalid environment edit JSON"),
+    };
+    if let Err(e) = patch.check() {
+        return bad_request(e);
+    }
+    // The scheduler reads the kept request under this same lock. An already
+    // admitted job owns its old StartSpec, so no running process is changed.
+    let _one = launcher.managed_pass.lock().await;
+    let store = launcher.store();
+    let row = match store.repeat(&id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return error_body(StatusCode::NOT_FOUND, "no such repeat", None),
+        Err(_) => return error_body(StatusCode::BAD_GATEWAY, "repeat history unavailable", None),
+    };
+    let request = match patch.updated(&row) {
+        Ok(value) => value,
+        Err(e) => return bad_request(&e),
+    };
+    let replay = row.env_edit_id.as_deref() == Some(&patch.edit_id)
+        && row.env_revision == patch.revision + 1
+        && serde_json::from_str::<Value>(&row.request).ok().as_ref() == Some(&request);
+    if replay {
+        return environment_reply(&row);
+    }
+    if row.env_revision != patch.revision || row.env_edit_id.as_deref() == Some(&patch.edit_id) {
+        return error_body(
+            StatusCode::CONFLICT,
+            "environment changed; reload before saving",
+            Some(
+                json!({"code":"REPEAT_ENV_CONFLICT", "hint":crate::hints::hint("REPEAT_ENV_CONFLICT")}),
+            ),
+        );
+    }
+    match store.edit_repeat_env(&id, patch.revision, &request.to_string(), &patch.edit_id) {
+        Ok(true) => {
+            let mut edited = row;
+            edited.env_revision += 1;
+            edited.env_edit_id = Some(patch.edit_id);
+            edited.request = request.to_string();
+            tracing::info!(repeat = %id, revision = edited.env_revision, "repeat environment edited");
+            environment_reply(&edited)
+        }
+        Ok(false) => error_body(
+            StatusCode::CONFLICT,
+            "environment changed; reload before saving",
+            Some(
+                json!({"code":"REPEAT_ENV_CONFLICT", "hint":crate::hints::hint("REPEAT_ENV_CONFLICT")}),
+            ),
+        ),
+        Err(_) => error_body(
+            StatusCode::BAD_GATEWAY,
+            "repeat history unavailable; read edit state before retrying",
+            None,
+        ),
     }
 }
 
@@ -4431,6 +4523,201 @@ pub(crate) mod tests {
         assert_eq!(
             push_waits(&h.app, &again).await,
             (StatusCode::CONFLICT, None)
+        );
+    }
+    #[tokio::test]
+    async fn environment_edits_preserve_running_jobs_and_cron_bookkeeping() {
+        for scheduled in [false, true] {
+            let h = server_harness(2, "");
+            prepared(&h.app, WORKER).await;
+            let plan = if scheduled {
+                json!({"cron":"* * * * *"})
+            } else {
+                json!({"after_secs":60})
+            };
+            let body = json!({"image":WORKER,"job_key":"same-task","command":["echo","unchanged"],"env":{"KEY":"old-value","REMOVE":"old-removed"},"repeat":plan}).to_string();
+            let (_, made) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+            let id = if scheduled {
+                made["id"].as_str()
+            } else {
+                made["repeat_id"].as_str()
+            }
+            .unwrap();
+            h.launcher.settled().await;
+            let before = h.launcher.store().repeat(id).unwrap().unwrap();
+            let path = format!("/v1/repeats/{id}");
+            let meta_path = format!("{path}/environment");
+            let (_, meta) = send(&h.app, "GET", &meta_path, None).await;
+            assert_eq!(meta["revision"], 0);
+            assert_eq!(meta["names"], json!(["KEY", "REMOVE"]));
+            assert!(!meta.to_string().contains("old-value"));
+            let value = " \r\n\"ação🔑\\$= ";
+            let patch = json!({"revision":0,"edit_id":"edit-once","set":{"KEY":value,"EMPTY":""},"remove":["REMOVE"]}).to_string();
+            let (status, edited) = send(&h.app, "PATCH", &path, Some(&patch)).await;
+            assert_eq!(status, StatusCode::OK, "{edited}");
+            crate::contract::check_value_schema(
+                "job-result.schema.json#/$defs/repeat-environment",
+                &edited,
+            );
+            assert_eq!(edited["revision"], 1);
+            assert_eq!(edited["edit_id"], "edit-once");
+            assert!(!edited.to_string().contains(value));
+            let mut after = h.launcher.store().repeat(id).unwrap().unwrap();
+            let request: Value = serde_json::from_str(&after.request).unwrap();
+            assert_eq!(request["env"]["KEY"], value);
+            assert_eq!(request["env"]["EMPTY"], "");
+            assert!(request["env"].get("REMOVE").is_none());
+            after.request = before.request.clone();
+            after.env_revision = before.env_revision;
+            after.env_edit_id = before.env_edit_id.clone();
+            assert_eq!(
+                after, before,
+                "all scheduler fields and original request metadata stay intact"
+            );
+            if !scheduled {
+                let spec = h.mock.specs().await.pop().unwrap();
+                assert!(spec.env.contains(&"KEY=old-value".into()));
+                crate::repeat::pass(&h.launcher).await;
+                assert_eq!(h.mock.start_count().await, 1);
+                h.clock.set(1_700_000_100);
+                h.mock.stop(before.last_job.as_deref().unwrap(), 0).await;
+                h.launcher.reap_once().await.unwrap();
+                crate::repeat::pass(&h.launcher).await;
+            }
+            let next = h.launcher.store().repeat(id).unwrap().unwrap().next_at;
+            h.clock.set(next as u64);
+            crate::repeat::pass(&h.launcher).await;
+            h.launcher.settled().await;
+            let spec = h.mock.specs().await.pop().unwrap();
+            assert!(spec.env.contains(&format!("KEY={value}")));
+            assert!(spec.env.contains(&"EMPTY=".into()));
+            assert!(!spec.env.iter().any(|v| v.starts_with("REMOVE=")));
+            assert_eq!(h.launcher.store().repeat_count().unwrap(), 1);
+            assert_eq!(
+                h.launcher
+                    .store()
+                    .repeat(id)
+                    .unwrap()
+                    .unwrap()
+                    .job_key
+                    .as_deref(),
+                Some("same-task")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn two_environment_editors_conflict_and_lost_response_replays_are_safe() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let (_, made) = send(
+            &h.app,
+            "POST",
+            "/v1/jobs",
+            Some(&json!({"image":WORKER,"repeat":{"cron":"0 23 * * *"}}).to_string()),
+        )
+        .await;
+        let id = made["id"].as_str().unwrap();
+        let path = format!("/v1/repeats/{id}");
+        let a = json!({"revision":0,"edit_id":"tab-a","set":{"KEY":"a"}}).to_string();
+        let b = json!({"revision":0,"edit_id":"tab-b","set":{"KEY":"b"}}).to_string();
+        let (one, two) = tokio::join!(
+            send(&h.app, "PATCH", &path, Some(&a)),
+            send(&h.app, "PATCH", &path, Some(&b))
+        );
+        let winner = if one.0 == StatusCode::OK {
+            assert_eq!(two.0, StatusCode::CONFLICT);
+            &a
+        } else {
+            assert_eq!(one.0, StatusCode::CONFLICT);
+            assert_eq!(two.0, StatusCode::OK);
+            &b
+        };
+        let row = h.launcher.store().repeat(id).unwrap().unwrap();
+        assert_eq!(row.env_revision, 1);
+        let (status, replay) = send(&h.app, "PATCH", &path, Some(winner)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replay["revision"], 1);
+        assert_eq!(h.launcher.store().repeat(id).unwrap().unwrap(), row);
+        let mut changed: Value = serde_json::from_str(winner).unwrap();
+        changed["set"]["KEY"] = json!("different");
+        assert_eq!(
+            send(&h.app, "PATCH", &path, Some(&changed.to_string()))
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            h.mock.start_count().await,
+            0,
+            "editing a cron starts no job"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_environment_edits_leave_no_partial_changes() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let (_, made) = send(
+            &h.app,
+            "POST",
+            "/v1/jobs",
+            Some(
+                &json!({"image":WORKER,"env":{"KEEP":"original"},"repeat":{"cron":"0 23 * * *"}})
+                    .to_string(),
+            ),
+        )
+        .await;
+        let id = made["id"].as_str().unwrap();
+        let path = format!("/v1/repeats/{id}");
+        let before = h.launcher.store().repeat(id).unwrap().unwrap();
+        let edits = [
+            json!({}),
+            json!({"set":{"BAD-NAME":"secret-not-echoed"}}),
+            json!({"set":{"NUL":"\u{0}"}}),
+            json!({"set":{"LONG":"a".repeat(16*1024+1)}}),
+            json!({"remove":["KEEP","KEEP"]}),
+            json!({"set":{"KEEP":"new"},"remove":["KEEP"]}),
+            json!({"image":"another-image","set":{"A":"b"}}),
+        ];
+        for mut edit in edits {
+            edit["revision"] = json!(0);
+            edit["edit_id"] = json!("invalid-edit");
+            let (status, body) = send(&h.app, "PATCH", &path, Some(&edit.to_string())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(!body.to_string().contains("secret-not-echoed"));
+            assert_eq!(h.launcher.store().repeat(id).unwrap().unwrap(), before);
+        }
+        assert_eq!(
+            send(&h.app, "GET", "/v1/repeats/unknown/environment", None)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let request = Request::builder()
+            .uri(format!("{path}/environment"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            h.app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            harness(2)
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(&path)
+                        .method("PATCH")
+                        .header("authorization", format!("Bearer {TOKEN}"))
+                        .body(Body::from("{}"))
+                        .unwrap()
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
         );
     }
 }

@@ -278,3 +278,28 @@ shutup-and-run monitor web-credential [--dir DIR]
 ```
 
 Without Docker, the same binary runs it: `shutup-and-run monitor web --dir /var/lib/shutup-and-run-monitor`, as a service of yours behind the proxy. The data folder is the one `monitor.json` lives in.
+
+## Editing recurring environment variables (unreleased)
+
+In a server's repeats table, **Edit environment** works for intervals and cron.
+Existing values remain on the worker. Each name starts as **Keep**: an untouched
+blank field does not erase a secret. Choose **Replace** to enter a new value
+(an explicit empty value is allowed), or **Remove** to delete it. Add new names
+with the name field. The confirmation lists names and operations only.
+
+Text is literal, including spaces, quotes, Unicode and `=`. Browsers normalize
+textarea line endings; for an exact CRLF value, enable **JSON string** and enter
+a JSON string such as `"first\r\nsecond"`. Stored-value references work in new
+values. Editing changes the next execution and leaves the current container,
+schedule, ID and history intact. A competing edit requires reloading. If a reply
+is lost, the panel reads the revision and edit ID instead of sending the edit
+again. Close the dialog to discard its secret drafts.
+
+The repeats table has a text filter for task name, image, selected server and
+state. Each machine shows its last successful reading and last check. A reading
+older than 45 seconds is marked stale and excluded from current overview totals.
+Polling reads at most four workers at once, publishes each result immediately,
+and gives each worker a 15-second cycle budget. Twenty healthy machines can be
+managed without a slow worker holding back the others. A `401`/`403`, including
+on an optional history read, stops that worker until an explicit operator retry.
+The monitor and public panel pages share a local SVG favicon.

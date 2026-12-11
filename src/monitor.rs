@@ -25,6 +25,8 @@
 
 #[path = "monitor/env_check.rs"]
 mod env_check;
+#[path = "monitor/repeat_edit.rs"]
+mod repeat_edit;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -44,6 +46,8 @@ use std::time::Duration;
 pub const PORT: u16 = 8789;
 /// How often each server is read: three small GETs.
 pub const POLL_SECS: u64 = 15;
+const POLL_PARALLEL: usize = 4;
+pub const STALE_SECS: i64 = 45;
 /// A server's diagnostics of its host (`GET /v1/diagnostics`, 0.2.61) are
 /// read this often: they sample the CPU for two seconds there.
 pub const DIAGNOSTICS_SECS: i64 = 300;
@@ -876,6 +880,21 @@ fn error_text(body: &[u8]) -> String {
         .collect()
 }
 
+// Older workers may lack optional routes. Authentication failures still stop
+// this machine immediately, including when its token expires during a cycle.
+async fn optional_json(
+    client: &reqwest::Client,
+    server: &Server,
+    path: &str,
+    seen: &Mutex<Option<String>>,
+) -> Result<Option<Value>, Fail> {
+    match call(client, server, reqwest::Method::GET, path, seen).await {
+        Ok(body) => Ok(serde_json::from_slice(&body).ok()),
+        Err(fail @ Fail::Stop(..)) => Err(fail),
+        Err(Fail::Keep(..)) => Ok(None),
+    }
+}
+
 /// The last ended jobs are asked again only when `/metrics` counts another
 /// one, or after this many seconds (0.2.62): one request less per server
 /// every 15 seconds, and a query less on the server.
@@ -919,28 +938,18 @@ async fn read(server: &Server, diagnose: bool, before: Before, now: i64) -> Resu
     let ended = if same {
         None
     } else {
-        Some(
-            call(&client, server, get.clone(), ENDED_PATH, &seen)
-                .await
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()),
-        )
+        Some(optional_json(&client, server, ENDED_PATH, &seen).await?)
     };
     let diagnose = diagnose && has_diagnostics(&health);
     let repeats = if health["repeats"].as_u64().unwrap_or(0) > 0 {
-        call(&client, server, get.clone(), "/v1/repeats", &seen)
-            .await
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        optional_json(&client, server, "/v1/repeats", &seen).await?
     } else {
         None
     };
     let diagnostics = if diagnose {
         Some(
-            call(&client, server, get, "/v1/diagnostics", &seen)
-                .await
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            optional_json(&client, server, "/v1/diagnostics", &seen)
+                .await?
                 .filter(Value::is_object),
         )
     } else {
@@ -1165,6 +1174,7 @@ pub struct Monitor {
     /// The bursts this monitor sent, newest last (`SENT_FILE`).
     sent: Mutex<Vec<Sent>>,
     probes: Mutex<HashMap<String, env_check::Pending>>,
+    poll_gate: tokio::sync::Mutex<()>,
     /// The web panel's own findings, from its access log (0.2.59).
     pub(crate) panel_findings: std::sync::OnceLock<PanelFindings>,
     /// The web panel's watch links of one run (`{watch}`, 0.2.66): set
@@ -1226,6 +1236,12 @@ async fn read_relay(relay: &RelayServer) -> Result<(Value, Value, Value), (&'sta
 
 /// `read_relay`, and the servers reached through it (0.2.50; `[]` from an
 /// older relay).
+type RelayAnswer = Result<(Value, Value, Value, Value), (&'static str, String)>;
+async fn read_relay_owned(relay: RelayServer) -> (RelayServer, RelayAnswer) {
+    let answer = read_relay_all(&relay).await;
+    (relay, answer)
+}
+
 async fn read_relay_all(
     relay: &RelayServer,
 ) -> Result<(Value, Value, Value, Value), (&'static str, String)> {
@@ -1327,6 +1343,7 @@ impl Monitor {
             wake: tokio::sync::Notify::new(),
             log,
             probes: Mutex::new(HashMap::new()),
+            poll_gate: tokio::sync::Mutex::new(()),
             screen: Mutex::new(None),
             screen_turn: tokio::sync::watch::channel(0).0,
             screen_port: std::sync::OnceLock::new(),
@@ -1341,8 +1358,10 @@ impl Monitor {
         }))
     }
 
-    /// Reads every server that is not stopped, all at once.
+    /// Read non-stopped servers with bounded parallelism; publish each result immediately.
     pub async fn poll_all(&self) {
+        let _cycle = self.poll_gate.lock().await;
+        use futures_util::StreamExt;
         env_check::expire(self);
         let started = crate::status::now_unix();
         let (servers, plan): (Vec<Server>, Vec<(bool, Before)>) = {
@@ -1365,16 +1384,34 @@ impl Monitor {
                 .unzip()
         };
         let relays: Vec<RelayServer> = self.book.lock().expect("book").relays.clone();
-        let (results, relay_results) = futures_util::future::join(
-            futures_util::future::join_all(
-                servers
-                    .iter()
-                    .zip(plan)
-                    .map(|(server, (due, before))| read(server, due, before, started)),
-            ),
-            futures_util::future::join_all(relays.iter().map(read_relay_all)),
-        )
-        .await;
+        let server_reads = futures_util::stream::iter(servers.into_iter().zip(plan))
+            .map(|(server, (due, before))| async move {
+                let result = tokio::time::timeout(
+                    Duration::from_secs(POLL_SECS),
+                    read(&server, due, before, started),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(Fail::Keep(
+                        UNREACHABLE,
+                        "server read exceeded its time budget".into(),
+                    ))
+                });
+                self.apply_server(&server, result, crate::status::now_unix());
+            })
+            .buffer_unordered(POLL_PARALLEL)
+            .collect::<Vec<_>>();
+        let relay_reads = async {
+            let mut pending = futures_util::stream::iter(relays)
+                .map(read_relay_owned)
+                .buffer_unordered(2);
+            let mut results: Vec<(RelayServer, RelayAnswer)> = Vec::new();
+            while let Some(result) = pending.next().await {
+                results.push(result);
+            }
+            results
+        };
+        let (_, relay_results) = futures_util::future::join(server_reads, relay_reads).await;
         let now = crate::status::now_unix();
         // (relay, PC, when it was last seen connected) to keep in monitor.json.
         let mut sightings: Vec<(String, String, i64)> = Vec::new();
@@ -1382,8 +1419,8 @@ impl Monitor {
         {
             let book = self.book.lock().expect("book");
             let mut seen = self.relays_seen.lock().expect("relays");
-            for (relay, result) in relays.iter().zip(relay_results) {
-                if !book.relays.contains(relay) {
+            for (relay, result) in relay_results {
+                if !book.relays.contains(&relay) {
                     continue;
                 }
                 let s = seen.entry(relay.name.clone()).or_default();
@@ -1453,24 +1490,22 @@ impl Monitor {
                 log.raw(&format!("monitor: keeping the PCs seen: {e}"));
             }
         }
+        self.observe_tick(crate::status::now_unix());
+    }
+
+    fn apply_server(&self, server: &Server, result: Result<Answer, Fail>, now: i64) {
         let book = self.book.lock().expect("book");
-        let mut seen = self.seen.lock().expect("seen");
-        for (server, result) in servers.iter().zip(results) {
-            // Edited or removed while it was read: the answer is the old one's.
-            if !book.servers.contains(server) {
-                continue;
-            }
-            let line = seen
-                .entry(server.name.clone())
-                .or_default()
-                .apply(result, now);
-            if let (Some(line), Some(log)) = (line, &self.log) {
-                log.raw(&format!("monitor: {}: {line}", server.name));
-            }
+        if !book.servers.contains(server) {
+            return;
         }
-        drop(seen);
-        drop(book);
-        self.observe_tick(now);
+        let mut seen = self.seen.lock().expect("seen");
+        let line = seen
+            .entry(server.name.clone())
+            .or_default()
+            .apply(result, now);
+        if let (Some(line), Some(log)) = (line, &self.log) {
+            log.raw(&format!("monitor: {}: {line}", server.name));
+        }
     }
 
     /// One pass of `src/observe.rs` over what was just read.
@@ -1541,6 +1576,7 @@ impl Monitor {
                     "stopped": s.stopped,
                     "checked_at": s.checked_at,
                     "ok_at": s.ok_at,
+                    "stale": s.ok_at.is_none_or(|at| crate::status::now_unix() - at > STALE_SECS),
                     "failing_since": s.failing_since,
                     "health": s.health,
                     "jobs": s.jobs,
@@ -1827,6 +1863,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/cancel", post(cancel))
         .route("/api/repeats/stop", post(stop_repeat))
         .route("/api/repeats/check", post(check_repeat))
+        .route("/api/repeats/environment", post(repeat_edit::metadata))
+        .route("/api/repeats/environment/save", post(repeat_edit::save))
         .route("/api/repeats/run", post(run_repeat))
         .route("/api/cron", post(cron_preview))
         .route("/api/reuse", post(reuse))
@@ -1934,6 +1972,7 @@ pub(crate) fn shell(lang: &str, title: &str, script: &str, body: &str) -> String
         "<!doctype html>\n<html lang=\"{html_lang}\" data-lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <meta name=\"color-scheme\" content=\"light dark\">\n<title>{title}</title>\n\
+         <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n\
          <link rel=\"stylesheet\" href=\"/style.css\">\n<script src=\"/ui/theme.js\"></script>\n{script}\
          </head>\n<body>\n{}\n</body>\n</html>\n",
         body.replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
@@ -1966,14 +2005,31 @@ pub(crate) fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/ui/core.js", asset(JS, include_str!("monitor/ui/core.js")))
         .route("/ui/net.js", asset(JS, include_str!("monitor/ui/net.js")))
         .route(
+            "/ui/repeat-env.js",
+            asset(JS, include_str!("monitor/ui/repeat-env.js")),
+        )
+        .route("/favicon.svg", get(favicon))
+        .route("/favicon.ico", get(favicon))
+        .route(
             "/ui/theme.js",
             asset(JS, include_str!("monitor/ui/theme.js")),
         )
         .route("/ui/i18n.js", asset(JS, I18N_JS.as_str()))
 }
 
+pub(crate) async fn favicon(headers: HeaderMap) -> Response {
+    static_file(
+        &headers,
+        "image/svg+xml",
+        include_str!("monitor/favicon.svg"),
+    )
+}
+
 /// Every asset `assets` serves: the web panel lets them through its gate.
-pub(crate) const ASSETS: [&str; 5] = [
+pub(crate) const ASSETS: [&str; 8] = [
+    "/favicon.svg",
+    "/favicon.ico",
+    "/ui/repeat-env.js",
     "/ui/net.js",
     "/style.css",
     "/ui/core.js",
@@ -7626,6 +7682,222 @@ pub(crate) mod tests {
                 }
             }
             assert!(named > 3, "{section}: the scan found the page's texts");
+        }
+    }
+    #[tokio::test]
+    async fn twenty_servers_publish_fast_reads_before_a_slow_one_with_bounded_concurrency() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = temp_dir("twenty-bounded");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut tasks = Vec::new();
+        for n in 0..20 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            monitor.book.lock().unwrap().servers.push(server(
+                &format!("s{n}"),
+                &format!("http://{}", listener.local_addr().unwrap()),
+                TOKEN,
+            ));
+            let (active, peak, release) = (active.clone(), peak.clone(), release.clone());
+            let app = Router::new().fallback(axum::routing::any(move |uri: axum::http::Uri| {
+                let (active, peak, release) = (active.clone(), peak.clone(), release.clone());
+                async move {
+                    if uri.path() == "/health" {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        if n == 0 {
+                            release.notified().await;
+                        } else {
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                        }
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        Json(json!({"accepting":true,"repeats":0})).into_response()
+                    } else if uri.path() == "/metrics" {
+                        "".into_response()
+                    } else {
+                        Json(json!({"jobs":[]})).into_response()
+                    }
+                }
+            }));
+            tasks.push(tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            }));
+        }
+        let copied = monitor.clone();
+        let polling = tokio::spawn(async move {
+            copied.poll_all().await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if monitor
+                    .seen
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|s| s.ok_at.is_some())
+                    .count()
+                    == 19
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            !polling.is_finished(),
+            "fast results are visible while slow server still waits"
+        );
+        assert!((2..=POLL_PARALLEL).contains(&peak.load(Ordering::SeqCst)));
+        release.notify_one();
+        polling.await.unwrap();
+        assert_eq!(
+            monitor
+                .seen
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|s| s.ok_at.is_some())
+                .count(),
+            20
+        );
+        assert!(monitor.state(crate::hints::Lang::En)["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["stale"] == false));
+        monitor.seen.lock().unwrap().get_mut("s0").unwrap().ok_at =
+            Some(crate::status::now_unix() - STALE_SECS - 1);
+        assert_eq!(
+            monitor.state(crate::hints::Lang::En)["servers"][0]["stale"],
+            true
+        );
+        for task in tasks {
+            task.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn monitor_environment_edit_resolves_only_new_values_and_rejects_changed_target() {
+        let (url, launcher, _) = worker_as(30, "server", "pull_policy = \"missing\"").await;
+        let monitor = Monitor::open(&temp_dir("repeat-edit-proxy"), None).unwrap();
+        monitor
+            .book
+            .lock()
+            .unwrap()
+            .servers
+            .push(server("s1", &url, TOKEN));
+        monitor
+            .book
+            .lock()
+            .unwrap()
+            .kv
+            .insert("KEY".into(), " \r\nsecret=$=ação{i} ".into());
+        let app = router(monitor.clone());
+        let client = reqwest::Client::new();
+        let made:Value=client.post(format!("{url}/v1/jobs")).bearer_auth(TOKEN).json(&json!({"image":"alpine","env":{"OLD":"old-secret","KEEP":"kept-secret"},"repeat":{"cron":"* * * * *"}})).send().await.unwrap().json().await.unwrap();
+        let id = made["id"].as_str().unwrap();
+        let query = json!({"name":"s1","id":id});
+        let (status, meta) = answer(
+            &app,
+            local("POST", "/api/repeats/environment", Some(query.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{meta}");
+        assert_eq!(meta["environment"]["names"], json!(["KEEP", "OLD"]));
+        assert!(!meta.to_string().contains("secret"));
+        let edit = json!({"name":"s1","id":id,"binding":meta["binding"],"patch":{"revision":0,"edit_id":"proxy-test","set":{"NEW":"{{kv.KEY}}","EMPTY":""},"remove":["OLD"]}});
+        let before = launcher.store().repeat(id).unwrap().unwrap();
+        let (status, saved) = answer(
+            &app,
+            local("POST", "/api/repeats/environment/save", Some(edit.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["environment"]["revision"], 1);
+        assert!(!saved.to_string().contains("secret"));
+        let row = launcher.store().repeat(id).unwrap().unwrap();
+        let request: Value = serde_json::from_str(&row.request).unwrap();
+        assert_eq!(
+            request["env"],
+            json!({"KEEP":"kept-secret","NEW":" \r\nsecret=$=ação{i} ","EMPTY":""})
+        );
+        assert_eq!(row.next_at, before.next_at);
+        assert!(!monitor.dir.join(SENT_FILE).exists());
+        assert_eq!(
+            answer(
+                &app,
+                local("POST", "/api/repeats/environment/save", Some(edit.clone()))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        monitor.book.lock().unwrap().servers[0].token = "changed-token-value".into();
+        assert_eq!(
+            answer(
+                &app,
+                local("POST", "/api/repeats/environment/save", Some(edit))
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            launcher.store().repeat(id).unwrap().unwrap().env_revision,
+            1
+        );
+    }
+    #[tokio::test]
+    async fn authentication_failure_on_an_optional_read_stops_only_that_machine() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for code in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let copies = hits.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let app = Router::new().fallback(axum::routing::any(move |uri: axum::http::Uri| {
+                let hits = copies.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    if uri.path() == "/health" {
+                        Json(json!({"repeats":1})).into_response()
+                    } else if uri.path() == "/metrics" {
+                        "".into_response()
+                    } else if uri.query().is_some_and(|q| q.contains("ended")) {
+                        code.into_response()
+                    } else {
+                        Json(json!({"jobs":[]})).into_response()
+                    }
+                }
+            }));
+            let serving = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let monitor = Monitor::open(&temp_dir(&format!("optional-auth-{code}")), None).unwrap();
+            monitor
+                .book
+                .lock()
+                .unwrap()
+                .servers
+                .push(server("expired", &url, TOKEN));
+            monitor.poll_all().await;
+            assert!(monitor.seen.lock().unwrap()["expired"].stopped);
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                4,
+                "never request repeats after refused history read"
+            );
+            monitor.poll_all().await;
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                4,
+                "stopped machines wait for operator retry"
+            );
+            serving.abort();
         }
     }
 }

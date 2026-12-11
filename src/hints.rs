@@ -49,6 +49,7 @@ const GENERIC: (&str, &str) = (
 
 /// Code, English, Portuguese.
 pub const CATALOG: &[(&str, &str, &str)] = &[
+    ("REPEAT_ENV_CONFLICT", "Reload the recurring task before editing again; another environment revision was saved.", "Recarregue a tarefa recorrente antes de editar novamente; outra revisão do ambiente foi salva."),
     ("HTTP_ERROR", "Check the response status and task state before retrying; keep request_id and CF-Ray for diagnosis.", "Confira o status da resposta e o estado da tarefa antes de tentar de novo; guarde request_id e CF-Ray para diagnóstico."),
     ("HTTP_INVALID_RESPONSE", "The intermediary did not return valid JSON. Check the task state before repeating a write.", "O intermediário não retornou JSON válido. Confira o estado da tarefa antes de repetir uma escrita."),
     ("HTTP_NETWORK_ERROR", "Check connectivity and the task state. A lost connection does not confirm the operation failed.", "Confira a conexão e o estado da tarefa. Uma conexão perdida não confirma que a operação falhou."),
