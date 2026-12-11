@@ -499,7 +499,8 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/monitor-browser" --no-audit --no-fund playwright@1.62.1
           export NODE_PATH="$RUNNER_TEMP/monitor-browser/node_modules"
-          export CHROMIUM="$(command -v google-chrome)"
+          CHROMIUM="$(command -v google-chrome)"
+          export CHROMIUM
           python3 tests/monitor/browser-fixture.py target/release/shutup-and-run
       # Pull mode end to end: the mock poll URL offers tasks, this worker
       # runs them and calls back, and one task that hangs is killed.
