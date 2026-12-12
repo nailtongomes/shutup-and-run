@@ -827,3 +827,36 @@ and resource shortage as additional admission conditions. Existing repeats
 keep their definitions after a reduction. The limit on new interval repeat
 registrations uses the effective capacity. When several repeats are due, the
 oldest due time takes priority and creation order breaks ties.
+
+### Reading fleet reports (0.3.5)
+
+The [administrative summary](schemas/monitor-report.schema.json) at
+`GET /api/automations` has independent denominators. `fleet.online` needs
+a fresh reading and a usable repeat listing when repeats exist.
+`capacity.servers_reporting` needs fresh slot counts. A server can
+contribute slots even if its repeat listing failed. At zero coverage a sum
+of zero means no observations. `slots_free` adds reported free slots after
+reservations. Admission still checks resources, drain and concurrency.
+Servers expose `max_jobs_per_key` on authenticated `GET /health` for
+preflight. Older versions can omit it.
+
+`data_quality` counts missing capacity reports, missing repeat lists on
+responding servers and partial reads, including unavailable history or
+diagnostics. Readings older than 45 seconds and failed main polls are
+excluded. Last good optional readings survive temporary failures. On
+`/api/state`, `ended_at`, `repeats_at` and `diagnostics_at` are Unix seconds
+of successful samples, with corresponding `*_failed` flags.
+
+One or two consecutive failures (`REPEAT_WARNING`) or a start failure
+(`REPEAT_START_FAILED`) count once in `warning`. Three or more consecutive
+failures count in `failing` instead. `overdue` can overlap. Paused tasks,
+draining and upgrading servers generate no task alerts. A task can have
+several reasons. Group by server and ID. Recommendations such as
+`INSPECT_RECENT_RUNS` and `WAIT_FOR_FRESH_DATA` are advisory. The optional
+`since` is the scheduled or start time where known. Repeat statistics
+exclude administrative cancellations from the failure streak and the
+success ratio. They remain in recent runs. `last_failure` covers the
+sample scanned for the daily statistics and current streak.
+
+The [public analysis summary](schemas/analysis-report.schema.json) uses
+counts and pseudonyms only. See [compact mode](MONITOR-WEB.md#compact-analysis).

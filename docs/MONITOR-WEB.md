@@ -341,3 +341,16 @@ describes the cleanup's scope on a shared Docker daemon.
 To correct a machine's visible name, select **Edit** on its server card and use
 **Save display name**. The name is stored by the monitor. The same server ID is
 used by existing templates, client links and API calls.
+
+### Compact analysis
+
+Append `?compact=1` to today's analysis link to read a small report from
+the monitor's existing samples. This takes precedence over `ended`, makes
+no worker requests and omits individual jobs and historical series.
+Both formats include `summary` and `data_quality`. The ended sample counts
+only the available rows and may differ between formats. Consult
+`ended.available` and `ended.stale` before interpreting zeros.
+`answers` describes the last poll. Check `stale` and add the elapsed time
+since `generated_at` to `last_success_age_secs` before using an older report.
+Each format has its own 60-second cache. Treat recommendations as prompts
+to investigate. Nothing is executed. Keep the link secret.

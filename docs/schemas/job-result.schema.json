@@ -312,6 +312,7 @@
                 "null"
               ]
             },
+            "last_failure": { "type": ["integer", "null"] },
             "last_success": {
               "type": [
                 "number",

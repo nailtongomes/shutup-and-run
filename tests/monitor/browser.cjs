@@ -37,8 +37,11 @@ async function checkFleet(browser, lang, width) {
     first.health.slots_free = 4;
     first.health.slots_used = 4;
     first.health.slots_total = 8;
+    first.health.max_jobs_per_key = 1;
+    first.ended.jobs[0].reason = 'launcher_kill';
     first.repeats.yielding = 0;
     const failed = first.repeats.repeats.at(-1);
+    failed.stats = {...failed.stats, consecutive_failures:3};
     failed.failures = 3;
     failed.state = 'backoff';
     snapshot.servers = [first, second, ...Array.from({length: 18}, (_, index) => {
@@ -54,6 +57,11 @@ async function checkFleet(browser, lang, width) {
         server.health.machine.min_free_disk_bytes = 1024 ** 3;
         server.health.machine.disk_free_bytes = 512 * 1024 ** 2;
         server.health.machine.shortage = null;
+      }
+      if (index === 4) {
+        server.repeats_failed = true;
+        server.ended_failed = true;
+        server.ended = null;
       }
       if (index === 2) server.code = 'MONITOR_UNREACHABLE';
       return server;
@@ -88,6 +96,18 @@ async function checkFleet(browser, lang, width) {
     assert.deepEqual(ranks, [...ranks].sort((a,b) => a-b));
     assert.match(await page.locator('#servers [data-select="worker-2"]').locator('..').textContent(), /Disk below minimum|Disco abaixo do mínimo/);
     assert.match(await page.locator('#servers [data-select="rpa-server"]').locator('../..').textContent(), /4\/8 (in use|em uso)/);
+    assert.match(await page.locator('#coverage').textContent(), /19.*20/);
+    await page.locator('#server-search').fill('Operaç');
+    assert.equal(await page.locator('.server-card:visible').count(),1);
+    await page.locator('#server-search').fill('rpa-server');
+    assert.equal(await page.locator('.server-card:visible').count(),1);
+    await page.locator('#server-search').fill('');
+    await page.locator('#server-filter').selectOption('attention');
+    assert.equal(await page.locator('.server-card:visible:not([data-rank="0"])').count(),0);
+    await page.locator('#servers [data-select="worker-5"]').click();
+    assert.match(await page.locator('#detail').textContent(), /Recorrências indisponíveis|Recurring jobs unavailable/);
+    assert.match(await page.locator('#ended-table').textContent(), /Histórico indisponível|History unavailable/);
+    await page.locator('#server-filter').selectOption('all');
     const attention = page.locator('#attention-link');
     await attention.click();
     await page.waitForFunction(() => document.querySelector('#attention').getBoundingClientRect().top >= 0 &&
@@ -111,6 +131,7 @@ async function checkFleet(browser, lang, width) {
         const rect = button.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth;
       })), 'recurring actions fit without horizontal scrolling');
+      assert.match(await page.locator('#ended-summary').textContent(), /cancelled|canceladas/);
       await page.locator('#ended-card summary').click();
       await page.locator('#ended-table [data-sort="ended:ended_at"]').click();
       assert.equal(await page.locator('#ended-table th[aria-sort="ascending"]').count(), 1);

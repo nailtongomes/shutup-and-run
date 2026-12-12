@@ -23,7 +23,7 @@
 //! changes the token or asks again, so a wrong token never reaches the
 //! server's ban (`auth_failures`); a `403` (this PC is banned) stops it too.
 
-mod automation;
+pub(crate) mod automation;
 #[path = "monitor/env_check.rs"]
 mod env_check;
 #[path = "monitor/repeat_edit.rs"]
@@ -1064,6 +1064,12 @@ struct Seen {
     ended: Option<Value>,
     ended_mark: Option<String>,
     ended_at: Option<i64>,
+    ended_failed: bool,
+    ended_attempt: Option<i64>,
+    repeats_at: Option<i64>,
+    repeats_failed: bool,
+    diagnostics_at: Option<i64>,
+    diagnostics_failed: bool,
     repeats: Option<Value>,
     diagnostics: Option<Value>,
     /// When the diagnostics were last asked for, answered or not.
@@ -1103,14 +1109,32 @@ impl Seen {
                 self.jobs = Some(answer.jobs);
                 self.metrics = Some(answer.metrics);
                 if let Some(ended) = answer.ended {
-                    self.ended = ended;
-                    self.ended_at = Some(now);
+                    self.ended_attempt = Some(now);
+                    self.ended_failed = true;
+                    if let Some(list) = ended.filter(|e| e["jobs"].is_array()) {
+                        self.ended_failed = false;
+                        self.ended = Some(list);
+                        self.ended_at = Some(now);
+                    }
                     self.ended_mark = Some(answer.ended_mark);
                 }
-                self.repeats = answer.repeats;
+                let list = answer.repeats.filter(|v| v["repeats"].is_array());
+                self.repeats_failed = self
+                    .health
+                    .as_ref()
+                    .is_some_and(|h| h["repeats"].as_u64().unwrap_or_default() > 0)
+                    && list.is_none();
+                if !self.repeats_failed {
+                    self.repeats = list;
+                    self.repeats_at = Some(now);
+                }
                 if let Some(diagnostics) = answer.diagnostics {
                     self.diagnosed_at = Some(now);
-                    self.diagnostics = diagnostics;
+                    self.diagnostics_failed = diagnostics.is_none();
+                    if diagnostics.is_some() {
+                        self.diagnostics = diagnostics;
+                        self.diagnostics_at = Some(now);
+                    }
                 }
             }
             Err(Fail::Stop(code, detail)) => {
@@ -1381,7 +1405,11 @@ impl Monitor {
                         .is_none_or(|at| started - at >= DIAGNOSTICS_SECS);
                     let before = kept.map_or_else(Before::default, |x| Before {
                         ended_mark: x.ended_mark.clone(),
-                        ended_at: x.ended_at,
+                        ended_at: if x.ended_failed {
+                            x.ended_attempt
+                        } else {
+                            x.ended_at
+                        },
                     });
                     (s.clone(), (due, before))
                 })
@@ -1593,6 +1621,13 @@ impl Monitor {
                     "jobs": s.jobs,
                     "metrics": s.metrics,
                     "ended": s.ended,
+                    "ended_at": s.ended_at,
+                    "ended_failed": s.ended_failed,
+                    "ended_unsupported": s.health.as_ref().and_then(|h| h["version"].as_str()).and_then(version_of).is_some_and(|v| v < vec![0,2,38]),
+                    "repeats_at": s.repeats_at,
+                    "repeats_failed": s.repeats_failed,
+                    "diagnostics_at": s.diagnostics_at,
+                    "diagnostics_failed": s.diagnostics_failed,
                     "repeats": s.repeats,
                     "diagnostics": s.diagnostics,
                     "history": s.history,
@@ -1672,7 +1707,7 @@ impl Monitor {
             answers: s.code.is_none() && s.ok_at.is_some(),
             jobs: s.jobs,
             health: s.health,
-            repeats: s.repeats,
+            repeats: if s.repeats_failed { None } else { s.repeats },
         })
     }
 
@@ -5293,6 +5328,39 @@ fn off() -> Result<ExitCode, String> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn partial_readings_preserve_samples_but_do_not_count_stale_tasks() {
+        let mut s = Seen::default();
+        let answer = |valid: bool| Answer {
+            health: json!({"repeats":1,"slots_total":4,"slots_used":6,"slots_free":0}),
+            jobs: json!({"jobs":[]}),
+            metrics: Metrics::default(),
+            ended: Some(valid.then(|| json!({"jobs":[]}))),
+            ended_mark: String::new(),
+            repeats: valid
+                .then(|| json!({"repeats":[{"id":"a","stats":{"consecutive_failures":3}}]})),
+            diagnostics: Some(valid.then(|| json!({"supported":true}))),
+        };
+        s.apply(Ok(answer(true)), 10);
+        s.apply(Ok(answer(false)), 25);
+        assert!(s.ended_failed && s.repeats_failed && s.diagnostics_failed);
+        assert_eq!(
+            (s.ended_at, s.repeats_at, s.diagnostics_at),
+            (Some(10), Some(10), Some(10))
+        );
+        assert!(s.ended.is_some() && s.repeats.is_some() && s.diagnostics.is_some());
+        let report = automation::summary(&json!({"now":25,"servers":[s]}));
+        assert_eq!(report["data_quality"]["repeat_lists_missing"], 1);
+        assert_eq!(report["capacity"]["overcommitted_servers"], 1);
+        assert_eq!(report["automations"]["failing"], 0);
+        s.apply(Ok(answer(true)), 40);
+        assert!(!s.ended_failed && !s.repeats_failed && !s.diagnostics_failed);
+        assert_eq!(
+            automation::summary(&json!({"now":40,"servers":[s]}))["automations"]["failing"],
+            1
+        );
+    }
+
     use super::*;
     use crate::launcher::Launcher;
     use crate::mock::MockRuntime;
@@ -8069,6 +8137,7 @@ pub(crate) mod tests {
         monitor.poll_all().await;
         let (status, report) = answer(&app, local("GET", "/api/automations", None)).await;
         assert_eq!(status, StatusCode::OK);
+        crate::contract::check_value_schema("monitor-report.schema.json", &report);
         assert_eq!(report["automations"]["scheduled"], 1);
         assert!(!report.to_string().contains("private-value"));
         let path = "/api/automations/manage";

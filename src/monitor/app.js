@@ -101,6 +101,37 @@ function machineProblem(machine = {}) {
   return shortage ? fmt(T.shortage, shortage.resource, bytes(shortage.free_bytes), bytes(shortage.needed_bytes)) : "";
 }
 
+function partialReadings(s) {
+  return [
+    (s.repeats_failed || (s.health?.repeats > 0 && !Array.isArray(s.repeats?.repeats))) && T.partial_repeats,
+    s.ended_failed && !s.ended_unsupported && T.partial_ended,
+    s.diagnostics_failed && T.partial_diag,
+  ].filter(Boolean);
+}
+
+const age = at => at ? fmt(T.ago_short, span(Math.max(0, state.now - at))) : "–";
+const searchServer = $("server-search"), filterServer = $("server-filter");
+searchServer.placeholder = T.filter_servers;
+searchServer.setAttribute("aria-label", T.filter_servers);
+filterServer.setAttribute("aria-label", T.server);
+for (const [key, label] of Object.entries({all:T.fleet_all, attention:T.fleet_attention, full:L.fleet_full, idle:L.fleet_idle, paused:T.fleet_paused})) {
+  filterServer.add(new Option(label, key));
+}
+function filterServers() {
+  const query = searchServer.value.toLowerCase().trim();
+  const filter = filterServer.value;
+  let visible = 0;
+  for (const el of $("servers").querySelectorAll(".server-card")) {
+    const button = el.querySelector("[data-select]");
+    const matches = filter === "all" || (filter === "paused" ? el.dataset.paused === "true" :
+      el.dataset.rank === ({attention:"0", full:"1", idle:"3"})[filter]);
+    el.hidden = !matches || !(button.dataset.select + " " + button.textContent).toLowerCase().includes(query);
+    if (!el.hidden) visible++;
+  }
+  $("server-empty").hidden = visible > 0 || !(query || filter !== "all");
+}
+searchServer.oninput = filterServer.onchange = filterServers;
+
 function serverStatus(server) {
   const h = server.health;
   if (server.code) return { rank: 0, tone: "bad", label: T.codes[server.code] || server.code };
@@ -109,6 +140,8 @@ function serverStatus(server) {
   const problem = machineProblem(h.machine);
   if (problem) return { rank: 0, tone: "bad", label: problem };
   if (h.upgrading || h.draining) return { rank: 0, tone: "warn", label: h.upgrading ? T.upgrading : T.draining };
+  const partial = partialReadings(server);
+  if (partial.length) return { rank: 0, tone: "warn", label: partial[0] };
   if (h.slots_free === 0 || h.slots_used >= h.slots_total) return { rank: 1, tone: "warn", label: L.full };
   if (h.slots_used === 0) return { rank: 3, tone: "ok", label: L.idle };
   return { rank: 2, tone: "ok", label: T.accepting };
@@ -117,18 +150,28 @@ function serverStatus(server) {
 function renderServers(servers) {
   const cards = servers.map(server => ({ server, ...serverStatus(server) }));
   cards.sort((a, b) => a.rank - b.rank || serverName(a.server).localeCompare(serverName(b.server)));
+  let reporting = 0, repeatsReporting = 0;
   const totals = [servers.length, 0, 0, 0, 0, 0, 0];
   for (const { server, rank } of cards) {
     if (rank === 1) totals[1]++;
     if (rank === 3) totals[2]++;
-    if (stale(server) || server.code) continue;
+    if (stale(server) || server.code || !Number.isInteger(server.health.slots_total) || !Number.isInteger(server.health.slots_used) || !Number.isInteger(server.health.slots_free)) continue;
+    reporting++;
     totals[3] += server.health.slots_used || 0;
     totals[4] += server.health.slots_total || 0;
     totals[5] += server.jobs?.jobs?.length || 0;
-    totals[6] += (server.repeats?.repeats || []).filter(failingRepeat).length;
+    if (server.repeats_failed || (server.health.repeats > 0 && !Array.isArray(server.repeats?.repeats))) continue;
+    repeatsReporting++;
+    if (!server.health.draining && !server.health.upgrading)
+      totals[6] += (server.repeats?.repeats || []).filter(r => r.state !== "paused" && r.stats?.consecutive_failures >= 3).length;
   }
   const labels = [L.server_plural, L.fleet_full, L.fleet_idle, T.slots, L.running_now, L.fleet_failing];
   const values = [...totals.slice(0, 3), fmt(L.slots_in_use, `${totals[3]}/${totals[4]}`), ...totals.slice(5)];
+  $("coverage").hidden = reporting === servers.length;
+  $("coverage").textContent = fmt(T.coverage,reporting,servers.length);
+  if (!reporting) values.fill("–",1);
+  if (!repeatsReporting) values[5] = "–";
+  else if (repeatsReporting < servers.length) values[5] += " · " + repeatsReporting + "/" + servers.length;
   $("fleet-summary").innerHTML = labels.map((label, i) => `<div><dt>${esc(label)}</dt><dd>${esc(values[i])}</dd></div>`).join("");
   $("servers").innerHTML = cards.map(({ server, tone, label, rank }) => {
     const h = server.health;
@@ -136,7 +179,7 @@ function renderServers(servers) {
     const id = esc(server.name);
     const name = esc(serverName(server));
     const chosen = server.name === selected;
-    return `<article class="server-card${chosen ? " selected" : ""}" data-rank="${rank}">
+    return `<article class="server-card${chosen ? " selected" : ""}" data-paused="${!!h?.draining}" data-rank="${rank}">
       <div class="server-card-top">
         <button type="button" class="link server-select" aria-pressed="${chosen}" data-select="${id}" title="${name}">${name}</button>
         <span class="server-health ${tone}" title="${esc(server.detail || label)}"><span class="dot ${tone}" aria-hidden="true"></span>${esc(label)}</span>
@@ -150,12 +193,17 @@ function renderServers(servers) {
       <button type="button" class="small fleet-push" data-push-server="${id}" aria-label="${esc(L.push_task)} · ${name}">${esc(L.push_task)}</button>
     </article>`;
   }).join("");
+  const empty = document.createElement("p");
+  empty.id = "server-empty";
+  empty.textContent = T.no_match;
+  $("servers").append(empty);
+  filterServers();
   return cards;
 }
 
 function renderAttention(cards) {
   const items = cards.filter(({ server, rank }) => rank === 0 && (server.health || server.code)).map(({ server, label, tone }) => [
-    serverName(server), label, tone, `<button type="button" data-select="${esc(server.name)}">${esc(L.open_server)}</button>`,
+    serverName(server), label, tone, `<button type="button" data-select="${esc(server.name)}">${esc(L.open_server)}</button>`, server.failing_since,
   ]);
   const tasks = new Map();
   for (const alert of state.operations?.attention || []) {
@@ -170,16 +218,18 @@ function renderAttention(cards) {
     const action = repeat?.stats
       ? `<button type="button" data-fleet="${esc(alert.id)}" data-machine="${esc(server.name)}">${esc(T.manage_task)}</button>`
       : `<button type="button" data-select="${esc(server.name)}">${esc(L.open_server)}</button>`;
-    items.push([[serverName(server), alert.job_key].filter(Boolean).join(" · "), reasons.join(" · "), "warn", action]);
+    items.push([[serverName(server), alert.job_key].filter(Boolean).join(" · "), reasons.join(" · "), "warn", action, alert.since]);
   }
   for (const finding of state.observe?.findings || []) {
     if (finding.acknowledged || finding.severity === "notice") continue;
-    items.push([findingWhere(finding), codeTitle(finding.code), SEV[finding.severity], `<button type="button" data-open-observation>${esc(T.observe_title)}</button>`]);
+    items.push([findingWhere(finding), codeTitle(finding.code), SEV[finding.severity], `<button type="button" data-open-observation>${esc(T.observe_title)}</button>`, finding.since]);
   }
+  const priority = {bad:0, warn:1};
+  items.sort((a,b) => (priority[a[2]] ?? 2) - (priority[b[2]] ?? 2) || (a[4] ?? Infinity) - (b[4] ?? Infinity));
   $("attention").hidden = $("attention-link").hidden = !items.length;
   $("attention-count").textContent = items.length;
-  $("attention-items").innerHTML = items.map(([name, reason, tone, action]) =>
-    `<li><span><b>${esc(name)}</b> <span class="${tone}">${esc(reason)}</span></span>${action}</li>`).join("");
+  $("attention-items").innerHTML = items.map(([name, reason, tone, action, since]) =>
+    `<li><span><b>${esc(name)}</b> <span class="${tone}">${esc(reason)}${since ? " · " + esc(age(since)) : ""}</span></span>${action}</li>`).join("");
 }
 
 function moveTo(element) {
@@ -308,6 +358,11 @@ function detail(s) {
       ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
     </div>
   </div>
+  <div class="small muted">${esc(T.read_ages)} · ${esc([[T.age_health,s.ok_at],[T.age_repeat,s.repeats_at],[T.age_ended,s.ended_at],[T.age_diag,s.diagnostics_at]]
+    .filter(([,at]) => at).map(([label,at]) => label+" "+age(at)).join(" · ") || T.pending_read)}
+    ${h ? " · "+esc(fmt(T.reserved_free,h.slots_free)) : ""}
+    ${h?.repeats_waiting ? " · "+esc(fmt(T.repeats_waiting,h.repeats_waiting)) : ""}</div>
+  ${partialReadings(s).length ? `<div class="small warn">${esc(partialReadings(s).join(" · "))}</div>` : ""}
   ${s.detail ? `<p class="small muted">${esc(s.detail)}</p>` : ""}
   ${s.hint ? `<p class="small muted">${esc(s.hint)}</p>` : ""}`;
 }
@@ -347,7 +402,7 @@ function repeatsCard(s) {
   list.sort((a, b) => Number(failingRepeat(b)) - Number(failingRepeat(a)));
   const turns = [s.repeats.yielding ? fmt(T.repeats_yielding, s.repeats.yielding) : "", s.repeats.lent ? fmt(T.repeats_lent, s.repeats.lent) : ""].filter(Boolean).join(" · ");
   const sched = s.repeats.scheduled || 0;
-  const counts = `${list.length - sched}/${s.repeats.limit ?? "–"}${sched ? " · " + fmt(T.repeats_scheduled, sched) : ""}`;
+  const counts = (s.repeats_failed || stale(s) || s.code ? T.stale_data+" · " : "") + `${list.length - sched}/${s.repeats.limit ?? "–"}${sched ? " · " + fmt(T.repeats_scheduled, sched) : ""}`;
   let out = `<section class="card work-card" id="repeats-card"><div class="work-heading">
     <h2>${esc(T.repeats_title)} <span class="muted">${esc(counts)}${turns ? " · " + esc(turns) : ""}</span></h2>
     <label class="small">${esc(T.repeat_search)} <input id="repeat-search" type="search" autocomplete="off" value="${esc(repeatSearch)}"></label>
@@ -356,7 +411,7 @@ function repeatsCard(s) {
     const id = esc(r.id);
     const key = esc(r.job_key ?? r.image ?? "");
     const status = T.repeat_states?.[r.state] || r.state;
-    const failed = failingRepeat(r);
+    const failed = failingRepeat(r) && !s.health.draining && !s.health.upgrading && !s.repeats_failed && !s.code && !stale(s);
     const next = r.next_at ? (r.next_at <= state.now ? T.repeat_states.waiting : clock(r.next_at)) : "";
     const canRun = !["paused", "running", "ended"].includes(r.state) && s.repeats.yielding !== undefined;
     out += `<li data-repeat-row data-search="${esc([s.name,r.id,r.job_key,r.label,r.image,status,r.repeat?.cron].filter(Boolean).join(" ").toLowerCase())}">
@@ -365,9 +420,10 @@ function repeatsCard(s) {
           <div class="small muted">${repeatWait(r.repeat)} · ${esc(T.repeat_runs)} ${esc(r.runs_today ?? "–")}
           ${r.last_ended_at ? " · " + esc(outcome({ reason: r.last_reason, exit_code: r.last_exit_code })) : ""}
           ${r.lent_to ? " · " + esc(String(r.lent_to).slice(0, 12)) : ""}</div>
+          ${r.stats ? `<div class="small muted">${esc(fmt(T.last_outcomes, age(r.stats.last_success), age(r.stats.last_failure)))}</div>` : ""}
           <button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${id}">${esc(T.reuse)}</button>
         </details></div>
-      <div><span class="${failed ? "bad" : ""}">${esc(status)}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}</span>
+      <div><span class="${failed ? (r.stats?.consecutive_failures >= 3 ? "bad" : "warn") : ""}">${esc(status)}${failed && !r.failures ? " · " + esc(r.stats?.consecutive_failures >= 3 ? T.task_failing : T.recent_failure) : ""}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}</span>
       <div class="small muted work-debug">${[next, r.note].filter(Boolean).map(esc).join(" · ")}</div></div>
       <div class="work-actions">
         ${r.stats ? `<button type="button" data-manage="${id}">${esc(T.edit)}</button>`
@@ -588,7 +644,9 @@ function jobsCard(s) {
 
 // ---- ended jobs: the polled 20, or more on request; filtered here
 
-const isBad = (j) => j.reason !== "exited" || j.exit_code !== 0;
+const resultOf = j => j.reason === "launcher_kill" ? "cancelled" :
+  j.reason === "exited" && j.exit_code === 0 && !j.oom_killed ? "ok" : "failed";
+const isBad = j => resultOf(j) === "failed";
 // 0.3.0: what an ending means and the next step, for one that went wrong.
 function endHint(j) {
   if (j.oom_killed) return T.end_hint_oom;
@@ -693,6 +751,8 @@ function options(id, values, chosen) {
 
 function endedStats(jobs) {
   if (!jobs.length) return "";
+  jobs = jobs.filter(j => resultOf(j) !== "cancelled");
+  if (!jobs.length) return "";
   const ok = jobs.filter((j) => !isBad(j)).length;
   const took = jobs.map((j) => j.duration_secs).filter((v) => v != null).sort((a, b) => a - b);
   const peak = Math.max(0, ...jobs.map((j) => j.memory_peak_bytes || 0));
@@ -705,8 +765,11 @@ function renderEnded(s) {
   // Closed, the card is one line: how many ended and how many failed.
   const failed = (all || []).filter(isBad).length;
   $("ended-summary").textContent = all === null ? "" : fmt(failed ? T.ended_sum : T.ended_sum_ok, all.length, failed);
+  const cancelled = (all || []).filter(j => resultOf(j) === "cancelled").length;
+  if (cancelled) $("ended-summary").textContent += " · " + fmt(T.cancel_count, cancelled);
   $("ended-summary").className = `small ${failed ? "bad" : "muted"}`;
-  if (all === null) { $("ended-count").textContent = ""; $("ended-stats").textContent = ""; $("ended-table").innerHTML = `<p class="muted small">${esc(T.old_server)}</p>`; return; }
+  if (s.ended_failed && all) $("ended-summary").textContent += " · " + T.stale_data;
+  if (all === null) { $("ended-count").textContent = ""; $("ended-stats").textContent = ""; $("ended-table").innerHTML = `<p class="muted small">${esc(s.ended_unsupported ? T.old_server : s.ended_failed ? T.partial_ended : T.pending_read)}</p>`; return; }
   options("ended-reason", all.map(reasonOf), endedPrefs.reason);
   options("ended-image", all.map((j) => j.image), endedPrefs.image);
   $("ended-csv").title = fmt(T.csv_ended_title, endedMost(s));
@@ -720,7 +783,7 @@ function renderEnded(s) {
   for (const j of jobs) {
     out += `<tr><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}</td>
       <td class="mono">${named(j, true)}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
-      <td class="mono"><button type="button" class="cell" data-find="${esc(j.image)}">${esc(j.image)}</button>${j.image_id ? `<div class="small muted" title="${esc(j.image_id)}">${esc(j.image_id.slice(0, 19))}…</div>` : ""}</td><td class="${isBad(j) ? "warn" : "ok"}" title="${esc(endHint(j))}">${esc(j.reason ?? "–")}${j.oom_killed ? " (OOM)" : ""}</td>
+      <td class="mono"><button type="button" class="cell" data-find="${esc(j.image)}">${esc(j.image)}</button>${j.image_id ? `<div class="small muted" title="${esc(j.image_id)}">${esc(j.image_id.slice(0, 19))}…</div>` : ""}</td><td class="${isBad(j) ? "warn" : resultOf(j) === "cancelled" ? "muted" : "ok"}" title="${esc(endHint(j))}">${esc(j.reason ?? "–")}${j.oom_killed ? " (OOM)" : ""}</td>
       <td class="${j.exit_code === 0 ? "" : "warn"}">${esc(j.exit_code ?? "–")}</td>
       <td title="${esc(when(j.ended_at))}">${j.ended_at ? esc(stamp(j.ended_at)) : "–"}</td><td>${j.duration_secs != null ? esc(span(j.duration_secs)) : "–"}</td>
       <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td>${esc(bytes(j.memory_peak_bytes))}</td>
@@ -800,7 +863,8 @@ function serverVersion(version) {
 
 // A server's look at its own host (`GET /v1/diagnostics`, 0.2.61): names
 // are the host's text, shown escaped and as data.
-function hostLines(d) {
+function hostLines(d, failed) {
+  if (!d && failed) return `<dt>${esc(T.host)}</dt><dd>${esc(T.partial_diag)}</dd>`;
   if (!d || d.supported !== true) return `<dt>${esc(T.host)}</dt><dd class="muted small">${esc(T.host_old)}</dd>`;
   const c = d.cpu || {};
   const top = (c.top || []).map((p) => `${esc(p.name)} <span class="muted">${esc(p.where)} ${esc(String(p.cpu_percent))}%</span>`).join(" · ");
@@ -821,7 +885,7 @@ function serverCard(s) {
     <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd>
     ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>` : ""}
     ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(T.upgrade_failed, clock(s.health.upgrade_failed_at)))}</dd>` : ""}
-    ${s.health ? hostLines(s.diagnostics) : ""}</dl>
+    ${s.health ? hostLines(s.diagnostics, s.diagnostics_failed) : ""}</dl>
     <div class="row"><button type="button" data-edit="${esc(s.name)}">${esc(T.edit)}</button>
     <button type="button" data-share="${esc(s.name)}">${esc(T.share)}</button>
     ${s.health ? `<button type="button" data-drain="${s.health.draining ? "false" : "true"}">${esc(s.health.draining ? T.resume : T.pause)}</button>` : ""}
@@ -1191,7 +1255,9 @@ async function preflight(request, count, s) {
   const key = request.concurrency_key;
   if (typeof key === "string" && !key.includes("{i}") && !key.includes("{run}")) {
     const n = ((s.jobs && s.jobs.jobs) || []).filter((j) => j.concurrency_key === key).length;
-    if (n + count > 1) add(n + count > 2 ? "warn" : "muted", fmt(T.check_key, key, n));
+    const limit = h.max_jobs_per_key;
+    if (n + count > 1) add(limit != null && n + count > limit ? "warn" : "muted",
+      limit == null ? fmt(T.key_unknown, key, n) : fmt(T.key_limit, key, n, limit));
   }
   const image = typeof request.image === "string" ? request.image.trim() : "";
   if (image && !image.includes("{")) {
@@ -1308,7 +1374,7 @@ async function sendBurst() {
     label: key ? `job_key ${key}` : `${ids.length}`,
     run: d.run,
     jobs: ids.map((j) => j.job_status === "exited"
-      ? { i: j.i, job_key: j.job_key, id: j.id, state: isBad({ reason: j.job_reason, exit_code: j.exit_code }) ? "failed" : "ok", reason: j.job_reason, exit: j.exit_code }
+      ? { i: j.i, job_key: j.job_key, id: j.id, state: resultOf({ reason: j.job_reason, exit_code: j.exit_code }), reason: j.job_reason, exit: j.exit_code }
       : { i: j.i, job_key: j.job_key, id: j.id, state: "waiting" }),
   } : null;
   if (track) track.done = !trackOpen();
@@ -1343,10 +1409,10 @@ function updateTrack() {
   const ended = new Map();
   for (const j of ((extra[s.name] && extra[s.name].jobs) || []).concat((s.ended && s.ended.jobs) || [])) ended.set(j.id, j);
   for (const t of track.jobs) {
-    if (t.state === "ok" || t.state === "failed") continue;
+    if (["ok","failed","cancelled"].includes(t.state)) continue;
     const e = ended.get(t.id);
     if (e) {
-      Object.assign(t, { state: isBad(e) ? "failed" : "ok", reason: e.reason, exit: e.exit_code, oom: e.oom_killed,
+      Object.assign(t, { state: resultOf(e), reason: e.reason, exit: e.exit_code, oom: e.oom_killed,
         duration: e.duration_secs, cpu_ms: e.cpu_ms, memory_peak: e.memory_peak_bytes, ended_at: e.ended_at });
     } else if (running.has(t.id)) t.state = "running";
   }
@@ -1370,7 +1436,7 @@ function renderTrack() {
   const box = $("push-track");
   if (!track || track.server !== selected) { box.replaceChildren(); return; }
   const n = (c) => track.jobs.filter((j) => j.state === c).length;
-  const cls = { ok: "ok", failed: "bad", running: "warn", waiting: "muted" };
+  const cls = { ok: "ok", cancelled:"muted", failed: "bad", running: "warn", waiting: "muted" };
   const shown = track.jobs.slice(0, 200);
   const open = n("waiting") + n("running");
   const took = track.jobs.map((j) => j.duration).filter((v) => v != null).sort((a, b) => a - b);
@@ -1381,7 +1447,7 @@ function renderTrack() {
   }
   const why = Object.entries(reasons).sort((a, b) => b[1] - a[1]).map(([k, c]) => `${k} ×${c}`).join(", ");
   box.innerHTML = `<h3>${esc(T.track_title)} · ${esc(track.server)}</h3>
-    <p class="small">${esc(fmt(T.track_summary, n("running"), n("ok"), n("failed"), n("waiting")))}</p>
+    <p class="small">${esc(fmt(T.track_summary, n("running"), n("ok"), n("failed"), n("waiting")))}${n("cancelled") ? " · "+esc(fmt(T.cancel_count,n("cancelled"))) : ""}</p>
     ${open ? "" : `<p class="${n("failed") ? "warn" : "ok"}">${esc(fmt(T.track_done, n("ok"), n("failed")))}</p>`}
     ${took.length ? `<p class="small muted">${esc(fmt(T.track_stats, span(median(took)), span(took[took.length - 1])))}</p>` : ""}
     ${why ? `<p class="small warn">${esc(fmt(T.track_reasons, why))}</p>` : ""}
@@ -1390,7 +1456,7 @@ function renderTrack() {
     <div class="table-wrap track"><table><tbody>${shown.map((j) => `<tr><td>${esc(j.i)}</td>
       <td class="mono">${esc(j.job_key ?? "–")}</td><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}</td>
       <td class="${cls[j.state]}">${esc(T["track_" + j.state])}</td>
-      <td class="small muted">${j.state === "ok" || j.state === "failed" ? esc(outcome({ reason: j.reason, exit_code: j.exit, oom_killed: j.oom })) : ""}</td>
+      <td class="small muted">${["ok","failed","cancelled"].includes(j.state) ? esc(outcome({ reason: j.reason, exit_code: j.exit, oom_killed: j.oom })) : ""}</td>
       <td><button type="button" class="small" data-log="${esc(j.id)}" data-server="${esc(track.server)}">${esc(T.log)}</button></td></tr>`).join("")}</tbody></table></div>
     ${track.jobs.length > shown.length ? `<p class="muted small">… ${esc(track.jobs.length - shown.length)}</p>` : ""}`;
 }
@@ -2367,7 +2433,7 @@ for (const el of document.querySelectorAll("details[id]:not(#ended-card, #push-c
   el.addEventListener("toggle", () => store.set(key, el.open ? "1" : "0"));
 }
 const notices = {REPEAT_SERVER_STALE:T.task_stale, REPEAT_OVERDUE:T.task_late,
-  REPEAT_FAILING:T.task_failing, REPEAT_NO_SUCCESS:T.task_no_success, REPEAT_LONG_RUNNING:T.task_long};
+  REPEAT_WARNING:T.recent_failure, REPEAT_START_FAILED:T.failed_start, REPEAT_FAILING:T.task_failing, REPEAT_NO_SUCCESS:T.task_no_success, REPEAT_LONG_RUNNING:T.task_long};
 $("fleet-filter").placeholder = T.task_search;
 for (const label of [T.task_attention,T.task_due,T.server,T.client_name]) $("fleet-sort").add(new Option(label));
 $("fleet-filter").oninput = $("fleet-sort").onchange = renderFleet;
@@ -2384,7 +2450,7 @@ function renderFleet() {
   const query = $("fleet-filter").value.trim().toLowerCase();
   for (const s of state.servers) {
     const list = s.repeats?.repeats || [];
-    const down = stale(s) || s.code || (s.health?.repeats && !s.repeats);
+    const down = stale(s) || s.code || s.repeats_failed || (s.health?.repeats && !s.repeats);
     for (const r of list) {
       const flags = down ? [T.task_stale] : byTask.get(JSON.stringify([s.name,r.id])) || [];
       const client = r.metadata?.client || "";

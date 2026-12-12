@@ -1,19 +1,50 @@
 use super::*;
 
-pub(super) fn summary(state: &Value) -> Value {
+pub(crate) fn summary(state: &Value) -> Value {
     let now = state["now"].as_i64().unwrap_or_default();
     let mut attention = Vec::new();
     let (mut servers, mut online, mut total, mut paused, mut running, mut failing, mut scheduled) =
         (0, 0, 0, 0, 0, 0, 0);
+    let (mut reporting, mut slots, mut used, mut free, mut excess) = (0, 0u64, 0u64, 0u64, 0);
+    let (mut full, mut idle, mut draining, mut warning, mut overdue, mut missing, mut partial) =
+        (0, 0, 0, 0, 0, 0, 0);
     for s in state["servers"].as_array().into_iter().flatten() {
         servers += 1;
-        let stale = s["stale"] == true
-            || !s["code"].is_null()
-            || s["health"].is_null()
-            || (s["health"]["repeats"].as_u64().unwrap_or_default() > 0
+        let h = &s["health"];
+        let stale = s["stale"] == true || !s["code"].is_null() || h.is_null();
+        let incomplete = s["repeats_failed"] == true
+            || (h["repeats"].as_u64().unwrap_or_default() > 0
                 && !s["repeats"]["repeats"].is_array());
-        if stale {
-            attention.push(json!({"server":s["name"],"code":"REPEAT_SERVER_STALE"}));
+        if !stale {
+            missing += i32::from(incomplete);
+            partial += i32::from(
+                incomplete
+                    || (s["ended_failed"] == true && s["ended_unsupported"] != true)
+                    || s["diagnostics_failed"] == true,
+            );
+            if let (Some(n), Some(u), Some(f)) = (
+                h["slots_total"].as_u64(),
+                h["slots_used"].as_u64(),
+                h["slots_free"].as_u64(),
+            ) {
+                reporting += 1;
+                slots = slots.saturating_add(n);
+                used = used.saturating_add(u);
+                free = free.saturating_add(f);
+                excess += i32::from(u > n);
+                if h["draining"] == true {
+                    draining += 1;
+                } else if h["upgrading"] != true {
+                    if f == 0 || u >= n {
+                        full += 1;
+                    } else if u == 0 {
+                        idle += 1;
+                    }
+                }
+            }
+        }
+        if stale || incomplete {
+            attention.push(json!({"server":s["name"],"code":"REPEAT_SERVER_STALE","severity":"warning","recommended_action":"WAIT_FOR_FRESH_DATA"}));
             continue;
         }
         online += 1;
@@ -34,14 +65,31 @@ pub(super) fn summary(state: &Value) -> Value {
             }
             let stats = &r["stats"];
             let mut flag = |code: &str| {
-                attention.push(json!({"code":code,"server":s["name"],"id":r["id"],"job_key":r["job_key"],"last_success":stats["last_success"],"consecutive_failures":stats["consecutive_failures"]}))
+                let since = match code {
+                    "REPEAT_OVERDUE" => r["next_at"].as_i64(),
+                    "REPEAT_LONG_RUNNING" => r["last_started_at"].as_i64(),
+                    _ => None,
+                };
+                attention.push(json!({
+                    "severity":"warning","recommended_action":"INSPECT_RECENT_RUNS",
+                    "code":code,"server":s["name"],"id":r["id"],"job_key":r["job_key"],
+                    "last_success":stats["last_success"],"since":since,
+                    "consecutive_failures":stats["consecutive_failures"]
+                }))
             };
             if r["state"] == "waiting" && r["next_at"].as_i64().is_some_and(|t| now - t > 300) {
+                overdue += 1;
                 flag("REPEAT_OVERDUE");
             }
             if stats["consecutive_failures"].as_u64().unwrap_or_default() >= 3 {
                 failing += 1;
                 flag("REPEAT_FAILING");
+            } else if r["state"] == "backoff" || r["failures"].as_u64().unwrap_or_default() > 0 {
+                warning += 1;
+                flag("REPEAT_START_FAILED");
+            } else if stats["consecutive_failures"].as_u64().unwrap_or_default() > 0 {
+                warning += 1;
+                flag("REPEAT_WARNING");
             }
             if stats["finished_24h"].as_i64().unwrap_or_default() > 0
                 && stats["successes_24h"] == 0
@@ -65,7 +113,14 @@ pub(super) fn summary(state: &Value) -> Value {
             }
         }
     }
-    json!({"now":now,"fleet":{"servers":servers,"online":online,"stale":servers-online},"automations":{"total":total,"paused":paused,"running":running,"scheduled":scheduled,"failing":failing},"attention":attention})
+    json!({
+        "now":now,
+        "fleet":{"servers":servers,"online":online,"stale":servers-online,"full":full,"idle":idle,"draining":draining},
+        "capacity":{"servers_reporting":reporting,"slots_total":slots,"slots_used":used,"slots_free":free,"overcommitted_servers":excess},
+        "data_quality":{"complete":servers==reporting && partial==0,"servers_missing":servers-reporting,"repeat_lists_missing":missing,"partial_servers":partial,"stale_after_secs":STALE_SECS},
+        "automations":{"total":total,"paused":paused,"running":running,"scheduled":scheduled,"failing":failing,"warning":warning,"overdue":overdue},
+        "attention":attention
+    })
 }
 
 pub(super) async fn report(State(m): State<Arc<Monitor>>) -> Json<Value> {
@@ -200,6 +255,27 @@ pub(super) async fn validate(Json(d): Json<Definition>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn warnings_and_failures_are_disjoint_and_exclude_unavailable_hosts() {
+        let tasks: Vec<_> = (0..=3)
+            .map(|i| json!({"id":i.to_string(),"stats":{"consecutive_failures":i}}))
+            .collect();
+        let mut s = json!({"health":{"slots_total":8,"slots_free":4,"slots_used":2},"repeats":{"repeats":tasks}});
+        let report = summary(&json!({"servers":[s]}));
+        assert_eq!(report["automations"]["warning"], 2);
+        assert_eq!(report["automations"]["failing"], 1);
+        assert_eq!(report["capacity"]["slots_free"], 4);
+        assert_eq!(
+            report["attention"][0]["recommended_action"],
+            "INSPECT_RECENT_RUNS"
+        );
+        s["stale"] = json!(true);
+        let report = summary(&json!({"servers":[s]}));
+        assert_eq!(report["capacity"]["servers_reporting"], 0);
+        assert_eq!(report["data_quality"]["complete"], false);
+        assert_eq!(report["automations"]["total"], 0);
+    }
+
     #[test]
     fn automation_alerts_skip_stale_paused_and_draining_workers() {
         let r = json!({"id":"one","state":"waiting","next_at":1,"created_at":1,"stats":{"finished_24h":5,"successes_24h":0,"consecutive_failures":4,"average_secs":30}});

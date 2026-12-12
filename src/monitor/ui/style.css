@@ -291,6 +291,9 @@
     }
     & .fleet-heading { margin-bottom: 8px; min-height: 34px; }
     & .fleet-heading h2, & .selected-server h2 { font-size: 20px; margin: 0; }
+    & .fleet-filters #server-search { flex: 0 1 20ch; width: 20ch; min-width: 0; }
+    & .fleet-filters select { width: auto; }
+    & .server-card[hidden] { display: none; }
     & #attention-link {
       display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px;
       color: var(--warn); border: 1px solid var(--fleet-border); border-radius: 6px;
