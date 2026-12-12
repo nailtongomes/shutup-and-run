@@ -36,6 +36,12 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
     if launcher.settings().server {
         router = router
             .route("/v1/maintenance/cleanup", post(cleanup))
+            .route(
+                "/v1/admin/slots",
+                get(crate::capacity::read).put(crate::capacity::update),
+            )
+            .route("/v1/admin/slots/history", get(crate::capacity::history))
+            .route("/v1/admin/checks", get(crate::capacity::checks))
             .route("/v1/diagnostics", get(diagnostics))
             .route("/v1/repeats", get(list_repeats))
             .route(
@@ -146,6 +152,7 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
             // a slot now (`slots_free` already leaves those out).
             if launcher.settings().server {
                 let store = launcher.store();
+                body["capacity_admin"] = json!(true);
                 body["repeats"] = json!(store.repeat_count().unwrap_or(0));
                 body["repeats_waiting"] = json!(slots.waiting);
                 // 0.2.63: giving their turn to pushes, and lent to one.
@@ -365,16 +372,32 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
 /// it: never its env, command or callback.
 async fn list_repeats(State(launcher): State<Arc<Launcher>>) -> Response {
     let store = launcher.store();
+    let limit = match launcher.effective_slots() {
+        Ok(limit) => limit,
+        Err(err) => return refusal(err),
+    };
     match store.repeats() {
         Ok(rows) => {
             let now = launcher.now();
             let demand = launcher.demand();
-            let repeats: Vec<Value> = rows
+            let mut repeats: Vec<Value> = rows
                 .iter()
                 .map(|row| crate::repeat::view(store, row, now, demand))
                 .collect();
+            // Preserve the usual display order while ranking the waiting
+            // positions by the same due time used by the scheduler.
+            let mut waiting: Vec<_> = repeats
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row["state"] == "waiting")
+                .map(|(index, row)| (index, row["next_at"].as_i64()))
+                .collect();
+            waiting.sort_by_key(|&(_, next_at)| next_at);
+            for (place, (index, _)) in waiting.into_iter().enumerate() {
+                repeats[index]["waiting_place"] = json!(place + 1);
+            }
             Json(json!({
-                "limit": launcher.settings().max_slots,
+                "limit": limit,
                 "waiting": store.repeats_waiting(now, demand).unwrap_or(0),
                 "yielding": store.repeats_yielding(now, demand).unwrap_or(0),
                 "lent": store.repeats_lent().unwrap_or(0),
@@ -726,11 +749,12 @@ async fn prepare_image(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Re
     let Ok(ImageBody { image }) = serde_json::from_slice::<ImageBody>(&body) else {
         return error_body(StatusCode::BAD_REQUEST, "invalid JSON", None);
     };
-    match launcher.prepare_image(&image) {
+    match launcher.prepare_image(&image).await {
         Ok(prepare) => (StatusCode::ACCEPTED, Json(json!(prepare))).into_response(),
         Err(LaunchError::Forbidden) => {
             error_body(StatusCode::FORBIDDEN, "image is not allowlisted", None)
         }
+        Err(LaunchError::Draining) => refusal(LaunchError::Draining),
         Err(err) => error_body(StatusCode::BAD_REQUEST, &err.to_string(), None),
     }
 }
@@ -761,6 +785,11 @@ async fn cleanup(State(launcher): State<Arc<Launcher>>) -> Response {
             StatusCode::CONFLICT,
             "jobs running",
             Some(json!({"code": "JOBS_RUNNING", "running": running})),
+        ),
+        Err(LaunchError::Draining) => error_body(
+            StatusCode::CONFLICT,
+            "upgrade in progress",
+            Some(json!({"code": "UPGRADE_IN_PROGRESS"})),
         ),
         Err(err) => error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
     }
@@ -3213,6 +3242,107 @@ pub(crate) mod tests {
             mock,
             clock,
         }
+    }
+
+    #[tokio::test]
+    async fn live_slots_persist_and_only_change_future_admission() {
+        let base = server_harness(8, "max_starting = 0");
+        let mut settings = base.launcher.settings().clone();
+        settings.remote_max_slots = Some(10);
+        let launcher =
+            Launcher::with_clock(settings.clone(), base.mock.clone(), base.clock.clone()).unwrap();
+        let app = router(launcher.clone());
+        prepared(&app, WORKER).await;
+        let push = json!({"image": WORKER}).to_string();
+        let mut ids = Vec::new();
+        for _ in 0..6 {
+            let (status, job) = send(&app, "POST", "/v1/jobs", Some(&push)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+            ids.push(job["id"].as_str().unwrap().to_owned());
+        }
+        let edit = json!({"max_slots":4,"revision":0,"operation_id":"a".repeat(32)});
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/edit", &edit);
+        let edit = edit.to_string();
+        let (status, changed) = send(&app, "PUT", "/v1/admin/slots", Some(&edit)).await;
+        assert_eq!(status, StatusCode::OK, "{changed}");
+        assert_eq!(changed["change"]["previous"], 8);
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/update", &changed);
+        let (_, health) = send(&app, "GET", "/health", None).await;
+        assert_eq!(
+            (
+                health["slots_used"].as_u64(),
+                health["slots_total"].as_u64(),
+                health["slots_free"].as_u64()
+            ),
+            (Some(6), Some(4), Some(0))
+        );
+        let (status, refusal) = send(&app, "POST", "/v1/jobs", Some(&push)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refusal}");
+        launcher.settled().await;
+        for id in &ids[..3] {
+            assert_eq!(
+                send(&app, "DELETE", &format!("/v1/jobs/{id}"), None)
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(
+            send(&app, "POST", "/v1/jobs", Some(&push)).await.0,
+            StatusCode::ACCEPTED
+        );
+        let restarted =
+            Launcher::with_clock(settings.clone(), base.mock.clone(), base.clock.clone()).unwrap();
+        assert_eq!(restarted.effective_slots().unwrap(), 4);
+        assert_eq!(
+            send(&app, "PUT", "/v1/admin/slots", Some(&edit)).await.1,
+            changed
+        );
+        let second = json!({"max_slots":9,"revision":1,"operation_id":"b".repeat(32)}).to_string();
+        let third = json!({"max_slots":10,"revision":1,"operation_id":"c".repeat(32)}).to_string();
+        let (a, b) = tokio::join!(
+            send(&app, "PUT", "/v1/admin/slots", Some(&second)),
+            send(&app, "PUT", "/v1/admin/slots", Some(&third))
+        );
+        assert!(matches!(
+            (a.0, b.0),
+            (StatusCode::OK, StatusCode::CONFLICT) | (StatusCode::CONFLICT, StatusCode::OK)
+        ));
+        assert!(launcher.effective_slots().unwrap() >= 9);
+        let (_, capacity) = send(&app, "GET", "/v1/admin/slots", None).await;
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/state", &capacity);
+        let (_, checks) = send(&app, "GET", "/v1/admin/checks", None).await;
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/report", &checks);
+        let (_, history) = send(&app, "GET", "/v1/admin/slots/history", None).await;
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/history", &history);
+        assert_eq!(history["changes"].as_array().unwrap().len(), 2);
+        let mut restricted = settings.clone();
+        restricted.remote_max_slots = Some(8);
+        let lower =
+            Launcher::with_clock(restricted, base.mock.clone(), base.clock.clone()).unwrap();
+        assert_eq!(lower.effective_slots().unwrap(), 8);
+        let restored = Launcher::with_clock(settings, base.mock, base.clock).unwrap();
+        assert_eq!(restored.effective_slots().unwrap(), 8);
+    }
+
+    #[tokio::test]
+    async fn slot_admin_is_server_only_authenticated_and_needs_local_permission() {
+        let server = server_harness(3, "");
+        let missing = get_from("/v1/admin/slots", None, [203, 0, 113, 20]);
+        assert_eq!(
+            server.app.clone().oneshot(missing).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let edit = json!({"max_slots":2,"revision":0,"operation_id":"a".repeat(32)}).to_string();
+        let (status, body) = send(&server.app, "PUT", "/v1/admin/slots", Some(&edit)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "SLOT_EDIT_DISABLED");
+        let other = harness(3);
+        let request = get_from("/v1/admin/slots", Some(TOKEN), [203, 0, 113, 20]);
+        assert_eq!(
+            other.app.oneshot(request).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     async fn send(

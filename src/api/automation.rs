@@ -54,7 +54,7 @@ pub(super) async fn inspect(State(l): State<Arc<Launcher>>, Path(id): Path<Strin
     let Ok(history) = store.automation_history(&id, l.now(), true) else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    ([(header::CACHE_CONTROL,"no-store")],Json(json!({"id":id,"revision":row.env_revision,"definition":definition,"history":history,"needs_command":!request["command"].is_null(),"needs_callback":!request["callback_url"].is_null()}))).into_response()
+    ([(header::CACHE_CONTROL,"no-store")],Json(json!({"id":id,"revision":row.env_revision,"definition":definition,"history":history,"paused":row.paused_until>l.now(),"paused_until":(row.paused_until>l.now() && row.paused_until<NOT_DUE).then_some(row.paused_until),"needs_command":!request["command"].is_null(),"needs_callback":!request["callback_url"].is_null()}))).into_response()
 }
 
 #[derive(Deserialize)]

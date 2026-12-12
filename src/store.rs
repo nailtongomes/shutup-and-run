@@ -228,6 +228,123 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn slot_state(&self) -> Result<(i64, Option<usize>), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row(
+            "SELECT revision, CASE WHEN active THEN max_slots END FROM slot_changes
+             ORDER BY revision DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get::<_, Option<u16>>(1)?.map(usize::from))),
+        )
+        .optional()
+        .map(|state| state.unwrap_or_default())
+        .map_err(sql)
+    }
+
+    pub fn enforce_slot_ceiling(&self, ceiling: Option<usize>) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "UPDATE slot_changes SET active = 0
+             WHERE revision = (SELECT MAX(revision) FROM slot_changes)
+             AND max_slots > ?1",
+            [ceiling.unwrap_or(0) as i64],
+        )
+        .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn slot_history(
+        &self,
+        limit: usize,
+        operation: Option<&str>,
+    ) -> Result<Vec<crate::capacity::Change>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut stmt = conn
+            .prepare(
+                "SELECT revision, operation_id, at, previous, max_slots FROM slot_changes
+             WHERE (?1 IS NULL OR operation_id = ?1) ORDER BY revision DESC LIMIT ?2",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![operation, limit as i64], map_slot_change)
+            .map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    pub fn change_slots(
+        &self,
+        request: &crate::capacity::Edit,
+        configured: usize,
+        ceiling: usize,
+        now: i64,
+    ) -> Result<Option<crate::capacity::Change>, StoreError> {
+        let mut conn = self.conn.lock().expect("sqlite");
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let prior = tx
+            .query_row(
+                "SELECT revision, operation_id, at, previous, max_slots FROM slot_changes
+             WHERE operation_id = ?1",
+                [&request.operation_id],
+                map_slot_change,
+            )
+            .optional()
+            .map_err(sql)?;
+        if let Some(prior) = prior {
+            return Ok((prior.revision - 1 == request.revision
+                && prior.max_slots == request.max_slots)
+                .then_some(prior));
+        }
+        let (revision, current) = tx
+            .query_row(
+                "SELECT revision, CASE WHEN active THEN max_slots END FROM slot_changes
+             ORDER BY revision DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<u16>>(1)?.map(usize::from),
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql)?
+            .unwrap_or_default();
+        if revision != request.revision {
+            return Ok(None);
+        }
+        let previous = current
+            .filter(|&value| value <= ceiling)
+            .unwrap_or(configured);
+        let change = crate::capacity::Change {
+            revision: revision + 1,
+            operation_id: request.operation_id.clone(),
+            at: now,
+            previous,
+            max_slots: request.max_slots,
+        };
+        tx.execute(
+            "INSERT INTO slot_changes (revision, operation_id, at, previous, max_slots)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                change.revision,
+                change.operation_id,
+                change.at,
+                change.previous as i64,
+                change.max_slots as i64
+            ],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "DELETE FROM slot_changes WHERE revision <= ?1",
+            [change.revision - 200],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(Some(change))
+    }
+
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -270,6 +387,14 @@ impl Store {
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS slot_changes (
+                revision INTEGER PRIMARY KEY,
+                operation_id TEXT NOT NULL UNIQUE,
+                at INTEGER NOT NULL,
+                previous INTEGER NOT NULL,
+                max_slots INTEGER NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE IF NOT EXISTS auth_failures (
                 ip TEXT PRIMARY KEY,
@@ -1852,6 +1977,16 @@ fn map_managed(row: &rusqlite::Row<'_>) -> rusqlite::Result<ManagedRow> {
         last_started_at: row.get(10)?,
         next_attempt_at: row.get(11)?,
         note: row.get(12)?,
+    })
+}
+
+fn map_slot_change(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::capacity::Change> {
+    Ok(crate::capacity::Change {
+        revision: row.get(0)?,
+        operation_id: row.get(1)?,
+        at: row.get(2)?,
+        previous: row.get::<_, u16>(3)?.into(),
+        max_slots: row.get::<_, u16>(4)?.into(),
     })
 }
 

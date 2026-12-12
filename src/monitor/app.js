@@ -28,6 +28,9 @@ let stateReceivedAt = performance.now();
 function stale(s) { return !s.ok_at || !s.health || s.stale || (state.now + (performance.now() - stateReceivedAt) / 1000 - s.ok_at > 45); }
 let selected = store.get("monitor.selected");
 let editing = null;
+const serverName = (server) => server.display_name || server.name;
+let renderedAdmin = null;
+let adminBusy = false;
 
 // Every action is a POST to this process. On the web panel a session that
 // ended sends the page to the sign-in.
@@ -91,7 +94,7 @@ function render() {
     const line = s.code ? esc(T.codes[s.code] || s.code) : h ? esc(`${h.slots_used}/${h.slots_total} ${T.slots.toLowerCase()}`) : esc(T.first);
     const age = s.checked_at ? esc(span(state.now - s.checked_at)) : "";
     return `<button type="button" class="chip${s.name === selected ? " selected" : ""}" data-select="${esc(s.name)}">
-      <span class="name"><span class="dot ${level(s)}"></span>${esc(s.name)}</span>
+      <span class="name"><span class="dot ${level(s)}"></span>${esc(serverName(s))}</span>
       <span class="small ${s.code ? "bad" : "muted"}">${line}</span>
       <span class="small muted">${age}</span></button>`;
   }).join("");
@@ -103,14 +106,15 @@ function render() {
     <button type="button" data-restore="">${esc(T.import)}</button></div><p class="muted small">${esc(T.none_restore)}</p></div>`;
   const read = !!(s && s.health);
   $("detail-more").innerHTML = read ? `<div class="cols">${imagesCard(s)}${countsCard(s)}${serverCard(s)}</div>` : "";
+  renderServerAdmin(s);
   $("more-card").hidden = !read;
   $("ended-card").hidden = !read;
   if (read) renderEnded(s);
   $("footer").textContent = fmt(T.footer, state.poll_secs, state.file);
   $("push-card").hidden = !s;
-  $("push-target").textContent = s ? s.name : "";
+  $("push-target").textContent = s ? serverName(s) : "";
   $("tools-card").hidden = !s;
-  $("tools-target").textContent = s ? s.name : "";
+  $("tools-target").textContent = s ? serverName(s) : "";
   renderFleet();
   renderKv();
   renderObserve();
@@ -136,7 +140,7 @@ function overview(servers) {
     const bad = ended.filter(isBad).length;
     if (s.health && !stale(s)) { used += h.slots_used || 0; total += h.slots_total || 0; running += jobs; }
     const st = s.code ? T.codes[s.code] || s.code : !s.health ? T.first : stale(s) ? T.stale_data : h.upgrading ? T.upgrading : h.draining ? T.draining : T.accepting;
-    return `<tr><td><button type="button" class="link" data-select="${esc(s.name)}"><span class="dot ${level(s)}"></span>${esc(s.name)}</button></td>
+    return `<tr><td><button type="button" class="link" data-select="${esc(s.name)}"><span class="dot ${level(s)}"></span>${esc(serverName(s))}</button></td>
       <td class="${s.code ? "bad" : stale(s) || h.draining ? "warn" : ""}">${esc(st)}</td>
       <td>${s.health ? esc(`${h.slots_used}/${h.slots_total}`) : "–"}</td><td>${s.health ? esc(jobs) : "–"}</td>
       <td class="${bad ? "warn" : ""}">${s.ended ? esc(`${bad}/${ended.length}`) : "–"}</td>
@@ -360,16 +364,20 @@ function bar(part, whole, min, cls) {
 
 // One line over the last 30 minutes, broken where the server did not answer.
 const W = 600, H = 150, PAD = { l: 66, r: 8, t: 8, b: 20 };
-function lineChart(points, value, top, limit, color, label) {
+function lineChart(points, value, top, limit, color, label, changingLimit) {
   const end = state.now, start = end - state.history_secs;
   const x = (at) => PAD.l + ((at - start) / (end - start)) * (W - PAD.l - PAD.r);
   const y = (v) => H - PAD.b - (top ? Math.min(v, top) / top : 0) * (H - PAD.t - PAD.b);
-  let d = "", last = null;
-  for (const p of points) {
-    const gap = last && p.at - last.at > state.poll_secs * 3;
-    d += `${!last || gap ? "M" : "L"}${x(p.at).toFixed(1)},${y(value(p)).toFixed(1)} `;
-    last = p;
+  function series(read) {
+    let path = "", last = null;
+    for (const p of points) {
+      const gap = last && p.at - last.at > state.poll_secs * 3;
+      path += `${!last || gap ? "M" : "L"}${x(p.at).toFixed(1)},${y(read(p)).toFixed(1)} `;
+      last = p;
+    }
+    return path;
   }
+  const last = points.at(-1);
   const grid = [0, 0.5, 1].map((f) => {
     const gy = y(top * f);
     return `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${gy}" y2="${gy}" stroke="var(--line)"/>
@@ -378,15 +386,16 @@ function lineChart(points, value, top, limit, color, label) {
   const lim = limit ? `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${y(limit)}" y2="${y(limit)}" stroke="var(--limit)" stroke-dasharray="4 3"/>` : "";
   const dot = last ? `<circle cx="${x(last.at).toFixed(1)}" cy="${y(value(last)).toFixed(1)}" r="3" fill="${color}"/>` : "";
   return `<svg viewBox="0 0 ${W} ${H}" role="img">${grid}${lim}
-    <path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>${dot}
+    ${changingLimit ? `<path d="${series(changingLimit)}" fill="none" stroke="var(--limit)" stroke-dasharray="4 3"/>` : ""}
+    <path d="${series(value)}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>${dot}
     <text x="${PAD.l}" y="${H - 4}" font-size="11" fill="var(--muted)">${esc(T.ago_30)}</text>
     <text x="${W - PAD.r}" y="${H - 4}" font-size="11" text-anchor="end" fill="var(--muted)">${esc(T.now)}</text></svg>`;
 }
 
 function chartSlots(s) {
-  const total = Math.max(1, ...s.history.map((p) => p.slots_total));
+  const total = Math.max(1, ...s.history.map((p) => Math.max(p.slots_total, p.slots_used)));
   return `<div class="card chart"><h3>${esc(T.chart_slots)}</h3>
-    ${lineChart(s.history, (p) => p.slots_used, total, total, "var(--chart1)", (v) => String(Math.round(v)))}
+    ${lineChart(s.history, (p) => p.slots_used, total, null, "var(--chart1)", (v) => String(Math.round(v)), (p) => p.slots_total)}
     <div class="legend"><span><span class="swatch s1"></span>${esc(T.used)}</span><span><span class="swatch sl"></span>${esc(T.total)}</span></div></div>`;
 }
 
@@ -798,6 +807,9 @@ function openForm(server) {
   $("form-title").textContent = server ? fmt(T.edit_title, server.name) : T.add_title;
   field("name").value = server ? server.name : "";
   field("name").readOnly = !!server;
+  $("display-name-field").hidden = !server;
+  $("save-display-name").hidden = !server;
+  field("display_name").value = server?.display_name || server?.name || "";
   field("url").value = server ? server.url : "";
   field("fingerprint").value = server ? server.fingerprint : "";
   field("token").required = !server;
@@ -805,6 +817,23 @@ function openForm(server) {
   $("form-error").hidden = true;
   $("form-dialog").showModal();
 }
+
+$("save-display-name").addEventListener("click", async () => {
+  if (!editing) return;
+  const server = editing;
+  const button = $("save-display-name");
+  button.disabled = true;
+  const result = await call("/api/servers/display-name", { name: server.name, display_name: field("display_name").value });
+  button.disabled = false;
+  if (editing !== server || !$("form-dialog").open) return;
+  if (!result.ok) {
+    $("form-error").textContent = result.data.error;
+    $("form-error").hidden = false;
+    return;
+  }
+  $("form-dialog").close();
+  refresh();
+});
 
 $("server-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2195,21 +2224,21 @@ function renderFleet() {
       const client = r.metadata?.client || "";
       const tags = (r.metadata?.tags || []).join(", ");
       const name = r.job_key || r.label || r.image || r.id || "–";
-      const status = T.repeat_states[r.state] || r.state || "";
-      const text = [name,r.label,r.image,r.id,client,tags,s.name,status,r.state,...flags].join(" ").toLowerCase();
+      const status = T.repeat_states?.[r.state] || r.state || "";
+      const text = [name,r.label,r.image,r.id,client,tags,serverName(s),s.name,status,r.state,...flags].join(" ").toLowerCase();
       if (!text.includes(query)) continue;
       rows.push({s,r,name,client,tags,status,flags});
     }
   }
   const sort = $("fleet-sort").selectedIndex;
   rows.sort((a,b)=>[b.flags.length-a.flags.length,(a.r.next_at??Infinity)-(b.r.next_at??Infinity),
-    a.s.name.localeCompare(b.s.name),a.client.localeCompare(b.client)][sort] || a.name.localeCompare(b.name));
+    serverName(a.s).localeCompare(serverName(b.s)),a.client.localeCompare(b.client)][sort] || a.name.localeCompare(b.name));
   $("fleet-count").textContent = rows.length + (alerts.length ? " · "+T.task_attention+" "+alerts.length : "");
   $("fleet-list").innerHTML = '<table><thead><tr>'+[T.automations,T.client_name,T.server,T.state,T.task_due,""].map(x=>'<th>'+esc(x)+'</th>').join("")+
     '</tr></thead><tbody>'+rows.map(({s,r,name,client,tags,status,flags})=>
       `<tr><td>${esc(name)}<div class="small muted">${esc(r.image||"")}</div></td>
       <td>${esc(client)}<div class="small muted">${esc(tags)}</div></td>
-      <td><button class="link" data-select="${esc(s.name)}">${esc(s.name)}</button></td>
+      <td><button class="link" data-select="${esc(s.name)}">${esc(serverName(s))}</button></td>
       <td>${esc(status)}<div class="warn small">${esc(flags.join(" · "))}</div></td>
       <td>${r.next_at ? esc(when(r.next_at)) : "–"}</td>
       <td>${r.stats ? `<button data-fleet="${esc(r.id)}" data-machine="${esc(s.name)}">${esc(T.manage_task)}</button>` : r.id ? esc(T.task_legacy) : ""}</td></tr>`).join("")+"</tbody></table>";
@@ -2226,7 +2255,7 @@ function showTask(a) {
   $("auto-note").textContent="";
   $("auto-info").textContent="";
   $("auto-history").closest("details").open=false;
-  $("auto-target").replaceChildren(...state.servers.map(s=>new Option(s.name,s.name)));
+  $("auto-target").replaceChildren(...state.servers.map(s=>new Option(serverName(s),s.name)));
   $("auto-target").value=a.name || selected;
   $("automation-dialog").showModal();
 }
@@ -2236,13 +2265,14 @@ async function manageTask(name,id) {
   if (!r) return;
   const target={name,id,binding:s.binding};
   const result=await call("/api/automations/manage",target);
-  if (!result.ok || result.data.data.revision!==r.revision) {flash(T.task_error,"warn");refresh();return;}
+  if (!result.ok || !result.data.data?.definition || !Array.isArray(result.data.data.history?.recent)) {flash(T.task_error,"warn");refresh();return;}
   if ($("automation-dialog").open) return;
   const {definition,history:h,needs_command,needs_callback}=result.data.data;
-  const paused=r.state==="paused";
-  showTask({...target,definition,paused,revision:r.revision,needs_command,needs_callback});
+  const current = result.data.data;
+  const paused = current.paused ?? (r.state === "paused");
+  showTask({...target,definition,paused,revision:current.revision,needs_command,needs_callback});
   $("auto-info").textContent=fmt(T.task_stats,h.runs_24h,h.success_pct?.toFixed(1)??"–",h.average_secs??"–",h.consecutive_failures,h.last_success?when(h.last_success):"–")+
-    (paused?" · "+(r.paused_until?when(r.paused_until):T.task_indefinite):"")+(r.active?" · "+T.task_active:"");
+    (paused?" · "+(current.paused_until?when(current.paused_until):T.task_indefinite):"")+(r.active?" · "+T.task_active:"");
   $("auto-history").innerHTML='<table><tbody>'+h.recent.map(j=>`<tr><td>${esc(when(j.started_at))}</td>
    <td>${esc(j.reason||T.task_active)}</td><td>${esc(j.exit_code??"–")}</td><td><button data-log="${esc(j.id)}" data-server="${esc(name)}">${esc(T.log)}</button></td></tr>`).join("")+"</tbody></table>";
   const p=definition.repeat,m=definition.metadata||{};
@@ -2261,7 +2291,7 @@ async function manageTask(name,id) {
   $("auto-until").value="";
 }
 $("automation-dialog").onclose=()=>{task=null;};
-$("auto-env").onclick=()=>{const a=task;$("automation-dialog").close();openRepeatEnvironment(a.name,a.id);};
+$("auto-env").onclick=()=>{const a=task;if (!a?.id) return;$("automation-dialog").close();openRepeatEnvironment(a.name,a.id);};
 async function changeTask(pause) {
   const a=task;
   if (!a || a.busy) return;
@@ -2296,7 +2326,7 @@ async function changeTask(pause) {
     if (!await ask({text:fmt(T.task_review,a.name),details,ok:T.save}) || task!==a) return;
     const result=await call("/api/automations/manage",{name:a.name,id:a.id,binding:a.binding,edit});
     if (task!==a) return;
-    if (result.ok && result.data.data.revision===a.revision+1) {
+    if (result.ok && result.data.data?.revision===a.revision+1) {
       $("automation-dialog").close();flash(fmt(T.task_saved,a.revision+1),"ok");
     } else note("auto-note",result.status>=400 && result.status<500 ? T.task_error:T.task_unknown,"warn");
     refresh();
@@ -2343,3 +2373,114 @@ $("auto-copy").onclick=async()=>{
   note("push-result",warning+" "+T.task_required+" "+names.join(", "),"warn");
   $("push-card").scrollIntoView();
 };
+
+function renderServerAdmin(server) {
+  const health = server?.health;
+  const supported = health?.machine?.profile === "server";
+  $("server-admin-card").hidden = !supported;
+  if (renderedAdmin !== server?.binding) {
+    renderedAdmin = server?.binding;
+    $("server-admin-result").replaceChildren();
+  }
+  if (!supported) return;
+  const excess = Math.max(0, health.slots_used - health.slots_total);
+  $("server-admin-summary").textContent = [
+    `${health.slots_used}/${health.slots_total} ${T.slots.toLowerCase()}`,
+    excess ? fmt(T.admin_excess, excess) : "",
+    stale(server) ? T.stale_data : "",
+  ].filter(Boolean).join(" · ");
+  for (const id of ["admin-slots", "admin-checks", "admin-history"]) {
+    $(id).disabled = adminBusy || !health.capacity_admin || server.stopped;
+  }
+  $("admin-cleanup").disabled = adminBusy || server.stopped;
+}
+
+const adminCall = (server, command) =>
+  call("/api/server-admin", { name: server.name, binding: server.binding, command });
+
+async function runServerAdmin(action) {
+  const server = state?.servers.find((entry) => entry.name === selected);
+  if (!server?.binding || adminBusy || server.stopped) return;
+  const visible = () => selected === server.name && renderedAdmin === server.binding;
+  const show = (message) => {
+    if (visible()) $("server-admin-result").textContent = message;
+  };
+  adminBusy = true;
+  renderServerAdmin(server);
+  try {
+    if (action === "cleanup") {
+      if (!await ask({text:fmt(T.admin_cleanup_confirm, serverName(server)), ok:T.cleanup, danger:true}) || !visible()) return;
+      const result = await adminCall(server, {action});
+      const answer = result.data.answer;
+      if (result.ok) show(fmt(T.admin_cleanup_done, bytes(answer?.freed_bytes)));
+      else if (answer?.code === "JOBS_RUNNING") show(T.admin_cleanup_busy);
+      else if (result.status === 0 || (result.data.status || result.status) >= 500) show(T.admin_unknown);
+      else show(T.admin_unavailable);
+      refresh();
+      return;
+    }
+    if (action === "history") {
+      const result = await adminCall(server, {action});
+      if (!result.ok || !Array.isArray(result.data.answer?.changes)) { show(T.admin_unavailable); return; }
+      if (!visible()) return;
+      const list = document.createElement("ul");
+      for (const change of result.data.answer.changes) {
+        const entry = document.createElement("li");
+        entry.textContent = `${when(change.at)} · ${change.previous} → ${change.max_slots}`;
+        list.append(entry);
+      }
+      if (list.childElementCount) $("server-admin-result").replaceChildren(list);
+      else show(T.admin_no_history);
+      return;
+    }
+    const current = await adminCall(server, {action:"checks"});
+    const answer = current.data.answer;
+    if (!current.ok || !answer?.capacity || !visible()) { show(T.admin_unavailable); return; }
+    const capacity = answer.capacity;
+    const ceiling = capacity.local_max_slots;
+    if (action === "checks") {
+      const report = answer.checks;
+      const advice = answer.recommendation;
+      const details = [
+        `${T.admin_docker} · ${report.docker_available ? T.admin_docker_ok : T.admin_docker_down}`,
+        `${T.memory} · ${bytes(report.memory_available_bytes)}`,
+        `${T.disk} · ${bytes(report.disk_free_bytes)}`,
+        `${T.load} · ${report.load1 ?? "–"} / ${report.cpus ?? "–"}`,
+        ceiling ? fmt(T.admin_ceiling, ceiling) : "",
+        advice.suggested_max_slots ? fmt(T.admin_suggested, advice.suggested_max_slots, advice.sample_size) : fmt(T.admin_no_suggestion, advice.sample_size),
+      ].filter(Boolean);
+      const list = document.createElement("ul");
+      for (const text of details) {
+        const entry = document.createElement("li");
+        entry.textContent = text;
+        list.append(entry);
+      }
+      $("server-admin-result").replaceChildren(list);
+      return;
+    }
+    if (!ceiling) { show(T.admin_unavailable); return; }
+    const input = await ask({text:T.adjust_slots, details:fmt(T.admin_ceiling, ceiling),
+      input:{label:T.slots, value:String(capacity.effective_max_slots)}, ok:T.save});
+    if (input === false || !visible()) return;
+    const slots = /^\d{1,3}$/.test(input) ? Number(input) : 0;
+    if (slots < 1 || slots > ceiling) { show(fmt(T.admin_ceiling, ceiling)); return; }
+    if (!await ask({text:fmt(T.admin_confirm_slots, serverName(server), slots), ok:T.save}) || !visible()) return;
+    const operation_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+    const result = await adminCall(server, {action:"slots", max_slots:slots, revision:capacity.revision, operation_id});
+    if (result.ok && result.data.answer?.change?.operation_id === operation_id) show(T.admin_saved_slots);
+    else if ((result.data.status || result.status) === 409) show(T.admin_conflict);
+    else if (![400,401,403,404].includes(result.data.status || result.status)) {
+      const read = await adminCall(server, {action:"history", operation_id});
+      show(read.ok && read.data.answer?.changes?.some(change => change.operation_id === operation_id) ?
+        T.admin_saved_slots : T.admin_unknown);
+    } else show(T.admin_unavailable);
+    refresh();
+  } finally {
+    adminBusy = false;
+    renderServerAdmin(state?.servers.find((entry) => entry.name === selected));
+  }
+}
+
+for (const action of ["slots", "checks", "history", "cleanup"]) {
+  $(`admin-${action}`).addEventListener("click", () => runServerAdmin(action));
+}

@@ -205,20 +205,31 @@ pub async fn pass(launcher: &Arc<Launcher>) {
             return;
         }
     };
+    let mut ready = Vec::new();
     for row in rows {
-        if let Err(err) = one(launcher, &store, row).await {
+        match prepare(launcher, &store, row).await {
+            Ok(Some(row)) => ready.push(row),
+            Ok(None) => {}
+            Err(err) => tracing::warn!(error = %err, "repeats"),
+        }
+    }
+    // Store order breaks ties. A frequently due repeat must wait behind
+    // older due work when the server has fewer slots than definitions.
+    ready.sort_by_key(|row| row.next_at);
+    for row in ready {
+        if let Err(err) = start(launcher, &store, row).await {
             tracing::warn!(error = %err, "repeats");
         }
     }
 }
 
-async fn one(
+async fn prepare(
     launcher: &Arc<Launcher>,
     store: &Store,
-    row: RepeatRow,
-) -> Result<(), crate::store::StoreError> {
+    mut row: RepeatRow,
+) -> Result<Option<RepeatRow>, crate::store::StoreError> {
     let Ok(plan) = serde_json::from_str::<Plan>(&row.plan) else {
-        return Ok(());
+        return Ok(None);
     };
     let now = launcher.now();
     let mut next_at = row.next_at;
@@ -229,10 +240,10 @@ async fn one(
             // Docker is asked: a container that ended with nobody told is
             // closed here.
             let job = match launcher.job(last, false).await {
-                Ok(Some(job)) if !job.is_finished() => return Ok(()),
+                Ok(Some(job)) if !job.is_finished() => return Ok(None),
                 Ok(job) => job,
                 // Docker did not answer: nothing is known, nothing is done.
-                Err(_) => return Ok(()),
+                Err(_) => return Ok(None),
             };
             (failures, next_at, may_yield) = account(&row, &plan, job.as_ref(), now);
             if row.paused_until > 0 && row.paused_until < NOT_DUE && next_at < row.paused_until {
@@ -247,17 +258,17 @@ async fn one(
     // owed the next slot and runs once before it may give its turn again.
     if let Some(lent) = row.lent_to.as_deref() {
         match launcher.job(lent, false).await {
-            Ok(Some(job)) if !job.is_finished() => return Ok(()),
+            Ok(Some(job)) if !job.is_finished() => return Ok(None),
             Ok(_) => {
                 store.repeat_returned(&row.id, now)?;
                 next_at = next_at.min(now);
                 may_yield = false;
             }
-            Err(_) => return Ok(()),
+            Err(_) => return Ok(None),
         }
     }
     if row.paused_until > now || next_at > now {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(cron) = plan.schedule() {
         if next_at < launcher.started_at() && now - next_at > MISSED_SECS {
@@ -268,7 +279,7 @@ async fn one(
                 "skipped a start missed while the server was not running",
                 Some((failures, next)),
             )?;
-            return Ok(());
+            return Ok(None);
         }
     }
     if may_yield && launcher.demand() {
@@ -277,8 +288,20 @@ async fn one(
             tracing::info!(repeat = %row.id, "repeat idle, gives its turn to pushes");
             store.repeat_deferred(&row.id, why, None)?;
         }
-        return Ok(());
+        return Ok(None);
     }
+    row.next_at = next_at;
+    row.failures = failures;
+    Ok(Some(row))
+}
+
+async fn start(
+    launcher: &Arc<Launcher>,
+    store: &Store,
+    row: RepeatRow,
+) -> Result<(), crate::store::StoreError> {
+    let now = launcher.now();
+    let failures = row.failures;
     let request = serde_json::from_str::<Value>(&row.request)
         .map_err(|e| e.to_string())
         .and_then(|value| crate::api::automation::launch(value).map_err(|e| e.to_string()));

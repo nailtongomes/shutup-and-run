@@ -475,6 +475,9 @@ impl Launcher {
         machine: Option<Arc<Store>>,
     ) -> Result<Arc<Self>, StoreError> {
         let store = Arc::new(Store::open(&settings.history_path)?);
+        if settings.server {
+            store.enforce_slot_ceiling(settings.remote_max_slots)?;
+        }
         let started_at = clock.now_unix() as i64;
         Ok(Arc::new(Self {
             safety_store: machine.unwrap_or_else(|| store.clone()),
@@ -677,9 +680,44 @@ impl Launcher {
             .flatten()
     }
 
+    /// Local policy wins when an existing override exceeds the current ceiling.
+    pub fn effective_slots(&self) -> Result<usize, LaunchError> {
+        let Some(ceiling) = self.settings.remote_max_slots else {
+            return Ok(self.settings.max_slots);
+        };
+        let (_, current) = self.store.slot_state().map_err(store_err)?;
+        Ok(current
+            .filter(|&value| value <= ceiling)
+            .unwrap_or(self.settings.max_slots))
+    }
+
+    pub(crate) async fn change_slots(
+        &self,
+        edit: &crate::capacity::Edit,
+    ) -> Result<Option<crate::capacity::Change>, LaunchError> {
+        let _guard = self.slots.lock().await;
+        if self.upgrading() {
+            return Err(LaunchError::Draining);
+        }
+        let Some(ceiling) = self.settings.remote_max_slots else {
+            return Err(LaunchError::Forbidden);
+        };
+        if edit.max_slots > ceiling {
+            return Err(LaunchError::BadRequest(
+                "max_slots exceeds local ceiling".into(),
+            ));
+        }
+        let result = self
+            .store
+            .change_slots(edit, self.settings.max_slots, ceiling, self.now())
+            .map_err(store_err)?;
+        self.managed_changed.notify_one();
+        Ok(result)
+    }
+
     pub async fn slots(&self) -> Result<Slots, LaunchError> {
         let used = self.used_slots().await?;
-        let total = self.settings.max_slots;
+        let total = self.effective_slots()?;
         let draining = self.draining()?;
         let waiting = self.repeats_waiting()?;
         Ok(Slots {
@@ -1005,9 +1043,13 @@ impl Launcher {
     /// Starts pulling `image` for jobs to come, unless it is being pulled
     /// already; answers at once. The allowlist applies, as to a job. Once
     /// there, the image counts as used now, so the cleanup keeps it.
-    pub fn prepare_image(self: &Arc<Self>, image: &str) -> Result<Prepare, LaunchError> {
+    pub async fn prepare_image(self: &Arc<Self>, image: &str) -> Result<Prepare, LaunchError> {
         let image = image.trim();
         check_image(image, &self.settings, false)?;
+        let _guard = self.slots.lock().await;
+        if self.upgrading() {
+            return Err(LaunchError::Draining);
+        }
         let mut prepares = self.prepares.lock().expect("prepares");
         if let Some(running) = prepares.get(image).filter(|p| p.state == "pulling") {
             return Ok(running.clone());
@@ -1143,6 +1185,9 @@ impl Launcher {
     /// image is being prepared: `busy` is how many.
     pub async fn clean_now(&self) -> Result<Result<Cleaned, usize>, LaunchError> {
         let _guard = self.slots.lock().await;
+        if self.upgrading() {
+            return Err(LaunchError::Draining);
+        }
         let busy = self.used_slots().await? + self.preparing();
         if busy > 0 {
             return Ok(Err(busy));
@@ -1712,6 +1757,7 @@ impl Launcher {
         }
 
         let guard = self.slots.lock().await;
+        let capacity = self.effective_slots()?;
         // The two ways of working never mix: in managed mode nothing from
         // outside is admitted, and outside it no managed container starts.
         match (self.managed_mode()?, managed.is_some()) {
@@ -1751,7 +1797,7 @@ impl Launcher {
                 }
             },
             Some(Repeating::New { .. }) => {
-                let limit = self.settings.max_slots;
+                let limit = capacity;
                 let waits = self.store.repeat_count().map_err(store_err)?
                     - self.store.repeats_scheduled().map_err(store_err)?;
                 if waits >= limit {
@@ -1784,19 +1830,16 @@ impl Launcher {
                     .store
                     .repeats_yielding(now, demand)
                     .map_err(store_err)?;
-                (
-                    waiting,
-                    used + waiting + yielding >= self.settings.max_slots,
-                )
+                (waiting, used + waiting + yielding >= capacity)
             }
         };
-        if used + waiting >= self.settings.max_slots {
+        if used + waiting >= capacity {
             if !matches!(repeat, Some(Repeating::Run(_))) {
                 self.demand_at
                     .store(self.now(), std::sync::atomic::Ordering::Relaxed);
             }
             return Err(LaunchError::NoSlots {
-                total: self.settings.max_slots,
+                total: capacity,
                 used,
                 waiting,
             });
@@ -2633,13 +2676,13 @@ pub fn metrics_text(slots: Slots, counts: crate::store::JobCounts) -> String {
 # HELP shutup_and_run_build_info The release this process runs (0.2.58).
 # TYPE shutup_and_run_build_info gauge
 shutup_and_run_build_info{{version=\"{version}\"}} 1
-# HELP shutup_and_run_slots_total Configured slot capacity.
+# HELP shutup_and_run_slots_total Effective slot capacity.
 # TYPE shutup_and_run_slots_total gauge
 shutup_and_run_slots_total {total}
-# HELP shutup_and_run_slots_used Running containers labeled shutup-and-run=1.
+# HELP shutup_and_run_slots_used Running containers and accepted jobs still starting.
 # TYPE shutup_and_run_slots_used gauge
 shutup_and_run_slots_used {used}
-# HELP shutup_and_run_slots_free Slots not currently taken. Not offered while draining.
+# HELP shutup_and_run_slots_free Slots left after usage and repeat reservations. Check draining separately.
 # TYPE shutup_and_run_slots_free gauge
 shutup_and_run_slots_free {free}
 # HELP shutup_and_run_draining 1 while new jobs are refused.
@@ -4846,7 +4889,7 @@ mod tests {
         // An image being prepared holds it too.
         let (launcher, mock, _) = server(DAYS[today].to_string());
         mock.hold_pull(1, 2).await;
-        launcher.prepare_image("alpine").unwrap();
+        launcher.prepare_image("alpine").await.unwrap();
         assert_eq!(launcher.clean_now().await.unwrap(), Err(1));
         mock.release_pull().await;
     }

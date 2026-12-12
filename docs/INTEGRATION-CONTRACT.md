@@ -791,3 +791,39 @@ administrative routes. The UI uses same-origin POST `/api/automations/manage`
 with name, ID, server binding and optional edit, plus POST
 `/api/automations/validate` for a [portable file](schemas/automation.schema.json).
 [Example file](schemas/examples/automation.json). Validation starts no jobs.
+
+## Live server capacity
+
+These routes use the worker bearer and exist on `resource_profile = "server"`.
+A local service environment variable, `SHUTUP_AND_RUN_REMOTE_MAX_SLOTS`, enables
+edits and caps their value. It must be between the locally configured
+`max_slots` and 256. An absent or invalid value disables edits. The effective
+limit applies to new admissions immediately and is kept in the existing SQLite
+history. Existing jobs, including admitted jobs still starting, keep their
+slots. Lowering the local ceiling or removing it can invalidate a saved
+override. An older binary uses the original configured value.
+
+- `GET /v1/admin/slots` returns configured and effective slots, the local
+  ceiling, revision, resource limits and live usage. Usage and reservations
+  can be null when Docker is unavailable.
+- `PUT /v1/admin/slots` stores a permanent adjustment. For example,
+  `{"max_slots":4,"revision":0,"operation_id":"0123456789abcdef0123456789abcdef"}`.
+  The response has a `change` with the new revision, previous and new capacity,
+  server timestamp and operation ID. At most one edit wins each revision.
+  Repeating the exact operation while its ID is retained returns the original
+  change. Invalid input is `400`. A stale revision, disabled edit or upgrade in
+  progress is `409` with a stable `code`.
+- `GET /v1/admin/slots/history?limit=20` lists recent changes, newest first. The
+  server keeps 200 changes and accepts limits from 1 to 100. If an edit's
+  response is lost, query `?operation_id=ID` to confirm it without another write.
+- `GET /v1/admin/checks` returns the same capacity, filtered checks for Docker,
+  admission constraints and resources, and a consultative slot estimate based
+  on recent measured jobs and the configured memory and CPU limits. It
+  never changes settings.
+
+The request and success shapes are in [slot-admin.schema.json](schemas/slot-admin.schema.json).
+`slots_free` subtracts both occupied slots and reservations. Treat `draining`
+and resource shortage as additional admission conditions. Existing repeats
+keep their definitions after a reduction. The limit on new interval repeat
+registrations uses the effective capacity. When several repeats are due, the
+oldest due time takes priority and creation order breaks ties.
