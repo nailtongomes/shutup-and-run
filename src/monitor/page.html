@@ -1,5 +1,5 @@
-<header class="top">
-  <h1>shutup-and-run <span class="muted">monitor</span></h1>
+<header class="top" id="monitor-header">
+  <h1>ShuR <span class="muted">monitor</span></h1>
   <nav>
     <button id="add" type="button"></button>
     <button id="export" type="button"></button>
@@ -14,135 +14,160 @@
   </nav>
 </header>
 <p id="screen-bar" class="flash warn" hidden></p>
-<section id="servers" class="servers"></section>
-<section id="overview" class="card" hidden></section>
-<details id="observe-card" class="card">
-  <summary><h2 class="inline" data-t="observe_title"></h2> <span id="observe-sum" class="small"></span></summary>
-  <p class="muted small" data-t="observe_lead"></p>
-  <div id="observe-list"></div>
-</details>
-<details id="automations-card" class="card">
-  <summary><span data-t="automations"></span> <span id="fleet-count" class="muted"></span></summary>
-  <div class="row"><input type="search" id="fleet-filter"><select id="fleet-sort"></select>
-    <button type="button" id="fleet-import" data-t="import_task"></button><input type="file" accept=".json" id="fleet-file" hidden>
-    <a href="/api/automations" target="_blank" rel="noopener">JSON</a></div>
-  <div id="fleet-list" class="table-wrap"></div>
-</details>
-<main id="detail"></main>
-<details id="server-admin-card" class="card" hidden>
-  <summary data-t="server_admin"></summary>
-  <p id="server-admin-summary" class="small"></p>
-  <div class="row">
-    <button type="button" id="admin-slots" data-t="adjust_slots"></button>
-    <button type="button" id="admin-checks" data-t="admin_checks"></button>
-    <button type="button" id="admin-history" data-t="admin_history"></button>
-    <button type="button" id="admin-cleanup" data-t="cleanup"></button>
-  </div>
-  <div id="server-admin-result" role="status"></div>
-</details>
-<details id="ended-card" class="card" hidden>
-  <summary><h2 class="inline" data-t="ended_title"></h2> <span id="ended-summary" class="small"></span></summary>
-  <div class="row">
-    <label class="small"><input id="ended-failed" type="checkbox"> <span data-t="f_failed"></span></label>
-    <input id="ended-search" class="mono" type="search" autocomplete="off" spellcheck="false">
-    <label class="small"><span data-t="f_period"></span> <select id="ended-period"><option value="all" data-t="f_period_all"></option><option value="h1" data-t="f_period_h1"></option><option value="today" data-t="f_period_today"></option><option value="h24" data-t="f_period_h24"></option></select></label>
-    <label class="small"><span data-t="reason"></span> <select id="ended-reason"></select></label>
-    <label class="small"><span data-t="image"></span> <select id="ended-image" class="mono"></select></label>
-    <label class="small"><span data-t="f_limit"></span> <select id="ended-limit"><option>20</option><option>100</option><option>500</option></select></label>
-    <span id="ended-count" class="small muted"></span>
-    <button type="button" id="ended-csv" class="small" data-csv="ended"></button>
-  </div>
-  <p id="ended-stats" class="small muted"></p>
-  <div id="ended-table"></div>
-</details>
-<details id="more-card" class="card"><summary data-t="machine_details"></summary><div id="detail-more"></div></details>
-<details id="push-card" class="card" hidden>
-  <summary><h2 class="inline"><span data-t="push_title"></span> <span id="push-target" class="mono"></span></h2></summary>
-  <p class="muted small" data-t="push_intro"></p>
-  <div class="row">
-    <select id="tpl-list"></select>
-    <button type="button" id="tpl-load"></button>
-    <button type="button" id="tpl-save"></button>
-    <button type="button" id="tpl-delete" class="danger"></button>
-    <span id="tpl-note" class="small"></span>
-  </div>
-  <div class="row">
-    <button type="button" id="local-load"></button>
-    <select id="local-list" hidden></select>
-    <span id="local-note" class="small"></span>
-  </div>
-  <label class="block"><span class="muted small" data-t="push_request"></span>
-    <textarea id="push-request" rows="11" spellcheck="false" autocomplete="off"></textarea></label>
-  <div class="row">
-    <label><span class="muted small" data-t="push_count"></span> <input id="push-count" type="number" min="1" max="500" value="1"></label>
-    <button type="button" id="push-repeat"></button>
-    <button type="button" id="push-cron"></button>
-    <button type="button" id="push-check"></button>
-    <button type="button" id="push-send" class="primary"></button>
-    <button type="button" id="copy-curl"></button>
-    <button type="button" id="copy-n8n"></button>
-    <a id="push-docs" href="/docs#push"></a>
-  </div>
-  <div id="cron-box" hidden>
-    <p class="muted small" data-t="cron_lead"></p>
-    <div class="row" id="cron-presets"></div>
-    <p class="small" id="cron-preview"></p>
-  </div>
-  <label class="block"><span class="small muted" data-t="required_env"></span>
-    <textarea id="required-env" rows="2" spellcheck="false" autocomplete="off">{}</textarea></label>
-  <button type="button" id="env-check" data-t="env_check"></button>
-  <button type="button" id="env-check-read" data-t="env_check_read" hidden></button>
-  <p id="env-check-result" class="small" aria-live="polite"></p>
-  <div id="push-checks"></div>
-  <div id="copy-box" hidden>
-    <p class="muted small" id="copy-note"></p>
-    <textarea id="copy-out" rows="8" readonly spellcheck="false"></textarea>
-  </div>
-  <div id="push-result"></div>
-  <div id="push-track"></div>
-</details>
-<details id="tools-card" class="card" hidden>
-  <summary><h2 class="inline"><span data-t="tools_title"></span> <span id="tools-target" class="mono"></span></h2></summary>
-  <p class="muted small" data-t="image_intro"></p>
-  <div class="row">
-    <input id="image-name" class="mono" placeholder="ghcr.io/owner/image:tag" autocomplete="off" spellcheck="false">
-    <button type="button" id="image-pull"></button>
-    <button type="button" id="image-check"></button>
-    <span id="image-state" class="small"></span>
-  </div>
-</details>
-<details id="relays-card" class="card">
-  <summary><h2 class="inline" data-t="relays_title"></h2> <span id="relays-alert" class="bad small"></span></summary>
-  <p class="muted small" data-t="relays_intro"></p>
-  <div id="relays-list"></div>
-  <div class="row">
-    <button type="button" id="relay-add"></button>
-    <a id="relays-docs" href="/docs#relays"></a>
-  </div>
-  <div id="env-box" hidden>
-    <h3 data-t="env_title"></h3>
-    <p class="small" id="env-note"></p>
-    <textarea id="env-out" rows="6" readonly spellcheck="false"></textarea>
-    <div class="row">
-      <button type="button" id="env-copy"></button>
-      <button type="button" id="env-use"></button>
-      <button type="button" id="env-real-env"></button>
-      <button type="button" id="env-real-json"></button>
-      <span id="env-msg" class="small"></span>
+<main id="monitor-main">
+  <section class="fleet" aria-labelledby="fleet-title">
+    <div class="fleet-heading">
+      <h2 id="fleet-title" data-monitor-text="fleet_title"></h2>
+      <a id="attention-link" href="#attention" hidden>
+        <span aria-hidden="true">!</span> <span data-monitor-text="attention_title"></span> <strong id="attention-count"></strong>
+      </a>
     </div>
+    <dl id="fleet-summary"></dl>
+    <div id="servers" class="servers"></div>
+  </section>
+  <section id="detail" tabindex="-1" aria-labelledby="server-heading" hidden></section>
+  <details id="push-card" class="card" hidden>
+    <summary><span data-t="push_title"></span> <strong id="push-target"></strong></summary>
+    <p class="small" data-monitor-text="execute_notice"></p>
+    <div class="row">
+      <label class="push-template"><span data-monitor-text="template_label"></span> <select id="tpl-list"></select></label>
+      <button type="button" id="tpl-load"></button>
+      <button type="button" class="push-advanced" id="tpl-save"></button>
+      <button type="button" id="tpl-delete" class="danger push-advanced"></button>
+      <span id="tpl-note" class="small"></span>
+    </div>
+    <div class="row push-execute">
+      <label><span data-t="push_count"></span> <input id="push-count" type="number" min="1" max="500" value="1"></label>
+      <button type="button" id="push-send" class="primary" data-monitor-text="execute_task"></button>
+    </div>
+    <div class="push-advanced">
+      <div class="row">
+        <button type="button" id="local-load"></button>
+        <select id="local-list" hidden></select>
+        <span id="local-note" class="small"></span>
+      </div>
+      <label class="block"><span class="muted small" data-t="push_request"></span>
+        <textarea id="push-request" rows="11" spellcheck="false" autocomplete="off"></textarea></label>
+      <div class="row">
+        <button type="button" id="push-repeat"></button>
+        <button type="button" id="push-cron"></button>
+        <button type="button" id="push-check"></button>
+        <button type="button" id="copy-curl"></button>
+        <button type="button" id="copy-n8n"></button>
+        <a id="push-docs" href="/docs#push"></a>
+      </div>
+      <div id="cron-box" hidden>
+        <p class="muted small" data-t="cron_lead"></p>
+        <div class="row" id="cron-presets"></div>
+        <p class="small" id="cron-preview"></p>
+      </div>
+      <label class="block"><span class="small muted" data-t="required_env"></span>
+        <textarea id="required-env" rows="2" spellcheck="false" autocomplete="off">{}</textarea></label>
+      <button type="button" id="env-check" data-t="env_check"></button>
+      <button type="button" id="env-check-read" data-t="env_check_read" hidden></button>
+      <p id="env-check-result" class="small" aria-live="polite"></p>
+      <div id="push-checks"></div>
+      <div id="copy-box" hidden>
+        <p class="muted small" id="copy-note"></p>
+        <textarea id="copy-out" rows="8" readonly spellcheck="false"></textarea>
+      </div>
+    </div>
+    <div id="push-result" role="status"></div>
+    <div id="push-track"></div>
+  </details>
+  <div id="active-work"></div>
+  <section class="card" id="attention" tabindex="-1" aria-labelledby="attention-title" hidden>
+    <h2 id="attention-title" data-monitor-text="attention_title"></h2>
+    <ul id="attention-items"></ul>
+  </section>
+  <div id="monitor-secondary">
+    <details id="ended-card" class="card" hidden>
+      <summary><h2 class="inline" data-t="ended_title"></h2> <span id="ended-summary" class="small"></span></summary>
+      <div class="row">
+        <label class="small"><input id="ended-failed" type="checkbox"> <span data-t="f_failed"></span></label>
+        <input id="ended-search" class="mono" type="search" autocomplete="off" spellcheck="false">
+        <label class="small"><span data-t="f_period"></span> <select id="ended-period"><option value="all" data-t="f_period_all"></option><option value="h1" data-t="f_period_h1"></option><option value="today" data-t="f_period_today"></option><option value="h24" data-t="f_period_h24"></option></select></label>
+        <label class="small"><span data-t="reason"></span> <select id="ended-reason"></select></label>
+        <label class="small"><span data-t="image"></span> <select id="ended-image" class="mono"></select></label>
+        <label class="small"><span data-t="f_limit"></span> <select id="ended-limit"><option>20</option><option>100</option><option>500</option></select></label>
+        <span id="ended-count" class="small muted"></span>
+        <button type="button" id="ended-csv" class="small" data-csv="ended"></button>
+      </div>
+      <p id="ended-stats" class="small muted"></p>
+      <div id="ended-table"></div>
+    </details>
+    <details id="charts-card" class="card" hidden>
+      <summary><span data-t="charts_label"></span> <span class="secondary-count" id="charts-count"></span></summary>
+      <div id="monitor-charts" class="charts"></div>
+    </details>
+    <details id="more-card" class="card"><summary><span data-t="machine_details"></span> <span class="secondary-count" id="machine-count"></span></summary><div id="detail-more"></div></details>
+    <details id="tools-card" class="card" hidden>
+      <summary><span data-t="tools_title"></span> <span id="tools-target"></span> <span class="secondary-count" id="images-count"></span></summary>
+      <p class="muted small" data-t="image_intro"></p>
+      <div class="row">
+        <input id="image-name" class="mono" placeholder="ghcr.io/owner/image:tag" autocomplete="off" spellcheck="false">
+        <button type="button" id="image-pull"></button>
+        <button type="button" id="image-check"></button>
+        <span id="image-state" class="small"></span>
+      </div>
+    </details>
+    <details id="server-admin-card" class="card" hidden>
+      <summary data-t="server_admin"></summary>
+      <p id="server-admin-summary" class="small"></p>
+      <div class="row">
+        <button type="button" id="admin-slots" data-t="adjust_slots"></button>
+        <button type="button" id="admin-checks" data-t="admin_checks"></button>
+        <button type="button" id="admin-history" data-t="admin_history"></button>
+        <button type="button" id="admin-cleanup" data-t="cleanup"></button>
+      </div>
+      <div id="server-admin-result" role="status"></div>
+    </details>
+    <details id="observe-card" class="card">
+      <summary><h2 class="inline" data-t="observe_title"></h2> <span id="observe-sum" class="small"></span></summary>
+      <p class="muted small" data-t="observe_lead"></p>
+      <div id="observe-list"></div>
+    </details>
+    <details id="relays-card" class="card">
+      <summary><h2 class="inline" data-t="relays_title"></h2> <span id="relays-count" class="secondary-count"></span> <span id="relays-alert" class="bad small"></span></summary>
+      <p class="muted small" data-t="relays_intro"></p>
+      <div id="relays-list"></div>
+      <div class="row">
+        <button type="button" id="relay-add"></button>
+        <a id="relays-docs" href="/docs#relays"></a>
+      </div>
+      <div id="env-box" hidden>
+        <h3 data-t="env_title"></h3>
+        <p class="small" id="env-note"></p>
+        <textarea id="env-out" rows="6" readonly spellcheck="false"></textarea>
+        <div class="row">
+          <button type="button" id="env-copy"></button>
+          <button type="button" id="env-use"></button>
+          <button type="button" id="env-real-env"></button>
+          <button type="button" id="env-real-json"></button>
+          <span id="env-msg" class="small"></span>
+        </div>
+      </div>
+    </details>
+    <details id="kv-card" class="card">
+      <summary><h2 class="inline" data-t="kv_title"></h2> <span class="secondary-count" id="kv-count"></span></summary>
+      <p class="muted small" data-t="kv_intro"></p>
+      <div id="kv-list"></div>
+      <div class="row">
+        <input id="kv-name" class="mono" placeholder="API_TOKEN" maxlength="64" autocomplete="off" spellcheck="false">
+        <input id="kv-value" type="password" autocomplete="new-password">
+        <button type="button" id="kv-save"></button>
+        <span id="kv-note" class="small"></span>
+      </div>
+    </details>
+    <details id="automations-card" class="card">
+      <summary><span data-t="automations"></span> <span id="fleet-count" class="muted"></span></summary>
+      <div class="row"><input type="search" id="fleet-filter"><select id="fleet-sort"></select>
+        <button type="button" id="fleet-import" data-t="import_task"></button><input type="file" accept=".json" id="fleet-file" hidden>
+        <a href="/api/automations" target="_blank" rel="noopener">JSON</a></div>
+      <div id="fleet-list" class="table-wrap"></div>
+    </details>
   </div>
-</details>
-<details id="kv-card" class="card">
-  <summary><h2 class="inline" data-t="kv_title"></h2></summary>
-  <p class="muted small" data-t="kv_intro"></p>
-  <div id="kv-list"></div>
-  <div class="row">
-    <input id="kv-name" class="mono" placeholder="API_TOKEN" maxlength="64" autocomplete="off" spellcheck="false">
-    <input id="kv-value" type="password" autocomplete="new-password">
-    <button type="button" id="kv-save"></button>
-    <span id="kv-note" class="small"></span>
-  </div>
-</details>
+</main>
 <footer id="footer" class="muted"></footer>
 
 <dialog id="form-dialog">
