@@ -152,10 +152,12 @@ docker rm -v "$SOURCE" >/dev/null
 SOURCE=""
 push "$(jq -nc --arg image "$TEST_IMAGE" '{image:$image,command:["sleep","60"]}')" busy
 running_id="$(jq -r .id "$WORK/busy.json")"
-for _ in $(seq 1 100); do
+# The previous burst can still hold all max_starting permits for 20s
+# after a start, even with zero used slots. Wait for the real mount.
+for _ in $(seq 1 240); do
   OWN="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "shutup-and-run-$running_id" 2>/dev/null || true)"
   [[ -n "$OWN" ]] && break
-  sleep 0.1
+  sleep 0.25
 done
 DESC="the image created its own anonymous volume"
 check test -n "$OWN"
