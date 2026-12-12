@@ -21,6 +21,8 @@ A small, self-hosted Docker job runner, in Rust. An orchestrator you already use
 
 **Contents:** [Ways to lend a PC](#ways-to-lend-a-pc) · [How it works](#how-it-works) · [Quick start](#quick-start) · [The local page](#the-local-page) · [The monitor](#the-monitor-your-servers-and-relays-from-your-pc) · [Protecting the PC](#protecting-the-pc) · [Managed containers](#managed-containers) · [For an AI agent](#for-an-ai-agent) · [The API](#push-pull-and-the-api) · [Security](#security) · [Limits](#limits)
 
+Server operators can [check weekly capacity and cleanup history](docs/SERVER.md#worker-health-and-cleanup-036) in the monitor or through `GET /v1/admin/checks`.
+
 ## Ways to lend a PC
 
 | Mode | For | The client (or their AI agent) | You |

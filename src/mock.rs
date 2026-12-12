@@ -12,6 +12,7 @@ struct Inner {
     removed: Vec<String>,
     removed_images: Vec<String>,
     pulls: Vec<String>,
+    fail_remove: bool,
     fail_pull: bool,
     /// Dangling-image and volume prunes asked for.
     prunes: (u64, u64),
@@ -57,6 +58,7 @@ impl MockRuntime {
                 removed: Vec::new(),
                 removed_images: Vec::new(),
                 pulls: Vec::new(),
+                fail_remove: false,
                 fail_pull: false,
                 prunes: (0, 0),
                 image_checks: 0,
@@ -197,6 +199,9 @@ impl MockRuntime {
         self.inner.lock().await.fail_start = yes;
     }
 
+    pub async fn fail_remove(&self, yes: bool) {
+        self.inner.lock().await.fail_remove = yes;
+    }
     pub async fn fail_pull(&self, yes: bool) {
         self.inner.lock().await.fail_pull = yes;
     }
@@ -353,6 +358,9 @@ impl Runtime for MockRuntime {
 
     async fn remove(&self, id: &str) -> Result<(), RuntimeError> {
         let mut inner = self.inner.lock().await;
+        if inner.fail_remove {
+            return Err(RuntimeError::new("removal failed"));
+        }
         inner.running.remove(id);
         inner.stopped.remove(id);
         inner.removed.push(id.to_string());
@@ -366,6 +374,9 @@ impl Runtime for MockRuntime {
         Ok(ids)
     }
 
+    async fn local_image_id(&self, image: &str) -> Result<Option<String>, RuntimeError> {
+        Ok(Some(image.to_owned()))
+    }
     async fn image_in_use(&self, image: &str) -> Result<bool, RuntimeError> {
         let inner = self.inner.lock().await;
         let live = inner

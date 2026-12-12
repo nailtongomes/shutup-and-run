@@ -15,10 +15,10 @@ when idle         the cleanup (Sunday 01-03 by itself, or POST /v1/maintenance/c
 any time          GET /health                               slots, disk, memory, what is short, the last cleanup
 ```
 
-1. **Prepare the image once a day.** `POST /v1/images/pull` starts the download and answers `202` at once. `GET /v1/images/pull?image=NAME` says `pulling`, `ready`, `failed` (with `error`) or `absent`. Under the server's `pull_policy` `never`, a job never pulls: a job whose image is not on the machine is refused with `409` `IMAGE_NOT_PRESENT`, so a burst never waits on a registry. Preparing a moving tag (`:latest`) every day is how the jobs follow it; the old version, untagged, goes at the next cleanup once no container uses it.
+1. **Prepare the image once a day.** `POST /v1/images/pull` starts the download and answers `202` at once. `GET /v1/images/pull?image=NAME` says `pulling`, `ready`, `failed` (with `error`) or `absent`. Under the server's `pull_policy` `never`, a job never pulls: a job whose image is not on the machine is refused with `409` `IMAGE_NOT_PRESENT`, so a burst never waits on a registry. Preparing a moving tag (`:latest`) every day is how the jobs follow it. Retagging can leave untagged layers. Review these with the Docker owner.
 2. **Bursts.** The orchestrator sends what it has queued, up to 200 pushes at once, every few minutes. Each has `image`, `env`, `job_key` (the task and its attempt) and `concurrency_key` (whose work it is: the lawyer). The server accepts while it has free slots and answers the rest at once with the reason; it keeps no queue of its own. Answers may take a moment in a burst: admission is one at a time.
 3. **The repeat is harmless.** The next burst sends the same tasks again. A `job_key` already here answers `200` with its job and starts nothing; a new attempt of a lawyer whose two jobs still run is `429` `CONCURRENCY_KEY_BUSY`; a full machine is `429` `no free slots`. Nothing is stored for a refusal.
-4. **Cleanup.** Inside `cleanup_hours` (`sun 01-03` unless set; `01-03` for every night), once per window, after 30 minutes with no job running or starting and no image being prepared: stopped containers of jobs that ended, images no job used or prepared for 30 days, untagged images, anonymous volumes no container uses, job logs older than 7 days. `POST /v1/maintenance/cleanup` does the same now, or answers `409` `JOBS_RUNNING` with nothing done.
+4. **Cleanup.** Inside `cleanup_hours` (`sun 01-03` unless set; `01-03` for every night), once per window, after 30 minutes with no job running or starting and no image being prepared: stopped containers of jobs that ended, eligible worker images unused for 30 days and job logs older than 7 days. `POST /v1/maintenance/cleanup` does the same now, or answers `409` `JOBS_RUNNING` with nothing done.
 
 `tests` in `src/api.rs` run that day on a fake Docker: 200 concurrent pushes against 20 slots that start 5 at a time are exactly 20 accepted and 180 refused with a reason, no slot counted twice, the same burst again starts nothing, every slot comes back after the cancels, and the env values reach the container and no answer, metric, log line or callback.
 
@@ -143,7 +143,7 @@ curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/sc
 
 ### On a machine with other services
 
-The install changes these things on the machine, and nothing else: the binary in `/usr/local/bin`, `/etc/shutup-and-run`, `/var/lib/shutup-and-run`, the unit `shutup-and-run`, the journal cap above (not over the machine's own, nor with `SHUTUP_AND_RUN_NO_JOURNALD=1`; journald is restarted only when that file changes), the packages that were missing, and with `ufw` active and no `reach`, one rule for port 8787. It never replaces a Docker that is there (Docker CE, a pinned version), never writes Docker's `daemon.json`, and never restarts Docker: it starts Docker's service only when it is not running, and when Docker runs but `docker info` fails or does not answer in 30 seconds, it stops, says what Docker said, and changes nothing. A server's jobs are containers labeled `shutup-and-run=1`, and it stops no container it did not start. Its cleanup (`cleanup_hours`, below) is the one thing that reaches past its own jobs: besides the images its jobs left unused for 30 days, it removes the machine's untagged images and anonymous volumes that no container uses, other projects' leftovers included. A volume of a stopped container is in use and stays; a named volume always stays.
+The install changes these things on the machine, and nothing else: the binary in `/usr/local/bin`, `/etc/shutup-and-run`, `/var/lib/shutup-and-run`, the unit `shutup-and-run`, the journal cap above (not over the machine's own, nor with `SHUTUP_AND_RUN_NO_JOURNALD=1`; journald is restarted only when that file changes), the packages that were missing, and with `ufw` active and no `reach`, one rule for port 8787. It never replaces a Docker that is there (Docker CE, a pinned version), never writes Docker's `daemon.json`, and never restarts Docker: it starts Docker's service only when it is not running, and when Docker runs but `docker info` fails or does not answer in 30 seconds, it stops, says what Docker said, and changes nothing. A server's jobs are containers labeled `shutup-and-run=1`, and it stops no container it did not start. The server never asks Docker to prune all unused volumes or untagged images. Removing a finished job removes its own anonymous volumes. Other projects can leave unused resources on the host.
 
 `max_slots` is computed from the whole machine. When other containers run there, the install says how many and leaves the number to you. The keys that decide how much this server takes:
 
@@ -670,3 +670,38 @@ The API answers on loopback, in plain HTTP: `reach` is how it is reached from el
 - **A queue, retries, a later start of a refused job.** The orchestrator's queue already exists. A second one on the server would disagree with it after the first crash.
 - **Several servers, autoscaling, billing.** Out of scope. Each server is its own `job_key` namespace; which server got which task is the orchestrator's record.
 - **The status page on the network.** It edits the config. The API with its token is what the network gets; the page is reached through SSH. To watch servers from your own PC, run the monitor there (below).
+
+
+## Worker health and cleanup (0.3.6)
+
+In the monitor open **Server administration → Run checks**. For automation use the
+authenticated `GET /v1/admin/checks`. The compact `/health` summary includes
+`machine.maintenance`. Check the last **successful** time as well as the status
+of the latest attempt. A busy window can pass without a full cleanup. Review
+missed windows and the eight-day alert before choosing a quieter window.
+A manual pass needs an idle server. Drain first if necessary and restore the
+previous drain state afterwards. A partial pass leaves the last success intact.
+Free-space gains are observations on the sampled filesystem, affected by
+other writes. The disk estimate requires declining daily lows and is advisory.
+
+The reaper can collect stopped leftovers even while other jobs run. It requires
+a matching finished record and skips jobs still saving output. The full pass
+checks the ID recorded after a worker pull against Docker, skips images used
+by containers or any recurring definition (including paused schedules), and
+avoids forced removal. Older images without proof of a pull are retained.
+A shared daemon cannot prove another application's future need for a tag.
+Keep shared images under separate tags and review unclaimed leftovers locally.
+
+The worker stores up to 168 hourly aggregates and 30 full cleanup attempts
+in SQLite. The normal checkpoint interval is ten minutes. A crash can lose
+recent samples. The series starts on upgrade. No new service or task retry
+is involved. Job output still has a 256 KiB tail and seven-day retention.
+Recurring definitions still need their saved execution parameters.
+
+An increase needs at least 80% coverage, five observed days, stable slots,
+CPU measurements, demand (a slot refusal or at least 10% full samples),
+and memory, CPU and disk headroom. Job CPU comes from sampled container
+counters, host load is separate. Pressure, OOM and resource refusals can
+veto an increase. The suggestion is capped at 25% extra (rounded down)
+and respects a configured local ceiling. Only an administrator changes slots.
+Check the weekly decision before using the older recent-job estimate.

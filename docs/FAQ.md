@@ -65,7 +65,7 @@ That is weekday nights and all weekend. A window whose end is before its start r
 
 ### Does it fill my disk with leftovers?
 
-No. Once a day the worker removes the images no job used for 30 days (on Windows also the old copies an image pulled again leaves behind), job logs go after 7 days and finished jobs after 30. Docker keeps at most 10 MB of what a container printed, a container's anonymous volumes go with it, and on Windows the system journal inside WSL2 keeps 100 MB. On Windows the disk file of WSL2 does not shrink by itself: when it is much bigger than what is in use, `shutup-and-run wsl doctor` says `WSL_DISK_TO_COMPACT`, and [docs/WINDOWS.md](WINDOWS.md#give-the-wsl2-disks-space-back) shows how to compact it, by hand, with WSL stopped. The page's **Cleanup** row says when the last pass ran and what it freed.
+On a [server](SERVER.md#worker-health-and-cleanup-036), cleanup keeps unknown and scheduled images and skips global Docker pruning. On a regular PC, once a day the worker removes the images no job used for 30 days (on Windows also the old copies an image pulled again leaves behind), job logs go after 7 days and finished jobs after 30. Docker keeps at most 10 MB of what a container printed, a container's anonymous volumes go with it, and on Windows the system journal inside WSL2 keeps 100 MB. On Windows the disk file of WSL2 does not shrink by itself: when it is much bigger than what is in use, `shutup-and-run wsl doctor` says `WSL_DISK_TO_COMPACT`, and [docs/WINDOWS.md](WINDOWS.md#give-the-wsl2-disks-space-back) shows how to compact it, by hand, with WSL stopped. The page's **Cleanup** row says when the last pass ran and what it freed.
 
 ### Can a job see my files?
 

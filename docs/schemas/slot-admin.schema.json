@@ -275,6 +275,97 @@
             "suggested_max_slots"
           ],
           "additionalProperties": false
+        },
+        "worker": {
+          "type": "object",
+          "required": [
+            "status",
+            "evaluated_at",
+            "uptime_secs",
+            "findings",
+            "maintenance",
+            "history",
+            "storage",
+            "week"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "healthy",
+                "warning",
+                "critical",
+                "insufficient_data"
+              ]
+            },
+            "evaluated_at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "uptime_secs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "findings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "maintenance": {
+              "type": "object"
+            },
+            "history": {
+              "type": "array",
+              "maxItems": 30,
+              "items": {
+                "$ref": "#/$defs/cleanup"
+              }
+            },
+            "storage": {
+              "type": "object"
+            },
+            "week": {
+              "type": "object",
+              "required": [
+                "decision",
+                "coverage_percent",
+                "days",
+                "samples",
+                "suggested_max_slots"
+              ],
+              "properties": {
+                "decision": {
+                  "enum": [
+                    "INSUFFICIENT_DATA",
+                    "REVIEW_CAPACITY",
+                    "INCREASE_RECOMMENDED",
+                    "KEEP_CURRENT"
+                  ]
+                },
+                "coverage_percent": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "days": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "samples": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "suggested_max_slots": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1,
+                  "maximum": 256
+                }
+              }
+            }
+          }
         }
       },
       "required": [
@@ -283,6 +374,75 @@
         "recommendation"
       ],
       "additionalProperties": false
+    },
+    "cleanup": {
+      "type": "object",
+      "required": [
+        "at",
+        "status",
+        "trigger",
+        "containers",
+        "images",
+        "volumes",
+        "logs",
+        "errors",
+        "duration_ms",
+        "freed_bytes",
+        "protected_images"
+      ],
+      "properties": {
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "success",
+            "partial",
+            "failed",
+            "interrupted",
+            "running"
+          ]
+        },
+        "trigger": {
+          "enum": [
+            "manual",
+            "automatic"
+          ]
+        },
+        "containers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "images": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "volumes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "logs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "freed_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "protected_images": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
     }
   }
 }

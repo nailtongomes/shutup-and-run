@@ -279,6 +279,7 @@ async function checkFleet(browser, lang, width) {
       await page.locator('#servers [data-select="rpa-server"]').getByText('Operações RPA').waitFor();
       let slotWrites = 0;
       let changedSlotOperation;
+      let weekly = false;
       let cleanups = 0;
       await page.route('**/api/server-admin', async route => {
         const {name, binding, command} = route.request().postDataJSON();
@@ -287,6 +288,8 @@ async function checkFleet(browser, lang, width) {
         if (command.action === 'checks') return route.fulfill({json:{ok:true, answer:{
           capacity:{effective_max_slots:4, local_max_slots:8, revision:2},
           checks:{docker_available:true, memory_available_bytes:1024},
+          worker:weekly ? {status:'healthy',maintenance:{last_success:1700000000},history:[{at:1700000000,status:'success',containers:2,images:0,logs:1,errors:0,freed_bytes:42}],
+            week:{coverage_percent:94,slots_peak:4,no_slots:5,completed:12,application_failures:1,oom_killed:0,timeouts:0,decision:'KEEP_CURRENT'}} : undefined,
           recommendation:{sample_size:10,suggested_max_slots:6}
         }}});
         if (command.action === 'slots') {
@@ -307,6 +310,12 @@ async function checkFleet(browser, lang, width) {
       await page.locator('#server-admin-card > summary').click();
       await page.locator('#admin-checks').click();
       await page.locator('#server-admin-result').getByText(/Suggested capacity: 6|Capacidade sugerida: 6/).waitFor();
+      weekly = true;
+      await page.locator('#admin-checks').click();
+      await page.locator('#server-admin-result').getByText(/94%/).waitFor();
+      await page.locator('#server-admin-result summary').click();
+      await page.locator('#server-admin-result').getByText(/2 cont/).waitFor();
+      assert.doesNotMatch(await page.locator('#server-admin-result').innerText(), /Suggested capacity|Capacidade sugerida/);
       await page.locator('#admin-slots').click();
       await page.locator('dialog.ask input').fill('6');
       await page.locator('dialog.ask button[type=submit]').click();

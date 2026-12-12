@@ -4486,6 +4486,62 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn server_preserves_future_cron_image_and_records_maintenance() {
+        let h = server_harness(4, "");
+        assert_eq!(prepared(&h.app, WORKER).await["state"], "ready");
+        let body=json!({"image":WORKER,"repeat":{"cron":"0 12 1 * *"},"env":{"SECRET":"never-report-me"}}).to_string();
+        let (status, task) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{task}");
+        h.clock.set(1_700_000_000 + 32 * 86400);
+        let (_, checks) = send(&h.app, "GET", "/v1/admin/checks", None).await;
+        assert!(checks["worker"]["findings"]
+            .to_string()
+            .contains("CLEANUP_NEVER_COMPLETED"));
+        for _ in 0..31 {
+            let cleaned = h.launcher.clean_now().await.unwrap().unwrap();
+            assert_eq!(cleaned.protected_images, 1);
+        }
+        assert_eq!(h.launcher.prune_once().await.unwrap(), (0, 0));
+        assert!(h.mock.removed_images().await.is_empty());
+        let restarted = Launcher::with_clock(
+            h.launcher.settings().clone(),
+            h.mock.clone(),
+            h.clock.clone(),
+        )
+        .unwrap();
+        let (_, checks) = send(&router(restarted), "GET", "/v1/admin/checks", None).await;
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/report", &checks);
+        let worker = &checks["worker"];
+        assert_eq!(worker["history"].as_array().unwrap().len(), 30);
+        assert_eq!(worker["maintenance"]["status"], "success");
+        assert_eq!(worker["week"]["decision"], "INSUFFICIENT_DATA");
+        assert!(!worker.to_string().contains("never-report-me"));
+        assert!(!worker.to_string().contains(WORKER));
+    }
+
+    #[tokio::test]
+    async fn partial_sweep_does_not_advance_last_success_and_can_recover_while_busy() {
+        let h = server_harness(2, "pull_policy = \"always\"");
+        let (_, job) = send(&h.app, "POST", "/v1/jobs", Some(ALPINE)).await;
+        h.launcher.settled().await;
+        let id = job["id"].as_str().unwrap();
+        h.mock.fail_remove(true).await;
+        h.mock.stop(id, 0).await;
+        h.launcher.job(id, false).await.unwrap();
+        let pass = h.launcher.clean_now().await.unwrap().unwrap();
+        assert_eq!(pass.status, "partial");
+        assert_eq!(pass.errors, 1);
+        assert!(h.launcher.last_cleanup().is_none());
+        let (status, _) = send(&h.app, "POST", "/v1/jobs", Some(ALPINE)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        h.launcher.settled().await;
+        h.mock.fail_remove(false).await;
+        assert_eq!(h.launcher.prune_once().await.unwrap().0, 1);
+        assert_eq!(h.mock.removed().await, [id]);
+        assert_eq!(h.launcher.slots().await.unwrap().used, 1);
+    }
+
+    #[tokio::test]
     async fn the_cleanup_waits_for_an_idle_server_and_keeps_what_was_prepared() {
         let h = server_harness(2, "pull_policy = \"always\"");
         let (status, job) = send(&h.app, "POST", "/v1/jobs", Some(ALPINE)).await;
@@ -4512,11 +4568,17 @@ pub(crate) mod tests {
 
         let (status, cleaned) = send(&h.app, "POST", "/v1/maintenance/cleanup", None).await;
         assert_eq!(status, StatusCode::OK, "{cleaned}");
-        assert_eq!(cleaned["containers"], 1);
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/cleanup", &cleaned);
+        assert_eq!(cleaned["containers"], 0);
+        assert_eq!(cleaned["status"], "success");
         assert_eq!(cleaned["images"], 1);
-        assert_eq!(h.mock.removed().await[before..], ["left-behind"]);
+        assert_eq!(
+            h.mock.removed().await.len(),
+            before,
+            "unrecognized container stays"
+        );
         assert_eq!(h.mock.removed_images().await, ["alpine"]);
-        assert_eq!(h.mock.prunes().await, (1, 1));
+        assert_eq!(h.mock.prunes().await, (0, 0));
         let (_, health) = send(&h.app, "GET", "/health", None).await;
         assert_eq!(
             health["machine"]["last_cleanup"]["at"],

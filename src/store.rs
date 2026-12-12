@@ -1130,6 +1130,8 @@ impl Store {
     /// An image that was removed: a later job with it is a new first use.
     pub fn forget_image(&self, image: &str) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
+        conn.execute("DELETE FROM meta WHERE key=?1", [format!("pull:{image}")])
+            .map_err(sql)?;
         conn.execute("DELETE FROM images WHERE image = ?1", [image])
             .map_err(sql)?;
         Ok(())
@@ -1164,7 +1166,29 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql)
     }
 
-    fn meta(&self, key: &str) -> Result<Option<String>, StoreError> {
+    pub(crate) fn worker_meta(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        self.conn.lock().expect("sqlite").execute(
+            "INSERT INTO meta(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key,value]).map_err(sql)?;
+        Ok(())
+    }
+
+    /// Include paused, cron and waiting definitions. A malformed definition
+    /// makes the whole query fail closed, without reading environment values.
+    pub(crate) fn repeat_images(&self) -> Result<Vec<String>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut q = conn
+            .prepare("SELECT DISTINCT json_extract(request,'$.image') FROM repeats")
+            .map_err(sql)?;
+        let images = q
+            .query_map([], |r| r.get(0))
+            .map_err(sql)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql)?;
+        Ok(images)
+    }
+
+    pub(crate) fn meta(&self, key: &str) -> Result<Option<String>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
             row.get(0)

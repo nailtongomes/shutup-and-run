@@ -1455,3 +1455,13 @@ and client actions. A compact analysis uses the same anonymized projections
 and a second single-entry cache. This costs one small response in memory
 and prevents compact readers from evicting the full report and triggering
 extra worker requests.
+
+
+## 0.3.6 — Maintenance on shared Docker hosts
+
+Server cleanup supersedes the older daemon-wide prune policy. Removing a job
+with Docker's volume flag handles its own ephemeral data. A global prune
+cannot establish ownership. Keep ambiguous resources and show the operator
+when recovery is needed. A bounded SQLite checkpoint reuses the worker's
+sampling loop and keeps weekly advice independent of the monitor's uptime.
+No admission, retry or automatic resizing policy is added.

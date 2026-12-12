@@ -205,6 +205,12 @@ function renderAttention(cards) {
   const items = cards.filter(({ server, rank }) => rank === 0 && (server.health || server.code)).map(({ server, label, tone }) => [
     serverName(server), label, tone, `<button type="button" data-select="${esc(server.name)}">${esc(L.open_server)}</button>`, server.failing_since,
   ]);
+  for (const {server} of cards) {
+    const codes = server.health?.machine?.maintenance?.findings;
+    if (!server.code && !stale(server) && codes?.some(code => !["CLEANUP_BUSY", "CLEANUP_DISABLED"].includes(code))) {
+      items.push([serverName(server), T.worker_alert, "warn", `<button type="button" data-maintenance="${esc(server.name)}">${esc(T.admin_checks)}</button>`]);
+    }
+  }
   const tasks = new Map();
   for (const alert of state.operations?.attention || []) {
     const server = state.servers.find(entry => entry.name === alert.server);
@@ -903,6 +909,10 @@ document.addEventListener("click", async (event) => {
     if (selectServer(d.select)) moveTo($("detail"));
   } else if (d.pushServer) {
     if (selectServer(d.pushServer)) openPush();
+  } else if (d.maintenance && selectServer(d.maintenance)) {
+    $("server-admin-card").open = true;
+    moveTo($("server-admin-card").querySelector("summary"));
+    await runServerAdmin("checks");
   } else if (d.openObservation !== undefined) {
     $("observe-card").open = true;
     moveTo($("observe-card").querySelector("summary"));
@@ -2637,10 +2647,11 @@ async function runServerAdmin(action) {
   renderServerAdmin(server);
   try {
     if (action === "cleanup") {
-      if (!await ask({text:fmt(T.admin_cleanup_confirm, serverName(server)), ok:T.cleanup, danger:true}) || !visible()) return;
+      if (!await ask({text:fmt(server.health?.machine?.maintenance ? T.worker_clean : T.admin_cleanup_confirm, serverName(server)), ok:T.cleanup, danger:true}) || !visible()) return;
       const result = await adminCall(server, {action});
       const answer = result.data.answer;
-      if (result.ok) show(fmt(T.admin_cleanup_done, bytes(answer?.freed_bytes)));
+      if (result.ok && answer?.errors) show(T.worker_partial);
+      else if (result.ok) show(fmt(T.admin_cleanup_done, bytes(answer?.freed_bytes)));
       else if (answer?.code === "JOBS_RUNNING") show(T.admin_cleanup_busy);
       else if (result.status === 0 || (result.data.status || result.status) >= 500) show(T.admin_unknown);
       else show(T.admin_unavailable);
@@ -2669,13 +2680,23 @@ async function runServerAdmin(action) {
     if (action === "checks") {
       const report = answer.checks;
       const advice = answer.recommendation;
+      const worker = answer.worker;
+      const week = worker?.week;
+      const status = value => T.worker_status.split("|")[["healthy","warning","critical","insufficient_data","success","partial","failed","interrupted","running","never"].indexOf(value)] || "–";
       const details = [
         `${T.admin_docker} · ${report.docker_available ? T.admin_docker_ok : T.admin_docker_down}`,
         `${T.memory} · ${bytes(report.memory_available_bytes)}`,
         `${T.disk} · ${bytes(report.disk_free_bytes)}`,
         `${T.load} · ${report.load1 ?? "–"} / ${report.cpus ?? "–"}`,
         ceiling ? fmt(T.admin_ceiling, ceiling) : "",
-        advice.suggested_max_slots ? fmt(T.admin_suggested, advice.suggested_max_slots, advice.sample_size) : fmt(T.admin_no_suggestion, advice.sample_size),
+        ...(week ? [
+          [status(worker.status), ...(worker.findings || [])].join(" · "),
+          fmt(T.worker_week, week.coverage_percent, week.slots_peak ?? "–", week.no_slots),
+          fmt(T.worker_jobs, week.completed, week.application_failures, week.oom_killed, week.timeouts),
+          fmt(T.worker_storage, bytes(worker.storage?.logs_bytes), bytes(worker.storage?.database_bytes), worker.storage?.days_to_minimum ?? "–"),
+          week.suggested_max_slots ? fmt(T.worker_more, week.suggested_max_slots) :
+            week.decision === "REVIEW_CAPACITY" ? T.worker_review : week.decision === "KEEP_CURRENT" ? T.worker_keep : T.worker_wait,
+        ] : [advice.suggested_max_slots ? fmt(T.admin_suggested, advice.suggested_max_slots, advice.sample_size) : fmt(T.admin_no_suggestion, advice.sample_size)]),
       ].filter(Boolean);
       const list = document.createElement("ul");
       for (const text of details) {
@@ -2684,6 +2705,19 @@ async function runServerAdmin(action) {
         list.append(entry);
       }
       $("server-admin-result").replaceChildren(list);
+      if (worker?.maintenance) {
+        const history = document.createElement("details");
+        const title = document.createElement("summary");
+        const last = worker.maintenance.last_success;
+        title.textContent = fmt(T.worker_history, last ? when(last) : "–");
+        history.append(title);
+        for (const pass of worker.history || []) {
+          const row = document.createElement("p");
+          row.textContent = [when(pass.at), status(pass.status), fmt(T.worker_pass, pass.containers, pass.images, pass.logs, pass.errors), bytes(pass.freed_bytes)].join(" · ");
+          history.append(row);
+        }
+        $("server-admin-result").append(history);
+      }
       return;
     }
     if (!ceiling) { show(T.admin_unavailable); return; }

@@ -163,6 +163,7 @@ pub(crate) async fn checks(State(launcher): State<Arc<Launcher>>) -> Response {
     };
     Json(json!({
         "capacity": capacity,
+        "worker":launcher.worker_report(&capacity,&machine),
         "checks": {
             "docker_available": docker_available,
             "managed_mode": launcher.managed_mode().ok(),
