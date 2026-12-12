@@ -1446,3 +1446,12 @@ summarizes cached results and stores layout preferences only in the browser.
 A portable JSON definition deliberately omits environment values, command
 arguments and callback URLs. The cost is manual configuration before sending
 a copy. No automatic retries or cross-machine scheduling are introduced.
+
+### 0.3.5 — Independent reading ages
+
+A failed optional endpoint can coexist with usable capacity. Keep the last
+good sample in memory, mark it stale and exclude stale repeats from alerts
+and client actions. A compact analysis uses the same anonymized projections
+and a second single-entry cache. This costs one small response in memory
+and prevents compact readers from evicting the full report and triggering
+extra worker requests.

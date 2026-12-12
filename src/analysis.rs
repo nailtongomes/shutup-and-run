@@ -220,6 +220,7 @@ fn ended_summary(rows: &[Value]) -> Value {
         "from": started.iter().min(),
         "to": started.iter().max(),
         "reasons": reasons(&all),
+        "cancelled": all.iter().filter(|r| r[reason] == crate::REASON_LAUNCHER).count(),
         "oom_killed": all.iter().filter(|r| r[oom] == true).count(),
         "duration_secs": spread(numbers(&all, duration)),
         "memory_peak_bytes": spread(numbers(&all, peak)),
@@ -230,6 +231,86 @@ fn ended_summary(rows: &[Value]) -> Value {
             "memory_peak_bytes": spread(numbers(rows, peak)),
         }))).collect::<Map<String, Value>>(),
     })
+}
+
+/// Project only counts from the administrative report. In particular its
+/// attention rows contain real server names, job keys and repeat IDs.
+pub fn overview(report: &Value, observation: &Value, servers: &[Value]) -> Value {
+    let capacity = &report["capacity"];
+    let tasks = &report["automations"];
+    let count = |severity: &str| observation["counts"][severity].as_u64().unwrap_or_default();
+    let sum = |field: &str| {
+        servers
+            .iter()
+            .filter_map(|s| s["ended"]["summary"][field].as_u64())
+            .sum::<u64>()
+    };
+    json!({
+        "servers_under_pressure":servers.iter().filter(|s| s["answers"]==true && s["stale"]!=true && pressure(&s["health"]).is_some()).count(),
+        "servers":servers.len(),"fresh_servers":capacity["servers_reporting"],
+        "unavailable_servers":report["data_quality"]["servers_missing"],
+        "slots_total":capacity["slots_total"],"slots_used":capacity["slots_used"],
+        "slots_free":capacity["slots_free"],"overcommitted_servers":capacity["overcommitted_servers"],
+        "failing":tasks["failing"],"warning":tasks["warning"],"overdue":tasks["overdue"],
+        "critical_findings":count("critical"),"warning_findings":count("warning"),
+        "ended_sample":{"jobs":sum("jobs"),"cancelled":sum("cancelled"),"oom_killed":sum("oom_killed")}
+    })
+}
+
+fn pressure(h: &Value) -> Option<&'static str> {
+    let m = &h["machine"];
+    let below = |free: &str, min: &str| matches!((m[free].as_u64(),m[min].as_u64()),(Some(a),Some(b)) if a<b);
+    if below("disk_free_bytes", "min_free_disk_bytes") {
+        Some("CHECK_DISK_SPACE")
+    } else if below("memory_available_bytes", "min_free_memory_bytes") {
+        Some("CHECK_MEMORY_PRESSURE")
+    } else if m["shortage"].is_object()
+        || matches!((h["slots_used"].as_u64(),h["slots_total"].as_u64()),(Some(u),Some(n)) if u>n)
+    {
+        Some("REVIEW_CAPACITY")
+    } else {
+        None
+    }
+}
+
+/// Only already-anonymized fields enter the compact view.
+pub fn compact_server(s: &Value) -> Value {
+    let h = &s["health"];
+    let mut out = pick(
+        s,
+        &[
+            "id",
+            "stale",
+            "answers",
+            "last_success_age_secs",
+            "code",
+            "stopped",
+        ],
+    );
+    out["health"] = pick(
+        h,
+        &[
+            "draining",
+            "upgrading",
+            "slots_used",
+            "slots_free",
+            "slots_total",
+        ],
+    );
+    out["ended"] = pick(&s["ended"]["summary"], &["jobs", "oom_killed", "cancelled"]);
+    out["ended"]["available"] = s["ended"]["available"].clone();
+    out["ended"]["stale"] = s["ended"]["stale"].clone();
+    let action = if s["stopped"] == true {
+        Some("CHECK_CREDENTIALS")
+    } else if s["answers"] != true {
+        Some("CHECK_CONNECTIVITY")
+    } else if s["stale"] == true {
+        Some("WAIT_FOR_FRESH_DATA")
+    } else {
+        pressure(h)
+    };
+    out["recommended_action"] = json!(action);
+    out
 }
 
 /// One server of the monitor's state (`Monitor::state`), and the ended
@@ -272,6 +353,8 @@ pub fn server(p: &Pseudo, s: &Value, ended: Option<&Value>) -> Value {
     }
     json!({
         "id": p.id("s", name),
+        "stale": s["stale"] == true || s["ok_at"].is_null(),
+        "stale_after_secs": crate::monitor::STALE_SECS,
         "answers": s["code"].is_null() && !s["ok_at"].is_null(),
         "code": s["code"],
         "stopped": s["stopped"],
@@ -282,7 +365,7 @@ pub fn server(p: &Pseudo, s: &Value, ended: Option<&Value>) -> Value {
         "health": health.is_object().then(|| {
             let mut h = pick(
                 health,
-                &["status", "draining", "mode", "slots_total", "slots_used", "slots_free", "repeats", "repeats_waiting"],
+                &["status", "draining", "upgrading", "mode", "slots_total", "slots_used", "slots_free", "repeats", "repeats_waiting"],
             );
             h["machine"] = pick(&health["machine"], &MACHINE);
             h

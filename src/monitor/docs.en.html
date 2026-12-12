@@ -61,7 +61,10 @@ shutup-and-run monitor --help</code></pre>
 
 <h2>The numbers</h2>
 <ul>
-  <li><b>All servers</b>, with two or more: each one's state, slots, running jobs, failures among the last ended, memory and disk, and the total. Click a name to open that server.</li>
+  <li><b>Fleet.</b> Search by technical or display name and filter the cards. Choose a server to inspect its jobs or push a new one. Filtering preserves your selected target.</li>
+  <li><b>Coverage.</b> Totals use successful readings up to 45 seconds old. A dash means missing data. When some lists are missing the failing repeat count also shows how many servers contributed. Check each reading’s age in the server details. A partial failure keeps the previous sample with a warning.</li>
+  <li><b>Failures.</b> One or two consecutive failures trigger a warning. Three or more count as failing. Pauses and upgrades suppress these alerts. Administrative cancellations appear separately. Older servers may still count them in repeat statistics.</li>
+  <li><b>AI analysis.</b> On the web panel, append <code>?compact=1</code> to the private analysis request for counts, findings and suggestions without job rows. Protect the link like a credential.</li>
   <li><b>Slots</b>: used, free and total (<code>max_slots</code>). A job that is "starting" (waiting its <code>max_starting</code> turn or pulling) already holds one.</li>
   <li><b>State</b>: "Paused (draining)" refuses new jobs with <code>503</code>; the running ones finish.</li>
   <li><b>Memory and disk</b> against <code>min_free_memory</code> and <code>min_free_disk</code>: below the minimum every new job is refused (<code>low_memory</code>, <code>low_disk</code>).</li>

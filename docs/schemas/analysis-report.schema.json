@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/docs/schemas/analysis-report.schema.json",
+  "type": "object",
+  "required": [
+    "generated_at",
+    "summary",
+    "data_quality",
+    "servers"
+  ],
+  "properties": {
+    "generated_at": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "servers",
+        "fresh_servers",
+        "unavailable_servers",
+        "slots_total",
+        "slots_used",
+        "slots_free",
+        "overcommitted_servers",
+        "failing",
+        "warning",
+        "overdue",
+        "critical_findings",
+        "warning_findings",
+        "ended_sample"
+      ],
+      "properties": {
+        "servers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fresh_servers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unavailable_servers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "slots_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "slots_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "slots_free": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "overcommitted_servers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warning": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "overdue": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "critical_findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warning_findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ended_sample": {
+          "type": "object",
+          "required": [
+            "jobs",
+            "cancelled",
+            "oom_killed"
+          ],
+          "properties": {
+            "jobs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cancelled": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "oom_killed": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "data_quality": {
+      "type": "object",
+      "required": [
+        "cache_ttl_secs",
+        "stale_after_secs",
+        "partial"
+      ],
+      "properties": {
+        "cache_ttl_secs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stale_after_secs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "type": "boolean"
+        }
+      }
+    },
+    "servers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "stale",
+          "answers",
+          "last_success_age_secs"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "answers": {
+            "type": "boolean"
+          },
+          "last_success_age_secs": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

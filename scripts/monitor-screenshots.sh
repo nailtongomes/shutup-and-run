@@ -87,7 +87,7 @@ const { chromium } = require("playwright");
     }, lang);
     const page = await context.newPage();
     await page.goto(process.env.URL);
-    await page.waitForSelector(".tiles");
+    await page.waitForSelector("#active-work [data-cancel]");
     await page.waitForTimeout(1500);
     // The home page: the servers, what runs, and the ended jobs closed.
     const box = await page.locator("#ended-card").boundingBox();
