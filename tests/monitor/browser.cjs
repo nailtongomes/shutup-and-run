@@ -71,8 +71,9 @@ async function checkFleet(browser, lang, width) {
   await page.route('**/api/repeats/run', route => route.fulfill({json:{ok:true,answer:{}}}));
   await page.route('**/api/push', async route => {
     targets.push(route.request().postDataJSON());
-    if (holdReply) { pendingPush(); await waitToReply; }
-    await route.fulfill({json:{ok:true,sent:1,asked:1,accepted:1,already_there:0,by_answer:{"202":1},jobs:[]}});
+    const delayed = holdReply;
+    if (delayed) { pendingPush(); await waitToReply; }
+    await route.fulfill({json:{ok:true,sent:1,asked:1,accepted:1,already_there:0,by_answer:{[delayed ? "old-response" : "202"]:1},jobs:[]}});
   });
 
   try {
@@ -180,10 +181,22 @@ async function checkFleet(browser, lang, width) {
       await page.locator('#push-send').click();
       await confirm.locator('button[type=submit]').click();
       await pushed;
-      await page.locator('#servers [data-select="office-box"]').click();
-      releasePush();
-      await page.waitForFunction(() => !document.querySelector('#push-send').disabled);
+      holdReply = false;
+      await page.locator('#servers [data-push-server="office-box"]').click();
+      assert.equal(await page.locator('#push-send').isEnabled(), true);
       assert.equal(await page.locator('#push-result').textContent(), '');
+      await page.locator('#tpl-list').selectOption('Queue');
+      await page.locator('#tpl-load').click();
+      await page.locator('#push-send').click();
+      await confirm.locator('button[type=submit]').click();
+      await page.locator('#push-result p.ok').waitFor();
+      assert.deepEqual(targets.map(t => t.name), ['rpa-server', 'rpa-server', 'office-box']);
+      const current = await page.locator('#push-result').textContent();
+      const previous = page.waitForEvent('requestfinished', req => req.url().endsWith('/api/push') && req.postDataJSON().name === 'rpa-server');
+      releasePush();
+      await previous;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.locator('#push-result').textContent(), current);
     }
     if (axe) {
       await page.addScriptTag({path:axe});

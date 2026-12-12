@@ -221,15 +221,17 @@ function render() {
     <button type="button" class="small danger" data-screen-close="1">${esc(T.screen_close)}</button>` : "";
   const servers = state.servers || [];
   const server = servers.find(entry => entry.name === selected);
-  const sameServer = renderedServer === selected;
   if (!server && selected != null) {
     selected = null;
     store.set("monitor.selected", null);
   }
-  if (renderedServer !== selected) {
+  const sameServer = renderedServer === selected && renderedAdmin === server?.binding;
+  if (!sameServer) {
     renderedServer = selected;
     selectionEpoch++;
     for (const id of ["push-result", "push-track", "push-checks", "env-check-result", "tpl-note", "local-note"]) $(id).replaceChildren();
+    for (const id of ["push-send", "push-check", "env-check", "env-check-read"]) $(id).disabled = false;
+    $("local-list").value = $("copy-out").value = "";
     $("env-check-read").hidden = true;
     $("push-card").open = false;
     $("push-request").value = "{}";
@@ -1217,7 +1219,8 @@ $("push-check").addEventListener("click", async () => {
   const epoch = selectionEpoch;
   $("push-check").disabled = true;
   const checks = await preflight(request, Number($("push-count").value) || 1, s);
-  if (epoch === selectionEpoch) renderChecks(checks, serverName(s));
+  if (epoch !== selectionEpoch) return;
+  renderChecks(checks, serverName(s));
   $("push-check").disabled = false;
 });
 
@@ -1251,8 +1254,8 @@ async function sendBurst() {
   const count = Number($("push-count").value) || 1;
   $("push-send").disabled = true;
   const checks = await preflight(request, count, target);
-  $("push-send").disabled = false;
   if (epoch !== selectionEpoch) return;
+  $("push-send").disabled = false;
   renderChecks(checks, serverName(target));
   let required_env;
   try { required_env = requiredEnv(); } catch { out.textContent = T.required_invalid; return; }
@@ -1269,8 +1272,8 @@ async function sendBurst() {
   $("push-send").disabled = true;
   out.innerHTML = `<p class="muted">${esc(T.pushing)}</p>`;
   const r = await call("/api/push", { name: server, request, count, required_env });
-  $("push-send").disabled = false;
   if (epoch !== selectionEpoch) return;
+  $("push-send").disabled = false;
   if (!r.ok) { out.innerHTML = `<p class="bad">${esc([r.data.error, r.data.hint].filter(Boolean).join(" — "))}</p>`; return; }
   const d = r.data;
   const key = typeof request.job_key === "string" ? request.job_key : null;
@@ -2203,6 +2206,7 @@ async function readEnvCheck() {
   $("env-check-read").disabled = true;
   try {
     for (let i = 0; i < 60; i++) {
+      if (epoch !== selectionEpoch) return;
       const r = await call("/api/env/result", {name, id});
       if (epoch !== selectionEpoch) return;
       if (!r.ok) { note("env-check-result", `${r.data.error} [${id}]`, "bad"); return; }
@@ -2214,10 +2218,9 @@ async function readEnvCheck() {
       }
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
-    note("env-check-result", `${T.env_check_expired} [${id}]`, "warn");
+    if (epoch === selectionEpoch) note("env-check-result", `${T.env_check_expired} [${id}]`, "warn");
   } finally {
-    $("env-check").disabled = false;
-    $("env-check-read").disabled = false;
+    if (epoch === selectionEpoch) $("env-check").disabled = $("env-check-read").disabled = false;
   }
 }
 $("env-check-read").addEventListener("click", readEnvCheck);
@@ -2237,7 +2240,7 @@ $("env-check").addEventListener("click", async () => {
     $("env-check-read").hidden = false;
     note("env-check-result", `${T.env_check_pending} ${name}: ${started.data.id}`, "muted");
     await readEnvCheck();
-  } finally { $("env-check").disabled = false; }
+  } finally { if (epoch === selectionEpoch) $("env-check").disabled = false; }
 });
 
 let repeatEditor = null;
