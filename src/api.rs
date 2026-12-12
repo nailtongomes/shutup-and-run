@@ -3428,6 +3428,59 @@ pub(crate) mod tests {
         body
     }
 
+    #[tokio::test]
+    async fn reduced_slots_keep_existing_repeats_and_start_the_oldest_due() {
+        let base = server_harness(8, "max_starting = 0");
+        let mut settings = base.launcher.settings().clone();
+        settings.remote_max_slots = Some(8);
+        let launcher =
+            Launcher::with_clock(settings, base.mock.clone(), base.clock.clone()).unwrap();
+        let h = Harness {
+            app: router(launcher.clone()),
+            launcher,
+            mock: base.mock,
+            clock: base.clock,
+        };
+        prepared(&h.app, WORKER).await;
+        let mut jobs = Vec::new();
+        let mut definitions = Vec::new();
+        for number in 0..8 {
+            let request = json!({"image": WORKER, "job_key": format!("repeat-{number}"),
+                "repeat": {"after_secs": if number < 4 { 120 } else { 30 }}})
+            .to_string();
+            let (status, job) = send(&h.app, "POST", "/v1/jobs", Some(&request)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+            jobs.push(job["id"].as_str().unwrap().to_owned());
+            definitions.push(job["repeat_id"].as_str().unwrap().to_owned());
+        }
+        started(&h, 8).await;
+        let edit = json!({"max_slots":4,"revision":0,"operation_id":"a".repeat(32)}).to_string();
+        assert_eq!(
+            send(&h.app, "PUT", "/v1/admin/slots", Some(&edit)).await.0,
+            StatusCode::OK
+        );
+        for id in jobs {
+            assert_eq!(
+                send(&h.app, "DELETE", &format!("/v1/jobs/{id}"), None)
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+        crate::repeat::pass(&h.launcher).await;
+        h.clock.set(h.launcher.now() as u64 + 180);
+        crate::repeat::pass(&h.launcher).await;
+        started(&h, 12).await;
+        let snapshot = repeats(&h).await;
+        assert_eq!(snapshot["limit"], 4);
+        let rows = snapshot["repeats"].as_array().unwrap();
+        assert_eq!(rows.len(), 8);
+        for (index, id) in definitions.iter().enumerate() {
+            let row = rows.iter().find(|row| row["id"] == id.as_str()).unwrap();
+            assert_eq!(row["runs"], if index < 4 { 1 } else { 2 }, "{row}");
+        }
+    }
+
     /// The owner's case: a worker that finds nothing to do ends in 40
     /// seconds, and comes back by itself after its wait; pushes take the
     /// 0.3.1: a repeat with `cron` starts nothing when pushed and takes

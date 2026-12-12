@@ -2435,7 +2435,7 @@ async function runServerAdmin(action) {
     }
     const current = await adminCall(server, {action:"checks"});
     const answer = current.data.answer;
-    if (!current.ok || !answer?.capacity || !visible()) { show(T.admin_unavailable); return; }
+    if (!current.ok || !answer?.capacity || !answer.checks || !answer.recommendation || !visible()) { show(T.admin_unavailable); return; }
     const capacity = answer.capacity;
     const ceiling = capacity.local_max_slots;
     if (action === "checks") {

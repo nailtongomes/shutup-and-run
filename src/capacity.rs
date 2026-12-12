@@ -156,7 +156,7 @@ pub(crate) async fn checks(State(launcher): State<Arc<Launcher>>) -> Response {
             };
             let fit = (budget / per_job)
                 .min(cpu_limit)
-                .min(settings.remote_max_slots.unwrap_or(settings.max_slots) as u64);
+                .min(settings.remote_max_slots.unwrap_or(256) as u64);
             (fit > effective).then_some(fit)
         }
         _ => None,
