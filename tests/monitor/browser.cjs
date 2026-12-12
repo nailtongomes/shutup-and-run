@@ -2,11 +2,203 @@
 // URL=http://127.0.0.1:18795 node tests/monitor/browser.cjs
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
+const URL = process.env.URL || 'http://127.0.0.1:18795/';
+let axe;
+try { axe = require.resolve('axe-core/axe.min.js'); } catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND') throw error;
+}
+
+
+async function checkFleet(browser, lang, width) {
+  const context = await browser.newContext({
+    viewport: {width, height: 900}, reducedMotion: 'reduce', bypassCSP: Boolean(axe),
+  });
+  await context.addInitScript(lang => {
+    localStorage.setItem('monitor.lang', lang);
+    // 0.3.4 used to store this even when it opened Observation itself.
+    localStorage.setItem('monitor.open.observe-card', '1');
+  }, lang);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  let revision = 0;
+  let releasePush;
+  let pendingPush;
+  const waitToReply = new Promise(resolve => { releasePush = resolve; });
+  const pushed = new Promise(resolve => { pendingPush = resolve; });
+  const targets = [];
+  let holdReply = false;
+  await page.route('**/api/state?*', async route => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    const [first, second] = snapshot.servers;
+    first.display_name = 'Operações';
+    first.health.slots_free = 4;
+    first.health.slots_used = 4;
+    first.health.slots_total = 8;
+    first.repeats.yielding = 0;
+    const failed = first.repeats.repeats.at(-1);
+    failed.failures = 3;
+    failed.state = 'backoff';
+    snapshot.servers = [first, second, ...Array.from({length: 18}, (_, index) => {
+      const server = structuredClone(second);
+      server.name = `worker-${index + 1}`;
+      server.binding = server.name;
+      server.display_name = `Worker ${index + 1}${index === 3 ? " · " + revision : ""}`;
+      server.jobs = {jobs: []};
+      server.health.slots_total = 8;
+      server.health.slots_used = index % 3 === 0 ? 8 : index % 3 === 1 ? 2 : 0;
+      server.health.slots_free = 8 - server.health.slots_used;
+      if (index === 1) {
+        server.health.machine.min_free_disk_bytes = 1024 ** 3;
+        server.health.machine.disk_free_bytes = 512 * 1024 ** 2;
+        server.health.machine.shortage = null;
+      }
+      if (index === 2) server.code = 'MONITOR_UNREACHABLE';
+      return server;
+    })];
+    snapshot.observe = {findings: [{key:'disk-test', severity:'warning', since:snapshot.now, code:'OBSERVE_DISK_LOW',
+      server:first.name, hint:'Check disk space', acknowledged:false}]};
+    snapshot.templates = [{name:'Queue', count:1, request:{image:'alpine:3.22'}}];
+    snapshot.relays = [{name:'relay-fixture', address:'relay.example:7000', ok_at:snapshot.now,
+      pcs:[{id:'relay-workstation', connected:true}]}];
+    await route.fulfill({response, json:snapshot});
+  });
+  await page.route('**/api/images/state', route => route.fulfill({json:{ok:true, answer:{state:'ready'}}}));
+  await page.route('**/api/drain', route => route.fulfill({json:{ok:true}}));
+  await page.route('**/api/cancel', route => route.fulfill({json:{ok:true}}));
+  await page.route('**/api/repeats/run', route => route.fulfill({json:{ok:true,answer:{}}}));
+  await page.route('**/api/push', async route => {
+    targets.push(route.request().postDataJSON());
+    if (holdReply) { pendingPush(); await waitToReply; }
+    await route.fulfill({json:{ok:true,sent:1,asked:1,accepted:1,already_there:0,by_answer:{"202":1},jobs:[]}});
+  });
+
+  try {
+    await page.goto(URL);
+    await page.waitForFunction(() => document.querySelectorAll('#servers .server-card').length === 20);
+    assert.match(await page.locator('#monitor-header h1').textContent(), /^ShuR/);
+    assert.equal(await page.locator('#detail [data-drain]').count(), 0, 'a server must be chosen explicitly');
+    assert.equal(await page.locator('#observe-card').evaluate(el => el.open), false);
+    assert.equal(await page.locator('#overview').count(), 0, 'no second fleet list');
+    assert.equal(await page.locator('#servers .server-card').count(), 20);
+    const ranks = await page.locator('#servers .server-card').evaluateAll(rows => rows.map(row => Number(row.dataset.rank)));
+    assert.deepEqual(ranks, [...ranks].sort((a,b) => a-b));
+    assert.match(await page.locator('#servers [data-select="worker-2"]').locator('..').textContent(), /Disk below minimum|Disco abaixo do mínimo/);
+    assert.match(await page.locator('#servers [data-select="rpa-server"]').locator('../..').textContent(), /4\/8 (in use|em uso)/);
+    const attention = page.locator('#attention-link');
+    await attention.click();
+    await page.waitForFunction(() => document.querySelector('#attention').getBoundingClientRect().top >= 0 &&
+      document.querySelector('#attention').getBoundingClientRect().top < innerHeight);
+    assert(Number(await page.locator('#attention-count').textContent()) >= 3);
+    assert(await page.locator('#attention-items button').count() >= 3);
+    await page.locator('#servers [data-select="rpa-server"]').click();
+    await page.waitForFunction(() => document.querySelector('#detail').getBoundingClientRect().top >= 0 &&
+      document.querySelector('#detail').getBoundingClientRect().top < innerHeight);
+    assert.equal(await page.locator('#detail').evaluate(el => el === document.activeElement), true);
+    assert.match(await page.locator('[data-repeat-row]').first().textContent(), /Inbox sync/);
+    if (width === 1440) {
+      const size = await page.evaluate(() => ({
+        height:document.documentElement.scrollHeight,
+        bottom:document.querySelector('#servers').getBoundingClientRect().bottom + scrollY,
+      }));
+      assert(size.bottom <= 900, JSON.stringify(size));
+      assert(size.height <= 2000, JSON.stringify(size));
+      const repeatButtons = page.locator('#repeats-card [data-run-repeat], #repeats-card [data-stop-repeat], #repeats-card [data-manage]');
+      assert(await repeatButtons.evaluateAll(buttons => buttons.every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth;
+      })), 'recurring actions fit without horizontal scrolling');
+      await page.locator('#ended-card summary').click();
+      await page.locator('#ended-table [data-sort="ended:ended_at"]').click();
+      assert.equal(await page.locator('#ended-table th[aria-sort="ascending"]').count(), 1);
+      assert.equal(await page.locator('button[aria-sort]').count(), 0);
+      assert.equal(await page.locator('th').evaluateAll(headers => headers.filter(th => !th.textContent.trim()).length), 0);
+      await page.locator('#ended-card summary').click();
+      // Observe a new snapshot reorder and then confirm focus is still on the same worker.
+      await page.locator('#servers [data-select="worker-1"]').focus();
+      revision++;
+      await page.locator('#servers [data-select="worker-4"]').getByText(`Worker 4 · ${revision}`).waitFor();
+      assert(await page.locator('#servers [data-select="worker-1"]').evaluate(el => el === document.activeElement));
+    }
+    const repeat = page.locator('[data-repeat-row]').first();
+    await repeat.locator('[data-run-repeat]').click();
+    const [started] = await Promise.all([
+      page.waitForRequest('**/api/repeats/run'),
+      page.locator('dialog.ask button[type=submit]').click(),
+    ]);
+    assert.equal(started.postDataJSON().name, 'rpa-server');
+
+    const pause = page.locator('#detail [data-drain="true"]');
+    const cancel = page.locator('#active-work [data-cancel]').first();
+    const push = page.locator('#detail [data-push-server]');
+    if (width === 390) {
+      for (const action of [pause, cancel, push]) {
+        const box = await action.boundingBox();
+        assert(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= width, JSON.stringify(box));
+      }
+    }
+    await pause.click();
+    const [paused] = await Promise.all([
+      page.waitForRequest('**/api/drain'),
+      page.locator('dialog.ask button[type=submit]').click(),
+    ]);
+    assert.deepEqual(paused.postDataJSON(), {name:'rpa-server',draining:true});
+    await cancel.click();
+    const [cancelled] = await Promise.all([
+      page.waitForRequest('**/api/cancel'),
+      page.locator('dialog.ask button[type=submit]').click(),
+    ]);
+    assert.equal(cancelled.postDataJSON().name, 'rpa-server');
+
+    await page.locator('#servers [data-push-server="rpa-server"]').click();
+    assert.match(await page.locator('#push-target').textContent(), /Operações/);
+    assert.deepEqual(JSON.parse(await page.locator('#push-request').inputValue()), {});
+    await page.locator('#push-send').click();
+    assert.match(await page.locator('#push-result').textContent(), /Choose a template|Escolha um modelo/);
+    assert.equal(targets.length, 0);
+    await page.locator('#tpl-list').selectOption('Queue');
+    await page.locator('#tpl-load').click();
+    await page.locator('#push-send').click();
+    const confirm = page.locator('dialog.ask');
+    assert.match(await confirm.textContent(), /runs jobs|executa tarefas/);
+    assert.match(await confirm.textContent(), /Operações/);
+    assert.equal(targets.length, 0);
+    await confirm.locator('button[type=submit]').click();
+    await page.locator('#push-result p.ok').waitFor();
+    assert.equal(targets[0].name, 'rpa-server');
+    await page.locator('#servers [data-select="office-box"]').click();
+    assert.equal(await page.locator('#push-result').textContent(), '');
+    assert.equal(await page.locator('#push-track').textContent(), '');
+    assert.equal(await page.locator('#push-card').evaluate(el => el.open), false);
+    if (width === 1440) {
+      await page.locator('#servers [data-push-server="rpa-server"]').click();
+      await page.locator('#tpl-list').selectOption('Queue');
+      await page.locator('#tpl-load').click();
+      holdReply = true;
+      await page.locator('#push-send').click();
+      await confirm.locator('button[type=submit]').click();
+      await pushed;
+      await page.locator('#servers [data-select="office-box"]').click();
+      releasePush();
+      await page.waitForFunction(() => !document.querySelector('#push-send').disabled);
+      assert.equal(await page.locator('#push-result').textContent(), '');
+    }
+    if (axe) {
+      await page.addScriptTag({path:axe});
+      const critical = await page.evaluate(async () => (await axe.run()).violations.filter(v => v.impact === 'critical').map(v => v.id));
+      assert.deepEqual(critical, []);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
   try {
     for (const lang of ['en','pt']) {
-      const context = await browser.newContext({viewport:{width:lang === 'pt' ? 390 : 1280,height:900}});
+      const context = await browser.newContext({viewport:{width:1440,height:900}});
       await context.addInitScript((lang) => {
         localStorage.setItem('monitor.lang',lang);
         localStorage.setItem('monitor.selected','rpa-server');
@@ -32,8 +224,8 @@ const assert = require('node:assert/strict');
         if (server?.health) server.health.capacity_admin = true;
         await route.fulfill({response, json:snapshot});
       });
-      await page.goto(process.env.URL || 'http://127.0.0.1:18795/');
-      await page.waitForSelector('.tiles');
+      await page.goto(URL);
+      await page.waitForSelector('#jobs-card');
       assert.equal(await page.locator('link[rel=icon]').getAttribute('href'),'/favicon.svg');
       const icon=await context.request.get((process.env.URL || 'http://127.0.0.1:18795')+'/favicon.svg');
       assert.equal(icon.status(),200); assert.match(icon.headers()['content-type'],/image\/svg\+xml/);
@@ -42,7 +234,7 @@ const assert = require('node:assert/strict');
       await page.locator('#more-card > summary').click();
       await page.waitForFunction(()=>localStorage.getItem('monitor.open.more-card')==='1');
       await page.reload();
-      await page.waitForSelector('.tiles');
+      await page.waitForSelector('#jobs-card');
       assert(await page.locator('#more-card').evaluate(e=>e.open));
       assert(await page.locator('#automations-card').evaluate(e=>e.open));
       await page.locator('[data-edit="rpa-server"]').first().click();
@@ -123,7 +315,9 @@ const assert = require('node:assert/strict');
       const search=page.locator('#repeat-search');
       await search.fill('definitely-no-task');
       assert.equal(await page.locator('[data-repeat-row]:visible').count(),0);
-      await page.waitForTimeout(5500); // A regular refresh must preserve the active filter.
+      await search.focus();
+      await page.waitForResponse('**/api/state?*');
+      await page.waitForFunction(() => document.activeElement?.id === 'repeat-search');
       assert.equal(await search.inputValue(),'definitely-no-task');
       assert(await search.evaluate(el=>el===document.activeElement));
       await search.fill('');
@@ -199,6 +393,7 @@ const assert = require('node:assert/strict');
       assert.equal(probes,1);
       assert.equal(errors.length,0,errors.join('\n'));
       await context.close();
+      for (const width of [1440, 390]) await checkFleet(browser, lang, width);
       console.log(`PASS: ${lang} UI: favicon, filtering, exact env edits, 502 reconciliation and conflicts; cancellation and diagnostics; no JS errors`);
     }
   } finally { await browser.close(); }

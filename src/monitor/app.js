@@ -3,7 +3,31 @@ import { environmentDelta, editOutcome } from "/ui/repeat-env.js";
 // (/api/...), which talks to the servers. No library, nothing from outside.
 import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, request, span, stamp, store, texts, when } from "/ui/core.js";
 
+// These labels belong only to the monitor, whose client view shares the stylesheet.
 const T = texts("monitor");
+const L = LANG === "pt" ? {
+  fleet_title: "Frota", server_plural: "Servidores", fleet_full: "Cheios", fleet_idle: "Ociosos", full: "Cheio", idle: "Ocioso",
+  fleet_failing: "Recorrentes falhando", attention_title: "Precisa de atenção",
+  slots_in_use: "{} em uso", disk_minimum: "Disco abaixo do mínimo", memory_minimum: "RAM abaixo do mínimo",
+  disk_label: "Disco", ram_label: "RAM", load_label: "Carga",
+  choose_server: "Escolha um servidor para operar.", open_server: "Ver servidor",
+  push_task: "Empurrar tarefa", edit_server: "Editar servidor", running_now: "Rodando agora",
+  actions: "Ações", select_pc: "Selecionar PC", task_details: "Detalhes da tarefa",
+  execute_task: "Revisar e executar", execute_now: "Executar agora",
+  execute_notice: "O envio executa tarefas neste servidor.",
+  template_label: "Modelo", image_required: "Escolha um modelo ou informe a imagem da tarefa.",
+} : {
+  fleet_title: "Fleet", server_plural: "Servers", fleet_full: "Full", fleet_idle: "Idle", full: "Full", idle: "Idle",
+  fleet_failing: "Failing recurring jobs", attention_title: "Needs attention",
+  slots_in_use: "{} in use", disk_minimum: "Disk below minimum", memory_minimum: "RAM below minimum",
+  disk_label: "Disk", ram_label: "RAM", load_label: "Load",
+  choose_server: "Choose a server to operate.", open_server: "Open server",
+  push_task: "Push job", edit_server: "Edit server", running_now: "Running now",
+  actions: "Actions", select_pc: "Select PC", task_details: "Job details",
+  execute_task: "Review and run", execute_now: "Run now",
+  execute_notice: "Sending runs jobs on this server.",
+  template_label: "Template", image_required: "Choose a template or enter the job image.",
+};
 const field = (name) => $("server-form").elements.namedItem(name);
 function download(blob, name) {
   const a = document.createElement("a");
@@ -70,128 +94,235 @@ async function refresh() {
   if (state) fetchExtra();
 }
 
-function level(s) {
-  if (s.code) return "bad";
-  if (!s.health) return "";
-  if (stale(s)) return "warn";
-  if (s.health.draining || (s.health.machine && s.health.machine.shortage)) return "warn";
-  return "ok";
+function machineProblem(machine = {}) {
+  const { shortage, disk_free_bytes, min_free_disk_bytes, memory_available_bytes, min_free_memory_bytes } = machine ?? {};
+  if (disk_free_bytes != null && disk_free_bytes < min_free_disk_bytes) return L.disk_minimum;
+  if (memory_available_bytes != null && memory_available_bytes < min_free_memory_bytes) return L.memory_minimum;
+  return shortage ? fmt(T.shortage, shortage.resource, bytes(shortage.free_bytes), bytes(shortage.needed_bytes)) : "";
 }
+
+function serverStatus(server) {
+  const h = server.health;
+  if (server.code) return { rank: 0, tone: "bad", label: T.codes[server.code] || server.code };
+  if (!h) return { rank: 0, tone: "warn", label: T.first };
+  if (stale(server)) return { rank: 0, tone: "warn", label: T.stale_data };
+  const problem = machineProblem(h.machine);
+  if (problem) return { rank: 0, tone: "bad", label: problem };
+  if (h.upgrading || h.draining) return { rank: 0, tone: "warn", label: h.upgrading ? T.upgrading : T.draining };
+  if (h.slots_free === 0 || h.slots_used >= h.slots_total) return { rank: 1, tone: "warn", label: L.full };
+  if (h.slots_used === 0) return { rank: 3, tone: "ok", label: L.idle };
+  return { rank: 2, tone: "ok", label: T.accepting };
+}
+
+function renderServers(servers) {
+  const cards = servers.map(server => ({ server, ...serverStatus(server) }));
+  cards.sort((a, b) => a.rank - b.rank || serverName(a.server).localeCompare(serverName(b.server)));
+  const totals = [servers.length, 0, 0, 0, 0, 0, 0];
+  for (const { server, rank } of cards) {
+    if (rank === 1) totals[1]++;
+    if (rank === 3) totals[2]++;
+    if (stale(server) || server.code) continue;
+    totals[3] += server.health.slots_used || 0;
+    totals[4] += server.health.slots_total || 0;
+    totals[5] += server.jobs?.jobs?.length || 0;
+    totals[6] += (server.repeats?.repeats || []).filter(failingRepeat).length;
+  }
+  const labels = [L.server_plural, L.fleet_full, L.fleet_idle, T.slots, L.running_now, L.fleet_failing];
+  const values = [...totals.slice(0, 3), fmt(L.slots_in_use, `${totals[3]}/${totals[4]}`), ...totals.slice(5)];
+  $("fleet-summary").innerHTML = labels.map((label, i) => `<div><dt>${esc(label)}</dt><dd>${esc(values[i])}</dd></div>`).join("");
+  $("servers").innerHTML = cards.map(({ server, tone, label, rank }) => {
+    const h = server.health;
+    const m = h?.machine || {};
+    const id = esc(server.name);
+    const name = esc(serverName(server));
+    const chosen = server.name === selected;
+    return `<article class="server-card${chosen ? " selected" : ""}" data-rank="${rank}">
+      <div class="server-card-top">
+        <button type="button" class="link server-select" aria-pressed="${chosen}" data-select="${id}" title="${name}">${name}</button>
+        <span class="server-health ${tone}" title="${esc(server.detail || label)}"><span class="dot ${tone}" aria-hidden="true"></span>${esc(label)}</span>
+      </div>
+      <p class="server-slots">${h ? esc(fmt(L.slots_in_use, `${h.slots_used}/${h.slots_total}`)) : "–"}</p>
+      <dl class="server-readings">
+        <div><dt>${esc(L.load_label)}</dt><dd>${m.load1 == null ? "–" : esc(Number(m.load1).toFixed(2))}</dd></div>
+        <div><dt>${esc(L.ram_label)}</dt><dd>${esc(bytes(m.memory_available_bytes))}</dd></div>
+        <div><dt>${esc(L.disk_label)}</dt><dd>${esc(bytes(m.disk_free_bytes))}</dd></div>
+      </dl>
+      <button type="button" class="small fleet-push" data-push-server="${id}" aria-label="${esc(L.push_task)} · ${name}">${esc(L.push_task)}</button>
+    </article>`;
+  }).join("");
+  return cards;
+}
+
+function renderAttention(cards) {
+  const items = cards.filter(({ server, rank }) => rank === 0 && (server.health || server.code)).map(({ server, label, tone }) => [
+    serverName(server), label, tone, `<button type="button" data-select="${esc(server.name)}">${esc(L.open_server)}</button>`,
+  ]);
+  const tasks = new Map();
+  for (const alert of state.operations?.attention || []) {
+    const server = state.servers.find(entry => entry.name === alert.server);
+    if (!server || !alert.id || !notices[alert.code]) continue;
+    const key = JSON.stringify([alert.server, alert.id]);
+    if (!tasks.has(key)) tasks.set(key, { server, alert, reasons: [] });
+    tasks.get(key).reasons.push(notices[alert.code]);
+  }
+  for (const { server, alert, reasons } of tasks.values()) {
+    const repeat = server.repeats?.repeats?.find(row => row.id === alert.id);
+    const action = repeat?.stats
+      ? `<button type="button" data-fleet="${esc(alert.id)}" data-machine="${esc(server.name)}">${esc(T.manage_task)}</button>`
+      : `<button type="button" data-select="${esc(server.name)}">${esc(L.open_server)}</button>`;
+    items.push([[serverName(server), alert.job_key].filter(Boolean).join(" · "), reasons.join(" · "), "warn", action]);
+  }
+  for (const finding of state.observe?.findings || []) {
+    if (finding.acknowledged || finding.severity === "notice") continue;
+    items.push([findingWhere(finding), codeTitle(finding.code), SEV[finding.severity], `<button type="button" data-open-observation>${esc(T.observe_title)}</button>`]);
+  }
+  $("attention").hidden = $("attention-link").hidden = !items.length;
+  $("attention-count").textContent = items.length;
+  $("attention-items").innerHTML = items.map(([name, reason, tone, action]) =>
+    `<li><span><b>${esc(name)}</b> <span class="${tone}">${esc(reason)}</span></span>${action}</li>`).join("");
+}
+
+function moveTo(element) {
+  element.focus({preventScroll: true});
+  element.scrollIntoView({block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
+}
+
+// Periodic snapshots rebuild dynamic controls. Restore by identity as
+// cards, jobs and alerts may have moved to different positions.
+function keepFocus() {
+  const active = document.activeElement;
+  const region = active?.parentElement?.closest("[id]");
+  if (!region) return () => {};
+  const attributes = [...active.attributes].filter(attr => attr.name.startsWith("data-"));
+  const selector = active.id ? "#" + CSS.escape(active.id) : active.localName
+    + attributes.map(({name, value}) => `[${name}="${CSS.escape(value)}"]`).join("");
+  if (!active.id && !attributes.length && active.localName !== "summary") return () => {};
+  const index = [...region.querySelectorAll(selector)].indexOf(active);
+  const caret = [active.selectionStart, active.selectionEnd, active.selectionDirection];
+  return () => {
+    if (document.activeElement !== document.body) return;
+    const next = active.isConnected ? active : active.id ? $(active.id) : $(region.id)?.querySelectorAll(selector)[index];
+    if (!next || next.hidden || next.disabled || !next.getClientRects().length) return;
+    next.focus({preventScroll: true});
+    if (caret[0] != null) next.setSelectionRange(...caret);
+  };
+}
+
+let renderedServer = null;
+let selectionEpoch = 0;
 
 function render() {
   if (!state) return;
+  const restoreFocus = keepFocus();
   const sc = state.screen;
   $("screen-bar").hidden = !sc;
   $("screen-bar").innerHTML = sc ? `${esc(fmt(T.screen_bar, String(sc.id).slice(0, 12), sc.name))}
     <button type="button" class="small" data-screen-open="1">${esc(T.screen_open)}</button>
     <button type="button" class="small danger" data-screen-close="1">${esc(T.screen_close)}</button>` : "";
-  const searchFocus = document.activeElement?.id === "repeat-search";
-  const searchSelection = searchFocus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const servers = state.servers || [];
-  if (!servers.some((s) => s.name === selected)) selected = servers.length ? servers[0].name : null;
-  $("servers").innerHTML = servers.map((s) => {
-    const h = s.health;
-    const line = s.code ? esc(T.codes[s.code] || s.code) : h ? esc(`${h.slots_used}/${h.slots_total} ${T.slots.toLowerCase()}`) : esc(T.first);
-    const age = s.checked_at ? esc(span(state.now - s.checked_at)) : "";
-    return `<button type="button" class="chip${s.name === selected ? " selected" : ""}" data-select="${esc(s.name)}">
-      <span class="name"><span class="dot ${level(s)}"></span>${esc(serverName(s))}</span>
-      <span class="small ${s.code ? "bad" : "muted"}">${line}</span>
-      <span class="small muted">${age}</span></button>`;
-  }).join("");
-  $("overview").innerHTML = overview(servers);
-  $("overview").hidden = servers.length < 2;
-  const s = servers.find((x) => x.name === selected);
-  $("detail").innerHTML = s ? detail(s) : `<div class="card empty"><p class="muted">${esc(T.none)}</p>
-    <div class="row center"><button type="button" class="primary" data-add="">${esc(T.add)}</button>
-    <button type="button" data-restore="">${esc(T.import)}</button></div><p class="muted small">${esc(T.none_restore)}</p></div>`;
-  const read = !!(s && s.health);
-  $("detail-more").innerHTML = read ? `<div class="cols">${imagesCard(s)}${countsCard(s)}${serverCard(s)}</div>` : "";
-  renderServerAdmin(s);
-  $("more-card").hidden = !read;
-  $("ended-card").hidden = !read;
-  if (read) renderEnded(s);
+  const server = servers.find(entry => entry.name === selected);
+  const sameServer = renderedServer === selected;
+  if (!server && selected != null) {
+    selected = null;
+    store.set("monitor.selected", null);
+  }
+  if (renderedServer !== selected) {
+    renderedServer = selected;
+    selectionEpoch++;
+    for (const id of ["push-result", "push-track", "push-checks", "env-check-result", "tpl-note", "local-note"]) $(id).replaceChildren();
+    $("env-check-read").hidden = true;
+    $("push-card").open = false;
+    $("push-request").value = "{}";
+    $("push-count").value = "1";
+    $("required-env").value = "{}";
+    $("tpl-list").value = "";
+    $("copy-box").hidden = $("cron-box").hidden = true;
+    repeatSearch = "";
+    repeatButton();
+  }
+  const cards = renderServers(servers);
+  const search = sameServer ? $("repeat-search") : null;
+  const detailsOpen = new Set([...document.querySelectorAll("#active-work details[open][id]")].map(el => el.id));
+  $("detail").hidden = !servers.length;
+  $("detail").innerHTML = server ? detail(server) : `<h2 id="server-heading">${esc(L.choose_server)}</h2>`;
+  $("active-work").innerHTML = server?.health ? jobsCard(server) + repeatsCard(server) : "";
+  if (search) $("repeat-search")?.replaceWith(search);
+  for (const id of detailsOpen) if ($(id)) $(id).open = true;
+  const read = !!server?.health;
+  $("more-card").hidden = $("ended-card").hidden = $("charts-card").hidden = !read;
+  if (read) {
+    $("detail-more").innerHTML = `<div class="cols">${machineReadings(server, serverStatus(server))}${imagesCard(server)}${countsCard(server)}${serverCard(server)}</div>`;
+    $("monitor-charts").innerHTML = chartSlots(server) + chartMemory(server);
+    $("charts-count").textContent = 2;
+    const images = Object.keys(server.metrics?.images || {}).length;
+    $("machine-count").textContent = `${images} · ${T.images}`;
+    $("images-count").textContent = images;
+    renderEnded(server);
+  }
+  renderServerAdmin(server);
   $("footer").textContent = fmt(T.footer, state.poll_secs, state.file);
-  $("push-card").hidden = !s;
-  $("push-target").textContent = s ? serverName(s) : "";
-  $("tools-card").hidden = !s;
-  $("tools-target").textContent = s ? serverName(s) : "";
+  $("push-card").hidden = $("tools-card").hidden = !server;
+  $("push-target").textContent = $("tools-target").textContent = server ? serverName(server) : "";
+  $("relays-count").textContent = state.relays?.length || 0;
+  $("kv-count").textContent = state.kv?.length || 0;
+  renderAttention(cards);
   renderFleet();
   renderKv();
   renderObserve();
   renderRelays();
   filterRepeats();
-  if (searchFocus && $("repeat-search")) {
-    $("repeat-search").focus({preventScroll:true});
-    $("repeat-search").setSelectionRange(...searchSelection);
-  }
   renderTemplates();
   updateTrack();
   alerts();
+  restoreFocus();
 }
 
-// One line per server, when there is more than one.
-function overview(servers) {
-  if (servers.length < 2) return "";
-  let used = 0, total = 0, running = 0;
-  const rows = servers.map((s) => {
-    const h = s.health || {}, m = h.machine || {};
-    const jobs = ((s.jobs && s.jobs.jobs) || []).length;
-    const ended = (s.ended && s.ended.jobs) || [];
-    const bad = ended.filter(isBad).length;
-    if (s.health && !stale(s)) { used += h.slots_used || 0; total += h.slots_total || 0; running += jobs; }
-    const st = s.code ? T.codes[s.code] || s.code : !s.health ? T.first : stale(s) ? T.stale_data : h.upgrading ? T.upgrading : h.draining ? T.draining : T.accepting;
-    return `<tr><td><button type="button" class="link" data-select="${esc(s.name)}"><span class="dot ${level(s)}"></span>${esc(serverName(s))}</button></td>
-      <td class="${s.code ? "bad" : stale(s) || h.draining ? "warn" : ""}">${esc(st)}</td>
-      <td>${s.health ? esc(`${h.slots_used}/${h.slots_total}`) : "–"}</td><td>${s.health ? esc(jobs) : "–"}</td>
-      <td class="${bad ? "warn" : ""}">${s.ended ? esc(`${bad}/${ended.length}`) : "–"}</td>
-      <td>${esc(bytes(m.memory_available_bytes))}</td><td>${esc(bytes(m.disk_free_bytes))}</td></tr>`;
-  }).join("");
-  return `<h2>${esc(T.overview)}</h2><p class="small muted">${esc(T.fresh_totals)}</p><div class="table-wrap"><table><thead><tr><th>${esc(T.server)}</th><th>${esc(T.state)}</th>
-    <th>${esc(T.slots)}</th><th>${esc(T.ov_running)}</th><th>${esc(T.ov_failed)}</th><th>${esc(T.memory)}</th><th>${esc(T.disk)}</th></tr></thead>
-    <tbody>${rows}<tr class="total"><td>${esc(T.ov_total)}</td><td></td><td>${esc(`${used}/${total}`)}</td><td>${esc(running)}</td><td></td><td></td><td></td></tr></tbody></table></div>`;
+function selectServer(name) {
+  if (!state.servers.some(server => server.name === name)) return false;
+  selected = name;
+  store.set("monitor.selected", selected);
+  render();
+  return true;
+}
+
+function openPush() {
+  const card = $("push-card");
+  if (!selected || card.hidden) return;
+  card.open = true;
+  moveTo(card.querySelector("summary"));
 }
 
 function detail(s) {
-  let out = "";
-  if (s.code) {
-    out += `<div class="card banner"><h2 class="bad">${esc(T.codes[s.code] || s.code)}</h2>`;
-    if (s.failing_since) out += `<p class="muted">${esc(fmt(T.since, when(s.failing_since)))}${s.ok_at ? " · " + esc(fmt(T.data_from, clock(s.ok_at))) : ""}</p>`;
-    if (s.detail) out += `<p><code>${esc(s.detail)}</code></p>`;
-    if (s.hint) out += `<p>${esc(s.hint)}</p>`;
-    if (s.stopped) {
-      out += `<p class="warn">${esc(T.stopped)}</p><div class="row">
-        <button type="button" data-edit="${esc(s.name)}">${esc(T.edit)}</button>
-        <button type="button" data-retry="${esc(s.name)}">${esc(T.retry)}</button>
-        <span class="small muted">${esc(T.retry_warn)}</span></div>`;
-    }
-    out += `</div>`;
-  }
-  out += `<p class="small ${stale(s) ? "warn" : "muted"}">${esc(s.ok_at ? fmt(T.last_success, when(s.ok_at)) : T.never_answered)} · ${esc(s.checked_at ? fmt(T.last_checked, when(s.checked_at)) : T.never_answered)}${stale(s) && s.health ? " · " + esc(T.stale_data) : ""}</p>`;
+  const id = esc(s.name);
+  const status = serverStatus(s);
+  const name = esc(serverName(s));
   const h = s.health;
-  if (!h) return out + (s.code ? "" : `<div class="card empty muted">${esc(T.first)}</div>`) + serverCard(s);
+  return `<div class="selected-server">
+    <div><h2 id="server-heading">${name}</h2><p class="server-health ${status.tone}"><span class="dot ${status.tone}" aria-hidden="true"></span>${esc(status.label)}</p></div>
+    <div class="row">
+      <button type="button" class="primary" data-push-server="${id}">${esc(L.push_task)}</button>
+      ${h ? `<button type="button" data-drain="${h.draining ? "false" : "true"}" data-machine="${id}">${esc(h.draining ? T.resume : T.pause)}</button>` : ""}
+      <button type="button" data-edit="${id}">${esc(L.edit_server)}</button>
+      ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
+    </div>
+  </div>
+  ${s.detail ? `<p class="small muted">${esc(s.detail)}</p>` : ""}
+  ${s.hint ? `<p class="small muted">${esc(s.hint)}</p>` : ""}`;
+}
+
+function machineReadings(s, status) {
+  const h = s.health;
   const m = h.machine || {};
-  if (m.shortage) {
-    const sh = m.shortage;
-    out += `<div class="card banner warn">${esc(fmt(T.shortage, sh.resource, bytes(sh.free_bytes), bytes(sh.needed_bytes)))}</div>`;
-  }
-  out += `<div class="tiles">`;
   const freeLine = fmt(T.free, h.slots_free) + (h.repeats_waiting ? " · " + fmt(T.repeats_waiting, h.repeats_waiting) : "");
-  out += tile(T.slots, `${h.slots_used}/${h.slots_total}`, freeLine, bar(h.slots_used, h.slots_total, null, h.slots_free === 0 ? "warn" : "ok"));
-  out += tile(T.state, stale(s) ? T.stale_data : h.upgrading ? T.upgrading : h.draining ? T.draining : T.accepting, `${fmt(T.profile, m.profile ?? "–")} · ${fmt(T.mode, h.mode ?? "–")}`, "", stale(s) || h.draining ? "warn" : "ok");
-  out += tile(T.load, m.load1 != null ? Number(m.load1).toFixed(2) : "–", fmt(T.cpus, m.cpus ?? "–"), "", m.load1 > m.cpus ? "warn" : "");
-  const memLow = m.min_free_memory_bytes && m.memory_available_bytes < m.min_free_memory_bytes;
-  out += tile(T.memory, bytes(m.memory_available_bytes), fmt(T.min_total, bytes(m.min_free_memory_bytes), bytes(m.memory_total_bytes)),
-    bar(m.memory_available_bytes, m.memory_total_bytes, m.min_free_memory_bytes, memLow ? "bad" : "ok"), memLow ? "bad" : "");
-  const diskLow = m.min_free_disk_bytes && m.disk_free_bytes < m.min_free_disk_bytes;
-  const diskNear = m.min_free_disk_bytes && m.disk_free_bytes < 2 * m.min_free_disk_bytes;
-  out += tile(T.disk, bytes(m.disk_free_bytes), fmt(T.min, bytes(m.min_free_disk_bytes)), "", diskLow ? "bad" : diskNear ? "warn" : "");
   const c = m.last_cleanup;
-  out += tile(T.cleanup, c ? span(state.now - c.at) : T.never, c ? fmt(T.cleaned, c.images, bytes(c.freed_bytes)) : "");
-  out += `</div>`;
-  out += `<details class="card" id="charts-card" ${store.get("monitor.open.charts-card")==="1"?"open":""}><summary>${esc(T.charts_label)}</summary><div class="charts">${chartSlots(s)}${chartMemory(s)}</div></details>`;
-  out += jobsCard(s);
-  out += repeatsCard(s);
-  return out;
+  return `<div class="tiles">
+    ${tile(T.slots, fmt(L.slots_in_use, `${h.slots_used}/${h.slots_total}`), freeLine, bar(h.slots_used, h.slots_total, null, status.tone))}
+    ${tile(T.state, status.label, `${fmt(T.profile, m.profile ?? "–")} · ${fmt(T.mode, h.mode ?? "–")}`, "", status.tone)}
+    ${tile(T.load, m.load1 == null ? "–" : Number(m.load1).toFixed(2), fmt(T.cpus, m.cpus ?? "–"))}
+    ${tile(T.memory, bytes(m.memory_available_bytes), fmt(T.min_total, bytes(m.min_free_memory_bytes), bytes(m.memory_total_bytes)))}
+    ${tile(T.disk, bytes(m.disk_free_bytes), fmt(T.min, bytes(m.min_free_disk_bytes)))}
+    ${tile(T.cleanup, c ? span(state.now - c.at) : T.never, c ? fmt(T.cleaned, c.images, bytes(c.freed_bytes)) : "")}
+  </div>`;
 }
 
 // ---- repeats: what the server starts again by itself (0.2.60)
@@ -204,38 +335,46 @@ function repeatWait(p) {
   if (!p.night_hours) return day + gives;
   return `${day}<div class="muted">${esc(fmt(T.repeat_night, span(p.night_after_secs), p.night_hours))}</div>${gives}`;
 }
+function failingRepeat(repeat) {
+  return repeat.state !== "paused" && (repeat.state === "backoff" || repeat.stats?.consecutive_failures > 0 || repeat.failures > 0);
+}
+
 function repeatsCard(s) {
-  const list = (s.repeats && s.repeats.repeats) || [];
+  const list = [...(s.repeats?.repeats || [])];
   if (!list.length) return "";
+  list.sort((a, b) => Number(failingRepeat(b)) - Number(failingRepeat(a)));
   const turns = [s.repeats.yielding ? fmt(T.repeats_yielding, s.repeats.yielding) : "", s.repeats.lent ? fmt(T.repeats_lent, s.repeats.lent) : ""].filter(Boolean).join(" · ");
-  // 0.3.1: schedules are not held to one per slot; the count is the waits'.
   const sched = s.repeats.scheduled || 0;
   const counts = `${list.length - sched}/${s.repeats.limit ?? "–"}${sched ? " · " + fmt(T.repeats_scheduled, sched) : ""}`;
-  let out = `<div class="card" id="repeats-card"><h2>${esc(T.repeats_title)} <span class="muted">${esc(counts)}${turns ? " · " + esc(turns) : ""}</span></h2>
-    <p class="muted small">${esc(T.repeats_lead)}</p>
+  let out = `<section class="card work-card" id="repeats-card"><div class="work-heading">
+    <h2>${esc(T.repeats_title)} <span class="muted">${esc(counts)}${turns ? " · " + esc(turns) : ""}</span></h2>
     <label class="small">${esc(T.repeat_search)} <input id="repeat-search" type="search" autocomplete="off" value="${esc(repeatSearch)}"></label>
-    <div class="table-wrap"><table><thead><tr>
-    <th>${esc(T.id)}</th><th>${esc(T.job_key)}</th><th>${esc(T.image)}</th><th>${esc(T.repeat_wait)}</th>
-    <th>${esc(T.repeat_state)}</th><th>${esc(T.repeat_next)}</th><th>${esc(T.repeat_runs)}</th><th>${esc(T.repeat_last)}</th><th></th></tr></thead><tbody>`;
+    </div><ul class="work-list">`;
   for (const r of list) {
-    const st = (T.repeat_states && T.repeat_states[r.state]) || r.state;
-    const cls = r.state === "backoff" ? "bad" : r.state === "waiting" ? "warn" : r.state === "running" ? "ok" : "";
-    const lent = r.state === "lent" && r.lent_to ? `<div class="small muted mono" title="${esc(r.lent_to)}">→ ${esc(String(r.lent_to).slice(0, 12))}</div>` : "";
-    // A server of 0.2.63 or later (its list counts `yielding`) has the route;
-    // one that runs has no wait to end.
-    const runNow = r.state !== "paused" && r.state !== "running" && r.state !== "ended" && s.repeats.yielding !== undefined
-      ? `<button type="button" class="small" data-run-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.run_repeat)}</button>` : "";
-    const last = r.last_ended_at ? `${esc(clock(r.last_ended_at))}<div class="muted">${esc(outcome({ reason: r.last_reason, exit_code: r.last_exit_code }))}</div>` : "–";
-    const next = r.next_at ? (r.next_at <= state.now ? T.repeat_states.waiting : `${clock(r.next_at)} (${span(r.next_at - state.now)})`) : "–";
-    out += `<tr data-repeat-row data-search="${esc([s.name,r.id,r.job_key,r.label,r.image,st,r.repeat?.cron].filter(Boolean).join(" ").toLowerCase())}"><td class="mono" title="${esc(r.id)}">${esc(String(r.id).slice(0, 12))}</td>
-      <td class="mono">${esc(r.job_key ?? "–")}</td><td class="mono">${esc(r.image ?? "–")}</td>
-      <td class="small">${repeatWait(r.repeat)}</td>
-      <td class="${cls}">${esc(st)}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}${lent}${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
-      <td>${esc(r.state === "running" ? "–" : next)}</td><td>${esc(r.runs_today ?? "–")}</td><td class="small">${last}</td>
-      <td class="actions">${r.stats ? `<button class="small" data-manage="${esc(r.id)}">${esc(T.manage_task)}</button>` : r.revision !== undefined ? `<button type="button" class="small" data-edit-repeat="${esc(r.id)}">${esc(T.repeat_edit)}</button>` : ""}${runNow}<button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
-        <button type="button" class="small danger" data-stop-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.stop_repeat)}</button></td></tr>`;
+    const id = esc(r.id);
+    const key = esc(r.job_key ?? r.image ?? "");
+    const status = T.repeat_states?.[r.state] || r.state;
+    const failed = failingRepeat(r);
+    const next = r.next_at ? (r.next_at <= state.now ? T.repeat_states.waiting : clock(r.next_at)) : "";
+    const canRun = !["paused", "running", "ended"].includes(r.state) && s.repeats.yielding !== undefined;
+    out += `<li data-repeat-row data-search="${esc([s.name,r.id,r.job_key,r.label,r.image,status,r.repeat?.cron].filter(Boolean).join(" ").toLowerCase())}">
+      <div><strong title="${id}">${esc(r.label || r.job_key || r.image || r.id)}</strong>
+        <details class="work-debug" id="repeat-detail-${id}"><summary>${esc(r.image || L.task_details)}</summary>
+          <div class="small muted">${repeatWait(r.repeat)} · ${esc(T.repeat_runs)} ${esc(r.runs_today ?? "–")}
+          ${r.last_ended_at ? " · " + esc(outcome({ reason: r.last_reason, exit_code: r.last_exit_code })) : ""}
+          ${r.lent_to ? " · " + esc(String(r.lent_to).slice(0, 12)) : ""}</div>
+          <button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${id}">${esc(T.reuse)}</button>
+        </details></div>
+      <div><span class="${failed ? "bad" : ""}">${esc(status)}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}</span>
+      <div class="small muted work-debug">${[next, r.note].filter(Boolean).map(esc).join(" · ")}</div></div>
+      <div class="work-actions">
+        ${r.stats ? `<button type="button" data-manage="${id}">${esc(T.edit)}</button>`
+          : r.revision !== undefined ? `<button type="button" data-edit-repeat="${id}">${esc(T.edit)}</button>` : ""}
+        <button type="button" data-run-repeat="${id}" data-key="${key}"${canRun ? "" : " disabled"}>${esc(T.run_repeat)}</button>
+        <button type="button" class="danger" data-stop-repeat="${id}" data-key="${key}">${esc(T.stop_repeat)}</button>
+      </div></li>`;
   }
-  return out + `</tbody></table></div></div>`;
+  return out + "</ul></section>";
 }
 
 // ---- reuse: a job's request back in the push form
@@ -249,7 +388,9 @@ function findJob(s, id, repeat) {
 async function reuse(id, repeat) {
   const s = state.servers.find((x) => x.name === selected);
   if (!s) return;
+  const epoch = selectionEpoch;
   const r = await call("/api/reuse", { name: s.name, ids: [id, repeat].filter(Boolean) });
+  if (epoch !== selectionEpoch) return;
   let request, count = 1, text, cls = "ok";
   if (r.ok && r.data.found) {
     request = r.data.request;
@@ -272,9 +413,8 @@ async function reuse(id, repeat) {
   $("push-count").value = count;
   $("required-env").value = JSON.stringify(r.ok && r.data.found ? r.data.required_env || {} : {}, null, 2);
   repeatButton();
-  $("push-card").open = true;
   note("tpl-note", text, cls);
-  $("push-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  openPush();
 }
 
 // The push form's + Repeat: adds or takes away `repeat` in the request.
@@ -408,32 +548,40 @@ function chartMemory(s) {
 }
 
 function jobsCard(s) {
-  const jobs = (s.jobs && s.jobs.jobs) || [];
-  let out = `<div class="card"><h2>${esc(T.jobs)} <span class="muted">${jobs.length}</span></h2>`;
-  if (!jobs.length) return out + `<p class="muted">${esc(T.no_jobs)}</p></div>`;
-  const byKey = {};
-  for (const j of jobs) byKey[j.concurrency_key ?? ""] = (byKey[j.concurrency_key ?? ""] || 0) + 1;
-  out += `<div class="row small keys"><span class="muted">${esc(T.slots_by_key)}:</span>${Object.entries(byKey).sort((a, b) => b[1] - a[1])
-    .map(([k, n]) => `<span class="tag"><span class="mono">${esc(k || T.no_key)}</span> <b>${esc(n)}</b>
-      <button type="button" class="small danger" data-cancel-key="${esc(k)}">${esc(fmt(T.cancel_key, n))}</button></span>`).join("")}</div>`;
-  out += `<div class="table-wrap"><table><thead><tr>
-    <th>${esc(T.id)}</th>${th("jobs", "job_key", T.job_key)}${th("jobs", "concurrency_key", T.ckey)}${th("jobs", "image", T.image)}
-    ${th("jobs", "phase", T.phase)}${th("jobs", "started_at", T.running_for)}${th("jobs", "cpu_ms", T.cpu)}${th("jobs", "memory_peak_bytes", T.mem_peak)}<th></th></tr></thead><tbody>`;
-  for (const j of sorted(jobs, "jobs")) {
+  const jobs = s.jobs?.jobs || [];
+  let out = `<section class="card work-card" id="jobs-card"><h2>${esc(L.running_now)} <span class="muted">${jobs.length}</span></h2>`;
+  if (!jobs.length) return out + `<p class="muted">${esc(T.no_jobs)}</p></section>`;
+  const byKey = new Map();
+  for (const job of jobs) {
+    const key = job.concurrency_key ?? "";
+    byKey.set(key, (byKey.get(key) || 0) + 1);
+  }
+  out += `<ul class="work-list">`;
+  for (const j of jobs) {
     let phase = j.phase === "starting" ? T.starting : j.phase === "running" ? T.running : j.phase;
     if (j.pull_total_bytes) phase += " · " + fmt(T.pull, `${Math.round((100 * (j.pull_done_bytes || 0)) / j.pull_total_bytes)}%`);
-    out += `<tr><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}${j.repeat_id ? ` <span class="tag" title="${esc(j.repeat_id)}">↻ ${esc(T.repeat_tag)}</span>` : ""}</td>
-      <td class="mono">${named(j, false)}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
-      <td class="mono">${esc(j.image)}${j.image_id ? `<div class="small muted" title="${esc(j.image_id)}">${esc(j.image_id.slice(0, 19))}…</div>` : ""}</td><td>${esc(phase)}</td>
-      <td>${j.started_at ? esc(span(state.now - j.started_at)) : "–"}</td>
-      <td>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td>
-      <td>${esc(bytes(j.memory_peak_bytes))}</td>
-      <td><button type="button" class="small" data-log="${esc(j.id)}">${esc(T.log)}</button>
-        <button type="button" class="small" data-reuse="${esc(j.id)}" data-repeat="${esc(j.repeat_id ?? "")}">${esc(T.reuse)}</button>
-        ${state.web && !state.web_screen ? "" : `<button type="button" class="small" data-screen="${esc(j.id)}">${esc(T.take_control)}</button>`}
-        <button type="button" class="small danger" data-cancel="${esc(j.id)}" data-key="${esc(j.job_key ?? "")}">${esc(T.cancel_job)}</button></td></tr>`;
+    const id = esc(j.id);
+    out += `<li>
+      <div><strong title="${id}">${esc(j.label || j.job_key || j.image || j.id)}</strong>
+        <details class="work-debug" id="job-detail-${id}">
+          <summary>${esc(j.image || L.task_details)}${j.repeat_id ? " · " + esc(T.repeat_tag) : ""}</summary>
+          <div class="small muted">${esc([j.id, j.image_id, j.concurrency_key, j.cpu_ms != null ? (j.cpu_ms / 1000).toFixed(1) + " s CPU" : null,
+            j.memory_peak_bytes != null ? bytes(j.memory_peak_bytes) : null].filter(Boolean).join(" · "))}</div>
+          <button type="button" class="small" data-reuse="${id}" data-repeat="${esc(j.repeat_id ?? "")}">${esc(T.reuse)}</button>
+          ${state.web && !state.web_screen ? "" : `<button type="button" class="small" data-screen="${id}">${esc(T.take_control)}</button>`}
+        </details></div>
+      <div>${esc(phase)} <span class="small muted">${j.started_at ? esc(span(state.now - j.started_at)) : ""}</span></div>
+      <div class="work-actions">
+        <button type="button" class="work-debug" data-log="${id}">${esc(T.log)}</button>
+        <button type="button" class="danger" data-cancel="${id}" data-key="${esc(j.job_key ?? "")}">${esc(T.cancel_job)}</button>
+      </div>
+    </li>`;
   }
-  return out + `</tbody></table></div></div>`;
+  out += `</ul><details class="work-debug" id="job-groups"><summary>${esc(T.slots_by_key)}</summary>
+    <div class="row small keys">${[...byKey].sort((a, b) => b[1] - a[1])
+      .map(([key, n]) => `<span class="tag"><span class="mono">${esc(key || T.no_key)}</span> <b>${n}</b>
+        <button type="button" class="small danger" data-cancel-key="${esc(key)}">${esc(fmt(T.cancel_key, n))}</button></span>`).join("")}</div></details>`;
+  return out + "</section>";
 }
 
 // ---- ended jobs: the polled 20, or more on request; filtered here
@@ -463,7 +611,7 @@ function atLeast(version, min) {
 const endedMost = (s) => (atLeast(s.health && s.health.version, "0.2.67") ? 2000 : 500);
 
 // Sorting by a column, the person's click: none, then up, then down.
-const sorts = { jobs: { col: "", dir: 1 }, ended: { col: "", dir: 1 } };
+const sorts = { ended: { col: "", dir: 1 } };
 function sorted(rows, which) {
   const { col, dir } = sorts[which];
   if (!col) return rows;
@@ -477,7 +625,7 @@ function sorted(rows, which) {
 const th = (which, col, text) => {
   const s = sorts[which];
   const mark = s.col === col ? (s.dir > 0 ? " ▲" : " ▼") : "";
-  return `<th><button type="button" class="sort" data-sort="${which}:${col}" aria-sort="${s.col === col ? (s.dir > 0 ? "ascending" : "descending") : "none"}">${esc(text)}${mark}</button></th>`;
+  return `<th scope="col"${s.col === col ? ` aria-sort="${s.dir > 0 ? "ascending" : "descending"}"` : ""}><button type="button" class="sort" data-sort="${which}:${col}">${esc(text)}${mark}</button></th>`;
 };
 // A job's name for people (0.2.67, `COMPUTERNAME` of its env) above its key.
 const named = (j, find) => {
@@ -566,7 +714,7 @@ function renderEnded(s) {
   if (!jobs.length) { $("ended-table").innerHTML = `<p class="muted">${esc(all.length ? "–" : T.no_ended)}</p>`; return; }
   let out = `<div class="table-wrap"><table><thead><tr>
     <th>${esc(T.id)}</th>${th("ended", "job_key", T.job_key)}${th("ended", "concurrency_key", T.ckey)}${th("ended", "image", T.image)}
-    ${th("ended", "reason", T.reason)}${th("ended", "exit_code", T.exit)}${th("ended", "ended_at", T.ended_at)}${th("ended", "duration_secs", T.duration)}${th("ended", "cpu_ms", T.cpu)}${th("ended", "memory_peak_bytes", T.mem_peak)}<th></th></tr></thead><tbody>`;
+    ${th("ended", "reason", T.reason)}${th("ended", "exit_code", T.exit)}${th("ended", "ended_at", T.ended_at)}${th("ended", "duration_secs", T.duration)}${th("ended", "cpu_ms", T.cpu)}${th("ended", "memory_peak_bytes", T.mem_peak)}<th scope="col">${esc(L.actions)}</th></tr></thead><tbody>`;
   for (const j of jobs) {
     out += `<tr><td class="mono" title="${esc(j.id)}">${esc(String(j.id).slice(0, 12))}</td>
       <td class="mono">${named(j, true)}</td><td class="mono">${esc(j.concurrency_key ?? "–")}</td>
@@ -686,16 +834,24 @@ document.addEventListener("click", async (event) => {
   if (!el) return;
   const d = el.dataset;
   if (d.select) {
-    selected = d.select; store.set("monitor.selected", selected); render();
+    if (selectServer(d.select)) moveTo($("detail"));
+  } else if (d.pushServer) {
+    if (selectServer(d.pushServer)) openPush();
+  } else if (d.openObservation !== undefined) {
+    $("observe-card").open = true;
+    moveTo($("observe-card").querySelector("summary"));
+  } else if (d.fleet) {
+    await manageTask(d.machine, d.fleet);
   } else if (d.cancel) {
-    if (!(await ask({ text: fmt(T.confirm_cancel, d.cancel, d.key || "–", selected), ok: T.do_cancel, cancel: T.keep, danger: true }))) return;
+    const server = selected;
+    if (!(await ask({ text: fmt(T.confirm_cancel, d.cancel, d.key || "–", server), ok: T.do_cancel, cancel: T.keep, danger: true }))) return;
     el.disabled = true;
-    const r = await call("/api/cancel", { name: selected, id: d.cancel });
+    const r = await call("/api/cancel", { name: server, id: d.cancel });
     flash(r.ok ? fmt(T.cancelled, d.cancel) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 1500);
   } else if (d.stopRepeat) {
-    if (!(await ask({ text: fmt(T.confirm_stop_repeat, String(d.stopRepeat).slice(0, 12), d.key || "–", selected), ok: T.stop_repeat, cancel: T.keep, danger: true }))) return;
     const server = selected;
+    if (!(await ask({ text: fmt(T.confirm_stop_repeat, String(d.stopRepeat).slice(0, 12), d.key || "–", server), ok: T.stop_repeat, cancel: T.keep, danger: true }))) return;
     el.disabled = true;
     const r = await call("/api/repeats/stop", { name: server, id: d.stopRepeat });
     // A transport failure does not mean DELETE failed. Only read back state.
@@ -710,9 +866,10 @@ document.addEventListener("click", async (event) => {
   } else if (d.editRepeat) {
     await openRepeatEnvironment(selected, d.editRepeat);
   } else if (d.runRepeat) {
-    if (!(await ask({ text: fmt(T.confirm_run_repeat, String(d.runRepeat).slice(0, 12), d.key || "–", selected), ok: T.run_repeat, cancel: T.keep }))) return;
+    const server = selected;
+    if (!(await ask({ text: fmt(T.confirm_run_repeat, String(d.runRepeat).slice(0, 12), d.key || "–", server), ok: T.run_repeat, cancel: T.keep }))) return;
     el.disabled = true;
-    const r = await call("/api/repeats/run", { name: selected, id: d.runRepeat });
+    const r = await call("/api/repeats/run", { name: server, id: d.runRepeat });
     const answer = (r.data && r.data.answer) || {};
     const done = r.ok && r.data.ok;
     flash(done ? fmt(T.repeat_run, String(d.runRepeat).slice(0, 12)) : [answer.error || r.data.error, r.data.hint].filter(Boolean).join(" — "), done ? "ok" : "bad");
@@ -770,9 +927,10 @@ document.addEventListener("click", async (event) => {
     $("image-pull").click();
   } else if (d.drain) {
     const draining = d.drain === "true";
-    if (!(await ask({ text: fmt(draining ? T.confirm_pause : T.confirm_resume, selected), ok: draining ? T.pause : T.resume }))) return;
-    const r = await call("/api/drain", { name: selected, draining });
-    flash(r.ok ? fmt(draining ? T.paused_ok : T.resumed_ok, selected) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
+    const server = d.machine || selected;
+    if (!(await ask({ text: fmt(draining ? T.confirm_pause : T.confirm_resume, server), ok: draining ? T.pause : T.resume }))) return;
+    const r = await call("/api/drain", { name: server, draining });
+    flash(r.ok ? fmt(draining ? T.paused_ok : T.resumed_ok, server) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 800);
   } else if (d.upgrade) {
     // 0.2.68: the server updates itself, on an idle machine only.
@@ -995,15 +1153,6 @@ restoreForm().addEventListener("submit", async (event) => {
 
 // ---- a burst
 
-const EXAMPLE = {
-  image: "alpine:latest",
-  command: ["sh", "-c", "echo lote $LOTE; sleep 20"],
-  env: { LOTE: "{i}" },
-  job_key: "teste-{run}-{i}",
-  concurrency_key: "teste",
-  timeout_secs: 300,
-};
-
 // What the page already knows, and one read of the image: whether the
 // burst would fit now. It changes nothing; the server decides.
 async function preflight(request, count, s) {
@@ -1023,8 +1172,8 @@ async function preflight(request, count, s) {
   const h = s.health;
   if (!h) return out;
   if (h.draining) add("bad", T.check_paused, `<button type="button" class="small" data-drain="false">${esc(T.fix_resume)}</button>`);
-  const sh = h.machine && h.machine.shortage;
-  if (sh) add("bad", fmt(T.check_short, sh.resource));
+  const problem = machineProblem(h.machine);
+  if (problem) add("bad", problem);
   if (request.repeat && typeof request.repeat.cron === "string") {
     if (h.repeats_scheduled === undefined) add("bad", T.check_cron_old);
     else add("ok", fmt(T.check_cron, h.repeats_scheduled, 200));
@@ -1065,8 +1214,10 @@ $("push-check").addEventListener("click", async () => {
   try { request = JSON.parse($("push-request").value); } catch (e) { $("push-checks").innerHTML = `<p class="bad">${esc(fmt(T.bad_json, e.message))}</p>`; return; }
   const s = state && state.servers.find((x) => x.name === selected);
   if (!s) return;
+  const epoch = selectionEpoch;
   $("push-check").disabled = true;
-  renderChecks(await preflight(request, Number($("push-count").value) || 1, s), s.name);
+  const checks = await preflight(request, Number($("push-count").value) || 1, s);
+  if (epoch === selectionEpoch) renderChecks(checks, serverName(s));
   $("push-check").disabled = false;
 });
 
@@ -1090,28 +1241,36 @@ async function sendBurst() {
   const out = $("push-result");
   let request;
   try { request = JSON.parse($("push-request").value); } catch (e) { out.innerHTML = `<p class="bad">${esc(fmt(T.bad_json, e.message))}</p>`; return; }
+  const target = state?.servers.find((x) => x.name === selected);
+  if (!target) return;
+  if (typeof request?.image !== "string" || !request.image.trim()) {
+    out.textContent = L.image_required;
+    return;
+  }
+  const epoch = selectionEpoch;
   const count = Number($("push-count").value) || 1;
-  const target = state.servers.find((x) => x.name === selected);
   $("push-send").disabled = true;
-  const checks = target ? await preflight(request, count, target) : [];
+  const checks = await preflight(request, count, target);
   $("push-send").disabled = false;
-  renderChecks(checks, selected);
+  if (epoch !== selectionEpoch) return;
+  renderChecks(checks, serverName(target));
   let required_env;
   try { required_env = requiredEnv(); } catch { out.textContent = T.required_invalid; return; }
   if (checks.some((c) => c.cls === "bad")) { out.textContent = T.preflight_failed; return; }
-  const summary = [fmt(T.execution_summary, selected, request.image || "–", request.cpu || "default", request.memory || "default", request.timeout_secs || "default"),
+  const summary = [fmt(T.execution_summary, serverName(target), request.image || "–", request.cpu || "default", request.memory || "default", request.timeout_secs || "default"),
     fmt(T.execution_env, Object.keys(request.env || {}).join(", ") || "–"),
     fmt(T.execution_refs, [...new Set([...JSON.stringify(request).matchAll(KV_REF)].map((m) => m[1]))].join(", ") || "–"),
     fmt(T.execution_proxy, Object.keys(request.env || {}).filter((n) => /^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|EGRESS_PROXY_URL)$/i.test(n)).join(", ") || "–"),
     request.repeat ? JSON.stringify(request.repeat) : T.execution_once];
   const lines = [...summary, ...checks.map((c) => `${MARK[c.cls]} ${c.text}`)].join("\n");
-  if (!(await ask({ text: fmt(T.confirm_push, count, selected), details: lines, ok: T.push_send }))) return;
-  if (selected !== target?.name) return;
-  const server = selected;
+  if (!(await ask({ text: fmt(T.confirm_push, count, serverName(target)) + " " + L.execute_notice, details: lines, ok: L.execute_now }))) return;
+  if (epoch !== selectionEpoch || state.servers.find(entry => entry.name === target.name)?.binding !== target.binding) return;
+  const server = target.name;
   $("push-send").disabled = true;
   out.innerHTML = `<p class="muted">${esc(T.pushing)}</p>`;
   const r = await call("/api/push", { name: server, request, count, required_env });
   $("push-send").disabled = false;
+  if (epoch !== selectionEpoch) return;
   if (!r.ok) { out.innerHTML = `<p class="bad">${esc([r.data.error, r.data.hint].filter(Boolean).join(" — "))}</p>`; return; }
   const d = r.data;
   const key = typeof request.job_key === "string" ? request.job_key : null;
@@ -1173,7 +1332,8 @@ function newRun() {
 let track = null;
 const trackOpen = () => !!track && track.jobs.some((j) => j.state === "waiting" || j.state === "running");
 function updateTrack() {
-  if (!track || !trackOpen()) return;
+  if (!track) return;
+  if (!trackOpen()) { renderTrack(); return; }
   const s = (state.servers || []).find((x) => x.name === track.server);
   if (!s) return;
   const running = new Set(((s.jobs && s.jobs.jobs) || []).map((j) => j.id));
@@ -1195,7 +1355,8 @@ function burstAlert() {
   const n = (c) => track.jobs.filter((j) => j.state === c).length;
   try {
     const note = new Notification(`${track.server}: ${fmt(T.alert_burst, n("ok"), n("failed"))}`, { tag: "monitor-burst" });
-    note.onclick = () => { window.focus(); $("push-card").open = true; $("push-track").scrollIntoView({ block: "nearest" }); note.close(); };
+    const server = track.server;
+    note.onclick = () => { window.focus(); if (selectServer(server)) openPush(); note.close(); };
   } catch (_) { /* not shown */ }
 }
 function median(sorted) {
@@ -1204,7 +1365,7 @@ function median(sorted) {
 }
 function renderTrack() {
   const box = $("push-track");
-  if (!track) { box.innerHTML = ""; return; }
+  if (!track || track.server !== selected) { box.replaceChildren(); return; }
   const n = (c) => track.jobs.filter((j) => j.state === c).length;
   const cls = { ok: "ok", failed: "bad", running: "warn", waiting: "muted" };
   const shown = track.jobs.slice(0, 200);
@@ -1257,7 +1418,9 @@ $("local-list").addEventListener("change", async (event) => {
   const name = event.target.value;
   if (!name) return;
   const note = $("local-note");
+  const epoch = selectionEpoch;
   const r = await call("/api/local/task", { name });
+  if (epoch !== selectionEpoch) return;
   if (!r.ok) { note.className = "small bad"; note.textContent = r.data.error; return; }
   $("push-request").value = JSON.stringify(r.data.request, null, 2);
   $("required-env").value = "{}";
@@ -1473,7 +1636,7 @@ function alerts() {
         const more = fresh.length > 1 ? " · " + fmt(T.alert_more, fresh.length - 1) : "";
         try {
           const note = new Notification(`${s.name}: ${fmt(T.alert_failed, j.job_key || String(j.id).slice(0, 12), outcome(j))}`, { body: more.slice(3), tag: "monitor-failed-" + s.name });
-          note.onclick = () => { window.focus(); selected = s.name; store.set("monitor.selected", selected); render(); openLog(j.id, s.name); note.close(); };
+          note.onclick = () => { window.focus(); if (selectServer(s.name)) openLog(j.id, s.name); note.close(); };
         } catch (_) { /* not shown */ }
       }
     }
@@ -1484,7 +1647,6 @@ function alerts() {
 // ---- what the monitor noticed (src/observe.rs): advice, never an action
 
 const SEV = { critical: "bad", warning: "warn", notice: "muted" };
-let observeOpened = false;
 function evidenceText(e) {
   if (!e || typeof e !== "object") return "";
   return Object.entries(e).filter(([, v]) => v != null).map(([k, v]) => {
@@ -1513,7 +1675,6 @@ function renderObserve() {
   const parts = [["critical", T.sev_critical], ["warning", T.sev_warning], ["notice", T.sev_notice]]
     .filter(([sev]) => count(sev)).map(([sev, label]) => `<span class="${SEV[sev]}">${esc(label)}: ${esc(count(sev))}</span>`);
   $("observe-sum").innerHTML = parts.length ? parts.join(" · ") : `<span class="ok">${esc(T.observe_none)}</span>`;
-  if (!observeOpened && store.get("monitor.open.observe-card") == null && open.some((f) => f.severity !== "notice")) { $("observe-card").open = true; observeOpened = true; }
   const learning = Object.entries(o.learning_until || {}).filter(([, until]) => until > state.now)
     .map(([name, until]) => fmt(T.observe_learning, name, iso(until)));
   const rows = list.map((f) => `<tr class="${f.acknowledged ? "muted" : ""}">
@@ -1529,7 +1690,7 @@ function renderObserve() {
   const bulkRow = Object.entries(bulk).filter(([, n]) => n > 1)
     .map(([name, n]) => `<button type="button" class="small" data-ack-server="${esc(name)}" data-n="${n}">${esc(fmt(T.observe_ack_server, name, n))}</button>`).join(" ");
   $("observe-list").innerHTML = (bulkRow ? `<p class="row">${bulkRow}</p>` : "") + (list.length ? `<div class="table-wrap"><table><thead><tr><th>${esc(T.observe_severity)}</th><th>${esc(T.observe_what)}</th>
-    <th>${esc(T.observe_where)}</th><th>${esc(T.observe_when)}</th><th>${esc(T.observe_evidence)}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : "")
+    <th>${esc(T.observe_where)}</th><th>${esc(T.observe_when)}</th><th>${esc(T.observe_evidence)}</th><th scope="col">${esc(L.actions)}</th></tr></thead><tbody>${rows}</tbody></table></div>` : "")
     + learning.map((l) => `<p class="muted small">${esc(l)}</p>`).join("")
     + `<p class="muted small">${esc(T.observe_limits)}</p>`;
   observeAlerts(open);
@@ -1734,7 +1895,7 @@ function renderRelays() {
     const head = (r.code
       ? `<span class="bad">${esc(T.codes[r.code] || r.code)}</span> <span class="muted small">${esc(r.detail)}${r.hint ? " — " + esc(r.hint) : ""}</span>`
       : r.ok_at ? `<span class="ok">${esc(fmt(T.relay_sum, on.length, rows.length, sum("streams"), sum("users")))}</span>${off.length ? ` <span class="bad">${esc(fmt(T.relay_down, off.join(", ")))}</span>` : ""}${waits.length ? ` <span class="warn">${esc(fmt(T.relay_waiting, waits.join(", ")))}</span>` : ""}${extra}` : `<span class="muted">${esc(T.first)}</span>`) + cert;
-    const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>${esc(T.pc)}</th><th>${esc(T.pc_state)}</th><th>${esc(T.pc_from)}</th><th>${esc(T.pc_streams)}</th><th>${esc(T.pc_users)}</th><th>${esc(T.pc_busy)}</th><th>${esc(T.pc_bytes)}</th><th>${esc(T.pc_version)}</th><th>${esc(T.pc_value)}</th><th></th></tr></thead><tbody>${rows.map((p) => {
+    const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th scope="col"><span class="monitor-sr-only">${esc(L.select_pc)}</span></th><th>${esc(T.pc)}</th><th>${esc(T.pc_state)}</th><th>${esc(T.pc_from)}</th><th>${esc(T.pc_streams)}</th><th>${esc(T.pc_users)}</th><th>${esc(T.pc_busy)}</th><th>${esc(T.pc_bytes)}</th><th>${esc(T.pc_version)}</th><th>${esc(T.pc_value)}</th><th scope="col">${esc(L.actions)}</th></tr></thead><tbody>${rows.map((p) => {
       const n = pick.relay === r.name ? pick.ids.indexOf(p.id) : -1;
       const value = (r.invited || {})[p.id];
       const suspended = p.suspended || (r.suspended || []).includes(p.id);
@@ -1853,12 +2014,12 @@ for (const [id, json] of [["env-real-env", false], ["env-real-json", true]]) {
   });
 }
 $("env-use").addEventListener("click", () => {
-  if (!envNow) return;
+  if (!envNow || !selected) return;
   let request;
   try { request = JSON.parse($("push-request").value); } catch (e) { $("env-msg").className = "small bad"; $("env-msg").textContent = fmt(T.bad_json, e.message); return; }
   request.env = { ...(request.env || {}), ...envNow };
   $("push-request").value = JSON.stringify(request, null, 2);
-  $("push-card").open = true;
+  openPush();
   $("env-msg").className = "small ok"; $("env-msg").textContent = T.env_used;
 });
 
@@ -2018,12 +2179,11 @@ $("invite-dialog").addEventListener("close", () => { invited = null; $("invite-l
 $("read-fp").textContent = T.read_fp;
 $("form-save").textContent = T.save;
 $("form-cancel").textContent = T.cancel;
-$("push-send").textContent = T.push_send;
 $("local-load").textContent = T.local_load;
 $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("relays-docs").href = "/docs?lang=" + LANG + "#relays";
-$("push-request").value = JSON.stringify(EXAMPLE, null, 2);
+$("push-request").value = "{}";
 for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"], ["push-cron", "push_cron"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv_ended"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-screen", "take_control"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
@@ -2031,17 +2191,20 @@ $("ended-failed").checked = endedPrefs.failed;
 $("ended-limit").value = String(endedPrefs.limit);
 paintNotify();
 document.querySelectorAll("[data-t]").forEach((el) => { el.textContent = T[el.dataset.t]; });
+document.querySelectorAll("[data-monitor-text]").forEach((el) => { el.textContent = L[el.dataset.monitorText]; });
 every(refresh, 5);
 
 let lastEnvCheck = null;
 async function readEnvCheck() {
   if (!lastEnvCheck) return;
-  const {name, id} = lastEnvCheck;
+  const {name, id, epoch} = lastEnvCheck;
+  if (epoch !== selectionEpoch) return;
   $("env-check").disabled = true;
   $("env-check-read").disabled = true;
   try {
     for (let i = 0; i < 60; i++) {
       const r = await call("/api/env/result", {name, id});
+      if (epoch !== selectionEpoch) return;
       if (!r.ok) { note("env-check-result", `${r.data.error} [${id}]`, "bad"); return; }
       if (r.data.state === "complete") {
         const rows = r.data.variables;
@@ -2062,12 +2225,15 @@ $("env-check").addEventListener("click", async () => {
   let request;
   try { request = JSON.parse($("push-request").value); } catch { note("env-check-result", T.required_invalid, "bad"); return; }
   const name = selected;
-  if (!(await ask({text: T.env_check_confirm, details: `${name} — ${request.image || "–"}`, ok: T.env_check}))) return;
+  if (!name) return;
+  const epoch = selectionEpoch;
+  if (!(await ask({text: T.env_check_confirm, details: `${name} — ${request.image || "–"}`, ok: T.env_check})) || epoch !== selectionEpoch) return;
   $("env-check").disabled = true;
   try {
     const started = await call("/api/env/check", {name, request});
+    if (epoch !== selectionEpoch) return;
     if (!started.ok) { note("env-check-result", started.data.error, "bad"); return; }
-    lastEnvCheck = {name, id: started.data.id};
+    lastEnvCheck = {name, id: started.data.id, epoch};
     $("env-check-read").hidden = false;
     note("env-check-result", `${T.env_check_pending} ${name}: ${started.data.id}`, "muted");
     await readEnvCheck();
@@ -2190,11 +2356,8 @@ $("repeat-env-dialog").addEventListener("close",()=>{
   repeatEditor=null; $("repeat-env-rows").replaceChildren(); $("repeat-env-name").value="";
 });
 
-// Fleet overview uses the monitor snapshot. Fetch detailed history only on demand.
-document.addEventListener("toggle",e=>{
-  if (e.target.id==="charts-card" && e.target.isConnected) store.set("monitor.open.charts-card",e.target.open?"1":"0");
-},true);
-for (const el of document.querySelectorAll("details[id]:not(#ended-card)")) {
+// Disclosures follow the operator’s explicit preference.
+for (const el of document.querySelectorAll("details[id]:not(#ended-card, #push-card, #observe-card)")) {
   const key = "monitor.open." + el.id;
   const saved = store.get(key);
   if (saved !== null && saved !== undefined) el.open = saved === "1";
@@ -2219,7 +2382,7 @@ function renderFleet() {
   for (const s of state.servers) {
     const list = s.repeats?.repeats || [];
     const down = stale(s) || s.code || (s.health?.repeats && !s.repeats);
-    for (const r of list.length ? list : down ? [{}] : []) {
+    for (const r of list) {
       const flags = down ? [T.task_stale] : byTask.get(JSON.stringify([s.name,r.id])) || [];
       const client = r.metadata?.client || "";
       const tags = (r.metadata?.tags || []).join(", ");
@@ -2234,19 +2397,15 @@ function renderFleet() {
   rows.sort((a,b)=>[b.flags.length-a.flags.length,(a.r.next_at??Infinity)-(b.r.next_at??Infinity),
     serverName(a.s).localeCompare(serverName(b.s)),a.client.localeCompare(b.client)][sort] || a.name.localeCompare(b.name));
   $("fleet-count").textContent = rows.length + (alerts.length ? " · "+T.task_attention+" "+alerts.length : "");
-  $("fleet-list").innerHTML = '<table><thead><tr>'+[T.automations,T.client_name,T.server,T.state,T.task_due,""].map(x=>'<th>'+esc(x)+'</th>').join("")+
+  $("fleet-list").innerHTML = '<table><thead><tr>'+[T.automations,T.client_name,T.server,T.state,T.task_due,L.actions].map(x=>'<th>'+esc(x)+'</th>').join("")+
     '</tr></thead><tbody>'+rows.map(({s,r,name,client,tags,status,flags})=>
       `<tr><td>${esc(name)}<div class="small muted">${esc(r.image||"")}</div></td>
       <td>${esc(client)}<div class="small muted">${esc(tags)}</div></td>
-      <td><button class="link" data-select="${esc(s.name)}">${esc(serverName(s))}</button></td>
+      <td>${esc(serverName(s))}</td>
       <td>${esc(status)}<div class="warn small">${esc(flags.join(" · "))}</div></td>
       <td>${r.next_at ? esc(when(r.next_at)) : "–"}</td>
       <td>${r.stats ? `<button data-fleet="${esc(r.id)}" data-machine="${esc(s.name)}">${esc(T.manage_task)}</button>` : r.id ? esc(T.task_legacy) : ""}</td></tr>`).join("")+"</tbody></table>";
 }
-$("fleet-list").onclick = e=>{
-  const d=e.target.dataset;
-  if (d.fleet) manageTask(d.machine,d.fleet);
-};
 let task = null;
 function showTask(a) {
   task=a;
@@ -2364,14 +2523,14 @@ $("auto-copy").onclick=async()=>{
   const warning=(a.needs_command||a.needs_callback?T.task_excluded+"\n":"")+T.copy_warning;
   if (!await ask({text:warning,details:name+"\n"+JSON.stringify(req,null,2)+"\n"+names.join(", "),ok:T.copy_task})) return;
   req.env=Object.fromEntries(names.map(k=>[k,""]));
-  selected=name;store.set("monitor.selected",name);render();
+  if (!selectServer(name)) return;
   $("push-request").value=JSON.stringify(req,null,2);
   $("required-env").value=JSON.stringify(Object.fromEntries(names.map(k=>[k,false])),null,2);
   $("push-count").value="1";repeatButton();
-  $("automation-dialog").close();$("push-card").open=true;
+  $("automation-dialog").close();
   $("push-checks").textContent="";
   note("push-result",warning+" "+T.task_required+" "+names.join(", "),"warn");
-  $("push-card").scrollIntoView();
+  openPush();
 };
 
 function renderServerAdmin(server) {
