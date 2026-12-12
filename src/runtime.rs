@@ -98,6 +98,13 @@ pub trait Runtime: Send + Sync {
     async fn kill(&self, id: &str) -> Result<(), RuntimeError>;
     async fn tail_logs(&self, id: &str, lines: usize) -> Result<String, RuntimeError>;
     async fn remove(&self, id: &str) -> Result<(), RuntimeError>;
+    /// Server janitor. A missing container does not count as a removal.
+    async fn remove_stopped(&self, id: &str) -> Result<bool, RuntimeError> {
+        self.remove(id).await.map(|_| true)
+    }
+    async fn local_image_id(&self, _image: &str) -> Result<Option<String>, RuntimeError> {
+        Ok(None)
+    }
     /// Stopped containers that still carry our label.
     async fn list_stopped(&self) -> Result<Vec<String>, RuntimeError>;
     async fn image_in_use(&self, image: &str) -> Result<bool, RuntimeError>;

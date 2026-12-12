@@ -860,3 +860,25 @@ sample scanned for the daily statistics and current streak.
 
 The [public analysis summary](schemas/analysis-report.schema.json) uses
 counts and pseudonyms only. See [compact mode](MONITOR-WEB.md#compact-analysis).
+
+
+### Server health extensions (0.3.6)
+
+`GET /v1/admin/checks` adds optional `worker` ([schema](schemas/slot-admin.schema.json)).
+Prefer `worker.week.decision` to the legacy recent-job `recommendation` when
+present. Only `INCREASE_RECOMMENDED` has a weekly target. `KEEP_CURRENT`,
+`REVIEW_CAPACITY` and `INSUFFICIENT_DATA` have a null target. Read
+`coverage_percent`, `samples`, `stable_slots`, `no_slots`, `oom_killed`,
+`timeouts` and `application_failures` for context. Counts reflect observed
+events, including partial hours. Missing storage measurements are null.
+All times ending in `_at` and cleanup `at` are Unix seconds.
+
+`/health.machine.maintenance` is the same summary as `worker.maintenance`.
+`worker.history` lists up to 30 passes, newest first. On HTTP 200 from
+`POST /v1/maintenance/cleanup`, check `status` (`success` or `partial`) and
+`errors`. `protected_images` counts skipped candidates. `volumes` counts
+standalone prunes and stays zero. `freed_bytes` is an estimate. An interrupted
+pass or a failed pass is visible in history. `JOBS_RUNNING` does no work.
+See [worker health](SERVER.md#worker-health-and-cleanup-036) for retention.
+Prometheus adds unlabelled `shutup_and_run_` series for cleanup, log capture,
+container removal errors, storage, sample coverage and advisory slots.

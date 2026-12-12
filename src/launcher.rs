@@ -1,3 +1,4 @@
+mod worker;
 use crate::allowlist::{image_allowed, validate_image_name};
 use crate::callback::validate_callback_url;
 use crate::clock::{Clock, SystemClock};
@@ -336,6 +337,7 @@ pub const MAX_HISTORY_ROWS: usize = 500;
 pub const SERVER_HISTORY_ROWS: usize = 50_000;
 
 pub struct Launcher {
+    worker: worker::Worker,
     settings: Settings,
     runtime: Arc<dyn Runtime>,
     clock: Arc<dyn Clock>,
@@ -437,11 +439,16 @@ pub struct Cleaned {
     pub containers: u64,
     /// Images no job used, or that was prepared, for `UNUSED_DAYS`.
     pub images: u64,
-    /// Anonymous volumes no container used.
+    pub errors: u64,
+    pub protected_images: u64,
+    pub duration_ms: u64,
+    pub status: &'static str,
+    pub trigger: &'static str,
+    /// Standalone volume prunes are disabled on servers.
     pub volumes: u64,
     /// Job log files older than 7 days.
     pub logs: u64,
-    /// The disk free after, less before. Untagged images included.
+    /// Observed increase in free disk space, including concurrent writes.
     pub freed_bytes: u64,
 }
 
@@ -480,6 +487,7 @@ impl Launcher {
         }
         let started_at = clock.now_unix() as i64;
         Ok(Arc::new(Self {
+            worker: worker::Worker::load(&store, settings.server, started_at),
             safety_store: machine.unwrap_or_else(|| store.clone()),
             latch: std::sync::Mutex::new(crate::safety::Latch::new()),
             safety_seen: std::sync::Mutex::new(None),
@@ -753,7 +761,7 @@ impl Launcher {
         let machine = self.read_machine();
         let inner = machine.inner;
         let shortage = self.shortage_for(None, &machine);
-        json!({
+        let mut health = json!({
             "profile": crate::status::Limits::of(&self.settings).profile,
             "cpus": inner.cpus,
             "load1": inner.load1,
@@ -768,7 +776,13 @@ impl Launcher {
                 "needed_bytes": s.needed_bytes,
             })),
             "last_cleanup": self.last_cleanup(),
-        })
+        });
+        if self.settings.server {
+            health["maintenance"] = self
+                .worker
+                .brief(self.now(), self.settings.cleanup_hours.is_some());
+        }
+        health
     }
 
     /// Set when the machine has too little memory or disk for one more job.
@@ -910,15 +924,25 @@ impl Launcher {
     /// far also goes into its row, so the page and `jobs` show it while it
     /// runs; the end writes the last numbers over it.
     pub async fn sample_throttling(&self) {
-        let ids = self.store.running_ids().unwrap_or_default();
+        let Ok(ids) = self.store.running_ids() else {
+            return;
+        };
+        let mut cpu_delta = 0;
+        let mut measured = true;
+        let used = ids.len();
         for id in ids {
             if self.starting.lock().await.contains(&id) {
+                measured = false;
                 continue;
             }
             if let Ok(Some(read)) = self.runtime.stats(&id).await {
                 let sampled = {
                     let mut samples = self.samples.lock().expect("samples");
                     let sampled = samples.entry(id.clone()).or_default();
+                    match read.cpu_ns.zip(sampled.cpu_ns) {
+                        Some((now, last)) => cpu_delta += now.saturating_sub(last),
+                        None => measured = false,
+                    }
                     sampled.add(read);
                     *sampled
                 };
@@ -926,7 +950,12 @@ impl Launcher {
                 let _ =
                     self.store
                         .set_usage(&id, cpu_ms, sampled.memory_peak, sampled.network_bytes);
+            } else {
+                measured = false;
             }
+        }
+        if self.settings.server {
+            self.sample_worker(used, measured.then_some(cpu_delta));
         }
     }
 
@@ -996,6 +1025,9 @@ impl Launcher {
     /// a job is starting, which may be pulling one of them. None when it
     /// was not due.
     pub async fn clean_unused(&self) -> Result<Option<crate::store::Cleanup>, LaunchError> {
+        if self.settings.server {
+            return Ok(None);
+        }
         let now = self.clock.now_unix() as i64;
         let due = self
             .store
@@ -1094,6 +1126,7 @@ impl Launcher {
                     .expect("counters")
                     .prepared
                     .insert(image.clone(), now);
+                self.remember_pull(&image).await;
                 if let Err(err) = self.store.touch_image(&image, now) {
                     tracing::warn!(%image, error = %err, "could not note a prepared image");
                 }
@@ -1175,103 +1208,6 @@ impl Launcher {
             .values()
             .filter(|p| p.state == "pulling")
             .count()
-    }
-
-    /// A server's cleanup, now: stopped containers of jobs that ended,
-    /// images no job used or prepared for `UNUSED_DAYS` and the untagged
-    /// ones, anonymous volumes no container uses, job logs older than 7
-    /// days. Holds the slot lock, so no job is admitted meanwhile.
-    /// `Err(busy)`, with nothing done, while a job runs or starts or an
-    /// image is being prepared: `busy` is how many.
-    pub async fn clean_now(&self) -> Result<Result<Cleaned, usize>, LaunchError> {
-        let _guard = self.slots.lock().await;
-        if self.upgrading() {
-            return Err(LaunchError::Draining);
-        }
-        let busy = self.used_slots().await? + self.preparing();
-        if busy > 0 {
-            return Ok(Err(busy));
-        }
-        let now = self.clock.now_unix() as i64;
-        let disk = crate::resources::disk_path(&self.settings.history_path);
-        let before = crate::resources::read(&disk).disk;
-        let mut cleaned = Cleaned {
-            at: now,
-            ..Cleaned::default()
-        };
-        for id in self.runtime.list_stopped().await.map_err(unavailable)? {
-            // A job whose end is being recorded right now keeps its
-            // container until that is done.
-            let unfinished = self
-                .store
-                .get(&id)
-                .map_err(store_err)?
-                .is_some_and(|job| !job.is_finished());
-            if unfinished {
-                continue;
-            }
-            match self.runtime.remove(&id).await {
-                Ok(()) => cleaned.containers += 1,
-                Err(err) => {
-                    tracing::warn!(%id, error = %err, "cleanup could not remove a container")
-                }
-            }
-        }
-        cleaned.images = self.remove_unused_images(now).await?;
-        let dangling = self.runtime.prune_dangling().await.unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "could not remove untagged images");
-            0
-        });
-        cleaned.volumes = self.runtime.prune_volumes().await.unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "could not remove unused volumes");
-            0
-        });
-        cleaned.logs =
-            crate::joblogs::purge(&self.settings.history_path, std::time::SystemTime::now()) as u64;
-        let after = crate::resources::read(&disk).disk;
-        cleaned.freed_bytes = match (before, after) {
-            (Some(before), Some(after)) => after.saturating_sub(before).max(dangling),
-            _ => dangling,
-        };
-        self.store
-            .set_cleanup(&crate::store::Cleanup {
-                at: now,
-                images: cleaned.images,
-                freed_bytes: cleaned.freed_bytes,
-            })
-            .map_err(store_err)?;
-        tracing::info!(
-            containers = cleaned.containers,
-            images = cleaned.images,
-            volumes = cleaned.volumes,
-            logs = cleaned.logs,
-            freed = %crate::resources::human(cleaned.freed_bytes),
-            "cleanup"
-        );
-        Ok(Ok(cleaned))
-    }
-
-    /// A server's cleanup by itself: inside `cleanup_hours` on this
-    /// machine's clock, once per window, after `CLEANUP_IDLE_SECS` with
-    /// nothing running. None when it was not due or the machine was busy.
-    pub async fn cleanup_if_due(&self) -> Result<Option<Cleaned>, LaunchError> {
-        let Some(hours) = self.settings.cleanup_hours.as_ref() else {
-            return Ok(None);
-        };
-        let now = self.clock.now_unix() as i64;
-        let local = crate::lending::Local::at(now, crate::lending::offset_secs(None, now));
-        if !hours.allows(local) {
-            return Ok(None);
-        }
-        let last = self.store.cleanup().map_err(store_err)?;
-        if last.is_some_and(|last| now - last.at < CLEANUP_AGAIN_SECS) {
-            return Ok(None);
-        }
-        let ended = self.store.last_ended_at().map_err(store_err)?;
-        if ended.is_some_and(|ended| now - ended < CLEANUP_IDLE_SECS) {
-            return Ok(None);
-        }
-        Ok(self.clean_now().await?.ok())
     }
 
     /// The images no job used (or that was prepared) since `UNUSED_DAYS`
@@ -1489,6 +1425,9 @@ impl Launcher {
 
     fn count_refusal(&self, err: &LaunchError) {
         let reason = refusal_reason(err);
+        if self.settings.server {
+            self.worker.refusal(self.now(), reason);
+        }
         *self
             .counters
             .lock()
@@ -1534,6 +1473,9 @@ impl Launcher {
         let starting = self.starting.lock().await.len().min(unfinished);
         let counters = self.counters.lock().expect("counters");
         let mut out = String::new();
+        if self.settings.server {
+            self.worker.metrics(&mut out);
+        }
         let _ = writeln!(out, "# HELP shutup_and_run_jobs Jobs that have not ended, by state: starting (waiting its turn, pulling its image) or running.");
         let _ = writeln!(out, "# TYPE shutup_and_run_jobs gauge");
         let _ = writeln!(out, "shutup_and_run_jobs{{state=\"starting\"}} {starting}");
@@ -1696,11 +1638,19 @@ impl Launcher {
         row: crate::store::RepeatRow,
     ) -> Result<crate::store::RepeatRow, LaunchError> {
         let Checked { spec, .. } = check_request(req, &self.settings, JobSource::Push)?;
+        let generation = self.worker.generation.load(Ordering::Acquire);
         if self.settings.pull_policy == PullPolicy::Never && !self.image_here(&spec.image).await {
             self.runtime.running_ids().await.map_err(unavailable)?;
             return Err(LaunchError::ImageNotPresent(spec.image));
         }
         let _guard = self.slots.lock().await;
+        if self.settings.server
+            && self.settings.pull_policy == PullPolicy::Never
+            && generation != self.worker.generation.load(Ordering::Acquire)
+            && !self.runtime.has_image(&spec.image).await
+        {
+            return Err(LaunchError::ImageNotPresent(spec.image));
+        }
         if self.managed_mode()? {
             return Err(LaunchError::ManagedMode);
         }
@@ -1749,6 +1699,7 @@ impl Launcher {
         } = check_request(req, &self.settings, source)?;
         // Before the slot lock: a burst does not wait in line for Docker's
         // answer about the image, and nothing is pulled in the middle of it.
+        let generation = self.worker.generation.load(Ordering::Acquire);
         if self.settings.pull_policy == PullPolicy::Never && !self.image_here(&spec.image).await {
             // A Docker that does not answer is not an absent image (#116):
             // the caller retries, it does not prepare the image.
@@ -1757,6 +1708,13 @@ impl Launcher {
         }
 
         let guard = self.slots.lock().await;
+        if self.settings.server
+            && self.settings.pull_policy == PullPolicy::Never
+            && generation != self.worker.generation.load(Ordering::Acquire)
+            && !self.runtime.has_image(&spec.image).await
+        {
+            return Err(LaunchError::ImageNotPresent(spec.image));
+        }
         let capacity = self.effective_slots()?;
         // The two ways of working never mix: in managed mode nothing from
         // outside is admitted, and outside it no managed container starts.
@@ -2065,6 +2023,9 @@ impl Launcher {
                 Some("failed to pull image")
             }
             Ok(Ok(())) => {
+                if !skip && self.settings.server {
+                    self.remember_pull(&spec.image).await;
+                }
                 spec.deadline_unix = self.clock.now_unix().saturating_add(timeout);
                 // The owner's certificate, when the machine shares one. Staged
                 // per job and never logged: only the failure's kind is.
@@ -2087,6 +2048,9 @@ impl Launcher {
                             }
                             let mut counters = self.counters.lock().expect("counters");
                             counters.starts += 1;
+                            if self.settings.server {
+                                self.worker.started(self.now());
+                            }
                             counters.start_secs += accepted.elapsed().as_secs_f64();
                             None
                         }
@@ -2109,7 +2073,12 @@ impl Launcher {
                 REASON_START_FAILED
             };
             match self.store.finish(&id, ended, None, reason, message) {
-                Ok(Some(job)) => self.fire_callback(&job),
+                Ok(Some(job)) => {
+                    if self.settings.server {
+                        self.worker.ended(ended, &job);
+                    }
+                    self.fire_callback(&job)
+                }
                 Ok(None) => {}
                 Err(err) => tracing::warn!(%id, error = %err, "could not record start failure"),
             }
@@ -2227,11 +2196,20 @@ impl Launcher {
     /// `witnessed` is false for a container found stopped when the worker
     /// started: it ended while nobody was watching.
     async fn complete(&self, id: &str, exit_code: Option<i64>, witnessed: bool) {
+        // A second notification must not delete the container while the
+        // winner is still copying its output and disk usage.
+        let _finish = if self.settings.server {
+            Some(self.worker.finish(id).lock().await)
+        } else {
+            None
+        };
         let Some(current) = self.store.get(id).ok().flatten() else {
             return;
         };
         if current.is_finished() {
-            let _ = self.runtime.remove(id).await;
+            if !self.settings.server {
+                let _ = self.runtime.remove(id).await;
+            }
             return;
         }
         let timed_out = self.timeouts.lock().await.contains(id);
@@ -2265,6 +2243,9 @@ impl Launcher {
         crate::certificate::unstage(&self.settings, id);
         match self.store.finish(id, ended, code, reason, &logs) {
             Ok(Some(job)) => {
+                if self.settings.server {
+                    self.worker.ended(ended, &job);
+                }
                 // Only the call that closed the row: the die event and a
                 // status request can both get here for the same job.
                 let sampled = self.samples.lock().expect("samples").remove(id);
@@ -2286,7 +2267,7 @@ impl Launcher {
                 }
                 self.timeouts.lock().await.remove(id);
                 self.stops.lock().await.remove(id);
-                let _ = self.runtime.remove(id).await;
+                self.remove_finished(id).await;
                 self.fire_callback(&job);
                 self.managed_changed.notify_one();
                 // A job that never started does not wake the poller: a task
@@ -2295,7 +2276,9 @@ impl Launcher {
                 self.give_back_memory();
             }
             Ok(None) => {
-                let _ = self.runtime.remove(id).await;
+                if !self.settings.server {
+                    let _ = self.runtime.remove(id).await;
+                }
             }
             Err(err) => tracing::warn!(%id, error = %err, "could not finish job"),
         }
@@ -2326,15 +2309,38 @@ impl Launcher {
     /// The job's log file. A failure is a warning: the job has ended either
     /// way, and the worker goes on.
     async fn save_output(&self, id: &str) {
-        let output = match self.runtime.output(id, crate::joblogs::MAX_BYTES).await {
+        let limit = crate::joblogs::MAX_BYTES;
+        let output = match self
+            .runtime
+            .output(
+                id,
+                if self.settings.server {
+                    2 * limit + 1
+                } else {
+                    limit
+                },
+            )
+            .await
+        {
             Ok(output) => output,
             Err(err) => {
+                self.worker.read_errors.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(%id, error = %err, "job log: could not read the output");
                 return;
             }
         };
-        if let Err(err) = crate::joblogs::save(&self.settings.history_path, id, &output) {
+        if output.len() > limit {
+            self.worker.truncated.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Err(err) = crate::joblogs::save(
+            &self.settings.history_path,
+            id,
+            crate::joblogs::clip(&output, limit),
+        ) {
+            self.worker.write_errors.fetch_add(1, Ordering::Relaxed);
             tracing::warn!(%id, error = %err, "job log: could not write it");
+        } else {
+            self.worker.captured.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -2438,7 +2444,13 @@ impl Launcher {
         if removed > 0 {
             tracing::info!(removed, "purged old jobs");
         }
-        let logs = crate::joblogs::purge(&self.settings.history_path, std::time::SystemTime::now());
+        let logs = if self.settings.server {
+            let mut scan = Cleaned::default();
+            self.scan_logs(&mut scan);
+            scan.logs as usize
+        } else {
+            crate::joblogs::purge(&self.settings.history_path, std::time::SystemTime::now())
+        };
         if logs > 0 {
             tracing::info!(logs, "deleted job logs older than 7 days");
         }
@@ -2446,6 +2458,9 @@ impl Launcher {
     }
 
     pub async fn prune_once(&self) -> Result<(usize, usize), LaunchError> {
+        if self.settings.server {
+            return self.light_sweep().await.map(|n| (n, 0));
+        }
         let stopped = self.runtime.list_stopped().await.map_err(unavailable)?;
         let mut containers = 0usize;
         for id in stopped {
@@ -2613,6 +2628,9 @@ pub fn spawn_maintenance(launcher: Arc<Launcher>) {
             }
             if since_purge >= purge {
                 since_purge = std::time::Duration::ZERO;
+                if launcher.settings.server {
+                    let _ = launcher.light_sweep().await;
+                }
                 if let Err(err) = launcher.purge_once() {
                     tracing::warn!(error = %err, "purge");
                 }
@@ -4878,13 +4896,13 @@ mod tests {
         clock.set(NOW + 31 * 60);
         let cleaned = launcher.cleanup_if_due().await.unwrap().unwrap();
         assert_eq!(cleaned.at, (NOW + 31 * 60) as i64);
-        assert_eq!(mock.prunes().await, (1, 1));
+        assert_eq!(mock.prunes().await, (0, 0));
         // Once per window.
         clock.set(NOW + 60 * 60);
         assert_eq!(launcher.cleanup_if_due().await.unwrap(), None);
         clock.set(NOW + 31 * 60 + CLEANUP_AGAIN_SECS as u64);
         assert!(launcher.cleanup_if_due().await.unwrap().is_some());
-        assert_eq!(mock.prunes().await, (2, 2));
+        assert_eq!(mock.prunes().await, (0, 0));
 
         // An image being prepared holds it too.
         let (launcher, mock, _) = server(DAYS[today].to_string());
