@@ -199,7 +199,8 @@
             "waiting",
             "backoff",
             "yielding",
-            "lent"
+            "lent",
+            "paused"
           ]
         },
         "runs": {
@@ -270,7 +271,72 @@
         "revision": {
           "type": "integer",
           "minimum": 0,
-          "description": "Environment configuration revision. Changes only on successful explicit environment edits, not when runs start/end."
+          "description": "Shared configuration revision for environment, schedule, metadata and pause edits."
+        },
+        "paused_until": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "metadata": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "stats": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "successes_24h": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "finished_24h": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "runs_24h": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "last_success": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "average_secs": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "consecutive_failures": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "success_pct": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
         }
       }
     },

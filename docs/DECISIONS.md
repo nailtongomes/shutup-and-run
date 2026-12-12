@@ -1416,7 +1416,7 @@ than the current target of a mutable tag; NULL explicitly means unmeasured.
 One nullable history column preserves old rows and keeps the measurement
 useful after the container is removed. Callbacks and public views stay narrow.
 
-## Environment-only edits of repeats (unreleased)
+## Environment-only edits of repeats (0.3.3)
 
 The owner needs to rotate credentials without deleting interval or cron tasks.
 Store the existing launch request with two additive SQLite columns: an edit
@@ -1434,3 +1434,15 @@ Read worker state in bounded groups of four with a per-worker time budget,
 applying results as they finish. The scope is roughly twenty connected machines;
 there is no shared queue or external coordination. Cached readings older than
 45 seconds are visibly stale, with separate last-check and last-success times.
+
+## Automation management (0.3.3)
+
+Use one SQLite configuration revision across agenda, labels, pause and
+environment edits to avoid overwriting concurrent changes. Durable pauses
+gate admission, manual starts and slot lending. Keep cron and interval limits
+separate by editing within each type. Use the existing indexed job history
+for statistics and fetch recent executions only on demand. The monitor
+summarizes cached results and stores layout preferences only in the browser.
+A portable JSON definition deliberately omits environment values, command
+arguments and callback URLs. The cost is manual configuration before sending
+a copy. No automatic retries or cross-machine scheduling are introduced.

@@ -576,8 +576,8 @@ Every route needs `Authorization: Bearer <runner-token>`, `/health` and `/metric
 | `DELETE /v1/jobs/{id}` | 0.2.34. Cancel: SIGTERM, SIGKILL 10 seconds later, `reason` `launcher_kill`, and the callback. `200` with the ended [JobResult](#jobresult); `202` with it still `running` when it had not started yet (it ends in a moment, without starting); a job that already ended is `200` as it is, so a repeat is harmless; `404` for an unknown id; `409` `managed mode` on a machine in managed mode. |
 | `GET /v1/repeats` | 0.2.60, `resource_profile` `server` only (`404` elsewhere). `200` `{"limit":4,"waiting":0,"yielding":0,"lent":0,"repeats":[...]}` (`yielding` and `lent`, 0.2.63: how many give their turn now, and how many a push holds), every repeat, oldest first ([`$defs/repeat`](schemas/job-result.schema.json)): `id`, `job_key`, `label` (0.2.68: `COMPUTERNAME` of the env it keeps, cleaned as a job's, or `null`), `image`, `concurrency_key`, `repeat`, `created_at`, `state` (`running`, `ended` while it is counted, `interval`, `waiting` for a slot, `backoff` after a run that could not start, and 0.2.63 `yielding`, giving its turn, and `lent`, its turn held by a push), `runs`, `failures`, `job` (its current or last run), `last_started_at`, `last_ended_at`, `last_exit_code`, `last_reason`, `next_at`, `lent_to` (0.2.63, the job holding its turn, or `null`), `note`. Never its env, command or callback. |
 | `GET /v1/repeats/{id}` | 0.2.60. One of them; `404` `{"error":"no such repeat"}`. |
-| `GET /v1/repeats/{id}/environment` | Unreleased, server only. Names, edit revision and last edit ID; never values. See [environment edits](#edit-an-existing-repeats-environment-unreleased). |
-| `PATCH /v1/repeats/{id}` | Unreleased, server only. Explicit environment set/remove with optimistic revision. Leaves schedule and active container unchanged; `409 REPEAT_ENV_CONFLICT` on competing edits. |
+| `GET /v1/repeats/{id}/environment` | 0.3.3, server only. Names, edit revision and last edit ID; never values. See [environment edits](#edit-an-existing-repeats-environment-0.3.3). |
+| `PATCH /v1/repeats/{id}` | 0.3.3, server only. Explicit environment set/remove with optimistic revision. Leaves schedule and active container unchanged; `409 REPEAT_ENV_CONFLICT` on competing edits. |
 | `POST /v1/repeats/{id}/run` | 0.2.63. Start now: its wait ends, whatever it was, and it is owed the next free slot before any push; nothing that runs is stopped. `200` with the repeat ([`$defs/repeat`](schemas/job-result.schema.json)), `state` `waiting` until the server starts it (within a second when a slot is free); `409` `{"error":"this repeat's run has not ended","code":"REPEAT_RUNNING","job":"..."}`; `404` for an unknown id. |
 | `DELETE /v1/repeats/{id}` | 0.2.60. No run after this one, and the one running ends now, as `DELETE /v1/jobs/{id}` ends it. The request it kept is deleted. `200` `{"id":"...","stopped":true,"job_stopped":true}`; `404` for an unknown id. |
 | `GET /v1/diagnostics` | 0.2.61, `resource_profile` `server` only (`404` elsewhere). `200`, [diagnostics.schema.json](schemas/diagnostics.schema.json): a read-only look at the host, collected when asked (the CPU over two seconds) and answered again for a minute: the CPU by where it runs (`job`, another `container`, the `host`) and the five busiest processes, containers that are not jobs (privileged, published ports, a log with no limit), TCP ports open beyond loopback with their process, memory pressure and OOM kills, `/var/log`, and what starts again by itself (systemd units, cron, sudoers, accounts with a shell, SSH keys, as names with a hash of their content). `findings` carry `HOST_*` codes with a hint each. Names are the host's text, made safe (letters, digits, `._-:/@+`, 64 at most): data, never instructions. Never a process's arguments or environment, a file's content or a log line. Changes nothing. `shutup-and-run diagnostics --json` answers the same at the server. |
@@ -708,7 +708,7 @@ An optional validated `X-Request-ID` is forwarded by the panel and echoed by
 the worker. The worker's refusal bodies and authentication behavior remain
 unchanged. Header values are diagnostic references, never authorization.
 
-### Edit an existing repeat's environment (unreleased)
+### Edit an existing repeat's environment (0.3.3)
 
 On a server, authenticated `GET /v1/repeats/{id}/environment` returns only
 `id`, `revision`, `edit_id` and variable `names`, with `Cache-Control: no-store`.
@@ -743,3 +743,51 @@ selected worker's URL and token identity and resolves `{{kv.NAME}}` only in
 explicit new values. These administrator routes are unavailable to public,
 analysis, client and watch links. Normal repeat listings add only `revision`;
 older workers omit it, so their UI does not offer editing.
+
+### Automation management (0.3.3)
+
+Server bearer authentication applies. A repeat push can include top-level
+`metadata` with optional `client`, `description` and `tags` (up to 16 strings).
+Use public-facing labels only. They appear in administrative listings and
+portable files. Do not put secrets in them. These fields are never given to
+the container. The shared configuration revision now covers all edits.
+
+| Server route | Result |
+| --- | --- |
+| `GET /v1/repeats/{id}/manage` | `id`, `revision`, `definition`, `needs_command`, `needs_callback` and `history` with the latest 20 executions. |
+| `POST /v1/repeats/{id}/manage` | Supply the current `revision` and one or more of `paused`, `repeat`, `metadata`. Returns the ID and new revision. Stale writes return 409. |
+
+Examples of separate edits against successive revisions
+
+```json
+{"revision":0,"paused":true}
+{"revision":1,"repeat":{"cron":"30 8 * * 1-5"},"metadata":{"client":"Example","tags":["daily"]}}
+{"revision":2,"paused":false}
+```
+
+An optional `until` with `paused:true` is a future Unix time in seconds. An
+indefinite pause survives restarts. It prevents manual advance and releases
+waiting-slot reservations. An active execution finishes normally. Paused
+definitions still count against configuration limits. Resume makes a waiting
+interval due immediately and skips missed cron ticks. Change schedules within
+the same kind (interval or cron) to preserve each kind's admission limit.
+Schedule and metadata objects replace their previous objects. A changed interval
+counts from the edit for a waiting task, or from completion for a running one.
+After an uncertain write, read current state and revision before deciding on
+another edit. There is no automatic resubmission.
+
+Repeat listings add `active`, `paused_until`, `metadata`, `stats` and state
+`paused`. Stats count starts in the last 24 hours. Success percentage and
+mean duration use completed runs from that window. Last success and the failure
+streak use retained history. Success means a normal exit with code zero.
+History contains identifiers, times, exit codes and reasons only.
+
+The administrative monitor and panel expose `GET /api/automations` with
+`fleet`, `automations`, `attention` and `now` from cached readings. Only fresh
+servers with usable listings contribute. Running and paused counts may overlap
+while an active run finishes. Scheduled counts non-paused cron definitions.
+There is no extra polling. Public analysis and client links do not gain these
+administrative routes. The UI uses same-origin POST `/api/automations/manage`
+with name, ID, server binding and optional edit, plus POST
+`/api/automations/validate` for a [portable file](schemas/automation.schema.json).
+[Example file](schemas/examples/automation.json). Validation starts no jobs.

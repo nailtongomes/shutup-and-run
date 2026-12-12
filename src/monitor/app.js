@@ -103,6 +103,7 @@ function render() {
     <button type="button" data-restore="">${esc(T.import)}</button></div><p class="muted small">${esc(T.none_restore)}</p></div>`;
   const read = !!(s && s.health);
   $("detail-more").innerHTML = read ? `<div class="cols">${imagesCard(s)}${countsCard(s)}${serverCard(s)}</div>` : "";
+  $("more-card").hidden = !read;
   $("ended-card").hidden = !read;
   if (read) renderEnded(s);
   $("footer").textContent = fmt(T.footer, state.poll_secs, state.file);
@@ -110,6 +111,7 @@ function render() {
   $("push-target").textContent = s ? s.name : "";
   $("tools-card").hidden = !s;
   $("tools-target").textContent = s ? s.name : "";
+  renderFleet();
   renderKv();
   renderObserve();
   renderRelays();
@@ -182,7 +184,7 @@ function detail(s) {
   const c = m.last_cleanup;
   out += tile(T.cleanup, c ? span(state.now - c.at) : T.never, c ? fmt(T.cleaned, c.images, bytes(c.freed_bytes)) : "");
   out += `</div>`;
-  out += `<div class="charts">${chartSlots(s)}${chartMemory(s)}</div>`;
+  out += `<details class="card" id="charts-card" ${store.get("monitor.open.charts-card")==="1"?"open":""}><summary>${esc(T.charts_label)}</summary><div class="charts">${chartSlots(s)}${chartMemory(s)}</div></details>`;
   out += jobsCard(s);
   out += repeatsCard(s);
   return out;
@@ -217,7 +219,7 @@ function repeatsCard(s) {
     const lent = r.state === "lent" && r.lent_to ? `<div class="small muted mono" title="${esc(r.lent_to)}">→ ${esc(String(r.lent_to).slice(0, 12))}</div>` : "";
     // A server of 0.2.63 or later (its list counts `yielding`) has the route;
     // one that runs has no wait to end.
-    const runNow = r.state !== "running" && r.state !== "ended" && s.repeats.yielding !== undefined
+    const runNow = r.state !== "paused" && r.state !== "running" && r.state !== "ended" && s.repeats.yielding !== undefined
       ? `<button type="button" class="small" data-run-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.run_repeat)}</button>` : "";
     const last = r.last_ended_at ? `${esc(clock(r.last_ended_at))}<div class="muted">${esc(outcome({ reason: r.last_reason, exit_code: r.last_exit_code }))}</div>` : "–";
     const next = r.next_at ? (r.next_at <= state.now ? T.repeat_states.waiting : `${clock(r.next_at)} (${span(r.next_at - state.now)})`) : "–";
@@ -226,7 +228,7 @@ function repeatsCard(s) {
       <td class="small">${repeatWait(r.repeat)}</td>
       <td class="${cls}">${esc(st)}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}${lent}${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
       <td>${esc(r.state === "running" ? "–" : next)}</td><td>${esc(r.runs_today ?? "–")}</td><td class="small">${last}</td>
-      <td class="actions">${r.revision !== undefined ? `<button type="button" class="small" data-edit-repeat="${esc(r.id)}">${esc(T.repeat_edit)}</button>` : ""}${runNow}<button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
+      <td class="actions">${r.stats ? `<button class="small" data-manage="${esc(r.id)}">${esc(T.manage_task)}</button>` : r.revision !== undefined ? `<button type="button" class="small" data-edit-repeat="${esc(r.id)}">${esc(T.repeat_edit)}</button>` : ""}${runNow}<button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${esc(r.id)}">${esc(T.reuse)}</button>
         <button type="button" class="small danger" data-stop-repeat="${esc(r.id)}" data-key="${esc(r.job_key ?? r.image ?? "")}">${esc(T.stop_repeat)}</button></td></tr>`;
   }
   return out + `</tbody></table></div></div>`;
@@ -694,6 +696,8 @@ document.addEventListener("click", async (event) => {
     flash(message + (!r.ok ? confirmed ? ` [${r.data.request_id || r.status}]` : ` ${r.data.error || ""}` : ""), confirmed ? "ok" : "warn");
     el.disabled = false;
     setTimeout(refresh, 1500);
+  } else if (d.manage) {
+    await manageTask(selected,d.manage);
   } else if (d.editRepeat) {
     await openRepeatEnvironment(selected, d.editRepeat);
   } else if (d.runRepeat) {
@@ -1073,6 +1077,7 @@ async function sendBurst() {
     request.repeat ? JSON.stringify(request.repeat) : T.execution_once];
   const lines = [...summary, ...checks.map((c) => `${MARK[c.cls]} ${c.text}`)].join("\n");
   if (!(await ask({ text: fmt(T.confirm_push, count, selected), details: lines, ok: T.push_send }))) return;
+  if (selected !== target?.name) return;
   const server = selected;
   $("push-send").disabled = true;
   out.innerHTML = `<p class="muted">${esc(T.pushing)}</p>`;
@@ -1479,7 +1484,7 @@ function renderObserve() {
   const parts = [["critical", T.sev_critical], ["warning", T.sev_warning], ["notice", T.sev_notice]]
     .filter(([sev]) => count(sev)).map(([sev, label]) => `<span class="${SEV[sev]}">${esc(label)}: ${esc(count(sev))}</span>`);
   $("observe-sum").innerHTML = parts.length ? parts.join(" · ") : `<span class="ok">${esc(T.observe_none)}</span>`;
-  if (!observeOpened && open.some((f) => f.severity !== "notice")) { $("observe-card").open = true; observeOpened = true; }
+  if (!observeOpened && store.get("monitor.open.observe-card") == null && open.some((f) => f.severity !== "notice")) { $("observe-card").open = true; observeOpened = true; }
   const learning = Object.entries(o.learning_until || {}).filter(([, until]) => until > state.now)
     .map(([name, until]) => fmt(T.observe_learning, name, iso(until)));
   const rows = list.map((f) => `<tr class="${f.acknowledged ? "muted" : ""}">
@@ -2155,3 +2160,186 @@ $("repeat-env-close").addEventListener("click",()=>$("repeat-env-dialog").close(
 $("repeat-env-dialog").addEventListener("close",()=>{
   repeatEditor=null; $("repeat-env-rows").replaceChildren(); $("repeat-env-name").value="";
 });
+
+// Fleet overview uses the monitor snapshot. Fetch detailed history only on demand.
+document.addEventListener("toggle",e=>{
+  if (e.target.id==="charts-card" && e.target.isConnected) store.set("monitor.open.charts-card",e.target.open?"1":"0");
+},true);
+for (const el of document.querySelectorAll("details[id]:not(#ended-card)")) {
+  const key = "monitor.open." + el.id;
+  const saved = store.get(key);
+  if (saved !== null && saved !== undefined) el.open = saved === "1";
+  el.addEventListener("toggle", () => store.set(key, el.open ? "1" : "0"));
+}
+const notices = {REPEAT_SERVER_STALE:T.task_stale, REPEAT_OVERDUE:T.task_late,
+  REPEAT_FAILING:T.task_failing, REPEAT_NO_SUCCESS:T.task_no_success, REPEAT_LONG_RUNNING:T.task_long};
+$("fleet-filter").placeholder = T.task_search;
+for (const label of [T.task_attention,T.task_due,T.server,T.client_name]) $("fleet-sort").add(new Option(label));
+$("fleet-filter").oninput = $("fleet-sort").onchange = renderFleet;
+function renderFleet() {
+  if (!state) return;
+  const alerts = state.operations?.attention || [];
+  const byTask=new Map();
+  for(const alert of alerts) {
+    const key=JSON.stringify([alert.server,alert.id]);
+    if (!byTask.has(key)) byTask.set(key,[]);
+    byTask.get(key).push(notices[alert.code]);
+  }
+  const rows = [];
+  const query = $("fleet-filter").value.trim().toLowerCase();
+  for (const s of state.servers) {
+    const list = s.repeats?.repeats || [];
+    const down = stale(s) || s.code || (s.health?.repeats && !s.repeats);
+    for (const r of list.length ? list : down ? [{}] : []) {
+      const flags = down ? [T.task_stale] : byTask.get(JSON.stringify([s.name,r.id])) || [];
+      const client = r.metadata?.client || "";
+      const tags = (r.metadata?.tags || []).join(", ");
+      const name = r.job_key || r.label || r.image || r.id || "–";
+      const status = T.repeat_states[r.state] || r.state || "";
+      const text = [name,r.label,r.image,r.id,client,tags,s.name,status,r.state,...flags].join(" ").toLowerCase();
+      if (!text.includes(query)) continue;
+      rows.push({s,r,name,client,tags,status,flags});
+    }
+  }
+  const sort = $("fleet-sort").selectedIndex;
+  rows.sort((a,b)=>[b.flags.length-a.flags.length,(a.r.next_at??Infinity)-(b.r.next_at??Infinity),
+    a.s.name.localeCompare(b.s.name),a.client.localeCompare(b.client)][sort] || a.name.localeCompare(b.name));
+  $("fleet-count").textContent = rows.length + (alerts.length ? " · "+T.task_attention+" "+alerts.length : "");
+  $("fleet-list").innerHTML = '<table><thead><tr>'+[T.automations,T.client_name,T.server,T.state,T.task_due,""].map(x=>'<th>'+esc(x)+'</th>').join("")+
+    '</tr></thead><tbody>'+rows.map(({s,r,name,client,tags,status,flags})=>
+      `<tr><td>${esc(name)}<div class="small muted">${esc(r.image||"")}</div></td>
+      <td>${esc(client)}<div class="small muted">${esc(tags)}</div></td>
+      <td><button class="link" data-select="${esc(s.name)}">${esc(s.name)}</button></td>
+      <td>${esc(status)}<div class="warn small">${esc(flags.join(" · "))}</div></td>
+      <td>${r.next_at ? esc(when(r.next_at)) : "–"}</td>
+      <td>${r.stats ? `<button data-fleet="${esc(r.id)}" data-machine="${esc(s.name)}">${esc(T.manage_task)}</button>` : r.id ? esc(T.task_legacy) : ""}</td></tr>`).join("")+"</tbody></table>";
+}
+$("fleet-list").onclick = e=>{
+  const d=e.target.dataset;
+  if (d.fleet) manageTask(d.machine,d.fleet);
+};
+let task = null;
+function showTask(a) {
+  task=a;
+  $("auto-title").textContent=[a.name,a.definition.job_key || a.definition.image].filter(Boolean).join(" · ");
+  $("auto-editor").hidden=!a.id;
+  $("auto-note").textContent="";
+  $("auto-info").textContent="";
+  $("auto-history").closest("details").open=false;
+  $("auto-target").replaceChildren(...state.servers.map(s=>new Option(s.name,s.name)));
+  $("auto-target").value=a.name || selected;
+  $("automation-dialog").showModal();
+}
+async function manageTask(name,id) {
+  const s=state.servers.find(s=>s.name===name);
+  const r=s?.repeats?.repeats.find(r=>r.id===id);
+  if (!r) return;
+  const target={name,id,binding:s.binding};
+  const result=await call("/api/automations/manage",target);
+  if (!result.ok || result.data.data.revision!==r.revision) {flash(T.task_error,"warn");refresh();return;}
+  if ($("automation-dialog").open) return;
+  const {definition,history:h,needs_command,needs_callback}=result.data.data;
+  const paused=r.state==="paused";
+  showTask({...target,definition,paused,revision:r.revision,needs_command,needs_callback});
+  $("auto-info").textContent=fmt(T.task_stats,h.runs_24h,h.success_pct?.toFixed(1)??"–",h.average_secs??"–",h.consecutive_failures,h.last_success?when(h.last_success):"–")+
+    (paused?" · "+(r.paused_until?when(r.paused_until):T.task_indefinite):"")+(r.active?" · "+T.task_active:"");
+  $("auto-history").innerHTML='<table><tbody>'+h.recent.map(j=>`<tr><td>${esc(when(j.started_at))}</td>
+   <td>${esc(j.reason||T.task_active)}</td><td>${esc(j.exit_code??"–")}</td><td><button data-log="${esc(j.id)}" data-server="${esc(name)}">${esc(T.log)}</button></td></tr>`).join("")+"</tbody></table>";
+  const p=definition.repeat,m=definition.metadata||{};
+  $("auto-client").value=m.client||"";
+  $("auto-tags").value=(m.tags||[]).join(", ");
+  $("auto-description").value=m.description||"";
+  $("interval-fields").hidden=!!p.cron;
+  $("cron-fields").hidden=!p.cron;
+  $("auto-cron").value=p.cron||"";
+  $("auto-secs").value=p.after_secs||"";
+  $("auto-night").value=p.night_hours||"";
+  $("auto-night-secs").value=p.night_after_secs||"";
+  $("auto-yield").checked=!!p.yield;
+  $("auto-pause").textContent=paused?T.task_resume:T.task_pause;
+  $("until-label").hidden=paused;
+  $("auto-until").value="";
+}
+$("automation-dialog").onclose=()=>{task=null;};
+$("auto-env").onclick=()=>{const a=task;$("automation-dialog").close();openRepeatEnvironment(a.name,a.id);};
+async function changeTask(pause) {
+  const a=task;
+  if (!a || a.busy) return;
+  a.busy=true;
+  try {
+    const edit={revision:a.revision};
+    let details=a.name+" · "+a.id+"\n";
+    if (pause) {
+      edit.paused=!a.paused;
+      details+=$("auto-pause").textContent;
+      if (edit.paused && $("auto-until").value) {
+        edit.until=Math.floor(new Date($("auto-until").value).getTime()/1000);
+        if (!(edit.until>state.now)) {note("auto-note",T.task_error,"bad");return;}
+        details+=" · "+when(edit.until);
+      }
+    } else {
+      edit.metadata={client:$("auto-client").value,description:$("auto-description").value,
+        tags:$("auto-tags").value.split(",").map(t=>t.trim()).filter(Boolean)};
+      edit.repeat=a.definition.repeat.cron ? {cron:$("auto-cron").value.trim()} : {after_secs:Number($("auto-secs").value),yield:$("auto-yield").checked};
+      if (!edit.repeat.cron && ($("auto-night").value || $("auto-night-secs").value)) {
+        edit.repeat.night_hours=$("auto-night").value;
+        edit.repeat.night_after_secs=Number($("auto-night-secs").value);
+      }
+      details+=JSON.stringify(edit,null,2);
+      if (edit.repeat.cron) {
+        const p=await call("/api/cron",{name:a.name,cron:edit.repeat.cron});
+        if (task!==a) return;
+        if (!p.ok || !p.data.next.length) {note("auto-note",T.task_error,"bad");return;}
+        details+="\n"+fmt(T.cron_next,p.data.next.slice(0,3).map(n=>CRON_DAY.format(new Date((n.at+n.offset_secs)*1000))).join(" · "))+" "+(p.data.server_clock?T.cron_server_clock:T.cron_local_clock);
+      }
+    }
+    if (!await ask({text:fmt(T.task_review,a.name),details,ok:T.save}) || task!==a) return;
+    const result=await call("/api/automations/manage",{name:a.name,id:a.id,binding:a.binding,edit});
+    if (task!==a) return;
+    if (result.ok && result.data.data.revision===a.revision+1) {
+      $("automation-dialog").close();flash(fmt(T.task_saved,a.revision+1),"ok");
+    } else note("auto-note",result.status>=400 && result.status<500 ? T.task_error:T.task_unknown,"warn");
+    refresh();
+  } finally {a.busy=false;}
+}
+$("auto-pause").onclick=()=>changeTask(true);
+$("auto-save").onclick=()=>changeTask(false);
+$("auto-export").onclick=()=>{
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(task.definition,null,2)],{type:"application/json"}));
+  link.download="automation.json"; link.click(); setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+$("fleet-import").onclick=()=>$("fleet-file").click();
+$("fleet-file").onchange=async e=>{
+  const file=e.target.files[0];e.target.value="";
+  if (!file) return;
+  try {
+    if (file.size>65536) throw Error();
+    const definition=JSON.parse(await file.text());
+    const result=await call("/api/automations/validate",definition);
+    if (!result.ok) throw Error();
+    showTask({definition});
+    $("auto-info").textContent=JSON.stringify(definition);
+  } catch {flash(T.task_bad,"bad");}
+};
+$("auto-copy").onclick=async()=>{
+  const a=task,name=$("auto-target").value;
+  const v=await call("/api/automations/validate",a.definition);
+  if (a!==task) return;
+  if (!v.ok) {note("auto-note",T.task_bad,"bad");return;}
+  const {request:req,names}=v.data;
+  const image=await call("/api/images/state",{name,image:req.image});
+  if (task!==a || name!==$("auto-target").value) return;
+  if (!image.ok || image.data.answer?.state!=="ready") {note("auto-note",T.task_missing,"bad");return;}
+  const warning=(a.needs_command||a.needs_callback?T.task_excluded+"\n":"")+T.copy_warning;
+  if (!await ask({text:warning,details:name+"\n"+JSON.stringify(req,null,2)+"\n"+names.join(", "),ok:T.copy_task})) return;
+  req.env=Object.fromEntries(names.map(k=>[k,""]));
+  selected=name;store.set("monitor.selected",name);render();
+  $("push-request").value=JSON.stringify(req,null,2);
+  $("required-env").value=JSON.stringify(Object.fromEntries(names.map(k=>[k,false])),null,2);
+  $("push-count").value="1";repeatButton();
+  $("automation-dialog").close();$("push-card").open=true;
+  $("push-checks").textContent="";
+  note("push-result",warning+" "+T.task_required+" "+names.join(", "),"warn");
+  $("push-card").scrollIntoView();
+};

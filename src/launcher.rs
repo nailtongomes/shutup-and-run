@@ -1880,6 +1880,7 @@ impl Launcher {
         }) = repeat
         {
             let row = crate::store::RepeatRow {
+                paused_until: 0,
                 env_revision: 0,
                 env_edit_id: None,
                 id: repeat_id.to_string(),

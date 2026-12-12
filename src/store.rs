@@ -131,6 +131,7 @@ pub struct Unfinished {
 /// history, and goes when the repeat is stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepeatRow {
+    pub paused_until: i64,
     pub env_revision: i64,
     pub env_edit_id: Option<String>,
     pub id: String,
@@ -157,10 +158,11 @@ pub struct RepeatRow {
 }
 
 /// A repeat giving its turn: `?1` now, `?2` whether pushes are refused.
-const YIELDING: &str = "?2 AND r.may_yield = 1 AND r.lent_to IS NULL AND r.next_at <= ?1
+const YIELDING: &str =
+    "r.paused_until <= ?1 AND ?2 AND r.may_yield = 1 AND r.lent_to IS NULL AND r.next_at <= ?1
    AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = r.last_job AND j.ended_at IS NULL)";
 
-const REPEAT_COLUMNS: &str = "id, job_key, request, plan, created_at, runs, failures, last_job, accounted_job, next_at, note, lent_to, may_yield, env_revision, env_edit_id";
+const REPEAT_COLUMNS: &str = "id, job_key, request, plan, created_at, runs, failures, last_job, accounted_job, next_at, note, lent_to, may_yield, env_revision, env_edit_id, paused_until";
 
 fn map_repeat(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepeatRow> {
     Ok(RepeatRow {
@@ -179,6 +181,7 @@ fn map_repeat(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepeatRow> {
         may_yield: row.get::<_, i64>(12)? != 0,
         env_revision: row.get(13)?,
         env_edit_id: row.get(14)?,
+        paused_until: row.get(15)?,
     })
 }
 
@@ -374,6 +377,7 @@ impl Store {
             "may_yield INTEGER NOT NULL DEFAULT 0",
             "env_revision INTEGER NOT NULL DEFAULT 0",
             "env_edit_id TEXT",
+            "paused_until INTEGER NOT NULL DEFAULT 0",
         ] {
             match conn.execute(&format!("ALTER TABLE repeats ADD COLUMN {column}"), []) {
                 Ok(_) => {}
@@ -1095,7 +1099,7 @@ impl Store {
     pub fn insert_repeat(&self, row: &RepeatRow) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.execute(
-            &format!("INSERT INTO repeats ({REPEAT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"),
+            &format!("INSERT INTO repeats ({REPEAT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"),
             params![
                 row.id,
                 row.job_key,
@@ -1111,7 +1115,7 @@ impl Store {
                 row.lent_to,
                 row.may_yield as i64,
                 row.env_revision,
-                row.env_edit_id
+                row.env_edit_id,row.paused_until
             ],
         )
         .map(|_| ())
@@ -1172,6 +1176,81 @@ impl Store {
             params![id, revision, request, edit_id]).map(|n| n == 1).map_err(sql)
     }
 
+    pub(crate) fn configure_repeat(
+        &self,
+        row: &RepeatRow,
+        reset: bool,
+    ) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "UPDATE repeats SET request=?3, plan=?4, paused_until=?5, next_at=?6,
+        may_yield=CASE WHEN ?7 THEN 0 ELSE may_yield END, note=CASE WHEN ?7 THEN NULL ELSE note END,
+        env_revision=env_revision+1, env_edit_id=NULL WHERE id=?1 AND env_revision=?2",
+            params![
+                row.id,
+                row.env_revision,
+                row.request,
+                row.plan,
+                row.paused_until,
+                row.next_at,
+                reset
+            ],
+        )
+        .map(|n| n == 1)
+        .map_err(sql)
+    }
+
+    // Read only indexed execution fields, never stored logs or request bodies.
+    pub(crate) fn automation_history(
+        &self,
+        id: &str,
+        now: i64,
+        detail: bool,
+    ) -> Result<serde_json::Value, StoreError> {
+        use serde_json::json;
+        let conn = self.conn.lock().expect("sqlite");
+        let mut q=conn.prepare("SELECT id,started_at,ended_at,exit_code,reason FROM jobs WHERE repeat=?1 ORDER BY started_at DESC,rowid DESC").map_err(sql)?;
+        let mut rows = q.query([id]).map_err(sql)?;
+        let mut recent = Vec::new();
+        let (mut runs, mut finished, mut successes, mut streak, mut total) = (0, 0, 0, 0, 0i64);
+        let mut last = None;
+        while let Some(row) = rows.next().map_err(sql)? {
+            let start: i64 = row.get(1).map_err(sql)?;
+            let end: Option<i64> = row.get(2).map_err(sql)?;
+            let exit: Option<i64> = row.get(3).map_err(sql)?;
+            let reason: Option<String> = row.get(4).map_err(sql)?;
+            if detail && recent.len() < 20 {
+                recent.push(json!({"id":row.get::<_,String>(0).map_err(sql)?,"started_at":start,"ended_at":end,"exit_code":exit,"reason":reason}));
+            }
+            let today = start >= now - 86400;
+            if today {
+                runs += 1;
+            }
+            if let Some(at) = end {
+                let ok = exit == Some(0) && reason.as_deref() == Some(crate::REASON_EXITED);
+                if last.is_none() {
+                    if ok {
+                        last = Some(at);
+                    } else {
+                        streak += 1;
+                    }
+                }
+                if today {
+                    finished += 1;
+                    successes += i32::from(ok);
+                    total += at - start;
+                }
+            }
+            if !today && last.is_some() && (!detail || recent.len() == 20) {
+                break;
+            }
+        }
+        let mut stats = json!({"runs_24h":runs,"finished_24h":finished,"successes_24h":successes,"success_pct":(finished>0).then(||100.0*f64::from(successes)/f64::from(finished)),"average_secs":total.checked_div(i64::from(finished)),"last_success":last,"consecutive_failures":streak});
+        if detail {
+            stats["recent"] = json!(recent);
+        }
+        Ok(stats)
+    }
     pub fn repeat_by_key(&self, key: &str) -> Result<Option<RepeatRow>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
@@ -1211,7 +1290,7 @@ impl Store {
     /// turn does not count: it is `yielding`.
     pub fn repeats_waiting(&self, now: i64, demand: bool) -> Result<usize, StoreError> {
         self.count_repeats(
-            "r.next_at <= ?1 AND NOT EXISTS
+            "r.paused_until <= ?1 AND r.next_at <= ?1 AND NOT EXISTS
                (SELECT 1 FROM jobs j WHERE j.id = r.last_job AND j.ended_at IS NULL)
              AND NOT EXISTS
                (SELECT 1 FROM jobs j WHERE j.id = r.lent_to AND j.ended_at IS NULL)
@@ -1867,6 +1946,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let secret = "fake-queue-secret-not-real-0123456789";
         let row = RepeatRow {
+            paused_until: 0,
             env_revision: 0,
             env_edit_id: None,
             id: "r1".into(),
@@ -2002,19 +2082,27 @@ mod tests {
         let before = store.repeat("legacy").unwrap().unwrap();
         assert_eq!(before.env_revision, 0);
         assert_eq!(before.env_edit_id, None);
+        let mut paused = before.clone();
+        paused.paused_until = crate::repeat::NOT_DUE;
+        assert!(store.configure_repeat(&paused, true).unwrap());
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let before = store.repeat("legacy").unwrap().unwrap();
+        assert_eq!(before.paused_until, crate::repeat::NOT_DUE);
+        assert_eq!(store.repeats_waiting(1000, false).unwrap(), 0);
         let updated = before.request.replace("old", "new");
         assert!(store
-            .edit_repeat_env("legacy", 0, &updated, "edit-a")
+            .edit_repeat_env("legacy", 1, &updated, "edit-a")
             .unwrap());
-        assert!(!store.edit_repeat_env("legacy", 0, "{}", "edit-b").unwrap());
+        assert!(!store.edit_repeat_env("legacy", 1, "{}", "edit-b").unwrap());
         drop(store);
         let store = Store::open(&path).unwrap();
         let mut after = store.repeat("legacy").unwrap().unwrap();
-        assert_eq!(after.env_revision, 1);
+        assert_eq!(after.env_revision, 2);
         assert_eq!(after.env_edit_id.as_deref(), Some("edit-a"));
         assert_eq!(after.request, updated);
         after.request = before.request.clone();
-        after.env_revision = 0;
+        after.env_revision = 1;
         after.env_edit_id = None;
         assert_eq!(after, before);
         drop(store);

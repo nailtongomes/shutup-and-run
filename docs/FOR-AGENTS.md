@@ -497,3 +497,12 @@ shutup-and-run config set admin_password "NEW" --apply
 ```
 
 That password keeps a curious person out. It is not security: the machine's user can read the file.
+
+## Fleet operations (0.3.3)
+
+Read the administrative monitor's `GET /api/automations` for fleet counts
+and attention codes. Check stale workers before treating a missing task as
+removed. For a specific server, read `GET /v1/repeats/{id}/manage` with the
+worker token. A pause is a POST to that path with `{"revision":0,"paused":true}`
+using the actual revision. A 409 requires a fresh read. A lost response never
+justifies an automatic resubmission. [API and file format](INTEGRATION-CONTRACT.md#automation-management-033).

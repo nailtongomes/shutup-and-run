@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/docs/schemas/automation.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "image",
+    "required_env",
+    "repeat"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "required_env": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 128,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$"
+      }
+    },
+    "image": {
+      "$ref": "job-request.schema.json#/properties/image"
+    },
+    "repeat": {
+      "$ref": "job-request.schema.json#/properties/repeat"
+    },
+    "job_key": {
+      "$ref": "job-request.schema.json#/properties/job_key"
+    },
+    "metadata": {
+      "$ref": "job-request.schema.json#/properties/metadata"
+    },
+    "timeout_secs": {
+      "$ref": "job-request.schema.json#/properties/timeout_secs"
+    },
+    "cpu": {
+      "$ref": "job-request.schema.json#/properties/cpu"
+    },
+    "memory": {
+      "$ref": "job-request.schema.json#/properties/memory"
+    },
+    "shm": {
+      "$ref": "job-request.schema.json#/properties/shm"
+    },
+    "concurrency_key": {
+      "$ref": "job-request.schema.json#/properties/concurrency_key"
+    }
+  }
+}

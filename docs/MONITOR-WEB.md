@@ -279,7 +279,7 @@ shutup-and-run monitor web-credential [--dir DIR]
 
 Without Docker, the same binary runs it: `shutup-and-run monitor web --dir /var/lib/shutup-and-run-monitor`, as a service of yours behind the proxy. The data folder is the one `monitor.json` lives in.
 
-## Editing recurring environment variables (unreleased)
+## Editing recurring environment variables (0.3.3)
 
 In a server's repeats table, **Edit environment** works for intervals and cron.
 Existing values remain on the worker. Each name starts as **Keep**: an untouched
@@ -303,3 +303,28 @@ and gives each worker a 15-second cycle budget. Twenty healthy machines can be
 managed without a slow worker holding back the others. A `401`/`403`, including
 on an optional history read, stops that worker until an explicit operator retry.
 The monitor and public panel pages share a local SVG favicon.
+
+## Automations (0.3.3)
+
+Expand **Automations** to find a task across machines by name, client, tag,
+image, server, state or warning. Sort by attention, next start, server or client.
+**Manage** opens history and logs, schedule, labels, environment and pause
+controls. The browser remembers expanded sections. Charts and machine details
+start collapsed. Older workers still support their previous actions.
+
+Review the next three cron times using the server's reported offset. Without it
+the preview uses the monitor's clock. The worker evaluates actual future local
+times. The pause deadline uses the browser's local time. An empty deadline pauses
+until you resume. To copy a task, choose a destination and review the draft.
+An imported or duplicated definition requires a ready image. Re-enter values
+or reference stored keys and review the job key, command and callback before
+sending. They may be client-specific. Export omits commands, callbacks and
+environment values. Metadata stays in the file.
+
+The attention list reports a waiting task more than five minutes late
+(`REPEAT_OVERDUE`), three consecutive failures (`REPEAT_FAILING`), no successes
+among completed runs started over the last day for a task at least a day old
+(`REPEAT_NO_SUCCESS`), or a run beyond five minutes and three times the mean
+of at least three completed runs (`REPEAT_LONG_RUNNING`). Paused, draining
+and upgrading tasks suppress those warnings. Stale or unavailable workers
+produce one `REPEAT_SERVER_STALE` instead. These signals never launch tasks.
