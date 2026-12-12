@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
       },lang);
       const page = await context.newPage();
       const errors = [];
-      page.on('pageerror',(e)=>errors.push(e.message));
+      page.on('pageerror', (error) => { errors.push(error.message); console.error(error.stack); });
       let stops = 0, probes = 0, reads = 0, readServer = null;
       let releaseStop, stopStarted;
       const stopReceived = new Promise(resolve=>{ stopStarted=resolve; });
@@ -24,6 +24,13 @@ const assert = require('node:assert/strict');
       await page.route('**/api/env/result',async route=>{ reads++;
         if (reads === 1) await route.fulfill({status:502,contentType:'text/html',body:'<html>temporary proxy failure</html>'});
         else await route.fulfill({json:{ok:true,state:'complete',variables:[{name:'API_KEY',state:'equal'}]}});
+      });
+      await page.route('**/api/state?*', async route => {
+        const response = await route.fetch();
+        const snapshot = await response.json();
+        const server = snapshot.servers.find(entry => entry.name === 'rpa-server');
+        if (server?.health) server.health.capacity_admin = true;
+        await route.fulfill({response, json:snapshot});
       });
       await page.goto(process.env.URL || 'http://127.0.0.1:18795/');
       await page.waitForSelector('.tiles');
@@ -38,6 +45,52 @@ const assert = require('node:assert/strict');
       await page.waitForSelector('.tiles');
       assert(await page.locator('#more-card').evaluate(e=>e.open));
       assert(await page.locator('#automations-card').evaluate(e=>e.open));
+      await page.locator('[data-edit="rpa-server"]').first().click();
+      await page.locator('input[name=display_name]').fill('Operações RPA');
+      await page.locator('#save-display-name').click();
+      await page.locator('#servers [data-select="rpa-server"]').getByText('Operações RPA').waitFor();
+      await page.reload();
+      await page.locator('#servers [data-select="rpa-server"]').getByText('Operações RPA').waitFor();
+      let slotWrites = 0;
+      let changedSlotOperation;
+      let cleanups = 0;
+      await page.route('**/api/server-admin', async route => {
+        const {name, binding, command} = route.request().postDataJSON();
+        assert.equal(name, 'rpa-server');
+        assert.ok(binding);
+        if (command.action === 'checks') return route.fulfill({json:{ok:true, answer:{
+          capacity:{effective_max_slots:4, local_max_slots:8, revision:2},
+          checks:{docker_available:true, memory_available_bytes:1024},
+          recommendation:{sample_size:10,suggested_max_slots:6}
+        }}});
+        if (command.action === 'slots') {
+          slotWrites++;
+          assert.equal(command.max_slots, 6);
+          assert.equal(command.revision, 2);
+          changedSlotOperation = command.operation_id;
+          return route.fulfill({status:502,contentType:'text/html',body:'<html>reply lost</html>'});
+        }
+        if (command.action === 'history') {
+          assert.equal(command.operation_id, changedSlotOperation);
+          return route.fulfill({json:{ok:true, answer:{changes:[{operation_id:changedSlotOperation}]}}});
+        }
+        assert.equal(command.action, 'cleanup');
+        cleanups++;
+        return route.fulfill({json:{ok:false,status:409,answer:{code:'JOBS_RUNNING'}}});
+      });
+      await page.locator('#server-admin-card > summary').click();
+      await page.locator('#admin-checks').click();
+      await page.locator('#server-admin-result').getByText(/Suggested capacity: 6|Capacidade sugerida: 6/).waitFor();
+      await page.locator('#admin-slots').click();
+      await page.locator('dialog.ask input').fill('6');
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('#server-admin-result').getByText(/Capacity saved|Capacidade salva/).waitFor();
+      assert.equal(slotWrites, 1);
+      await page.locator('#admin-cleanup').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('#server-admin-result').getByText(/still running|ainda está executando/).waitFor();
+      assert.equal(cleanups, 1);
       await page.locator('#fleet-filter').fill('queue-x');
       assert.equal(await page.locator('#fleet-list tbody tr').count(),1);
       const definition={schema_version:1,image:'alpine',repeat:{after_secs:300},required_env:['API_KEY'],job_key:'queue-x'};
@@ -46,10 +99,10 @@ const assert = require('node:assert/strict');
         const {name,id,edit}=route.request().postDataJSON();
         assert.equal(name,'rpa-server');
         if(edit){
-          edits++;assert.deepEqual(edit,{revision:0,paused:true});
-          return route.fulfill({json:{ok:true,data:{id,revision:1}}});
+          edits++;assert.deepEqual(edit,{revision:1,paused:true});
+          return route.fulfill({json:{ok:true,data:{id,revision:2}}});
         }
-        return route.fulfill({json:{ok:true,data:{id,revision:0,definition,history:{runs_24h:5,recent:[]}}}});
+        return route.fulfill({json:{ok:true,data:{id,revision:1,paused:false,definition,history:{runs_24h:5,recent:[]}}}});
       });
       await page.locator('[data-fleet]').first().click();
       await page.locator('#auto-pause').click();

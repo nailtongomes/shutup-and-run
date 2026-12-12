@@ -1,0 +1,288 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/docs/schemas/slot-admin.schema.json",
+  "title": "Server capacity administration",
+  "$ref": "#/$defs/state",
+  "$defs": {
+    "edit": {
+      "type": "object",
+      "properties": {
+        "max_slots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{32}$"
+        }
+      },
+      "required": [
+        "max_slots",
+        "revision",
+        "operation_id"
+      ],
+      "additionalProperties": false
+    },
+    "change": {
+      "type": "object",
+      "properties": {
+        "max_slots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{32}$"
+        },
+        "previous": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max_slots",
+        "revision",
+        "operation_id",
+        "previous",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "state": {
+      "type": "object",
+      "properties": {
+        "configured_max_slots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "effective_max_slots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "local_max_slots": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 256
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "used": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "free": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "repeats_waiting": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "draining": {
+          "type": "boolean"
+        },
+        "max_starting": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "max_jobs_per_key": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "max_job_memory_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "max_job_cpus": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "required": [
+        "configured_max_slots",
+        "effective_max_slots",
+        "local_max_slots",
+        "revision",
+        "used",
+        "free",
+        "repeats_waiting",
+        "draining",
+        "max_starting",
+        "max_jobs_per_key",
+        "max_job_memory_bytes",
+        "max_job_cpus"
+      ],
+      "additionalProperties": false
+    },
+    "update": {
+      "type": "object",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/change"
+        }
+      },
+      "required": [
+        "change"
+      ],
+      "additionalProperties": false
+    },
+    "history": {
+      "type": "object",
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/change"
+          }
+        }
+      },
+      "required": [
+        "changes"
+      ],
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "capacity": {
+          "$ref": "#/$defs/state"
+        },
+        "checks": {
+          "type": "object",
+          "properties": {
+            "docker_available": {
+              "type": "boolean"
+            },
+            "managed_mode": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "shortage": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "memory_available_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "disk_free_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "load1": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "cpus": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          },
+          "required": [
+            "docker_available",
+            "managed_mode",
+            "shortage",
+            "memory_available_bytes",
+            "disk_free_bytes",
+            "load1",
+            "cpus"
+          ],
+          "additionalProperties": false
+        },
+        "recommendation": {
+          "type": "object",
+          "properties": {
+            "sample_size": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "memory_peak_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "suggested_max_slots": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 256
+            }
+          },
+          "required": [
+            "sample_size",
+            "memory_peak_bytes",
+            "suggested_max_slots"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "capacity",
+        "checks",
+        "recommendation"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

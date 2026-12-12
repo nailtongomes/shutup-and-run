@@ -328,3 +328,16 @@ among completed runs started over the last day for a task at least a day old
 of at least three completed runs (`REPEAT_LONG_RUNNING`). Paused, draining
 and upgrading tasks suppress those warnings. Stale or unavailable workers
 produce one `REPEAT_SERVER_STALE` instead. These signals never launch tasks.
+
+### Server administration
+
+Open **Server administration** on the selected server to adjust its slots,
+view recent capacity changes, run filtered diagnostics and see a consultative
+capacity estimate, or clean up idle Docker resources. The local machine owner
+enables slot edits with `SHUTUP_AND_RUN_REMOTE_MAX_SLOTS` on the worker service.
+Cleanup blocks while jobs or image preparations are active. The confirmation
+describes the cleanup's scope on a shared Docker daemon.
+
+To correct a machine's visible name, select **Edit** on its server card and use
+**Save display name**. The name is stored by the monitor. The same server ID is
+used by existing templates, client links and API calls.

@@ -65,7 +65,7 @@ def main():
         config = folder / 'config.json'
         config.write_text(json.dumps({'listen': f'127.0.0.1:{worker_port}', 'token': token,
             'resource_profile': 'server', 'max_slots': 2, 'allowlist': ['python'],
-            'max_job_memory': '256m', 'max_job_cpus': '1',
+            'max_job_memory': '256m', 'max_job_cpus': '1', 'max_starting': 0,
             'min_free_memory': '64m', 'min_free_disk': '64m',
             'history_path': str(folder / 'jobs.sqlite'), 'http': True, 'reaper_interval_secs': 1}))
         config.chmod(0o600)
@@ -76,10 +76,34 @@ def main():
         book.chmod(0o600)
         with (folder / 'process.log').open('wb') as log:
             try:
-                processes.append(subprocess.Popen([binary], env={**os.environ, 'SHUTUP_AND_RUN_CONFIG': str(config)}, stdout=log, stderr=log))
+                processes.append(subprocess.Popen([binary], env={**os.environ, 'SHUTUP_AND_RUN_CONFIG': str(config),
+                    'SHUTUP_AND_RUN_REMOTE_MAX_SLOTS': '3'}, stdout=log, stderr=log))
                 processes.append(subprocess.Popen([binary, 'monitor', 'serve', '--port', str(panel_port)], env={**os.environ, 'XDG_CONFIG_HOME': tmp}, stdout=log, stderr=log))
                 wait_for(lambda: request(worker, '/health')[0] == 200)
                 wait_for(lambda: request(panel, '/api/state')[0] == 200)
+                running = []
+                for _ in range(2):
+                    status, job = request(worker, '/v1/jobs', {
+                        'image': image, 'command': ['python', '-c', 'import time; time.sleep(90)']})
+                    assert status == 202, job
+                    jobs.append(job['id'])
+                    running.append(job['id'])
+                def actual_containers():
+                    ids = subprocess.check_output(
+                        ['docker', 'ps', '--filter', 'label=shutup-and-run=1',
+                         '--format', '{{.Names}}'], text=True)
+                    return all(job in ids for job in running)
+                wait_for(actual_containers)
+                edit = {'max_slots': 1, 'revision': 0, 'operation_id': secrets.token_hex(16)}
+                assert request(worker, '/v1/admin/slots', edit, 'PUT')[0] == 200
+                _, health = request(worker, '/health')
+                assert (health['slots_used'], health['slots_total'], health['slots_free']) == (2, 1, 0)
+                assert actual_containers()
+                assert request(worker, '/v1/jobs', {'image': image})[0] == 429
+                edit = {'max_slots': 2, 'revision': 1, 'operation_id': secrets.token_hex(16)}
+                assert request(worker, '/v1/admin/slots', edit, 'PUT')[0] == 200
+                for job in running:
+                    assert request(worker, '/v1/jobs/' + job, method='DELETE')[0] == 200
                 value = ' \r\n"ação🔑\\$=literal{i}{run} '
                 assert request(panel, '/api/kv', {'name': 'KEY', 'value': value})[0] == 200
                 env = {'API_KEY': '{{kv.KEY}}', 'EMPTY': '', 'EQUALS': 'a=b=c', 'UNICODE': 'ação🔑', 'COPY': '{i}'}

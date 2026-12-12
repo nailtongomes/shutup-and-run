@@ -24,11 +24,22 @@
 <details id="automations-card" class="card">
   <summary><span data-t="automations"></span> <span id="fleet-count" class="muted"></span></summary>
   <div class="row"><input type="search" id="fleet-filter"><select id="fleet-sort"></select>
-    <button id="fleet-import" data-t="import_task"></button><input type="file" accept=".json" id="fleet-file" hidden>
+    <button type="button" id="fleet-import" data-t="import_task"></button><input type="file" accept=".json" id="fleet-file" hidden>
     <a href="/api/automations" target="_blank" rel="noopener">JSON</a></div>
   <div id="fleet-list" class="table-wrap"></div>
 </details>
 <main id="detail"></main>
+<details id="server-admin-card" class="card" hidden>
+  <summary data-t="server_admin"></summary>
+  <p id="server-admin-summary" class="small"></p>
+  <div class="row">
+    <button type="button" id="admin-slots" data-t="adjust_slots"></button>
+    <button type="button" id="admin-checks" data-t="admin_checks"></button>
+    <button type="button" id="admin-history" data-t="admin_history"></button>
+    <button type="button" id="admin-cleanup" data-t="cleanup"></button>
+  </div>
+  <div id="server-admin-result" role="status"></div>
+</details>
 <details id="ended-card" class="card" hidden>
   <summary><h2 class="inline" data-t="ended_title"></h2> <span id="ended-summary" class="small"></span></summary>
   <div class="row">
@@ -138,6 +149,8 @@
   <form id="server-form" method="dialog">
     <h2 id="form-title"></h2>
     <label><span data-t="f_name"></span><input name="name" required maxlength="40" autocomplete="off"></label>
+    <label id="display-name-field" hidden><span data-t="display_name"></span><input name="display_name" maxlength="80" autocomplete="off"></label>
+    <button type="button" id="save-display-name" hidden data-t="save_display_name"></button>
     <label><span data-t="f_url"></span><input name="url" required placeholder="https://203.0.113.10:8787" autocomplete="off"></label>
     <label><span data-t="f_token"></span><input name="token" type="password" autocomplete="off"></label>
     <p class="muted small" id="token-note"></p>

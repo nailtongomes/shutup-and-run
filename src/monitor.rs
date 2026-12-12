@@ -100,6 +100,8 @@ pub const RELAY_REFUSED: &str = "MONITOR_RELAY_REFUSED";
 #[serde(deny_unknown_fields)]
 pub struct Server {
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_name: String,
     pub url: String,
     pub token: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -151,6 +153,7 @@ impl Server {
                 self.name
             ));
         }
+        self.display_name = checked_display_name(&self.display_name)?;
         self.url = origin(&self.url)?;
         self.token = self.token.trim().to_string();
         if !(16..=512).contains(&self.token.len())
@@ -1575,6 +1578,7 @@ impl Monitor {
                 let s = seen.get(&server.name).cloned().unwrap_or_default();
                 json!({
                     "name": server.name,
+                    "display_name": server.display_name,
                     "url": server.url,
                     "fingerprint": server.fingerprint,
                     "code": s.code,
@@ -1867,6 +1871,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/observe/ack", post(acknowledge))
         .route("/api/observe/ack-server", post(acknowledge_server))
         .route("/api/servers", post(save_server))
+        .route("/api/servers/display-name", post(save_display_name))
         .route("/api/servers/remove", post(remove_server))
         .route("/api/servers/retry", post(retry_server))
         .route("/api/fingerprint", post(read_fingerprint))
@@ -1891,6 +1896,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/images/state", post(image_state))
         .route("/api/drain", post(set_drain))
         .route("/api/upgrade", post(upgrade_server))
+        .route("/api/server-admin", post(server_admin))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
         .route("/api/relays", post(save_relay))
@@ -2255,6 +2261,44 @@ fn refused(status: StatusCode, error: impl Into<String>) -> Response {
     (status, Json(json!({"ok": false, "error": error.into()}))).into_response()
 }
 
+fn checked_display_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err("display name must be at most 80 printable characters".into());
+    }
+    Ok(name.to_owned())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisplayName {
+    name: String,
+    display_name: String,
+}
+
+async fn save_display_name(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<DisplayName>,
+) -> Response {
+    let display_name = match checked_display_name(&form.display_name) {
+        Ok(value) => value,
+        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+    };
+    let result = monitor.change(|book| {
+        let server = book
+            .servers
+            .iter_mut()
+            .find(|server| server.name == form.name)
+            .ok_or_else(|| "unknown server".to_owned())?;
+        server.display_name = display_name;
+        Ok(())
+    });
+    match result {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ServerForm {
@@ -2288,6 +2332,9 @@ async fn save_server(
         };
         let server = Server {
             name: name.clone(),
+            display_name: old
+                .map(|i| book.servers[i].display_name.clone())
+                .unwrap_or_default(),
             url: form.url,
             token,
             fingerprint: form.fingerprint,
@@ -4405,6 +4452,7 @@ async fn new_server(
         let token = new_password()?;
         let server = Server {
             name: id.clone(),
+            display_name: String::new(),
             url: format!("{}/s/{id}", relay.base()),
             token: token.clone(),
             fingerprint: relay.fingerprint.clone(),
@@ -4788,6 +4836,18 @@ async fn relay(
     let Some(server) = monitor.server(name) else {
         return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
     };
+    let answer = relay_server(monitor, server, method, path, json).await;
+    monitor.wake.notify_one();
+    answer
+}
+
+async fn relay_server(
+    monitor: &Monitor,
+    server: Server,
+    method: reqwest::Method,
+    path: &str,
+    json: Option<Value>,
+) -> Response {
     if let Some(answer) = monitor.stopped(&server.name) {
         return answer;
     }
@@ -4797,7 +4857,6 @@ async fn relay(
         Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
     };
     let answer = send(&client, &server, method, path, json.as_ref(), &seen).await;
-    monitor.wake.notify_one();
     match answer {
         Ok((status, _, body)) => {
             let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
@@ -4825,6 +4884,74 @@ async fn relay(
         )
             .into_response(),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum AdminAction {
+    Checks,
+    History {
+        operation_id: Option<String>,
+    },
+    Slots {
+        max_slots: usize,
+        revision: i64,
+        operation_id: String,
+    },
+    Cleanup,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminForm {
+    name: String,
+    binding: String,
+    command: AdminAction,
+}
+
+async fn server_admin(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<AdminForm>,
+) -> Response {
+    use reqwest::Method;
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(StatusCode::NOT_FOUND, "unknown server");
+    };
+    if server.identity() != form.binding {
+        return refused(StatusCode::CONFLICT, "server identity changed");
+    }
+    let (method, path, body) = match form.command {
+        AdminAction::Checks => (Method::GET, "/v1/admin/checks".to_owned(), None),
+        AdminAction::History { operation_id } => {
+            let mut path = "/v1/admin/slots/history".to_owned();
+            if let Some(id) = operation_id {
+                if !crate::capacity::operation_ok(&id) {
+                    return refused(StatusCode::BAD_REQUEST, "invalid operation id");
+                }
+                path.push_str("?operation_id=");
+                path.push_str(&id);
+            }
+            (Method::GET, path, None)
+        }
+        AdminAction::Slots {
+            max_slots,
+            revision,
+            operation_id,
+        } => (
+            Method::PUT,
+            "/v1/admin/slots".to_owned(),
+            Some(
+                json!({ "max_slots": max_slots, "revision": revision, "operation_id": operation_id }),
+            ),
+        ),
+        AdminAction::Cleanup => (Method::POST, "/v1/maintenance/cleanup".to_owned(), None),
+    };
+    let changed = method != Method::GET;
+    let answer = relay_server(&monitor, server, method, &path, body).await;
+    if changed {
+        monitor.wake.notify_one();
+    }
+    answer
 }
 
 /// `POST /v1/images/pull`: the server starts the pull and answers at once.
@@ -5189,6 +5316,7 @@ pub(crate) mod tests {
     fn server(name: &str, url: &str, token: &str) -> Server {
         Server {
             name: name.to_string(),
+            display_name: String::new(),
             url: url.to_string(),
             token: token.to_string(),
             fingerprint: FP.to_string(),

@@ -10,6 +10,7 @@ pub mod beats;
 pub mod bollard_rt;
 pub mod bytesize;
 pub mod callback;
+pub mod capacity;
 pub mod cert;
 pub mod certificate;
 pub mod cli;

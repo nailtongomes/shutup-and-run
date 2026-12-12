@@ -1034,10 +1034,10 @@ fn client_upcoming(reading: &monitor::Reading) -> Value {
                 s @ ("running" | "ended" | "interval" | "waiting" | "yielding" | "lent") => s,
                 _ => "unknown",
             };
-            // Owed slots go oldest first, as the server lists them.
+            // New workers report the priority. Older ones list in priority order.
             let place = (state == "waiting").then(|| {
                 place += 1;
-                place
+                r["waiting_place"].as_u64().unwrap_or(place)
             });
             let plan = &r["repeat"];
             json!({
