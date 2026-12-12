@@ -61,7 +61,10 @@ shutup-and-run monitor --help</code></pre>
 
 <h2>Os números</h2>
 <ul>
-  <li><b>Todos os servidores</b>, com dois ou mais: estado, vagas, quantas rodam, falhas entre as últimas encerradas, memória e disco de cada um, e o total. Clique num nome para abrir o servidor.</li>
+  <li><b>Frota.</b> Busque pelo nome técnico ou de exibição e filtre os cartões. Escolha um servidor para ver as tarefas ou empurrar uma nova. O filtro mantém o destino escolhido.</li>
+  <li><b>Cobertura.</b> Os totais usam leituras válidas com até 45 segundos. Um traço indica dados ausentes. Se faltarem listas, o número de recorrências falhando mostra também a proporção de servidores com leitura válida. Confira a idade de cada leitura no detalhe. Uma falha parcial preserva a amostra anterior com aviso.</li>
+  <li><b>Falhas.</b> Uma ou duas falhas consecutivas geram um aviso. A partir de três a recorrência conta como falhando. Pausas e atualizações suspendem esses alertas. Cancelamentos administrativos ficam separados. Servidores antigos podem incluí-los nas estatísticas das recorrências.</li>
+  <li><b>Análise para IA.</b> No painel web, acrescente <code>?compact=1</code> ao link de análise em uma consulta privada para receber contagens, alertas e sugestões sem linhas de execução. Proteja o link como uma credencial.</li>
   <li><b>Vagas</b>: usadas, livres e total (<code>max_slots</code>). Uma vaga de tarefa "iniciando" (na vez do <code>max_starting</code> ou baixando a imagem) já conta.</li>
   <li><b>Estado</b>: "Pausado (draining)" recusa tarefas novas com <code>503</code>; as que rodam terminam.</li>
   <li><b>Memória e disco</b> contra <code>min_free_memory</code> e <code>min_free_disk</code>: abaixo do mínimo, toda tarefa nova é recusada (<code>low_memory</code>, <code>low_disk</code>).</li>

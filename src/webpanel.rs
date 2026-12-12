@@ -454,7 +454,7 @@ pub struct Web {
     analysis: Mutex<AnalysisFile>,
     /// The last answer of the analysis link: for which key, day and number
     /// of ended jobs, when, and its body.
-    analysis_cache: Mutex<Option<(String, Instant, String)>>,
+    analysis_cache: [Mutex<Option<(String, Instant, String)>>; 2],
     started: i64,
     /// By link: when its client last opened the view, and whether from a
     /// phone (0.2.62). In memory only: since the panel started.
@@ -519,7 +519,7 @@ impl Web {
             access: Mutex::new(()),
             logs: Mutex::new(HashMap::new()),
             analysis: Mutex::new(analysis),
-            analysis_cache: Mutex::new(None),
+            analysis_cache: Default::default(),
             started: now,
             seen: Mutex::new(HashMap::new()),
             beats: Mutex::new(crate::beats::Beats::open(dir)),
@@ -2578,6 +2578,7 @@ struct AnalysisQuery {
     /// Ended jobs per server, read for this answer: 0 takes the page's
     /// last reading only.
     ended: Option<usize>,
+    compact: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -2614,29 +2615,31 @@ impl Web {
         let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
         write_private(&self.dir, ANALYSIS_FILE, &text)?;
         *self.analysis.lock().expect("analysis") = file;
-        *self.analysis_cache.lock().expect("analysis cache") = None;
+        for cache in &self.analysis_cache {
+            *cache.lock().expect("analysis cache") = None;
+        }
         Ok(())
     }
 
     /// The answer, from the cache while it is fresh.
-    async fn analysis_body(&self, key: &str, ended: usize, now: i64) -> String {
+    async fn analysis_body(&self, key: &str, ended: usize, now: i64, compact: bool) -> String {
+        let cache = &self.analysis_cache[usize::from(compact)];
         let cached = format!(
             "{}|{}|{ended}",
             sha256_hex(key),
             crate::analysis::day_of(now)
         );
-        if let Some((k, at, body)) = &*self.analysis_cache.lock().expect("analysis cache") {
+        if let Some((k, at, body)) = &*cache.lock().expect("analysis cache") {
             if *k == cached && at.elapsed() < ANALYSIS_CACHE {
                 return body.clone();
             }
         }
-        let body = self.analysis(key, ended, now).await.to_string();
-        *self.analysis_cache.lock().expect("analysis cache") =
-            Some((cached, Instant::now(), body.clone()));
+        let body = self.analysis(key, ended, now, compact).await.to_string();
+        *cache.lock().expect("analysis cache") = Some((cached, Instant::now(), body.clone()));
         body
     }
 
-    async fn analysis(&self, key: &str, ended: usize, now: i64) -> Value {
+    async fn analysis(&self, key: &str, ended: usize, now: i64, compact: bool) -> Value {
         use crate::analysis;
         let p = analysis::Pseudo::new(key.as_bytes());
         let state = self.monitor.analysis_state();
@@ -2660,7 +2663,20 @@ impl Web {
         let servers: Vec<Value> = servers
             .iter()
             .zip(&reads)
-            .map(|(s, read)| analysis::server(&p, s, read.as_ref()))
+            .map(|(s, read)| {
+                let mut row = analysis::server(&p, s, read.as_ref());
+                row["last_success_age_secs"] =
+                    json!(s["ok_at"].as_i64().map(|at| (now - at).max(0)));
+                row["ended"]["available"] = json!(read.is_some() || s["ended"]["jobs"].is_array());
+                row["ended"]["stale"] = json!(
+                    read.is_none()
+                        && ((ended > 0 && s["ended_unsupported"] != true)
+                            || (s["ended_failed"] == true && s["ended_unsupported"] != true)
+                            || row["stale"] == true
+                            || !s["code"].is_null())
+                );
+                row
+            })
             .collect();
         let relays: Vec<Value> = state["relays"]
             .as_array()
@@ -2714,7 +2730,19 @@ impl Web {
         };
         panel.extend(crate::observe::panel(&entries, now));
         let observation = analysis::observation(&p, &findings, &panel, &base);
+        let report = crate::monitor::automation::summary(&state);
+        let summary = analysis::overview(&report, &observation, &servers);
+        let quality = json!({
+            "partial":report["data_quality"]["complete"]!=true || servers.iter().any(|s| s["ended"]["stale"]==true),
+            "cache_ttl_secs":ANALYSIS_CACHE.as_secs(),"stale_after_secs":crate::monitor::STALE_SECS
+        });
+        if compact {
+            return json!({"generated_at":now,"summary":summary,"data_quality":quality,
+                "servers":servers.iter().map(analysis::compact_server).collect::<Vec<_>>(),
+                "findings":observation["findings"]});
+        }
         json!({
+            "summary":summary,"data_quality":quality,
             "about": analysis::ABOUT,
             "generated_at": now,
             "date": analysis::date_of(analysis::day_of(now)),
@@ -2782,7 +2810,10 @@ async fn open_analysis(
         .unwrap_or(crate::analysis::ENDED_DEFAULT)
         .min(crate::analysis::ENDED_MAX);
     web.note(ip, &headers, "analysis", "analysis_opened");
-    let body = web.analysis_body(&key, ended, now).await;
+    let compact = query.compact == Some(1);
+    let body = web
+        .analysis_body(&key, if compact { 0 } else { ended }, now, compact)
+        .await;
     (
         [
             (header::CONTENT_TYPE, "application/json"),
@@ -3807,7 +3838,9 @@ mod tests {
 
         // The analysis link counts them, and never names them.
         let key = web.analysis_key().unwrap();
-        let analysis = web.analysis(&key, 0, crate::status::now_unix()).await;
+        let analysis = web
+            .analysis(&key, 0, crate::status::now_unix(), false)
+            .await;
         assert_eq!(analysis["panel"]["beats"]["total"], 1);
         let text = analysis.to_string();
         assert!(!text.contains("coleta-nf") && !text.contains("PC-LOJA2"));
@@ -5317,6 +5350,25 @@ mod tests {
         assert!(servers[0]["id"].as_str().unwrap().starts_with("s-"));
         assert_ne!(servers[0]["id"], servers[1]["id"]);
         assert_eq!(servers[0]["running"]["rows"].as_array().unwrap().len(), 1);
+        let (status, _, small, compact_text) =
+            call(&web, Call::get(&format!("{path}?compact=1"))).await;
+        assert_eq!(status, StatusCode::OK);
+        for report in [&small, &body] {
+            crate::contract::check_value_schema("analysis-report.schema.json", report);
+        }
+        assert_eq!(small["summary"], body["summary"]);
+        assert_eq!(small["servers"][0]["id"], servers[0]["id"]);
+        assert!(!compact_text.contains("rows"));
+        for secret in [
+            "TOKEN-ONE",
+            "Cliente Acme",
+            "s1-job",
+            "acme",
+            "203.0.113.",
+            key,
+        ] {
+            assert!(!compact_text.contains(secret));
+        }
         assert_eq!(body["panel"]["links"]["total"], 1);
         assert_eq!(body["panel"]["links"]["by_state"]["live"], 1);
         assert_eq!(body["panel"]["links"]["allowing"]["cancel"], 1);
@@ -5443,6 +5495,10 @@ mod tests {
                 crate::analysis::ENDED_DEFAULT
             )]
         );
+        let (_, _, compact, _) =
+            call(&web, Call::get(&format!("{path}?compact=1&ended=500"))).await;
+        assert_eq!(compact["summary"]["ended_sample"]["jobs"], 0);
+        assert_eq!(asked.lock().unwrap().len(), 1);
         // Again within the minute: the same answer, nothing asked.
         let (_, _, again, _) = call(&web, Call::get(&path)).await;
         assert_eq!(again["generated_at"], body["generated_at"]);

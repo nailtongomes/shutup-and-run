@@ -153,6 +153,7 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
             if launcher.settings().server {
                 let store = launcher.store();
                 body["capacity_admin"] = json!(true);
+                body["max_jobs_per_key"] = json!(launcher.settings().max_jobs_per_key);
                 body["repeats"] = json!(store.repeat_count().unwrap_or(0));
                 body["repeats_waiting"] = json!(slots.waiting);
                 // 0.2.63: giving their turn to pushes, and lent to one.
@@ -4274,9 +4275,16 @@ pub(crate) mod tests {
                 "{status}"
             );
         }
-        tokio::time::timeout(std::time::Duration::from_secs(10), h.launcher.settled())
-            .await
-            .expect("the waiting ones end");
+        // settled() waits for starts. A stop requested during a start can
+        // still be closing the row after the runtime released the slot.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            h.launcher.settled().await;
+            while !h.launcher.unfinished().await.unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("every cancelled job closes its history row");
         let (_, health) = send(&h.app, "GET", "/health", None).await;
         assert_eq!(health["slots_used"], 0);
         assert!(h.launcher.unfinished().await.unwrap().is_empty());

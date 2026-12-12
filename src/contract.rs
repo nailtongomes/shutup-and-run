@@ -27,6 +27,14 @@ const BASE: &str =
 
 const SCHEMAS: &[(&str, &str)] = &[
     (
+        "monitor-report.schema.json",
+        include_str!("../docs/schemas/monitor-report.schema.json"),
+    ),
+    (
+        "analysis-report.schema.json",
+        include_str!("../docs/schemas/analysis-report.schema.json"),
+    ),
+    (
         "slot-admin.schema.json",
         include_str!("../docs/schemas/slot-admin.schema.json"),
     ),

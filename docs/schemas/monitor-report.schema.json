@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/docs/schemas/monitor-report.schema.json",
+  "type": "object",
+  "required": [
+    "now",
+    "fleet",
+    "capacity",
+    "data_quality",
+    "automations",
+    "attention"
+  ],
+  "properties": {
+    "now": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "fleet": {
+      "type": "object",
+      "required": [
+        "servers",
+        "online",
+        "stale",
+        "full",
+        "idle",
+        "draining"
+      ],
+      "properties": {
+        "servers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "online": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stale": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "full": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "idle": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "draining": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "capacity": {
+      "type": "object",
+      "required": [
+        "servers_reporting",
+        "slots_total",
+        "slots_used",
+        "slots_free",
+        "overcommitted_servers"
+      ],
+      "properties": {
+        "servers_reporting": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "slots_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "slots_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "slots_free": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "overcommitted_servers": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "data_quality": {
+      "type": "object",
+      "required": [
+        "servers_missing",
+        "repeat_lists_missing",
+        "partial_servers",
+        "stale_after_secs",
+        "complete"
+      ],
+      "properties": {
+        "servers_missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "repeat_lists_missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial_servers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stale_after_secs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      }
+    },
+    "automations": {
+      "type": "object",
+      "required": [
+        "total",
+        "paused",
+        "running",
+        "scheduled",
+        "failing",
+        "warning",
+        "overdue"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "paused": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "running": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scheduled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warning": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "overdue": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "attention": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "server",
+          "severity",
+          "recommended_action"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "recommended_action": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

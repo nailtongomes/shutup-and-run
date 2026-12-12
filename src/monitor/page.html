@@ -18,6 +18,11 @@
   <section class="fleet" aria-labelledby="fleet-title">
     <div class="fleet-heading">
       <h2 id="fleet-title" data-monitor-text="fleet_title"></h2>
+      <div class="row fleet-filters">
+        <input id="server-search" type="search" autocomplete="off">
+        <select id="server-filter"></select>
+        <span class="small warn" id="coverage" hidden></span>
+      </div>
       <a id="attention-link" href="#attention" hidden>
         <span aria-hidden="true">!</span> <span data-monitor-text="attention_title"></span> <strong id="attention-count"></strong>
       </a>

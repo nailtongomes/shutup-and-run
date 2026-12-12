@@ -1339,6 +1339,7 @@ impl Store {
         let mut recent = Vec::new();
         let (mut runs, mut finished, mut successes, mut streak, mut total) = (0, 0, 0, 0, 0i64);
         let mut last = None;
+        let mut last_failure = None;
         while let Some(row) = rows.next().map_err(sql)? {
             let start: i64 = row.get(1).map_err(sql)?;
             let end: Option<i64> = row.get(2).map_err(sql)?;
@@ -1353,6 +1354,12 @@ impl Store {
             }
             if let Some(at) = end {
                 let ok = exit == Some(0) && reason.as_deref() == Some(crate::REASON_EXITED);
+                if reason.as_deref() == Some(crate::REASON_LAUNCHER) {
+                    continue;
+                }
+                if !ok && last_failure.is_none() {
+                    last_failure = Some(at);
+                }
                 if last.is_none() {
                     if ok {
                         last = Some(at);
@@ -1370,7 +1377,7 @@ impl Store {
                 break;
             }
         }
-        let mut stats = json!({"runs_24h":runs,"finished_24h":finished,"successes_24h":successes,"success_pct":(finished>0).then(||100.0*f64::from(successes)/f64::from(finished)),"average_secs":total.checked_div(i64::from(finished)),"last_success":last,"consecutive_failures":streak});
+        let mut stats = json!({"runs_24h":runs,"finished_24h":finished,"successes_24h":successes,"success_pct":(finished>0).then(||100.0*f64::from(successes)/f64::from(finished)),"average_secs":total.checked_div(i64::from(finished)),"last_success":last,"last_failure":last_failure,"consecutive_failures":streak});
         if detail {
             stats["recent"] = json!(recent);
         }
@@ -2129,6 +2136,26 @@ mod tests {
             repeat: None,
             label: None,
         }
+    }
+
+    #[test]
+    fn cancellations_do_not_add_failures_or_successes() {
+        let store = temp_store();
+        for (id, start, reason, code) in [
+            ("aa", 1, REASON_EXITED, 0),
+            ("bb", 3, REASON_EXITED, 1),
+            ("cc", 5, REASON_LAUNCHER, 137),
+        ] {
+            let mut j = job(id, None, start);
+            j.repeat = Some("r".into());
+            store.insert_running(&j).unwrap();
+            store.finish(id, start + 1, Some(code), reason, "").unwrap();
+        }
+        let stats = store.automation_history("r", 9, true).unwrap();
+        assert_eq!(stats["last_success"], 2);
+        assert_eq!(stats["last_failure"], 4);
+        assert_eq!(stats["consecutive_failures"], 1);
+        assert_eq!(stats["recent"].as_array().unwrap().len(), 3);
     }
 
     #[test]
