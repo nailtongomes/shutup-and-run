@@ -256,3 +256,18 @@
     }
   }
 }
+
+@layer pages {
+  #fleet-filter { flex: 1 1 18rem; min-width: 0; }
+  #automation-dialog {
+    width: min(720px, calc(100vw - 24px));
+    overflow-wrap: anywhere;
+    & form { float: right; }
+    & label { min-width: 0; flex: 1 1 10rem; }
+    & .row, & details, & > p { margin-block: 12px; }
+    & select { max-width: 100%; }
+    & summary { cursor: pointer; }
+  }
+  #auto-history { max-height: 15rem; overflow: auto; }
+  #automations-card .table-wrap { max-height: 50vh; overflow: auto; }
+}

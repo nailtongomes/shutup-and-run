@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "image": "alpine",
+  "job_key": "daily",
+  "required_env": [
+    "KEY"
+  ],
+  "metadata": {
+    "client": "Example",
+    "tags": [
+      "daily"
+    ]
+  },
+  "repeat": {
+    "cron": "0 8 * * *"
+  }
+}

@@ -21,6 +21,13 @@
   <p class="muted small" data-t="observe_lead"></p>
   <div id="observe-list"></div>
 </details>
+<details id="automations-card" class="card">
+  <summary><span data-t="automations"></span> <span id="fleet-count" class="muted"></span></summary>
+  <div class="row"><input type="search" id="fleet-filter"><select id="fleet-sort"></select>
+    <button id="fleet-import" data-t="import_task"></button><input type="file" accept=".json" id="fleet-file" hidden>
+    <a href="/api/automations" target="_blank" rel="noopener">JSON</a></div>
+  <div id="fleet-list" class="table-wrap"></div>
+</details>
 <main id="detail"></main>
 <details id="ended-card" class="card" hidden>
   <summary><h2 class="inline" data-t="ended_title"></h2> <span id="ended-summary" class="small"></span></summary>
@@ -37,7 +44,7 @@
   <p id="ended-stats" class="small muted"></p>
   <div id="ended-table"></div>
 </details>
-<div id="detail-more"></div>
+<details id="more-card" class="card"><summary data-t="machine_details"></summary><div id="detail-more"></div></details>
 <details id="push-card" class="card" hidden>
   <summary><h2 class="inline"><span data-t="push_title"></span> <span id="push-target" class="mono"></span></h2></summary>
   <p class="muted small" data-t="push_intro"></p>
@@ -281,4 +288,30 @@
     <button type="button" id="repeat-env-reload" data-t="repeat_env_reload"></button>
     <button type="button" id="repeat-env-close" data-t="close"></button>
   </div>
+</dialog>
+
+<dialog id="automation-dialog" class="wide">
+ <form method="dialog"><button class="small" data-t="close"></button></form>
+ <h2 id="auto-title"></h2>
+ <p id="auto-info" class="small"></p>
+ <div id="auto-editor">
+ <div class="row"><label><span data-t="client_name"></span><input id="auto-client"></label>
+ <label><span data-t="tags"></span><input id="auto-tags"></label></div>
+ <label><span data-t="description_task"></span><input id="auto-description"></label>
+ <div class="row" id="interval-fields">
+ <label><span data-t="interval_s"></span><input type="number" min="30" max="86400" id="auto-secs"></label>
+ <label><span data-t="night"></span><input id="auto-night" placeholder="23-04"></label>
+ <label><span data-t="night_s"></span><input type="number" id="auto-night-secs"></label>
+ <label><input type="checkbox" id="auto-yield"><span data-t="yield_slot"></span></label></div>
+ <label id="cron-fields">Cron <input id="auto-cron"></label>
+ <div class="row"><button class="primary" id="auto-save" data-t="save"></button>
+ <button id="auto-env" data-t="repeat_edit"></button></div>
+ <div class="row"><label id="until-label"><span data-t="until_time"></span><input type="datetime-local" id="auto-until"></label>
+ <button id="auto-pause"></button></div>
+ <details><summary data-t="history_task"></summary><div class="table-wrap" id="auto-history"></div></details>
+ <button id="auto-export" data-t="export_task"></button>
+ </div>
+ <p class="small muted" data-t="copy_warning"></p>
+ <div class="row"><select id="auto-target"></select><button id="auto-copy" data-t="copy_task"></button></div>
+ <p role="status" id="auto-note"></p>
 </dialog>

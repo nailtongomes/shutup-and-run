@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+pub(crate) mod automation;
 const MAX_BODY: usize = 64 * 1024;
 
 pub fn router(launcher: Arc<Launcher>) -> Router {
@@ -37,6 +38,10 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
             .route("/v1/maintenance/cleanup", post(cleanup))
             .route("/v1/diagnostics", get(diagnostics))
             .route("/v1/repeats", get(list_repeats))
+            .route(
+                "/v1/repeats/{id}/manage",
+                get(automation::inspect).post(automation::manage),
+            )
             .route(
                 "/v1/repeats/{id}",
                 get(repeat_status)
@@ -284,7 +289,12 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
         },
         Some(_) => return bad_request("invalid JSON"),
     };
-    let request = match launch_request_from_value(value.clone()) {
+    if let Some(meta) = value.get("metadata") {
+        if !automation::valid_metadata(meta) {
+            return bad_request("invalid repeat metadata");
+        }
+    }
+    let request = match automation::launch(value.clone()) {
         Ok(request) => request,
         Err(_) => return bad_request("invalid JSON"),
     };
@@ -307,6 +317,7 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
     if let Some(cron) = plan.schedule() {
         let now = launcher.now();
         let row = crate::store::RepeatRow {
+            paused_until: 0,
             env_revision: 0,
             env_edit_id: None,
             id: id.clone(),
@@ -530,6 +541,13 @@ async fn run_repeat(State(launcher): State<Arc<Launcher>>, Path(id): Path<String
         Ok(None) => return error_body(StatusCode::NOT_FOUND, "no such repeat", None),
         Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
     };
+    if row.paused_until > launcher.now() {
+        return error_body(
+            StatusCode::CONFLICT,
+            "repeat paused",
+            Some(json!({"code":"REPEAT_PAUSED"})),
+        );
+    }
     if let Some(last) = row.last_job.as_deref() {
         if launcher
             .job(last, false)
@@ -4719,5 +4737,110 @@ pub(crate) mod tests {
                 .status(),
             StatusCode::NOT_FOUND
         );
+    }
+    #[tokio::test]
+    async fn automation_pause_history_resume_and_export_are_isolated() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let body = json!({"image":WORKER,"job_key":"office","command":["echo","private-command"],"env":{"TOKEN":"private-value"},"metadata":{"client":"Alpha","tags":["daily"]},"repeat":{"after_secs":60}});
+        let (status, made) = send(&h.app, "POST", "/v1/jobs", Some(&body.to_string())).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{made}");
+        let path = format!("/v1/repeats/{}", made["repeat_id"].as_str().unwrap());
+        let manage = format!("{path}/manage");
+        h.launcher.settled().await;
+        let pause = json!({"revision":0,"paused":true}).to_string();
+        assert_eq!(
+            send(&h.app, "POST", &manage, Some(&pause)).await.0,
+            StatusCode::OK
+        );
+        let view = send(&h.app, "GET", &path, None).await.1;
+        assert_eq!(view["state"], "paused");
+        assert_eq!(view["active"], true);
+        assert_eq!(view["metadata"]["client"], "Alpha");
+        assert_eq!(
+            send(&h.app, "POST", &manage, Some(&pause)).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            send(&h.app, "POST", &format!("{path}/run"), None).await.0,
+            StatusCode::CONFLICT
+        );
+        h.mock.stop(made["id"].as_str().unwrap(), 0).await;
+        h.launcher.reap_once().await.unwrap();
+        crate::repeat::pass(&h.launcher).await;
+        h.clock.set(1_700_001_000);
+        crate::repeat::pass(&h.launcher).await;
+        assert_eq!(
+            h.launcher
+                .store()
+                .repeats_waiting(h.launcher.now(), false)
+                .unwrap(),
+            0
+        );
+        assert_eq!(h.mock.start_count().await, 1);
+        let data = send(&h.app, "GET", &manage, None).await.1;
+        assert!(!data.to_string().contains("private-"));
+        assert_eq!(data["definition"]["required_env"], json!(["TOKEN"]));
+        assert_eq!(data["history"]["successes_24h"], 1);
+        assert_eq!(data["history"]["recent"][0]["id"], made["id"]);
+        let resume=json!({"revision":1,"paused":false,"repeat":{"after_secs":90,"night_hours":"22-04","night_after_secs":600,"yield":true},"metadata":{"client":"Beta"}}).to_string();
+        assert_eq!(
+            send(&h.app, "POST", &manage, Some(&resume)).await.0,
+            StatusCode::OK
+        );
+        for _ in 0..2 {
+            crate::repeat::pass(&h.launcher).await;
+        }
+        h.launcher.settled().await;
+        assert_eq!(h.mock.start_count().await, 2);
+        let view = send(&h.app, "GET", &path, None).await.1;
+        assert_eq!(view["repeat"]["after_secs"], 90);
+        assert_eq!(view["metadata"]["client"], "Beta");
+        assert_eq!(view["revision"], 2);
+    }
+
+    #[tokio::test]
+    async fn automation_cron_deadline_skips_paused_ticks_and_invalid_edits_are_atomic() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        let body = json!({"image":WORKER,"repeat":{"cron":"* * * * *"}});
+        let made = send(&h.app, "POST", "/v1/jobs", Some(&body.to_string()))
+            .await
+            .1;
+        let id = made["id"].as_str().unwrap();
+        let path = format!("/v1/repeats/{id}/manage");
+        let original = h.launcher.store().repeat(id).unwrap().unwrap();
+        for edit in [
+            json!({"revision":0,"repeat":{"cron":"bad"}}),
+            json!({"revision":0,"paused":true,"until":1}),
+            json!({"revision":0,"metadata":{"token":"private"}}),
+            json!({"revision":0,"repeat":{"after_secs":30}}),
+        ] {
+            assert_eq!(
+                send(&h.app, "POST", &path, Some(&edit.to_string())).await.0,
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(h.launcher.store().repeat(id).unwrap().unwrap(), original);
+        }
+        let until = h.launcher.now() + 600;
+        let edit =
+            json!({"revision":0,"paused":true,"until":until,"repeat":{"cron":"*/2 * * * *"}});
+        assert_eq!(
+            send(&h.app, "POST", &path, Some(&edit.to_string())).await.0,
+            StatusCode::OK
+        );
+        let next = h.launcher.store().repeat(id).unwrap().unwrap().next_at;
+        assert!(next >= until && next < until + 121);
+        h.clock.set((until - 1) as u64);
+        crate::repeat::pass(&h.launcher).await;
+        assert_eq!(h.mock.start_count().await, 0);
+        h.clock.set(next as u64);
+        for _ in 0..2 {
+            crate::repeat::pass(&h.launcher).await;
+        }
+        h.launcher.settled().await;
+        assert_eq!(h.mock.start_count().await, 1);
+        send(&h.app, "DELETE", &format!("/v1/repeats/{id}"), None).await;
+        assert!(h.launcher.store().repeat(id).unwrap().is_none());
     }
 }

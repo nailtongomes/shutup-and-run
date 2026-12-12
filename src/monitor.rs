@@ -23,6 +23,7 @@
 //! changes the token or asks again, so a wrong token never reaches the
 //! server's ban (`auth_failures`); a `403` (this PC is banned) stops it too.
 
+mod automation;
 #[path = "monitor/env_check.rs"]
 mod env_check;
 #[path = "monitor/repeat_edit.rs"]
@@ -1555,6 +1556,12 @@ impl Monitor {
     fn state(&self, lang: crate::hints::Lang) -> Value {
         let mut state = self.state_core(lang);
         state["observe"] = self.observation(lang);
+        state["operations"] = automation::summary(&state);
+        for server in state["servers"].as_array_mut().into_iter().flatten() {
+            if let Some(name) = server["name"].as_str() {
+                server["binding"] = json!(self.server_identity(name));
+            }
+        }
         state
     }
 
@@ -1854,6 +1861,9 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/secrets/reveal", post(reveal_secret))
         .merge(assets())
         .route("/api/state", get(state))
+        .route("/api/automations", get(automation::report))
+        .route("/api/automations/validate", post(automation::validate))
+        .route("/api/automations/manage", post(automation::manage))
         .route("/api/observe/ack", post(acknowledge))
         .route("/api/observe/ack-server", post(acknowledge_server))
         .route("/api/servers", post(save_server))
@@ -3151,6 +3161,12 @@ fn burst_checked(request: &Value, count: u32) -> Result<(), String> {
     let Some(map) = request.as_object() else {
         return Err("the request is a JSON object, as POST /v1/jobs takes it".to_string());
     };
+    if map
+        .get("metadata")
+        .is_some_and(|m| m.to_string().contains("{{"))
+    {
+        return Err("metadata must not reference stored values".into());
+    }
     if !map.get("image").is_some_and(Value::is_string) {
         return Err("the request needs \"image\"".to_string());
     }
@@ -7899,5 +7915,74 @@ pub(crate) mod tests {
             );
             serving.abort();
         }
+    }
+    #[tokio::test]
+    async fn automation_proxy_checks_binding_validates_portable_files_and_never_launches_imports() {
+        let (url, launcher, mock) = worker_as(30, "server", "pull_policy = \"missing\"").await;
+        let monitor = Monitor::open(&temp_dir("automation-proxy"), None).unwrap();
+        monitor
+            .book
+            .lock()
+            .unwrap()
+            .servers
+            .push(server("s1", &url, TOKEN));
+        let app = router(monitor.clone());
+        let request = json!({"image":"alpine","env":{"API_KEY":"private-value"},"repeat":{"cron":"* * * * *"}});
+        let made: Value = reqwest::Client::new()
+            .post(format!("{url}/v1/jobs"))
+            .bearer_auth(TOKEN)
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        monitor.poll_all().await;
+        let (status, report) = answer(&app, local("GET", "/api/automations", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(report["automations"]["scheduled"], 1);
+        assert!(!report.to_string().contains("private-value"));
+        let path = "/api/automations/manage";
+        let mut form = json!({"name":"s1","id":made["id"],"binding":monitor.server_identity("s1")});
+        let (_, out) = answer(&app, local("POST", path, Some(form.clone()))).await;
+        let mut def = out["data"]["definition"].clone();
+        crate::contract::check_value_schema("automation.schema.json", &def);
+        assert!(!out.to_string().contains("private-value"));
+        let validate = "/api/automations/validate";
+        assert_eq!(
+            answer(&app, local("POST", validate, Some(def.clone())))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        def["required_env"] = json!(["A", "A"]);
+        assert_eq!(
+            answer(&app, local("POST", validate, Some(def))).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(burst_checked(
+            &json!({"image":"alpine","metadata":{"client":"{{ kv.KEY }}"}}),
+            1
+        )
+        .is_err());
+        form["edit"] = json!({"paused":true,"revision":0});
+        assert_eq!(
+            answer(&app, local("POST", path, Some(form.clone())))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        form["binding"] = json!("changed");
+        form["edit"] = json!({"paused":false,"revision":1});
+        assert_eq!(
+            answer(&app, local("POST", path, Some(form))).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            launcher.store().repeats().unwrap()[0].paused_until,
+            crate::repeat::NOT_DUE
+        );
+        assert_eq!(mock.start_count().await, 0);
     }
 }

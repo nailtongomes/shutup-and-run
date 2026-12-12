@@ -187,6 +187,28 @@
           }
         }
       ]
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "client": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "maxLength": 50
+          }
+        }
+      }
     }
   },
   "$defs": {
@@ -207,5 +229,10 @@
         }
       ]
     }
+  },
+  "dependentRequired": {
+    "metadata": [
+      "repeat"
+    ]
   }
 }

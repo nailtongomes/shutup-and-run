@@ -112,7 +112,7 @@ The scratch image is the Dockerfile with the musl binary copied to `./shutup-and
 - A choice a later reader would second-guess goes in `docs/DECISIONS.md`: context, the decision, and what it costs.
 - A release is a new `version` in `Cargo.toml` reaching `main`: the `release` workflow builds, creates the tag `v<version>` and publishes. `scripts/bump.sh X.Y.Z` changes it everywhere it is named (`Cargo.toml`, `Cargo.lock`, the example compose files' images). Nobody pushes a tag by hand. So a version bump is the release: bump only when the owner asked for one. Since 0.3.0 the project is in beta ([docs/RELEASES.md](docs/RELEASES.md)): `0.3.x` adds and fixes without breaking the contract or a config, a break is the next minor (`0.4.0`), and the release's name on GitHub says the phase; it is never marked a pre-release, since `install.sh` and `upgrade` follow the latest release. `install.sh` on `main` is what that release's one-line install fetches.
 
-## Recurring environment edits (owner-approved, unreleased)
+## Recurring environment edits (owner-approved, 0.3.3)
 
 `src/repeat_env.rs` and `src/monitor/repeat_edit.rs` add authenticated server-only
 GET `/v1/repeats/{id}/environment` (names and edit metadata only) and PATCH

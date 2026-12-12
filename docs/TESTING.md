@@ -386,7 +386,7 @@ and re-reads an interrupted environment diagnostic without launching a second
 job. The fixture stops its own processes. CI runs all three checks; its browser
 uses pinned Playwright tooling in RUNNER_TEMP and the runner's installed Chrome.
 
-## Recurring environment edits and fleet polling (unreleased)
+## Recurring environment edits and fleet polling (0.3.3)
 
 Rust regressions cover legacy SQLite migration and reopen, atomic revision
 conflicts, exact replay, invalid edits with no partial change, metadata schemas,
@@ -403,3 +403,12 @@ and competing edits without a second write. `tests/monitor/env-check.py` uses
 real Docker to assert that an active container keeps its old values and its next
 execution receives exact edited values, preserves untouched keys and removes
 only explicitly deleted keys. Fixtures contain demonstration values only.
+
+## Automation management (0.3.3)
+
+The Rust suite covers shared revision conflicts, persisted pauses, timed cron
+resumption, no duplicate runs, active-container preservation, alert thresholds,
+administrative access, schema checks and import validation without dispatch.
+The Docker scenario pauses and resumes a real job, then checks its successor.
+The browser suite exercises section persistence, fleet search, pause confirmation,
+destination review and required values on desktop and mobile.

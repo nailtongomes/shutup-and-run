@@ -235,6 +235,11 @@ async fn one(
                 Err(_) => return Ok(()),
             };
             (failures, next_at, may_yield) = account(&row, &plan, job.as_ref(), now);
+            if row.paused_until > 0 && row.paused_until < NOT_DUE && next_at < row.paused_until {
+                next_at = plan.schedule().map_or(row.paused_until, |c| {
+                    next_scheduled(&c, row.paused_until - 1)
+                });
+            }
             store.repeat_accounted(&row.id, last, failures, next_at, may_yield)?;
         }
     }
@@ -251,7 +256,7 @@ async fn one(
             Err(_) => return Ok(()),
         }
     }
-    if next_at > now {
+    if row.paused_until > now || next_at > now {
         return Ok(());
     }
     if let Some(cron) = plan.schedule() {
@@ -276,7 +281,7 @@ async fn one(
     }
     let request = serde_json::from_str::<Value>(&row.request)
         .map_err(|e| e.to_string())
-        .and_then(|value| crate::api::launch_request_from_value(value).map_err(|e| e.to_string()));
+        .and_then(|value| crate::api::automation::launch(value).map_err(|e| e.to_string()));
     let request = match request {
         Ok(request) => request,
         Err(err) => {
@@ -352,7 +357,10 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
             .flatten()
             .is_some_and(|job| !job.is_finished())
     });
-    let state = if running {
+    let paused = row.paused_until > now;
+    let state = if paused {
+        "paused"
+    } else if running {
         "running"
     } else if lent_to.is_some() {
         "lent"
@@ -371,6 +379,10 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
     json!({
         "id": row.id,
         "revision": row.env_revision,
+        "paused_until": (paused && row.paused_until<NOT_DUE).then_some(row.paused_until),
+        "active":running,
+        "metadata":request.get("metadata"),
+        "stats":store.automation_history(&row.id,now,false).ok(),
         "job_key": row.job_key,
         // Its name for people (0.2.68), from the env it keeps, as a run's.
         "label": label_of(&request),
@@ -389,7 +401,7 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
         "last_ended_at": last.as_ref().and_then(|job| job.ended_at),
         "last_exit_code": last.as_ref().and_then(|job| job.exit_code),
         "last_reason": last.as_ref().and_then(|job| job.reason.clone()),
-        "next_at": (!running && row.next_at < NOT_DUE).then_some(row.next_at),
+        "next_at": (!paused && !running && row.next_at < NOT_DUE).then_some(row.next_at),
         "lent_to": lent_to,
         "note": row.note,
     })
@@ -471,6 +483,7 @@ mod tests {
         assert!(err.contains("repeat:"), "{err}");
 
         let row = RepeatRow {
+            paused_until: 0,
             env_revision: 0,
             env_edit_id: None,
             id: "r".into(),

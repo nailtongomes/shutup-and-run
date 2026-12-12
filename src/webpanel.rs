@@ -3896,7 +3896,14 @@ mod tests {
             let (status, _, _, _) = call(&web, Call::get(path)).await;
             assert_eq!(status, StatusCode::OK, "{path}");
         }
-        for path in ["/app.js", "/web.js", "/docs", "/secrets.js", "/api/secrets"] {
+        for path in [
+            "/api/automations",
+            "/app.js",
+            "/web.js",
+            "/docs",
+            "/secrets.js",
+            "/api/secrets",
+        ] {
             let (status, _, _, _) = call(&web, Call::get(path)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
         }
@@ -4414,7 +4421,12 @@ mod tests {
         assert_eq!(state["screen"], true);
         assert_eq!(state["can"]["control"], false);
         // Environment names and edits belong only to the administrator.
-        for path in ["/api/repeats/environment", "/api/repeats/environment/save"] {
+        for path in [
+            "/api/automations/manage",
+            "/api/automations/validate",
+            "/api/repeats/environment",
+            "/api/repeats/environment/save",
+        ] {
             for request in [
                 Call::post(path, json!({})),
                 Call::post(path, json!({})).cookie(&view),

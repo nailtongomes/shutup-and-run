@@ -127,6 +127,19 @@ def main():
                 assert status == 200 and saved['environment']['revision'] == 1
                 assert 'old-key' not in json.dumps(saved) and value not in json.dumps(saved)
                 assert container_env(repeat['id'])['API_KEY'] == 'old-key', 'running container was changed'
+                target = {'name': 'test', 'id': rid, 'binding': metadata['binding']}
+                manage = '/api/automations/manage'
+                pause = {**target, 'edit': {'revision': 1, 'paused': True}}
+                assert request(panel, manage, pause)[0] == 200
+                assert request(panel, manage, pause)[0] == 409
+                assert request(worker, '/v1/repeats/' + rid)[1]['state'] == 'paused'
+                assert container_env(repeat['id'])['API_KEY'] == 'old-key'
+                wait_for(lambda: request(worker, '/v1/repeats/' + rid)[1]['stats']['successes_24h'] == 1)
+                _, details = request(panel, manage, target)
+                assert details['data']['history']['recent'][0]['id'] == repeat['id']
+                assert 'env' not in details['data']['definition']
+                assert 'command' not in details['data']['definition']
+                assert request(panel, manage, {**target, 'edit': {'revision': 2, 'paused': False}})[0] == 200
                 def next_execution():
                     _, current = request(worker, '/v1/repeats/' + rid)
                     if current.get('state') == 'running' and current.get('job') != repeat['id']:

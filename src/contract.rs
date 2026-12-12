@@ -106,7 +106,12 @@ const CALLBACK_EXAMPLES: &[(&str, &str)] = &[
 /// without the network.
 fn schema(reference: &str) -> jsonschema::Validator {
     let mut registry = jsonschema::Registry::new();
-    for (name, text) in SCHEMAS {
+    // A portable file has its own format version, separate from wire requests.
+    let portable = (
+        "automation.schema.json",
+        include_str!("../docs/schemas/automation.schema.json"),
+    );
+    for (name, text) in SCHEMAS.iter().chain(std::iter::once(&portable)) {
         let value: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
             value["$schema"], "https://json-schema.org/draft/2020-12/schema",
@@ -1648,4 +1653,17 @@ fn environment_edit_examples_are_private_and_match_the_contract() {
     check_value_schema("job-result.schema.json#/$defs/repeat-environment", &meta);
     meta["values"] = json!({"API_KEY":"must-never-be-returned"});
     assert!(!schema("job-result.schema.json#/$defs/repeat-environment").is_valid(&meta));
+}
+
+#[test]
+fn automation_definition_excludes_credentials_and_commands() {
+    let mut example: Value =
+        serde_json::from_str(include_str!("../docs/schemas/examples/automation.json")).unwrap();
+    let validator = schema("automation.schema.json");
+    assert_valid(&validator, &example, "automation");
+    for key in ["command", "env", "callback_url", "token"] {
+        example[key] = json!("private");
+        assert!(!validator.is_valid(&example));
+        example.as_object_mut().unwrap().remove(key);
+    }
 }
