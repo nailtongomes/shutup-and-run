@@ -9,6 +9,11 @@ try { axe = require.resolve('axe-core/axe.min.js'); } catch (error) {
 }
 
 
+async function openPush(page, name) {
+  await page.locator(`#servers [data-select="${name}"]`).click();
+  await page.locator('#detail [data-push-server]').click();
+}
+
 async function checkFleet(browser, lang, width) {
   const context = await browser.newContext({
     viewport: {width, height: 900}, reducedMotion: 'reduce', bypassCSP: Boolean(axe),
@@ -66,8 +71,14 @@ async function checkFleet(browser, lang, width) {
       if (index === 2) server.code = 'MONITOR_UNREACHABLE';
       return server;
     })];
+    first.ended.jobs.push({...first.ended.jobs.at(-1), id:'f'.repeat(64), label:'Failing robot', job_key:'failing-robot',
+      reason:'exited', exit_code:1, oom_killed:false, ended_at:snapshot.now - 60});
     snapshot.observe = {findings: [{key:'disk-test', severity:'warning', since:snapshot.now, code:'OBSERVE_DISK_LOW',
-      server:first.name, hint:'Check disk space', acknowledged:false}]};
+      server:first.name, hint:'Check disk space', acknowledged:false},
+      // The same cause as the server's own line: said once.
+      {key:'down-test', severity:'warning', since:snapshot.now, code:'MONITOR_UNREACHABLE', server:'worker-3', acknowledged:false},
+      {key:'overrun-test', severity:'notice', since:snapshot.now, code:'OBSERVE_JOB_OVERRUNNING', server:first.name,
+        job:first.jobs.jobs.at(-1).id, acknowledged:false}]};
     snapshot.templates = [{name:'Queue', count:1, request:{image:'alpine:3.22'}}];
     snapshot.relays = [{name:'relay-fixture', address:'relay.example:7000', ok_at:snapshot.now,
       pcs:[{id:'relay-workstation', connected:true}]}];
@@ -97,6 +108,25 @@ async function checkFleet(browser, lang, width) {
     assert.match(await page.locator('#servers [data-select="worker-2"]').locator('..').textContent(), /Disk below minimum|Disco abaixo do mínimo/);
     assert.match(await page.locator('#servers [data-select="rpa-server"]').locator('../..').textContent(), /4\/8 (in use|em uso)/);
     assert.match(await page.locator('#coverage').textContent(), /19.*20/);
+    // With no server chosen, the work of the whole fleet, each row aimed at its own server.
+    const work = page.locator('#fleet-work tbody tr');
+    assert(await work.count() >= 1);
+    assert.match(await work.first().textContent(), /Above usual|Acima do normal/, 'a job Observation marks comes first');
+    assert.match(await page.locator('#fleet-failures').textContent(), /Failing robot/);
+    assert.equal(await page.locator('[data-tile="failures"] b').textContent(), await page.locator('#fleet-failures h2 span').textContent());
+    await page.locator('#fleet-work [data-cancel][data-server="rpa-server"]').first().click();
+    const [fleetCancel] = await Promise.all([
+      page.waitForRequest('**/api/cancel'),
+      page.locator('dialog.ask button[type=submit]').click(),
+    ]);
+    assert.equal(fleetCancel.postDataJSON().name, 'rpa-server');
+    assert.equal(await page.locator('#attention li').filter({hasText: /\bWorker 3\b|\bworker-3\b/}).count(), 1, 'one line per server and cause');
+    await page.locator('[data-tile="idle"]').click();
+    assert.equal(await page.locator('[data-tile="idle"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('.server-card:visible:not([data-rank="3"])').count(), 0);
+    await page.locator('[data-tile="all"]').click();
+    assert.equal(await page.locator('.server-card:visible').count(), 20);
+    assert.equal(await page.locator('#servers.list').count(), width === 390 ? 1 : 0, 'a phone starts with the list');
     await page.locator('#server-search').fill('Operaç');
     assert.equal(await page.locator('.server-card:visible').count(),1);
     await page.locator('#server-search').fill('rpa-server');
@@ -108,8 +138,8 @@ async function checkFleet(browser, lang, width) {
     assert.match(await page.locator('#detail').textContent(), /Recorrências indisponíveis|Recurring jobs unavailable/);
     assert.match(await page.locator('#ended-table').textContent(), /Histórico indisponível|History unavailable/);
     await page.locator('#server-filter').selectOption('all');
-    const attention = page.locator('#attention-link');
-    await attention.click();
+    if (width === 1440) await page.locator('#attention-link').click();
+    else await page.locator('#attention').scrollIntoViewIfNeeded();
     await page.waitForFunction(() => document.querySelector('#attention').getBoundingClientRect().top >= 0 &&
       document.querySelector('#attention').getBoundingClientRect().top < innerHeight);
     assert(Number(await page.locator('#attention-count').textContent()) >= 3);
@@ -143,6 +173,11 @@ async function checkFleet(browser, lang, width) {
       revision++;
       await page.locator('#servers [data-select="worker-4"]').getByText(`Worker 4 · ${revision}`).waitFor();
       assert(await page.locator('#servers [data-select="worker-1"]').evaluate(el => el === document.activeElement));
+      await page.locator('[data-view="list"]').click();
+      assert.equal(await page.locator('#servers.list .server-card').count(), 20);
+      assert.equal(await page.evaluate(() => localStorage.getItem('monitor.view')), 'list');
+      await page.locator('[data-view="cards"]').click();
+      assert.equal(await page.locator('#servers.list').count(), 0);
     }
     const repeat = page.locator('[data-repeat-row]').first();
     await repeat.locator('[data-run-repeat]').click();
@@ -173,8 +208,9 @@ async function checkFleet(browser, lang, width) {
       page.locator('dialog.ask button[type=submit]').click(),
     ]);
     assert.equal(cancelled.postDataJSON().name, 'rpa-server');
+    assert.equal(await page.locator('#servers [data-push-server]').count(), 0, 'pushing starts from the chosen server');
 
-    await page.locator('#servers [data-push-server="rpa-server"]').click();
+    await openPush(page, 'rpa-server');
     assert.match(await page.locator('#push-target').textContent(), /Operações/);
     assert.deepEqual(JSON.parse(await page.locator('#push-request').inputValue()), {});
     await page.locator('#push-send').click();
@@ -191,11 +227,15 @@ async function checkFleet(browser, lang, width) {
     await page.locator('#push-result p.ok').waitFor();
     assert.equal(targets[0].name, 'rpa-server');
     await page.locator('#servers [data-select="office-box"]').click();
+    assert.equal(await page.locator('#fleet-work').count(), 0);
+    await page.locator('#detail [data-whole-fleet]').click();
+    await page.locator('#fleet-work').waitFor();
+    await page.locator('#servers [data-select="office-box"]').click();
     assert.equal(await page.locator('#push-result').textContent(), '');
     assert.equal(await page.locator('#push-track').textContent(), '');
     assert.equal(await page.locator('#push-card').evaluate(el => el.open), false);
     if (width === 1440) {
-      await page.locator('#servers [data-push-server="rpa-server"]').click();
+      await openPush(page, 'rpa-server');
       await page.locator('#tpl-list').selectOption('Queue');
       await page.locator('#tpl-load').click();
       holdReply = true;
@@ -203,7 +243,7 @@ async function checkFleet(browser, lang, width) {
       await confirm.locator('button[type=submit]').click();
       await pushed;
       holdReply = false;
-      await page.locator('#servers [data-push-server="office-box"]').click();
+      await openPush(page, 'office-box');
       assert.equal(await page.locator('#push-send').isEnabled(), true);
       assert.equal(await page.locator('#push-result').textContent(), '');
       await page.locator('#tpl-list').selectOption('Queue');

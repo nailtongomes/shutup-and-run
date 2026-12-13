@@ -2,13 +2,18 @@
   <h1>ShuR <span class="muted">monitor</span></h1>
   <nav>
     <button id="add" type="button"></button>
-    <button id="export" type="button"></button>
-    <label class="button" id="import-label"><input id="import" type="file" accept="application/json,.json" hidden><span></span></label>
-    <a id="docs-link" href="/docs"></a>
     <a id="secrets-link" href="/secrets"></a>
     {{WEB_NAV}}
-    <a id="source-link" href="https://github.com/nailtongomes/shutup-and-run" rel="noreferrer" target="_blank">GitHub</a>
-    <button id="notify" type="button" class="small"></button>
+    <details id="more-menu" class="menu">
+      <summary data-t="more_menu"></summary>
+      <div class="menu-list">
+        <button id="export" type="button"></button>
+        <label class="button" id="import-label"><input id="import" type="file" accept="application/json,.json" hidden><span></span></label>
+        <a id="docs-link" href="/docs"></a>
+        <a id="source-link" href="https://github.com/nailtongomes/shutup-and-run" rel="noreferrer" target="_blank">GitHub</a>
+        <button id="notify" type="button" class="small"></button>
+      </div>
+    </details>
     <span class="prefs" data-prefs></span>
     <span class="version">v{{VERSION}}</span>
   </nav>
@@ -17,25 +22,33 @@
 <main id="monitor-main">
   <section class="fleet" aria-labelledby="fleet-title">
     <div class="fleet-heading">
-      <h2 id="fleet-title" data-monitor-text="fleet_title"></h2>
+      <h2 id="fleet-title" data-t="fleet_title"></h2>
       <div class="row fleet-filters">
         <input id="server-search" type="search" autocomplete="off">
         <select id="server-filter"></select>
+        <div class="view-toggle" role="group" id="server-view"></div>
         <span class="small warn" id="coverage" hidden></span>
       </div>
       <a id="attention-link" href="#attention" hidden>
-        <span aria-hidden="true">!</span> <span data-monitor-text="attention_title"></span> <strong id="attention-count"></strong>
+        <span aria-hidden="true">!</span> <span data-t="attention_title"></span> <strong id="attention-count"></strong>
       </a>
     </div>
-    <dl id="fleet-summary"></dl>
-    <div id="servers" class="servers"></div>
+    <div id="fleet-summary"></div>
+    <div class="fleet-body">
+      <div id="servers" class="servers"></div>
+      <section class="card" id="attention" tabindex="-1" aria-labelledby="attention-title" hidden>
+        <h2 id="attention-title" data-t="attention_title"></h2>
+        <ul id="attention-items"></ul>
+        <details id="attention-more" hidden><summary id="attention-more-label"></summary><ul id="attention-rest"></ul></details>
+      </section>
+    </div>
   </section>
   <section id="detail" tabindex="-1" aria-labelledby="server-heading" hidden></section>
   <details id="push-card" class="card" hidden>
     <summary><span data-t="push_title"></span> <strong id="push-target"></strong></summary>
-    <p class="small" data-monitor-text="execute_notice"></p>
+    <p class="small" data-t="execute_notice"></p>
     <div class="row">
-      <label class="push-template"><span data-monitor-text="template_label"></span> <select id="tpl-list"></select></label>
+      <label class="push-template"><span data-t="template_label"></span> <select id="tpl-list"></select></label>
       <button type="button" id="tpl-load"></button>
       <button type="button" class="push-advanced" id="tpl-save"></button>
       <button type="button" id="tpl-delete" class="danger push-advanced"></button>
@@ -43,7 +56,7 @@
     </div>
     <div class="row push-execute">
       <label><span data-t="push_count"></span> <input id="push-count" type="number" min="1" max="500" value="1"></label>
-      <button type="button" id="push-send" class="primary" data-monitor-text="execute_task"></button>
+      <button type="button" id="push-send" class="primary" data-t="execute_task"></button>
     </div>
     <div class="push-advanced">
       <div class="row">
@@ -81,10 +94,6 @@
     <div id="push-track"></div>
   </details>
   <div id="active-work"></div>
-  <section class="card" id="attention" tabindex="-1" aria-labelledby="attention-title" hidden>
-    <h2 id="attention-title" data-monitor-text="attention_title"></h2>
-    <ul id="attention-items"></ul>
-  </section>
   <div id="monitor-secondary">
     <details id="ended-card" class="card" hidden>
       <summary><h2 class="inline" data-t="ended_title"></h2> <span id="ended-summary" class="small"></span></summary>
