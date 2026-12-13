@@ -1465,3 +1465,20 @@ cannot establish ownership. Keep ambiguous resources and show the operator
 when recovery is needed. A bounded SQLite checkpoint reuses the worker's
 sampling loop and keeps weekly advice independent of the monitor's uptime.
 No admission, retry or automatic resizing policy is added.
+
+## 0.3.7 — The fleet's work on one screen
+
+With about twenty servers the monitor's home page answered "which server?"
+before "what is running, what failed, what needs me?". With no server chosen,
+it now lists the running jobs of every server that answers, each row's Log,
+screen and Cancel aimed at that server with the usual confirmation, and the
+failures of the last hour grouped by job and ending. A job that Observation
+marks (`OBSERVE_JOB_*`) is shown as above usual and listed first. Cards show
+the work (names, the longest run, the next start, failures) instead of load,
+RAM and disk, which appear only near their minimum. Every summary figure is a
+filter or a way to its list. "Needs attention" sits beside the servers, one
+line per server and cause. Pushing starts from the chosen server, not from
+each of twenty cards, and a phone starts with one line per server. Nothing is
+read or written that the page did not already read or write: the lists are
+made from `/api/state`. The cost is a longer page when no server is chosen,
+and a page that leaves out a server without a current reading, which it says.

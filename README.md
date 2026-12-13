@@ -238,9 +238,9 @@ Each job also records what it used: its CPU time, the most memory it held, the b
 
 ## The monitor: your servers and relays from your PC
 
-`shutup-and-run monitor` is a page on your own PC (`127.0.0.1:8789`, nothing to open on a server) that reads your servers with their tokens and your relays with the operator's: slots, memory and disk, what runs now with its log and a cancel button, and a burst of jobs from a template; **Reuse** on a job puts the request it was pushed with back in the form (0.2.60), and a server's repeats show with their next start and **Stop repeating**. The jobs that ended stay folded in one line, how many and how many failed, until you open them. More: [docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor).
+`shutup-and-run monitor` is a page on your own PC (`127.0.0.1:8789`, nothing to open on a server) that reads your servers with their tokens and your relays with the operator's: slots, memory and disk, what runs now with its log and a cancel button, and a burst of jobs from a template; **Reuse** on a job puts the request it was pushed with back in the form (0.2.60), and a server's repeats show with their next start and **Stop repeating**. The jobs that ended stay folded in one line, how many and how many failed, until you open them. With no server chosen (0.3.7) it lists what runs on all of them, with its log, screen and cancel, and what failed in the last hour; each figure at the top filters the servers or opens its list, and a phone shows one line per server. More: [docs/SERVER.md](docs/SERVER.md#watching-from-your-pc-shutup-and-run-monitor).
 
-![The monitor: two servers, the selected one with its slots, memory, disk, charts of the last 30 minutes and the jobs running now; the ended jobs folded in one line](docs/screenshots/en-monitor.png)
+![The monitor: the fleet's figures, each server's work on its card, the selected one with the jobs running now and its repeats; the ended jobs folded in one line](docs/screenshots/en-monitor.png)
 
 **Take control** on a running job opens its screen in a tab, with your mouse and keyboard, one job at a time: for a captcha, a second factor or a dialog a robot cannot pass. The job's image serves noVNC (`rpa-worker-selenium` with `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1`); the server needs nothing more.
 
