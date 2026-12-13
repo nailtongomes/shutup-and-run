@@ -1392,3 +1392,76 @@ Cost:
 - **Many schedules at one time wait for each other**: ten at 23:00 on four slots run four, then the next as slots free, and pushes are refused until the last has started. Spread them over the minutes, or the servers.
 - **A Linux server often runs on UTC**: `0 22 * * *` there is 19:00 in Brasília. The monitor shows the next starts on the server's clock, and SERVER.md says how to set its zone.
 - **A server before 0.3.1 refuses `cron`** (`400`, unknown field); the monitor says so before the push.
+
+## 0.3.2 — Verify delivery through an ordinary job; reconcile writes
+
+The owner requested environment delivery diagnostics, resilient cancellation
+and templates for humans and agents. A diagnostic is a normal allowlisted,
+resource-limited Linux job with a fixed Python command, not host exec or an
+endpoint that reveals container environment. It uses an ephemeral HMAC key;
+only expected fingerprints remain in monitor memory for five minutes. This
+requires a compatible prepared image, consumes a slot, and trusts that image.
+No value or stable key fingerprint goes to a result or analysis link.
+
+A proxy error cannot say whether a write happened. The browser displays a
+bounded transport error and independently reads repeat/running-job state;
+it never automatically resends DELETE. An explicit repeat DELETE can recover
+its latest run from existing history after its definition was removed. No
+second database or retry queue is added. Worker error bodies stay compatible,
+especially the empty banned 403. Correlation uses headers, with structured
+metadata on panel errors only.
+
+Image identity is the actual container's Docker configuration digest, rather
+than the current target of a mutable tag; NULL explicitly means unmeasured.
+One nullable history column preserves old rows and keeps the measurement
+useful after the container is removed. Callbacks and public views stay narrow.
+
+## Environment-only edits of repeats (0.3.3)
+
+The owner needs to rotate credentials without deleting interval or cron tasks.
+Store the existing launch request with two additive SQLite columns: an edit
+revision (legacy rows start at zero) and the last edit ID. A scheduler lock plus
+an atomic revision comparison changes only that request and those columns.
+Scheduler bookkeeping does not advance the edit revision; running containers
+are immutable. Names-only metadata plus explicit set/remove operations avoids
+loading old secrets into the browser or confusing an untouched blank with an
+empty replacement. The cost is an explicit reload after competing edits and no
+full secret-value editor. Last-edit identity permits read-only reconciliation
+of a lost reply without blindly resubmitting a mutation. Request reuse still
+uses the original pushed request and warns if the recurring environment changed.
+
+Read worker state in bounded groups of four with a per-worker time budget,
+applying results as they finish. The scope is roughly twenty connected machines;
+there is no shared queue or external coordination. Cached readings older than
+45 seconds are visibly stale, with separate last-check and last-success times.
+
+## Automation management (0.3.3)
+
+Use one SQLite configuration revision across agenda, labels, pause and
+environment edits to avoid overwriting concurrent changes. Durable pauses
+gate admission, manual starts and slot lending. Keep cron and interval limits
+separate by editing within each type. Use the existing indexed job history
+for statistics and fetch recent executions only on demand. The monitor
+summarizes cached results and stores layout preferences only in the browser.
+A portable JSON definition deliberately omits environment values, command
+arguments and callback URLs. The cost is manual configuration before sending
+a copy. No automatic retries or cross-machine scheduling are introduced.
+
+### 0.3.5 — Independent reading ages
+
+A failed optional endpoint can coexist with usable capacity. Keep the last
+good sample in memory, mark it stale and exclude stale repeats from alerts
+and client actions. A compact analysis uses the same anonymized projections
+and a second single-entry cache. This costs one small response in memory
+and prevents compact readers from evicting the full report and triggering
+extra worker requests.
+
+
+## 0.3.6 — Maintenance on shared Docker hosts
+
+Server cleanup supersedes the older daemon-wide prune policy. Removing a job
+with Docker's volume flag handles its own ephemeral data. A global prune
+cannot establish ownership. Keep ambiguous resources and show the operator
+when recovery is needed. A bounded SQLite checkpoint reuses the worker's
+sampling loop and keeps weekly advice independent of the monitor's uptime.
+No admission, retry or automatic resizing policy is added.

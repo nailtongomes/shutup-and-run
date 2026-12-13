@@ -278,3 +278,79 @@ shutup-and-run monitor web-credential [--dir DIR]
 ```
 
 Without Docker, the same binary runs it: `shutup-and-run monitor web --dir /var/lib/shutup-and-run-monitor`, as a service of yours behind the proxy. The data folder is the one `monitor.json` lives in.
+
+## Editing recurring environment variables (0.3.3)
+
+In a server's repeats table, **Edit environment** works for intervals and cron.
+Existing values remain on the worker. Each name starts as **Keep**: an untouched
+blank field does not erase a secret. Choose **Replace** to enter a new value
+(an explicit empty value is allowed), or **Remove** to delete it. Add new names
+with the name field. The confirmation lists names and operations only.
+
+Text is literal, including spaces, quotes, Unicode and `=`. Browsers normalize
+textarea line endings; for an exact CRLF value, enable **JSON string** and enter
+a JSON string such as `"first\r\nsecond"`. Stored-value references work in new
+values. Editing changes the next execution and leaves the current container,
+schedule, ID and history intact. A competing edit requires reloading. If a reply
+is lost, the panel reads the revision and edit ID instead of sending the edit
+again. Close the dialog to discard its secret drafts.
+
+The repeats table has a text filter for task name, image, selected server and
+state. Each machine shows its last successful reading and last check. A reading
+older than 45 seconds is marked stale and excluded from current overview totals.
+Polling reads at most four workers at once, publishes each result immediately,
+and gives each worker a 15-second cycle budget. Twenty healthy machines can be
+managed without a slow worker holding back the others. A `401`/`403`, including
+on an optional history read, stops that worker until an explicit operator retry.
+The monitor and public panel pages share a local SVG favicon.
+
+## Automations (0.3.3)
+
+Expand **Automations** to find a task across machines by name, client, tag,
+image, server, state or warning. Sort by attention, next start, server or client.
+**Manage** opens history and logs, schedule, labels, environment and pause
+controls. The browser remembers expanded sections. Charts and machine details
+start collapsed. Older workers still support their previous actions.
+
+Review the next three cron times using the server's reported offset. Without it
+the preview uses the monitor's clock. The worker evaluates actual future local
+times. The pause deadline uses the browser's local time. An empty deadline pauses
+until you resume. To copy a task, choose a destination and review the draft.
+An imported or duplicated definition requires a ready image. Re-enter values
+or reference stored keys and review the job key, command and callback before
+sending. They may be client-specific. Export omits commands, callbacks and
+environment values. Metadata stays in the file.
+
+The attention list reports a waiting task more than five minutes late
+(`REPEAT_OVERDUE`), three consecutive failures (`REPEAT_FAILING`), no successes
+among completed runs started over the last day for a task at least a day old
+(`REPEAT_NO_SUCCESS`), or a run beyond five minutes and three times the mean
+of at least three completed runs (`REPEAT_LONG_RUNNING`). Paused, draining
+and upgrading tasks suppress those warnings. Stale or unavailable workers
+produce one `REPEAT_SERVER_STALE` instead. These signals never launch tasks.
+
+### Server administration
+
+Open **Server administration** on the selected server to adjust its slots,
+view recent capacity changes, run filtered diagnostics and see a consultative
+capacity estimate, or clean up idle Docker resources. The local machine owner
+enables slot edits with `SHUTUP_AND_RUN_REMOTE_MAX_SLOTS` on the worker service.
+Cleanup blocks while jobs or image preparations are active. The confirmation
+describes the cleanup's scope on a shared Docker daemon.
+
+To correct a machine's visible name, select **Edit** on its server card and use
+**Save display name**. The name is stored by the monitor. The same server ID is
+used by existing templates, client links and API calls.
+
+### Compact analysis
+
+Append `?compact=1` to today's analysis link to read a small report from
+the monitor's existing samples. This takes precedence over `ended`, makes
+no worker requests and omits individual jobs and historical series.
+Both formats include `summary` and `data_quality`. The ended sample counts
+only the available rows and may differ between formats. Consult
+`ended.available` and `ended.stale` before interpreting zeros.
+`answers` describes the last poll. Check `stale` and add the elapsed time
+since `generated_at` to `last_success_age_secs` before using an older report.
+Each format has its own 60-second cache. Treat recommendations as prompts
+to investigate. Nothing is executed. Keep the link secret.

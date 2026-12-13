@@ -12,6 +12,7 @@ struct Inner {
     removed: Vec<String>,
     removed_images: Vec<String>,
     pulls: Vec<String>,
+    fail_remove: bool,
     fail_pull: bool,
     /// Dangling-image and volume prunes asked for.
     prunes: (u64, u64),
@@ -23,6 +24,8 @@ struct Inner {
     specs: Vec<StartSpec>,
     fail_list: bool,
     fail_start: bool,
+    fail_kill: bool,
+    digest: Option<String>,
     exit_on_start: Option<i64>,
     oom_on_start: bool,
     oom: std::collections::HashSet<String>,
@@ -55,6 +58,7 @@ impl MockRuntime {
                 removed: Vec::new(),
                 removed_images: Vec::new(),
                 pulls: Vec::new(),
+                fail_remove: false,
                 fail_pull: false,
                 prunes: (0, 0),
                 image_checks: 0,
@@ -63,6 +67,8 @@ impl MockRuntime {
                 specs: Vec::new(),
                 fail_list: false,
                 fail_start: false,
+                fail_kill: false,
+                digest: None,
                 exit_on_start: None,
                 oom_on_start: false,
                 oom: std::collections::HashSet::new(),
@@ -183,10 +189,19 @@ impl MockRuntime {
         self.stop_unseen(id, code).await
     }
 
+    pub async fn fail_kill(&self, yes: bool) {
+        self.inner.lock().await.fail_kill = yes;
+    }
+    pub async fn set_image_id(&self, digest: &str) {
+        self.inner.lock().await.digest = Some(digest.into());
+    }
     pub async fn fail_start(&self, yes: bool) {
         self.inner.lock().await.fail_start = yes;
     }
 
+    pub async fn fail_remove(&self, yes: bool) {
+        self.inner.lock().await.fail_remove = yes;
+    }
     pub async fn fail_pull(&self, yes: bool) {
         self.inner.lock().await.fail_pull = yes;
     }
@@ -292,6 +307,9 @@ impl Runtime for MockRuntime {
             }))
     }
 
+    async fn image_id(&self, _id: &str) -> Result<Option<String>, RuntimeError> {
+        Ok(self.inner.lock().await.digest.clone())
+    }
     async fn inspect(&self, id: &str) -> Result<Inspected, RuntimeError> {
         let inner = self.inner.lock().await;
         if inner.running.contains_key(id) {
@@ -320,6 +338,9 @@ impl Runtime for MockRuntime {
 
     async fn kill(&self, id: &str) -> Result<(), RuntimeError> {
         let mut inner = self.inner.lock().await;
+        if inner.fail_kill {
+            return Err(RuntimeError::new("kill failed"));
+        }
         inner.running.remove(id);
         inner.stopped.insert(id.to_string(), 137);
         inner.killed.push(id.to_string());
@@ -337,6 +358,9 @@ impl Runtime for MockRuntime {
 
     async fn remove(&self, id: &str) -> Result<(), RuntimeError> {
         let mut inner = self.inner.lock().await;
+        if inner.fail_remove {
+            return Err(RuntimeError::new("removal failed"));
+        }
         inner.running.remove(id);
         inner.stopped.remove(id);
         inner.removed.push(id.to_string());
@@ -350,6 +374,9 @@ impl Runtime for MockRuntime {
         Ok(ids)
     }
 
+    async fn local_image_id(&self, image: &str) -> Result<Option<String>, RuntimeError> {
+        Ok(Some(image.to_owned()))
+    }
     async fn image_in_use(&self, image: &str) -> Result<bool, RuntimeError> {
         let inner = self.inner.lock().await;
         let live = inner

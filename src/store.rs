@@ -10,6 +10,7 @@ use std::sync::Mutex;
 pub struct JobRecord {
     pub id: String,
     pub image: String,
+    pub image_id: Option<String>,
     pub job_key: Option<String>,
     pub started_at: i64,
     pub ended_at: Option<i64>,
@@ -130,6 +131,9 @@ pub struct Unfinished {
 /// history, and goes when the repeat is stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepeatRow {
+    pub paused_until: i64,
+    pub env_revision: i64,
+    pub env_edit_id: Option<String>,
     pub id: String,
     pub job_key: Option<String>,
     pub request: String,
@@ -154,10 +158,11 @@ pub struct RepeatRow {
 }
 
 /// A repeat giving its turn: `?1` now, `?2` whether pushes are refused.
-const YIELDING: &str = "?2 AND r.may_yield = 1 AND r.lent_to IS NULL AND r.next_at <= ?1
+const YIELDING: &str =
+    "r.paused_until <= ?1 AND ?2 AND r.may_yield = 1 AND r.lent_to IS NULL AND r.next_at <= ?1
    AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = r.last_job AND j.ended_at IS NULL)";
 
-const REPEAT_COLUMNS: &str = "id, job_key, request, plan, created_at, runs, failures, last_job, accounted_job, next_at, note, lent_to, may_yield";
+const REPEAT_COLUMNS: &str = "id, job_key, request, plan, created_at, runs, failures, last_job, accounted_job, next_at, note, lent_to, may_yield, env_revision, env_edit_id, paused_until";
 
 fn map_repeat(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepeatRow> {
     Ok(RepeatRow {
@@ -174,6 +179,9 @@ fn map_repeat(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepeatRow> {
         note: row.get(10)?,
         lent_to: row.get(11)?,
         may_yield: row.get::<_, i64>(12)? != 0,
+        env_revision: row.get(13)?,
+        env_edit_id: row.get(14)?,
+        paused_until: row.get(15)?,
     })
 }
 
@@ -220,6 +228,123 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn slot_state(&self) -> Result<(i64, Option<usize>), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row(
+            "SELECT revision, CASE WHEN active THEN max_slots END FROM slot_changes
+             ORDER BY revision DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get::<_, Option<u16>>(1)?.map(usize::from))),
+        )
+        .optional()
+        .map(|state| state.unwrap_or_default())
+        .map_err(sql)
+    }
+
+    pub fn enforce_slot_ceiling(&self, ceiling: Option<usize>) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "UPDATE slot_changes SET active = 0
+             WHERE revision = (SELECT MAX(revision) FROM slot_changes)
+             AND max_slots > ?1",
+            [ceiling.unwrap_or(0) as i64],
+        )
+        .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn slot_history(
+        &self,
+        limit: usize,
+        operation: Option<&str>,
+    ) -> Result<Vec<crate::capacity::Change>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut stmt = conn
+            .prepare(
+                "SELECT revision, operation_id, at, previous, max_slots FROM slot_changes
+             WHERE (?1 IS NULL OR operation_id = ?1) ORDER BY revision DESC LIMIT ?2",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![operation, limit as i64], map_slot_change)
+            .map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    pub fn change_slots(
+        &self,
+        request: &crate::capacity::Edit,
+        configured: usize,
+        ceiling: usize,
+        now: i64,
+    ) -> Result<Option<crate::capacity::Change>, StoreError> {
+        let mut conn = self.conn.lock().expect("sqlite");
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let prior = tx
+            .query_row(
+                "SELECT revision, operation_id, at, previous, max_slots FROM slot_changes
+             WHERE operation_id = ?1",
+                [&request.operation_id],
+                map_slot_change,
+            )
+            .optional()
+            .map_err(sql)?;
+        if let Some(prior) = prior {
+            return Ok((prior.revision - 1 == request.revision
+                && prior.max_slots == request.max_slots)
+                .then_some(prior));
+        }
+        let (revision, current) = tx
+            .query_row(
+                "SELECT revision, CASE WHEN active THEN max_slots END FROM slot_changes
+             ORDER BY revision DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<u16>>(1)?.map(usize::from),
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql)?
+            .unwrap_or_default();
+        if revision != request.revision {
+            return Ok(None);
+        }
+        let previous = current
+            .filter(|&value| value <= ceiling)
+            .unwrap_or(configured);
+        let change = crate::capacity::Change {
+            revision: revision + 1,
+            operation_id: request.operation_id.clone(),
+            at: now,
+            previous,
+            max_slots: request.max_slots,
+        };
+        tx.execute(
+            "INSERT INTO slot_changes (revision, operation_id, at, previous, max_slots)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                change.revision,
+                change.operation_id,
+                change.at,
+                change.previous as i64,
+                change.max_slots as i64
+            ],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "DELETE FROM slot_changes WHERE revision <= ?1",
+            [change.revision - 200],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(Some(change))
+    }
+
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -262,6 +387,14 @@ impl Store {
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS slot_changes (
+                revision INTEGER PRIMARY KEY,
+                operation_id TEXT NOT NULL UNIQUE,
+                at INTEGER NOT NULL,
+                previous INTEGER NOT NULL,
+                max_slots INTEGER NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE IF NOT EXISTS auth_failures (
                 ip TEXT PRIMARY KEY,
@@ -354,6 +487,7 @@ impl Store {
             "concurrency_key TEXT",
             "repeat TEXT",
             "label TEXT",
+            "image_id TEXT",
         ] {
             match conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {column}"), []) {
                 Ok(_) => {}
@@ -363,7 +497,13 @@ impl Store {
         }
         // `lent_to` and `may_yield`, 0.2.63: a repeat of 0.2.60 never gave
         // its turn.
-        for column in ["lent_to TEXT", "may_yield INTEGER NOT NULL DEFAULT 0"] {
+        for column in [
+            "lent_to TEXT",
+            "may_yield INTEGER NOT NULL DEFAULT 0",
+            "env_revision INTEGER NOT NULL DEFAULT 0",
+            "env_edit_id TEXT",
+            "paused_until INTEGER NOT NULL DEFAULT 0",
+        ] {
             match conn.execute(&format!("ALTER TABLE repeats ADD COLUMN {column}"), []) {
                 Ok(_) => {}
                 Err(err) if err.to_string().contains("duplicate column") => {}
@@ -398,7 +538,7 @@ impl Store {
 
     pub fn get(&self, id: &str) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
-        conn.query_row("SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total FROM jobs WHERE id = ?1", [id], map_job)
+        conn.query_row("SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs WHERE id = ?1", [id], map_job)
             .optional()
             .map_err(sql)
     }
@@ -407,7 +547,7 @@ impl Store {
     pub fn last_job(&self) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT 1",
             [],
             map_job,
         )
@@ -418,7 +558,7 @@ impl Store {
     pub fn get_by_key(&self, key: &str) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total FROM jobs WHERE job_key = ?1",
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs WHERE job_key = ?1",
             [key],
             map_job,
         )
@@ -494,7 +634,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id
                  FROM jobs WHERE ended_at IS NULL ORDER BY started_at, rowid",
             )
             .map_err(sql)?;
@@ -519,7 +659,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id
                  FROM jobs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(sql)?;
@@ -603,12 +743,32 @@ impl Store {
             return Ok(None);
         }
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total FROM jobs WHERE id = ?1",
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs WHERE id = ?1",
             [id],
             map_job,
         )
         .optional()
         .map_err(sql)
+    }
+
+    /// Latest run remains in history after its repeat is removed: a retried
+    /// cancellation must also finish stopping that same run.
+    pub fn repeat_last_job(&self, id: &str) -> Result<Option<String>, StoreError> {
+        self.conn.lock().expect("sqlite").query_row(
+            "SELECT id FROM jobs WHERE repeat = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            [id], |row| row.get(0)).optional().map_err(sql)
+    }
+
+    pub fn set_image_id(&self, id: &str, image_id: &str) -> Result<(), StoreError> {
+        self.conn
+            .lock()
+            .expect("sqlite")
+            .execute(
+                "UPDATE jobs SET image_id = ?2 WHERE id = ?1",
+                params![id, image_id],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     /// `delivered` once the callback was answered with 2xx, `failed` when
@@ -628,7 +788,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id
                  FROM jobs WHERE callback_state = 'pending' AND ended_at BETWEEN ?1 AND ?2",
             )
             .map_err(sql)?;
@@ -724,7 +884,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id
                  FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(sql)?;
@@ -970,6 +1130,8 @@ impl Store {
     /// An image that was removed: a later job with it is a new first use.
     pub fn forget_image(&self, image: &str) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
+        conn.execute("DELETE FROM meta WHERE key=?1", [format!("pull:{image}")])
+            .map_err(sql)?;
         conn.execute("DELETE FROM images WHERE image = ?1", [image])
             .map_err(sql)?;
         Ok(())
@@ -1004,7 +1166,29 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql)
     }
 
-    fn meta(&self, key: &str) -> Result<Option<String>, StoreError> {
+    pub(crate) fn worker_meta(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        self.conn.lock().expect("sqlite").execute(
+            "INSERT INTO meta(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key,value]).map_err(sql)?;
+        Ok(())
+    }
+
+    /// Include paused, cron and waiting definitions. A malformed definition
+    /// makes the whole query fail closed, without reading environment values.
+    pub(crate) fn repeat_images(&self) -> Result<Vec<String>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut q = conn
+            .prepare("SELECT DISTINCT json_extract(request,'$.image') FROM repeats")
+            .map_err(sql)?;
+        let images = q
+            .query_map([], |r| r.get(0))
+            .map_err(sql)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql)?;
+        Ok(images)
+    }
+
+    pub(crate) fn meta(&self, key: &str) -> Result<Option<String>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
             row.get(0)
@@ -1064,7 +1248,7 @@ impl Store {
     pub fn insert_repeat(&self, row: &RepeatRow) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.execute(
-            &format!("INSERT INTO repeats ({REPEAT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"),
+            &format!("INSERT INTO repeats ({REPEAT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"),
             params![
                 row.id,
                 row.job_key,
@@ -1078,7 +1262,9 @@ impl Store {
                 row.next_at,
                 row.note,
                 row.lent_to,
-                row.may_yield as i64
+                row.may_yield as i64,
+                row.env_revision,
+                row.env_edit_id,row.paused_until
             ],
         )
         .map(|_| ())
@@ -1125,6 +1311,102 @@ impl Store {
         .map_err(sql)
     }
 
+    /// Only the request and edit metadata change; scheduler bookkeeping is
+    /// preserved. SQLite's single UPDATE is the compare-and-swap boundary.
+    pub fn edit_repeat_env(
+        &self,
+        id: &str,
+        revision: i64,
+        request: &str,
+        edit_id: &str,
+    ) -> Result<bool, StoreError> {
+        self.conn.lock().expect("sqlite").execute(
+            "UPDATE repeats SET request = ?3, env_revision = env_revision + 1, env_edit_id = ?4 WHERE id = ?1 AND env_revision = ?2",
+            params![id, revision, request, edit_id]).map(|n| n == 1).map_err(sql)
+    }
+
+    pub(crate) fn configure_repeat(
+        &self,
+        row: &RepeatRow,
+        reset: bool,
+    ) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "UPDATE repeats SET request=?3, plan=?4, paused_until=?5, next_at=?6,
+        may_yield=CASE WHEN ?7 THEN 0 ELSE may_yield END, note=CASE WHEN ?7 THEN NULL ELSE note END,
+        env_revision=env_revision+1, env_edit_id=NULL WHERE id=?1 AND env_revision=?2",
+            params![
+                row.id,
+                row.env_revision,
+                row.request,
+                row.plan,
+                row.paused_until,
+                row.next_at,
+                reset
+            ],
+        )
+        .map(|n| n == 1)
+        .map_err(sql)
+    }
+
+    // Read only indexed execution fields, never stored logs or request bodies.
+    pub(crate) fn automation_history(
+        &self,
+        id: &str,
+        now: i64,
+        detail: bool,
+    ) -> Result<serde_json::Value, StoreError> {
+        use serde_json::json;
+        let conn = self.conn.lock().expect("sqlite");
+        let mut q=conn.prepare("SELECT id,started_at,ended_at,exit_code,reason FROM jobs WHERE repeat=?1 ORDER BY started_at DESC,rowid DESC").map_err(sql)?;
+        let mut rows = q.query([id]).map_err(sql)?;
+        let mut recent = Vec::new();
+        let (mut runs, mut finished, mut successes, mut streak, mut total) = (0, 0, 0, 0, 0i64);
+        let mut last = None;
+        let mut last_failure = None;
+        while let Some(row) = rows.next().map_err(sql)? {
+            let start: i64 = row.get(1).map_err(sql)?;
+            let end: Option<i64> = row.get(2).map_err(sql)?;
+            let exit: Option<i64> = row.get(3).map_err(sql)?;
+            let reason: Option<String> = row.get(4).map_err(sql)?;
+            if detail && recent.len() < 20 {
+                recent.push(json!({"id":row.get::<_,String>(0).map_err(sql)?,"started_at":start,"ended_at":end,"exit_code":exit,"reason":reason}));
+            }
+            let today = start >= now - 86400;
+            if today {
+                runs += 1;
+            }
+            if let Some(at) = end {
+                let ok = exit == Some(0) && reason.as_deref() == Some(crate::REASON_EXITED);
+                if reason.as_deref() == Some(crate::REASON_LAUNCHER) {
+                    continue;
+                }
+                if !ok && last_failure.is_none() {
+                    last_failure = Some(at);
+                }
+                if last.is_none() {
+                    if ok {
+                        last = Some(at);
+                    } else {
+                        streak += 1;
+                    }
+                }
+                if today {
+                    finished += 1;
+                    successes += i32::from(ok);
+                    total += at - start;
+                }
+            }
+            if !today && last.is_some() && (!detail || recent.len() == 20) {
+                break;
+            }
+        }
+        let mut stats = json!({"runs_24h":runs,"finished_24h":finished,"successes_24h":successes,"success_pct":(finished>0).then(||100.0*f64::from(successes)/f64::from(finished)),"average_secs":total.checked_div(i64::from(finished)),"last_success":last,"last_failure":last_failure,"consecutive_failures":streak});
+        if detail {
+            stats["recent"] = json!(recent);
+        }
+        Ok(stats)
+    }
     pub fn repeat_by_key(&self, key: &str) -> Result<Option<RepeatRow>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
@@ -1164,7 +1446,7 @@ impl Store {
     /// turn does not count: it is `yielding`.
     pub fn repeats_waiting(&self, now: i64, demand: bool) -> Result<usize, StoreError> {
         self.count_repeats(
-            "r.next_at <= ?1 AND NOT EXISTS
+            "r.paused_until <= ?1 AND r.next_at <= ?1 AND NOT EXISTS
                (SELECT 1 FROM jobs j WHERE j.id = r.last_job AND j.ended_at IS NULL)
              AND NOT EXISTS
                (SELECT 1 FROM jobs j WHERE j.id = r.lent_to AND j.ended_at IS NULL)
@@ -1508,7 +1790,7 @@ impl Store {
     pub fn managed_last(&self, name: &str) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id
              FROM jobs WHERE managed = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
             [name],
             map_job,
@@ -1685,6 +1967,7 @@ fn map_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRecord> {
     Ok(JobRecord {
         id: row.get(0)?,
         image: row.get(1)?,
+        image_id: row.get("image_id")?,
         job_key: row.get(2)?,
         started_at: row.get(3)?,
         ended_at: row.get(4)?,
@@ -1725,6 +2008,16 @@ fn map_managed(row: &rusqlite::Row<'_>) -> rusqlite::Result<ManagedRow> {
         last_started_at: row.get(10)?,
         next_attempt_at: row.get(11)?,
         note: row.get(12)?,
+    })
+}
+
+fn map_slot_change(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::capacity::Change> {
+    Ok(crate::capacity::Change {
+        revision: row.get(0)?,
+        operation_id: row.get(1)?,
+        at: row.get(2)?,
+        previous: row.get::<_, u16>(3)?.into(),
+        max_slots: row.get::<_, u16>(4)?.into(),
     })
 }
 
@@ -1775,6 +2068,36 @@ mod tests {
         Store::open(&path.join("jobs.sqlite")).unwrap()
     }
 
+    #[test]
+    fn image_identity_migration_preserves_history_and_survives_reopen() {
+        let store = temp_store();
+        store
+            .insert_running(&job("old", Some("stable-key"), 10))
+            .unwrap();
+        store
+            .finish("old", 20, Some(0), REASON_EXITED, "original logs")
+            .unwrap();
+        let path = {
+            let conn = store.conn.lock().unwrap();
+            conn.execute("ALTER TABLE jobs DROP COLUMN image_id", [])
+                .unwrap();
+            conn.path().unwrap().to_string()
+        };
+        drop(store);
+        let store = Store::open(Path::new(&path)).unwrap();
+        let before = store.get_by_key("stable-key").unwrap().unwrap();
+        assert!(before.image_id.is_none());
+        assert_eq!(before.logs.as_deref(), Some("original logs"));
+        let digest = format!("sha256:{}", "b".repeat(64));
+        store.set_image_id("old", &digest).unwrap();
+        drop(store);
+        let store = Store::open(Path::new(&path)).unwrap();
+        let after = store.get("old").unwrap().unwrap();
+        assert_eq!(after.image_id.as_deref(), Some(digest.as_str()));
+        assert_eq!(after.exit_code, before.exit_code);
+        assert_eq!(after.logs, before.logs);
+    }
+
     /// #116: the history's three files are 600 from the first start, and a
     /// stopped repeat's request (its env) is gone from all of them.
     #[cfg(unix)]
@@ -1789,6 +2112,9 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let secret = "fake-queue-secret-not-real-0123456789";
         let row = RepeatRow {
+            paused_until: 0,
+            env_revision: 0,
+            env_edit_id: None,
             id: "r1".into(),
             job_key: Some("queue-x".into()),
             request: serde_json::json!({"image": "alpine", "env": {"QUEUE_TOKEN": secret}})
@@ -1834,6 +2160,26 @@ mod tests {
             repeat: None,
             label: None,
         }
+    }
+
+    #[test]
+    fn cancellations_do_not_add_failures_or_successes() {
+        let store = temp_store();
+        for (id, start, reason, code) in [
+            ("aa", 1, REASON_EXITED, 0),
+            ("bb", 3, REASON_EXITED, 1),
+            ("cc", 5, REASON_LAUNCHER, 137),
+        ] {
+            let mut j = job(id, None, start);
+            j.repeat = Some("r".into());
+            store.insert_running(&j).unwrap();
+            store.finish(id, start + 1, Some(code), reason, "").unwrap();
+        }
+        let stats = store.automation_history("r", 9, true).unwrap();
+        assert_eq!(stats["last_success"], 2);
+        assert_eq!(stats["last_failure"], 4);
+        assert_eq!(stats["consecutive_failures"], 1);
+        assert_eq!(stats["recent"].as_array().unwrap().len(), 3);
     }
 
     #[test]
@@ -1908,5 +2254,44 @@ mod tests {
         }
         let store = Store::open(&path).unwrap();
         assert!(store.draining().unwrap());
+    }
+    #[test]
+    fn legacy_repeat_migration_and_edit_revision_survive_reopen_without_scheduler_changes() {
+        let path =
+            std::env::temp_dir().join(format!("shur-env-migration-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE repeats (id TEXT PRIMARY KEY,job_key TEXT UNIQUE,request TEXT NOT NULL,plan TEXT NOT NULL,created_at INTEGER NOT NULL,runs INTEGER NOT NULL,failures INTEGER NOT NULL,last_job TEXT,accounted_job TEXT,next_at INTEGER NOT NULL,note TEXT,lent_to TEXT,may_yield INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO repeats VALUES ('legacy','stable-key','{\"image\":\"alpine\",\"env\":{\"KEY\":\"old\"}}','{\"after_secs\":60}',10,7,2,'job-a','job-b',99,'waiting',NULL,1);").unwrap();
+        drop(db);
+        let store = Store::open(&path).unwrap();
+        let before = store.repeat("legacy").unwrap().unwrap();
+        assert_eq!(before.env_revision, 0);
+        assert_eq!(before.env_edit_id, None);
+        let mut paused = before.clone();
+        paused.paused_until = crate::repeat::NOT_DUE;
+        assert!(store.configure_repeat(&paused, true).unwrap());
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let before = store.repeat("legacy").unwrap().unwrap();
+        assert_eq!(before.paused_until, crate::repeat::NOT_DUE);
+        assert_eq!(store.repeats_waiting(1000, false).unwrap(), 0);
+        let updated = before.request.replace("old", "new");
+        assert!(store
+            .edit_repeat_env("legacy", 1, &updated, "edit-a")
+            .unwrap());
+        assert!(!store.edit_repeat_env("legacy", 1, "{}", "edit-b").unwrap());
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let mut after = store.repeat("legacy").unwrap().unwrap();
+        assert_eq!(after.env_revision, 2);
+        assert_eq!(after.env_edit_id.as_deref(), Some("edit-a"));
+        assert_eq!(after.request, updated);
+        after.request = before.request.clone();
+        after.env_revision = 1;
+        after.env_edit_id = None;
+        assert_eq!(after, before);
+        drop(store);
+        let _ = std::fs::remove_file(path);
     }
 }

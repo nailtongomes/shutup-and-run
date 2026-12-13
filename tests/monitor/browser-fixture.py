@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Run browser regressions against a disposable monitor and documented scene."""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+root = pathlib.Path(__file__).resolve().parents[2]
+binary = str(pathlib.Path(sys.argv[1]).resolve())
+with tempfile.TemporaryDirectory(prefix='sar-browser-') as tmp:
+    folder = pathlib.Path(tmp)
+    config = folder / 'shutup-and-run'
+    config.mkdir(mode=0o700)
+    token = 'demo-token-for-screenshots-0123456789'
+    book = config / 'monitor.json'
+    book.write_text(json.dumps({'servers': [
+        {'name': 'rpa-server', 'url': 'http://127.0.0.1:18905', 'token': token},
+        {'name': 'office-box', 'url': 'http://127.0.0.1:18906', 'token': token}]}))
+    book.chmod(0o600)
+    with (folder / 'fixture.log').open('w') as log:
+        scene = subprocess.Popen([sys.executable, str(root / 'scripts/monitor-scene.py'), '18905', token], stdout=log, stderr=log)
+        monitor = subprocess.Popen([binary, 'monitor', 'serve', '--port', '18895'], env={**os.environ, 'XDG_CONFIG_HOME': tmp}, stdout=log, stderr=log)
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            ready = False
+            for _ in range(300):
+                if scene.poll() is not None or monitor.poll() is not None:
+                    raise RuntimeError('fixture stopped before readiness')
+                try:
+                    with opener.open('http://127.0.0.1:18895/api/state', timeout=2) as response:
+                        ready = all(s['health'] for s in json.load(response)['servers'])
+                        if ready:
+                            break
+                except (OSError, ValueError):
+                    pass
+                time.sleep(0.1)
+            assert ready, 'fixture readiness timeout'
+            subprocess.run(['node', str(root / 'tests/monitor/browser.cjs')], env={**os.environ, 'URL': 'http://127.0.0.1:18895'}, check=True)
+        finally:
+            for process in [monitor, scene]:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()

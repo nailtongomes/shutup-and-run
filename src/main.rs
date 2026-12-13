@@ -269,7 +269,7 @@ async fn serve() -> ExitCode {
         )
         .init();
 
-    let settings = match Settings::load() {
+    let mut settings = match Settings::load() {
         Ok(settings) => settings,
         Err(err) => {
             eprintln!("shutup-and-run: {err}");
@@ -344,6 +344,19 @@ async fn serve() -> ExitCode {
     let http_plain = settings.http_plain;
     let tls_cert = settings.tls_cert.clone();
     let tls_key = settings.tls_key.clone();
+    if settings.server {
+        if let Some(raw) = std::env::var_os("SHUTUP_AND_RUN_REMOTE_MAX_SLOTS") {
+            settings.remote_max_slots = raw
+                .to_str()
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|value| (settings.max_slots..=256).contains(value));
+            if settings.remote_max_slots.is_none() {
+                tracing::warn!(
+                    "remote slot adjustment disabled: invalid SHUTUP_AND_RUN_REMOTE_MAX_SLOTS"
+                );
+            }
+        }
+    }
     let slots = settings.max_slots;
     let launcher = match Launcher::new(settings, runtime) {
         Ok(launcher) => launcher,

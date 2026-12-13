@@ -4,8 +4,8 @@
 # image prepared with POST /v1/images/pull, 40 pushes at once to 6 slots
 # (6 accepted, the rest 429 with reason and Retry-After), the same 40 again
 # (the 6 answer 200 with the same ids, nothing new starts), DELETE of each,
-# then the cleanup: refused while a job runs, and once idle it removes an
-# anonymous volume and keeps a named one. Run as root (the Docker socket).
+# then the cleanup: refused while a job runs, and once idle it keeps both
+# foreign anonymous and named volumes. Run as root (the Docker socket).
 #
 #   sudo bash tests/server/burst.sh target/release/shutup-and-run
 #
@@ -23,6 +23,9 @@ SLOTS=6
 PUSHES=40
 KEEP="sar-burst-keep-$$"
 ANON=""
+TEST_IMAGE="alpine:sar-volume-$$"
+SOURCE=""
+OWN=""
 
 cat >"$WORK/config.toml" <<TOML
 listen = "127.0.0.1:${PORT}"
@@ -44,6 +47,9 @@ cleanup() {
   if [[ -n "$WORKER_PID" ]]; then kill "$WORKER_PID" 2>/dev/null || true; fi
   wait 2>/dev/null || true
   docker ps -aq --filter label=shutup-and-run=1 | xargs -r docker rm -f >/dev/null 2>&1 || true
+  if [[ -n "$SOURCE" ]]; then docker rm -v "$SOURCE" >/dev/null 2>&1 || true; fi
+  if [[ -n "$OWN" ]]; then docker volume rm "$OWN" >/dev/null 2>&1 || true; fi
+  docker image rm "$TEST_IMAGE" >/dev/null 2>&1 || true
   docker volume rm "$KEEP" >/dev/null 2>&1 || true
   if [[ -n "$ANON" ]]; then docker volume rm "$ANON" >/dev/null 2>&1 || true; fi
   rm -rf "$WORK"
@@ -139,20 +145,40 @@ docker volume ls -q >"$WORK/before"
 docker rm "$(docker create -v /data alpine:latest true)" >/dev/null
 ANON="$(docker volume ls -q | grep -vxFf "$WORK/before" | head -1 || true)"
 docker volume create "$KEEP" >/dev/null
-push '{"image":"alpine:latest","command":["sleep","60"]}' busy
+# A VOLUME declared by the job image belongs to its container.
+SOURCE="$(docker create alpine:latest true)"
+docker commit --change 'VOLUME ["/data"]' "$SOURCE" "$TEST_IMAGE" >/dev/null
+docker rm -v "$SOURCE" >/dev/null
+SOURCE=""
+push "$(jq -nc --arg image "$TEST_IMAGE" '{image:$image,command:["sleep","60"]}')" busy
 running_id="$(jq -r .id "$WORK/busy.json")"
+# The previous burst can still hold all max_starting permits for 20s
+# after a start, even with zero used slots. Wait for the real mount.
+for _ in $(seq 1 240); do
+  OWN="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "shutup-and-run-$running_id" 2>/dev/null || true)"
+  [[ -n "$OWN" ]] && break
+  sleep 0.25
+done
+DESC="the image created its own anonymous volume"
+check test -n "$OWN"
 code="$(api -o "$WORK/clean.json" -w '%{http_code}' -X POST "$URL/v1/maintenance/cleanup")"
 DESC="the cleanup is refused while a job runs (409 JOBS_RUNNING)"
 check is "$code $(jq -r .code "$WORK/clean.json")" "409 JOBS_RUNNING"
 api -o /dev/null -X DELETE "$URL/v1/jobs/$running_id"
 wait_idle || true
+for _ in $(seq 1 100); do
+  docker volume inspect "$OWN" >/dev/null 2>&1 || break
+  sleep 0.1
+done
+DESC="the job's anonymous volume goes with its container"
+check is "$(docker volume ls -q | grep -cxF "${OWN:-none}" || true)" 0
 code="$(api -o "$WORK/clean.json" -w '%{http_code}' -X POST "$URL/v1/maintenance/cleanup")"
-DESC="once idle the cleanup runs (200) and removes volumes"
-check is "$code $(jq -r '.volumes >= 1' "$WORK/clean.json")" "200 true"
-DESC="there was an anonymous volume to remove"
+DESC="once idle the cleanup runs (200) without global volume pruning"
+check is "$code $(jq -r '.volumes == 0 and .status == "success"' "$WORK/clean.json")" "200 true"
+DESC="there is an unrelated anonymous volume"
 check test -n "$ANON"
-DESC="the anonymous volume is gone"
-check is "$(docker volume ls -q | grep -cxF "${ANON:-none}" || true)" 0
+DESC="the unrelated anonymous volume stays"
+check is "$(docker volume ls -q | grep -cxF "${ANON:-none}" || true)" 1
 DESC="the named volume stays"
 check is "$(docker volume ls -q | grep -cxF "$KEEP" || true)" 1
 DESC="the prepared image stays"

@@ -221,6 +221,14 @@ impl Runtime for BollardRuntime {
         Ok(())
     }
 
+    async fn image_id(&self, id: &str) -> Result<Option<String>, RuntimeError> {
+        self.docker
+            .inspect_container(&container_ref(id), None::<InspectContainerOptions>)
+            .await
+            .map(|info| info.image)
+            .map_err(docker_err)
+    }
+
     async fn inspect(&self, id: &str) -> Result<Inspected, RuntimeError> {
         match self
             .docker
@@ -547,6 +555,48 @@ impl Runtime for BollardRuntime {
             }
         }
         Ok(ids)
+    }
+
+    async fn local_image_id(&self, image: &str) -> Result<Option<String>, RuntimeError> {
+        match self.docker.inspect_image(image).await {
+            Ok(info) => Ok(info.id),
+            Err(e) if is_status(&e, 404) => Ok(None),
+            Err(e) => Err(docker_err(e)),
+        }
+    }
+
+    async fn remove_stopped(&self, id: &str) -> Result<bool, RuntimeError> {
+        // Resolve once and delete by immutable container ID, never by a reused
+        // name. Docker must refuse the removal if the container started again.
+        let info = match self
+            .docker
+            .inspect_container(&container_ref(id), None::<InspectContainerOptions>)
+            .await
+        {
+            Ok(info) => info,
+            Err(e) if is_status(&e, 404) => return Ok(false),
+            Err(e) => return Err(docker_err(e)),
+        };
+        if !is_ours(&info.config.and_then(|c| c.labels))
+            || !matches!(
+                info.state.and_then(|s| s.status),
+                Some(ContainerStateStatusEnum::EXITED | ContainerStateStatusEnum::DEAD)
+            )
+        {
+            return Ok(false);
+        }
+        let Some(actual) = info.id else {
+            return Ok(false);
+        };
+        let options = RemoveContainerOptionsBuilder::new()
+            .force(false)
+            .v(true)
+            .build();
+        match self.docker.remove_container(&actual, Some(options)).await {
+            Ok(()) => Ok(true),
+            Err(e) if is_status(&e, 404) => Ok(false),
+            Err(e) => Err(docker_err(e)),
+        }
     }
 
     async fn image_in_use(&self, image: &str) -> Result<bool, RuntimeError> {

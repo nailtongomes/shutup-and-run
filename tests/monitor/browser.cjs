@@ -1,0 +1,443 @@
+// Against scripts/monitor-scene.py + monitor, or an equivalent local fixture.
+// URL=http://127.0.0.1:18795 node tests/monitor/browser.cjs
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const URL = process.env.URL || 'http://127.0.0.1:18795/';
+let axe;
+try { axe = require.resolve('axe-core/axe.min.js'); } catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND') throw error;
+}
+
+
+async function checkFleet(browser, lang, width) {
+  const context = await browser.newContext({
+    viewport: {width, height: 900}, reducedMotion: 'reduce', bypassCSP: Boolean(axe),
+  });
+  await context.addInitScript(lang => {
+    localStorage.setItem('monitor.lang', lang);
+    // 0.3.4 used to store this even when it opened Observation itself.
+    localStorage.setItem('monitor.open.observe-card', '1');
+  }, lang);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  let revision = 0;
+  let releasePush;
+  let pendingPush;
+  const waitToReply = new Promise(resolve => { releasePush = resolve; });
+  const pushed = new Promise(resolve => { pendingPush = resolve; });
+  const targets = [];
+  let holdReply = false;
+  await page.route('**/api/state?*', async route => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    const [first, second] = snapshot.servers;
+    first.display_name = 'Operações';
+    first.health.slots_free = 4;
+    first.health.slots_used = 4;
+    first.health.slots_total = 8;
+    first.health.max_jobs_per_key = 1;
+    first.ended.jobs[0].reason = 'launcher_kill';
+    first.repeats.yielding = 0;
+    const failed = first.repeats.repeats.at(-1);
+    failed.stats = {...failed.stats, consecutive_failures:3};
+    failed.failures = 3;
+    failed.state = 'backoff';
+    snapshot.servers = [first, second, ...Array.from({length: 18}, (_, index) => {
+      const server = structuredClone(second);
+      server.name = `worker-${index + 1}`;
+      server.binding = server.name;
+      server.display_name = `Worker ${index + 1}${index === 3 ? " · " + revision : ""}`;
+      server.jobs = {jobs: []};
+      server.health.slots_total = 8;
+      server.health.slots_used = index % 3 === 0 ? 8 : index % 3 === 1 ? 2 : 0;
+      server.health.slots_free = 8 - server.health.slots_used;
+      if (index === 1) {
+        server.health.machine.min_free_disk_bytes = 1024 ** 3;
+        server.health.machine.disk_free_bytes = 512 * 1024 ** 2;
+        server.health.machine.shortage = null;
+      }
+      if (index === 4) {
+        server.repeats_failed = true;
+        server.ended_failed = true;
+        server.ended = null;
+      }
+      if (index === 2) server.code = 'MONITOR_UNREACHABLE';
+      return server;
+    })];
+    snapshot.observe = {findings: [{key:'disk-test', severity:'warning', since:snapshot.now, code:'OBSERVE_DISK_LOW',
+      server:first.name, hint:'Check disk space', acknowledged:false}]};
+    snapshot.templates = [{name:'Queue', count:1, request:{image:'alpine:3.22'}}];
+    snapshot.relays = [{name:'relay-fixture', address:'relay.example:7000', ok_at:snapshot.now,
+      pcs:[{id:'relay-workstation', connected:true}]}];
+    await route.fulfill({response, json:snapshot});
+  });
+  await page.route('**/api/images/state', route => route.fulfill({json:{ok:true, answer:{state:'ready'}}}));
+  await page.route('**/api/drain', route => route.fulfill({json:{ok:true}}));
+  await page.route('**/api/cancel', route => route.fulfill({json:{ok:true}}));
+  await page.route('**/api/repeats/run', route => route.fulfill({json:{ok:true,answer:{}}}));
+  await page.route('**/api/push', async route => {
+    targets.push(route.request().postDataJSON());
+    const delayed = holdReply;
+    if (delayed) { pendingPush(); await waitToReply; }
+    await route.fulfill({json:{ok:true,sent:1,asked:1,accepted:1,already_there:0,by_answer:{[delayed ? "old-response" : "202"]:1},jobs:[]}});
+  });
+
+  try {
+    await page.goto(URL);
+    await page.waitForFunction(() => document.querySelectorAll('#servers .server-card').length === 20);
+    assert.match(await page.locator('#monitor-header h1').textContent(), /^ShuR/);
+    assert.equal(await page.locator('#detail [data-drain]').count(), 0, 'a server must be chosen explicitly');
+    assert.equal(await page.locator('#observe-card').evaluate(el => el.open), false);
+    assert.equal(await page.locator('#overview').count(), 0, 'no second fleet list');
+    assert.equal(await page.locator('#servers .server-card').count(), 20);
+    const ranks = await page.locator('#servers .server-card').evaluateAll(rows => rows.map(row => Number(row.dataset.rank)));
+    assert.deepEqual(ranks, [...ranks].sort((a,b) => a-b));
+    assert.match(await page.locator('#servers [data-select="worker-2"]').locator('..').textContent(), /Disk below minimum|Disco abaixo do mínimo/);
+    assert.match(await page.locator('#servers [data-select="rpa-server"]').locator('../..').textContent(), /4\/8 (in use|em uso)/);
+    assert.match(await page.locator('#coverage').textContent(), /19.*20/);
+    await page.locator('#server-search').fill('Operaç');
+    assert.equal(await page.locator('.server-card:visible').count(),1);
+    await page.locator('#server-search').fill('rpa-server');
+    assert.equal(await page.locator('.server-card:visible').count(),1);
+    await page.locator('#server-search').fill('');
+    await page.locator('#server-filter').selectOption('attention');
+    assert.equal(await page.locator('.server-card:visible:not([data-rank="0"])').count(),0);
+    await page.locator('#servers [data-select="worker-5"]').click();
+    assert.match(await page.locator('#detail').textContent(), /Recorrências indisponíveis|Recurring jobs unavailable/);
+    assert.match(await page.locator('#ended-table').textContent(), /Histórico indisponível|History unavailable/);
+    await page.locator('#server-filter').selectOption('all');
+    const attention = page.locator('#attention-link');
+    await attention.click();
+    await page.waitForFunction(() => document.querySelector('#attention').getBoundingClientRect().top >= 0 &&
+      document.querySelector('#attention').getBoundingClientRect().top < innerHeight);
+    assert(Number(await page.locator('#attention-count').textContent()) >= 3);
+    assert(await page.locator('#attention-items button').count() >= 3);
+    await page.locator('#servers [data-select="rpa-server"]').click();
+    await page.waitForFunction(() => document.querySelector('#detail').getBoundingClientRect().top >= 0 &&
+      document.querySelector('#detail').getBoundingClientRect().top < innerHeight);
+    assert.equal(await page.locator('#detail').evaluate(el => el === document.activeElement), true);
+    assert.match(await page.locator('[data-repeat-row]').first().textContent(), /Inbox sync/);
+    if (width === 1440) {
+      const size = await page.evaluate(() => ({
+        height:document.documentElement.scrollHeight,
+        bottom:document.querySelector('#servers').getBoundingClientRect().bottom + scrollY,
+      }));
+      assert(size.bottom <= 900, JSON.stringify(size));
+      assert(size.height <= 2000, JSON.stringify(size));
+      const repeatButtons = page.locator('#repeats-card [data-run-repeat], #repeats-card [data-stop-repeat], #repeats-card [data-manage]');
+      assert(await repeatButtons.evaluateAll(buttons => buttons.every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth;
+      })), 'recurring actions fit without horizontal scrolling');
+      assert.match(await page.locator('#ended-summary').textContent(), /cancelled|canceladas/);
+      await page.locator('#ended-card summary').click();
+      await page.locator('#ended-table [data-sort="ended:ended_at"]').click();
+      assert.equal(await page.locator('#ended-table th[aria-sort="ascending"]').count(), 1);
+      assert.equal(await page.locator('button[aria-sort]').count(), 0);
+      assert.equal(await page.locator('th').evaluateAll(headers => headers.filter(th => !th.textContent.trim()).length), 0);
+      await page.locator('#ended-card summary').click();
+      // Observe a new snapshot reorder and then confirm focus is still on the same worker.
+      await page.locator('#servers [data-select="worker-1"]').focus();
+      revision++;
+      await page.locator('#servers [data-select="worker-4"]').getByText(`Worker 4 · ${revision}`).waitFor();
+      assert(await page.locator('#servers [data-select="worker-1"]').evaluate(el => el === document.activeElement));
+    }
+    const repeat = page.locator('[data-repeat-row]').first();
+    await repeat.locator('[data-run-repeat]').click();
+    const [started] = await Promise.all([
+      page.waitForRequest('**/api/repeats/run'),
+      page.locator('dialog.ask button[type=submit]').click(),
+    ]);
+    assert.equal(started.postDataJSON().name, 'rpa-server');
+
+    const pause = page.locator('#detail [data-drain="true"]');
+    const cancel = page.locator('#active-work [data-cancel]').first();
+    const push = page.locator('#detail [data-push-server]');
+    if (width === 390) {
+      for (const action of [pause, cancel, push]) {
+        const box = await action.boundingBox();
+        assert(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= width, JSON.stringify(box));
+      }
+    }
+    await pause.click();
+    const [paused] = await Promise.all([
+      page.waitForRequest('**/api/drain'),
+      page.locator('dialog.ask button[type=submit]').click(),
+    ]);
+    assert.deepEqual(paused.postDataJSON(), {name:'rpa-server',draining:true});
+    await cancel.click();
+    const [cancelled] = await Promise.all([
+      page.waitForRequest('**/api/cancel'),
+      page.locator('dialog.ask button[type=submit]').click(),
+    ]);
+    assert.equal(cancelled.postDataJSON().name, 'rpa-server');
+
+    await page.locator('#servers [data-push-server="rpa-server"]').click();
+    assert.match(await page.locator('#push-target').textContent(), /Operações/);
+    assert.deepEqual(JSON.parse(await page.locator('#push-request').inputValue()), {});
+    await page.locator('#push-send').click();
+    assert.match(await page.locator('#push-result').textContent(), /Choose a template|Escolha um modelo/);
+    assert.equal(targets.length, 0);
+    await page.locator('#tpl-list').selectOption('Queue');
+    await page.locator('#tpl-load').click();
+    await page.locator('#push-send').click();
+    const confirm = page.locator('dialog.ask');
+    assert.match(await confirm.textContent(), /runs jobs|executa tarefas/);
+    assert.match(await confirm.textContent(), /Operações/);
+    assert.equal(targets.length, 0);
+    await confirm.locator('button[type=submit]').click();
+    await page.locator('#push-result p.ok').waitFor();
+    assert.equal(targets[0].name, 'rpa-server');
+    await page.locator('#servers [data-select="office-box"]').click();
+    assert.equal(await page.locator('#push-result').textContent(), '');
+    assert.equal(await page.locator('#push-track').textContent(), '');
+    assert.equal(await page.locator('#push-card').evaluate(el => el.open), false);
+    if (width === 1440) {
+      await page.locator('#servers [data-push-server="rpa-server"]').click();
+      await page.locator('#tpl-list').selectOption('Queue');
+      await page.locator('#tpl-load').click();
+      holdReply = true;
+      await page.locator('#push-send').click();
+      await confirm.locator('button[type=submit]').click();
+      await pushed;
+      holdReply = false;
+      await page.locator('#servers [data-push-server="office-box"]').click();
+      assert.equal(await page.locator('#push-send').isEnabled(), true);
+      assert.equal(await page.locator('#push-result').textContent(), '');
+      await page.locator('#tpl-list').selectOption('Queue');
+      await page.locator('#tpl-load').click();
+      await page.locator('#push-send').click();
+      await confirm.locator('button[type=submit]').click();
+      await page.locator('#push-result p.ok').waitFor();
+      assert.deepEqual(targets.map(t => t.name), ['rpa-server', 'rpa-server', 'office-box']);
+      const current = await page.locator('#push-result').textContent();
+      const previous = page.waitForEvent('requestfinished', req => req.url().endsWith('/api/push') && req.postDataJSON().name === 'rpa-server');
+      releasePush();
+      await previous;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.locator('#push-result').textContent(), current);
+    }
+    if (axe) {
+      await page.addScriptTag({path:axe});
+      const critical = await page.evaluate(async () => (await axe.run()).violations.filter(v => v.impact === 'critical').map(v => v.id));
+      assert.deepEqual(critical, []);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+}
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
+  try {
+    for (const lang of ['en','pt']) {
+      const context = await browser.newContext({viewport:{width:1440,height:900}});
+      await context.addInitScript((lang) => {
+        localStorage.setItem('monitor.lang',lang);
+        localStorage.setItem('monitor.selected','rpa-server');
+      },lang);
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', (error) => { errors.push(error.message); console.error(error.stack); });
+      let stops = 0, probes = 0, reads = 0, readServer = null;
+      let releaseStop, stopStarted;
+      const stopReceived = new Promise(resolve=>{ stopStarted=resolve; });
+      const release = new Promise(resolve=>{ releaseStop=resolve; });
+      await page.route('**/api/repeats/stop',async route=>{stops++;stopStarted();await release;await route.fulfill({status:502,contentType:'text/html',body:'<html>Cloudflare 502 diagnostic stack</html>'});});
+      await page.route('**/api/repeats/check',route=>{readServer=route.request().postDataJSON().name;return route.fulfill({json:{ok:true,repeat_removed:true,job_ended:true}});});
+      await page.route('**/api/env/check',async route=>{probes++;await route.fulfill({json:{ok:true,id:'a'.repeat(32),state:'pending'}});});
+      await page.route('**/api/env/result',async route=>{ reads++;
+        if (reads === 1) await route.fulfill({status:502,contentType:'text/html',body:'<html>temporary proxy failure</html>'});
+        else await route.fulfill({json:{ok:true,state:'complete',variables:[{name:'API_KEY',state:'equal'}]}});
+      });
+      await page.route('**/api/state?*', async route => {
+        const response = await route.fetch();
+        const snapshot = await response.json();
+        const server = snapshot.servers.find(entry => entry.name === 'rpa-server');
+        if (server?.health) server.health.capacity_admin = true;
+        await route.fulfill({response, json:snapshot});
+      });
+      await page.goto(URL);
+      await page.waitForSelector('#jobs-card');
+      assert.equal(await page.locator('link[rel=icon]').getAttribute('href'),'/favicon.svg');
+      const icon=await context.request.get((process.env.URL || 'http://127.0.0.1:18795')+'/favicon.svg');
+      assert.equal(icon.status(),200); assert.match(icon.headers()['content-type'],/image\/svg\+xml/);
+      assert.match(await icon.text(),/<svg/);
+      await page.locator('#automations-card > summary').click();
+      await page.locator('#more-card > summary').click();
+      await page.waitForFunction(()=>localStorage.getItem('monitor.open.more-card')==='1');
+      await page.reload();
+      await page.waitForSelector('#jobs-card');
+      assert(await page.locator('#more-card').evaluate(e=>e.open));
+      assert(await page.locator('#automations-card').evaluate(e=>e.open));
+      await page.locator('[data-edit="rpa-server"]').first().click();
+      await page.locator('input[name=display_name]').fill('Operações RPA');
+      await page.locator('#save-display-name').click();
+      await page.locator('#servers [data-select="rpa-server"]').getByText('Operações RPA').waitFor();
+      await page.reload();
+      await page.locator('#servers [data-select="rpa-server"]').getByText('Operações RPA').waitFor();
+      let slotWrites = 0;
+      let changedSlotOperation;
+      let weekly = false;
+      let cleanups = 0;
+      await page.route('**/api/server-admin', async route => {
+        const {name, binding, command} = route.request().postDataJSON();
+        assert.equal(name, 'rpa-server');
+        assert.ok(binding);
+        if (command.action === 'checks') return route.fulfill({json:{ok:true, answer:{
+          capacity:{effective_max_slots:4, local_max_slots:8, revision:2},
+          checks:{docker_available:true, memory_available_bytes:1024},
+          worker:weekly ? {status:'healthy',maintenance:{last_success:1700000000},history:[{at:1700000000,status:'success',containers:2,images:0,logs:1,errors:0,freed_bytes:42}],
+            week:{coverage_percent:94,slots_peak:4,no_slots:5,completed:12,application_failures:1,oom_killed:0,timeouts:0,decision:'KEEP_CURRENT'}} : undefined,
+          recommendation:{sample_size:10,suggested_max_slots:6}
+        }}});
+        if (command.action === 'slots') {
+          slotWrites++;
+          assert.equal(command.max_slots, 6);
+          assert.equal(command.revision, 2);
+          changedSlotOperation = command.operation_id;
+          return route.fulfill({status:502,contentType:'text/html',body:'<html>reply lost</html>'});
+        }
+        if (command.action === 'history') {
+          assert.equal(command.operation_id, changedSlotOperation);
+          return route.fulfill({json:{ok:true, answer:{changes:[{operation_id:changedSlotOperation}]}}});
+        }
+        assert.equal(command.action, 'cleanup');
+        cleanups++;
+        return route.fulfill({json:{ok:false,status:409,answer:{code:'JOBS_RUNNING'}}});
+      });
+      await page.locator('#server-admin-card > summary').click();
+      await page.locator('#admin-checks').click();
+      await page.locator('#server-admin-result').getByText(/Suggested capacity: 6|Capacidade sugerida: 6/).waitFor();
+      weekly = true;
+      await page.locator('#admin-checks').click();
+      await page.locator('#server-admin-result').getByText(/94%/).waitFor();
+      await page.locator('#server-admin-result summary').click();
+      await page.locator('#server-admin-result').getByText(/2 cont/).waitFor();
+      assert.doesNotMatch(await page.locator('#server-admin-result').innerText(), /Suggested capacity|Capacidade sugerida/);
+      await page.locator('#admin-slots').click();
+      await page.locator('dialog.ask input').fill('6');
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('#server-admin-result').getByText(/Capacity saved|Capacidade salva/).waitFor();
+      assert.equal(slotWrites, 1);
+      await page.locator('#admin-cleanup').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('#server-admin-result').getByText(/still running|ainda está executando/).waitFor();
+      assert.equal(cleanups, 1);
+      await page.locator('#fleet-filter').fill('queue-x');
+      assert.equal(await page.locator('#fleet-list tbody tr').count(),1);
+      const definition={schema_version:1,image:'alpine',repeat:{after_secs:300},required_env:['API_KEY'],job_key:'queue-x'};
+      let edits=0;
+      await page.route('**/api/automations/manage',route=>{
+        const {name,id,edit}=route.request().postDataJSON();
+        assert.equal(name,'rpa-server');
+        if(edit){
+          edits++;assert.deepEqual(edit,{revision:1,paused:true});
+          return route.fulfill({json:{ok:true,data:{id,revision:2}}});
+        }
+        return route.fulfill({json:{ok:true,data:{id,revision:1,paused:false,definition,history:{runs_24h:5,recent:[]}}}});
+      });
+      await page.locator('[data-fleet]').first().click();
+      await page.locator('#auto-pause').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('#automation-dialog').waitFor({state:'hidden'});
+      assert.equal(edits,1);
+      await page.route('**/api/images/state',route=>route.fulfill({json:{ok:true,answer:{state:'ready'}}}));
+      await page.locator('#fleet-file').setInputFiles({name:'task.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(definition))});
+      await page.locator('#auto-target').selectOption('office-box');
+      await page.locator('#auto-copy').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('#push-request').waitFor();
+      assert.deepEqual(JSON.parse(await page.locator('#push-request').inputValue()).env,{API_KEY:''});
+      assert.deepEqual(JSON.parse(await page.locator('#required-env').inputValue()),{API_KEY:false});
+      await page.locator('#push-card > summary').click();
+      await page.locator('[data-select="rpa-server"]').first().click();
+      await page.locator('#automations-card > summary').click();
+      const search=page.locator('#repeat-search');
+      await search.fill('definitely-no-task');
+      assert.equal(await page.locator('[data-repeat-row]:visible').count(),0);
+      await search.focus();
+      await page.waitForResponse('**/api/state?*');
+      await page.waitForFunction(() => document.activeElement?.id === 'repeat-search');
+      assert.equal(await search.inputValue(),'definitely-no-task');
+      assert(await search.evaluate(el=>el===document.activeElement));
+      await search.fill('');
+      let metadata={id:await page.locator('[data-edit-repeat]').first().getAttribute('data-edit-repeat'),revision:0,edit_id:null,names:['API_KEY','KEEP','OLD']};
+      let saves=0, submitted;
+      const secret=' \r\n"ação🔑\\$= ';
+      const metaReply=()=>({ok:true,environment:metadata,binding:'stable-target',server_url:'http://127.0.0.1:18905'});
+      await page.route('**/api/repeats/environment',route=>route.fulfill({json:metaReply()}));
+      await page.route('**/api/repeats/environment/save',async route=>{
+        saves++; submitted=route.request().postDataJSON();
+        assert.equal(submitted.binding,'stable-target');
+        if(saves===1) {
+          metadata={...metadata,revision:1,edit_id:submitted.patch.edit_id,names:['API_KEY','EMPTY','KEEP']};
+          await route.fulfill({status:502,contentType:'text/html',body:'<html>lost reply after applying update</html>'});
+        } else {
+          metadata={...metadata,revision:2,edit_id:'another-editor'};
+          await route.fulfill({status:409,json:{ok:false,code:'REPEAT_ENV_CONFLICT',error:'revision conflict'}});
+        }
+      });
+      await page.locator('[data-edit-repeat]').first().click();
+      await page.locator('#repeat-env-rows [data-name="API_KEY"]').waitFor();
+      const row=n=>page.locator(`#repeat-env-rows [data-name="${n}"]`);
+      assert.equal(await row('KEEP').locator('select').inputValue(),'keep');
+      assert.equal(await row('KEEP').locator('textarea').inputValue(),'');
+      assert(await row('KEEP').locator('textarea').isDisabled());
+      await row('API_KEY').locator('select').selectOption('set');
+      await row('API_KEY').locator('[data-json]').check();
+      await row('API_KEY').locator('textarea').fill(JSON.stringify(secret));
+      await row('OLD').locator('select').selectOption('remove');
+      await page.locator('#repeat-env-name').fill('EMPTY');
+      await page.locator('#repeat-env-add').click();
+      await page.locator('#repeat-env-save').click();
+      const preview=await page.locator('dialog.ask').textContent();
+      assert(!preview.includes('ação') && !preview.includes('literal'), 'preview contains only names');
+      assert(await row('API_KEY').locator('select').isDisabled());
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.waitForFunction(()=>/Revision 1 saved|Revisão 1 salva/.test(document.getElementById('repeat-env-note').textContent));
+      assert.equal(saves,1,'lost reply must only be followed by a read');
+      assert.deepEqual(submitted.patch.set,{API_KEY:secret,EMPTY:''});
+      assert.deepEqual(submitted.patch.remove,['OLD']);
+      assert.equal(await row('API_KEY').locator('textarea').inputValue(),'','saved drafts are cleared');
+      await row('API_KEY').locator('select').selectOption('set');
+      await row('API_KEY').locator('textarea').fill('competing-value');
+      await page.locator('#repeat-env-save').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.waitForFunction(()=>/Another edit|Outra edição/.test(document.getElementById('repeat-env-note').textContent));
+      assert.equal(saves,2,'conflict must never overwrite or auto-resubmit');
+      assert(await page.locator('#repeat-env-save').isDisabled());
+      await page.locator('#repeat-env-reload').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.waitForFunction(()=>!document.getElementById('repeat-env-save').disabled);
+      assert.equal(await row('API_KEY').locator('textarea').inputValue(),'');
+      await page.locator('#repeat-env-close').click();
+      const stop = page.locator('[data-stop-repeat]').first();
+      await stop.click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await stopReceived;
+      // Switching cards while DELETE is in flight must not reconcile another server.
+      await page.locator('[data-select="office-box"]').first().click();
+      releaseStop();
+      await page.waitForFunction(()=>[...document.querySelectorAll('.toast')].some(e=>/Repeat removed and its execution ended|Repetição removida e execução encerrada/.test(e.textContent)));
+      const toast=await page.locator('.toast').last().textContent();
+      assert(!toast.includes('<html>') && !toast.includes('diagnostic stack'));
+      assert.equal(stops,1);
+      assert.equal(readServer,"rpa-server");
+      await page.locator('#push-card > summary').click();
+      await page.locator('#push-request').fill(JSON.stringify({image:'python:3-alpine',env:{API_KEY:'{{kv.KEY}}'}}));
+      await page.locator('#env-check').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.waitForFunction(()=>document.getElementById('env-check-result').textContent.includes('HTTP_INVALID_RESPONSE'));
+      await page.locator('#env-check-read').click();
+      await page.waitForFunction(()=>/API_KEY: (identical|idêntico)/.test(document.getElementById('env-check-result').textContent));
+      assert.equal(probes,1);
+      assert.equal(errors.length,0,errors.join('\n'));
+      await context.close();
+      for (const width of [1440, 390]) await checkFleet(browser, lang, width);
+      console.log(`PASS: ${lang} UI: favicon, filtering, exact env edits, 502 reconciliation and conflicts; cancellation and diagnostics; no JS errors`);
+    }
+  } finally { await browser.close(); }
+})().catch(error=>{console.error(error);process.exitCode=1;});

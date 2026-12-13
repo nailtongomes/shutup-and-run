@@ -309,3 +309,26 @@ Para fechar mais, quando quiser:
 ## Segurança, em uma linha
 
 Tudo com o relay em TLS, sem cair para texto claro; o token do operador só no monitor, o dos PCs nos convites privados; cada PC com a sua senha; nenhum PC do convite público usado sem a sua aprovação; os sinais de abuso no monitor, com suspensão em um clique. Os riscos que ficam e os próximos passos estão em [INTERNET.md, Risks](INTERNET.md#risks-and-what-is-left-out).
+
+## Automações no monitor (0.3.3)
+
+Abra **Automações** para filtrar a frota por tarefa, imagem, cliente, etiqueta,
+servidor, estado ou aviso. O navegador memoriza as seções abertas e fechadas.
+Em **Gerenciar**, consulte as últimas 20 execuções e seus logs, altere cliente,
+etiquetas, ambiente e agenda ou pause a recorrência. A execução atual termina
+normalmente. A pausa sem data permanece até a retomada. A data informada usa
+o fuso do navegador. Ao retomar, um intervalo em espera fica disponível
+imediatamente. O cron segue o próximo horário futuro do servidor.
+
+A edição mantém o tipo de agenda. A prévia mostra os próximos três horários
+com o deslocamento informado pelo servidor ou, se indisponível, o do monitor.
+A taxa de sucesso e a média usam execuções concluídas iniciadas nas últimas
+24 horas. O resumo administrativo em `/api/automations` indica atrasos acima
+de cinco minutos, três falhas seguidas, ausência de sucesso em um dia com
+execuções concluídas, duração acima do triplo da média e dados desatualizados.
+
+Para duplicar, selecione o destino e revise o rascunho. Também é possível
+exportar e importar um [arquivo JSON](schemas/examples/automation.json).
+Os metadados ficam no arquivo. Valores das variáveis, comando e callback
+precisam ser configurados no destino. Confira a imagem, a chave da tarefa e as
+credenciais do cliente antes de confirmar o envio. Importar não inicia tarefas.

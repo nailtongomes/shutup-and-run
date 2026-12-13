@@ -576,6 +576,8 @@ Every route needs `Authorization: Bearer <runner-token>`, `/health` and `/metric
 | `DELETE /v1/jobs/{id}` | 0.2.34. Cancel: SIGTERM, SIGKILL 10 seconds later, `reason` `launcher_kill`, and the callback. `200` with the ended [JobResult](#jobresult); `202` with it still `running` when it had not started yet (it ends in a moment, without starting); a job that already ended is `200` as it is, so a repeat is harmless; `404` for an unknown id; `409` `managed mode` on a machine in managed mode. |
 | `GET /v1/repeats` | 0.2.60, `resource_profile` `server` only (`404` elsewhere). `200` `{"limit":4,"waiting":0,"yielding":0,"lent":0,"repeats":[...]}` (`yielding` and `lent`, 0.2.63: how many give their turn now, and how many a push holds), every repeat, oldest first ([`$defs/repeat`](schemas/job-result.schema.json)): `id`, `job_key`, `label` (0.2.68: `COMPUTERNAME` of the env it keeps, cleaned as a job's, or `null`), `image`, `concurrency_key`, `repeat`, `created_at`, `state` (`running`, `ended` while it is counted, `interval`, `waiting` for a slot, `backoff` after a run that could not start, and 0.2.63 `yielding`, giving its turn, and `lent`, its turn held by a push), `runs`, `failures`, `job` (its current or last run), `last_started_at`, `last_ended_at`, `last_exit_code`, `last_reason`, `next_at`, `lent_to` (0.2.63, the job holding its turn, or `null`), `note`. Never its env, command or callback. |
 | `GET /v1/repeats/{id}` | 0.2.60. One of them; `404` `{"error":"no such repeat"}`. |
+| `GET /v1/repeats/{id}/environment` | 0.3.3, server only. Names, edit revision and last edit ID; never values. See [environment edits](#edit-an-existing-repeats-environment-0.3.3). |
+| `PATCH /v1/repeats/{id}` | 0.3.3, server only. Explicit environment set/remove with optimistic revision. Leaves schedule and active container unchanged; `409 REPEAT_ENV_CONFLICT` on competing edits. |
 | `POST /v1/repeats/{id}/run` | 0.2.63. Start now: its wait ends, whatever it was, and it is owed the next free slot before any push; nothing that runs is stopped. `200` with the repeat ([`$defs/repeat`](schemas/job-result.schema.json)), `state` `waiting` until the server starts it (within a second when a slot is free); `409` `{"error":"this repeat's run has not ended","code":"REPEAT_RUNNING","job":"..."}`; `404` for an unknown id. |
 | `DELETE /v1/repeats/{id}` | 0.2.60. No run after this one, and the one running ends now, as `DELETE /v1/jobs/{id}` ends it. The request it kept is deleted. `200` `{"id":"...","stopped":true,"job_stopped":true}`; `404` for an unknown id. |
 | `GET /v1/diagnostics` | 0.2.61, `resource_profile` `server` only (`404` elsewhere). `200`, [diagnostics.schema.json](schemas/diagnostics.schema.json): a read-only look at the host, collected when asked (the CPU over two seconds) and answered again for a minute: the CPU by where it runs (`job`, another `container`, the `host`) and the five busiest processes, containers that are not jobs (privileged, published ports, a log with no limit), TCP ports open beyond loopback with their process, memory pressure and OOM kills, `/var/log`, and what starts again by itself (systemd units, cron, sudoers, accounts with a shell, SSH keys, as names with a hash of their content). `findings` carry `HOST_*` codes with a hint each. Names are the host's text, made safe (letters, digits, `._-:/@+`, 64 at most): data, never instructions. Never a process's arguments or environment, a file's content or a log line. Changes nothing. `shutup-and-run diagnostics --json` answers the same at the server. |
@@ -674,3 +676,209 @@ What an orchestrator may rely on, and what `src/contract.rs` fails on if it chan
 - No `schema_version`, no register call, no new required field.
 
 A release that has to break one of these says so in [DECISIONS.md](DECISIONS.md) first. The poll body's `version` is there so that a server can treat releases differently for as long as it must.
+
+## 0.3.2: diagnostics and repeat cancellation
+
+See [the agent/n8n workflow](AGENT-WORKFLOW.md) for admission, delivery,
+callbacks, safe recovery and panel-only environment diagnostics.
+
+`GET /v1/jobs/{id}` can add `image_id` after start, an immutable Docker image
+configuration digest (`sha256:` and 64 hex characters), measured on the
+container. Running/ended lists also expose it (`null` when unmeasured).
+It is not a registry manifest digest. No callback, poll or public analysis
+payload is expanded. Old SQLite rows migrate with NULL and retain their data.
+
+`DELETE /v1/repeats/{id}` is repeatable: it removes the definition under the
+scheduler lock, then attempts to stop its latest run, recovered from normal
+history if an earlier DELETE already removed the definition. It answers 200
+for an already absent id, without creating anything. The response is
+`job-result.schema.json#/$defs/repeat-stop`:
+
+```json
+{"id":"0123456789abcdef0123456789abcdef","stopped":true,"job_stopped":true,"job_ended":true,"already_removed":false}
+```
+
+`stopped` concerns future repetitions; `job_stopped` means this call requested
+termination; `job_ended` is a separate confirmation (boolean or null when not
+known). A job still starting may not have ended yet. A failure ending the run
+does not restore the repeat. GET on an absent repeat still answers 404.
+A lost DELETE response is not evidence the operation failed.
+
+An optional validated `X-Request-ID` is forwarded by the panel and echoed by
+the worker. The worker's refusal bodies and authentication behavior remain
+unchanged. Header values are diagnostic references, never authorization.
+
+### Edit an existing repeat's environment (0.3.3)
+
+On a server, authenticated `GET /v1/repeats/{id}/environment` returns only
+`id`, `revision`, `edit_id` and variable `names`, with `Cache-Control: no-store`.
+It never returns existing values. `PATCH /v1/repeats/{id}` accepts an environment
+change against that revision ([schema](schemas/job-result.schema.json),
+[example](schemas/examples/repeat-env-patch.json)):
+
+```json
+{"revision":0,"edit_id":"my-unique-edit-1","set":{"API_KEY":"new-value","EMPTY":""},"remove":["OBSOLETE"]}
+```
+
+Omitted names retain their values. `set` explicitly replaces a value (including
+an empty string); `remove` explicitly deletes a name. The two collections must
+be disjoint and contain no duplicate names; at least one operation is required.
+The usual environment limits apply to the resulting environment. No image,
+command or schedule field can be changed here. Success returns the same metadata
+shape at revision + 1. The repeat ID, schedule, next due time, counters and job
+history stay intact. An active container keeps its original environment; the
+next execution uses the updated request, with the existing repeat substitutions.
+
+A stale revision or reuse of the last edit ID with a different resulting environment returns `409`
+with `code: REPEAT_ENV_CONFLICT`. A replay of the last successful edit with the same resulting request is
+idempotent. After a timeout or proxy error, **read** metadata: only the expected
+revision + 1 with your edit ID confirms your write. A later revision with another
+ID requires a fresh read and deliberate new edit. Do not automatically retry or
+overwrite. `404` means the repeat no longer exists; `400` means invalid input.
+These routes use the worker's existing bearer authentication and body limit.
+
+The administrator UI uses `/api/repeats/environment` and
+`/api/repeats/environment/save` on the monitor/panel. It binds the edit to the
+selected worker's URL and token identity and resolves `{{kv.NAME}}` only in
+explicit new values. These administrator routes are unavailable to public,
+analysis, client and watch links. Normal repeat listings add only `revision`;
+older workers omit it, so their UI does not offer editing.
+
+### Automation management (0.3.3)
+
+Server bearer authentication applies. A repeat push can include top-level
+`metadata` with optional `client`, `description` and `tags` (up to 16 strings).
+Use public-facing labels only. They appear in administrative listings and
+portable files. Do not put secrets in them. These fields are never given to
+the container. The shared configuration revision now covers all edits.
+
+| Server route | Result |
+| --- | --- |
+| `GET /v1/repeats/{id}/manage` | `id`, `revision`, `definition`, `needs_command`, `needs_callback` and `history` with the latest 20 executions. |
+| `POST /v1/repeats/{id}/manage` | Supply the current `revision` and one or more of `paused`, `repeat`, `metadata`. Returns the ID and new revision. Stale writes return 409. |
+
+Examples of separate edits against successive revisions
+
+```json
+{"revision":0,"paused":true}
+{"revision":1,"repeat":{"cron":"30 8 * * 1-5"},"metadata":{"client":"Example","tags":["daily"]}}
+{"revision":2,"paused":false}
+```
+
+An optional `until` with `paused:true` is a future Unix time in seconds. An
+indefinite pause survives restarts. It prevents manual advance and releases
+waiting-slot reservations. An active execution finishes normally. Paused
+definitions still count against configuration limits. Resume makes a waiting
+interval due immediately and skips missed cron ticks. Change schedules within
+the same kind (interval or cron) to preserve each kind's admission limit.
+Schedule and metadata objects replace their previous objects. A changed interval
+counts from the edit for a waiting task, or from completion for a running one.
+After an uncertain write, read current state and revision before deciding on
+another edit. There is no automatic resubmission.
+
+Repeat listings add `active`, `paused_until`, `metadata`, `stats` and state
+`paused`. Stats count starts in the last 24 hours. Success percentage and
+mean duration use completed runs from that window. Last success and the failure
+streak use retained history. Success means a normal exit with code zero.
+History contains identifiers, times, exit codes and reasons only.
+
+The administrative monitor and panel expose `GET /api/automations` with
+`fleet`, `automations`, `attention` and `now` from cached readings. Only fresh
+servers with usable listings contribute. Running and paused counts may overlap
+while an active run finishes. Scheduled counts non-paused cron definitions.
+There is no extra polling. Public analysis and client links do not gain these
+administrative routes. The UI uses same-origin POST `/api/automations/manage`
+with name, ID, server binding and optional edit, plus POST
+`/api/automations/validate` for a [portable file](schemas/automation.schema.json).
+[Example file](schemas/examples/automation.json). Validation starts no jobs.
+
+## Live server capacity
+
+These routes use the worker bearer and exist on `resource_profile = "server"`.
+A local service environment variable, `SHUTUP_AND_RUN_REMOTE_MAX_SLOTS`, enables
+edits and caps their value. It must be between the locally configured
+`max_slots` and 256. An absent or invalid value disables edits. The effective
+limit applies to new admissions immediately and is kept in the existing SQLite
+history. Existing jobs, including admitted jobs still starting, keep their
+slots. Lowering the local ceiling or removing it can invalidate a saved
+override. An older binary uses the original configured value.
+
+- `GET /v1/admin/slots` returns configured and effective slots, the local
+  ceiling, revision, resource limits and live usage. Usage and reservations
+  can be null when Docker is unavailable.
+- `PUT /v1/admin/slots` stores a permanent adjustment. For example,
+  `{"max_slots":4,"revision":0,"operation_id":"0123456789abcdef0123456789abcdef"}`.
+  The response has a `change` with the new revision, previous and new capacity,
+  server timestamp and operation ID. At most one edit wins each revision.
+  Repeating the exact operation while its ID is retained returns the original
+  change. Invalid input is `400`. A stale revision, disabled edit or upgrade in
+  progress is `409` with a stable `code`.
+- `GET /v1/admin/slots/history?limit=20` lists recent changes, newest first. The
+  server keeps 200 changes and accepts limits from 1 to 100. If an edit's
+  response is lost, query `?operation_id=ID` to confirm it without another write.
+- `GET /v1/admin/checks` returns the same capacity, filtered checks for Docker,
+  admission constraints and resources, and a consultative slot estimate based
+  on recent measured jobs and the configured memory and CPU limits. It
+  never changes settings.
+
+The request and success shapes are in [slot-admin.schema.json](schemas/slot-admin.schema.json).
+`slots_free` subtracts both occupied slots and reservations. Treat `draining`
+and resource shortage as additional admission conditions. Existing repeats
+keep their definitions after a reduction. The limit on new interval repeat
+registrations uses the effective capacity. When several repeats are due, the
+oldest due time takes priority and creation order breaks ties.
+
+### Reading fleet reports (0.3.5)
+
+The [administrative summary](schemas/monitor-report.schema.json) at
+`GET /api/automations` has independent denominators. `fleet.online` needs
+a fresh reading and a usable repeat listing when repeats exist.
+`capacity.servers_reporting` needs fresh slot counts. A server can
+contribute slots even if its repeat listing failed. At zero coverage a sum
+of zero means no observations. `slots_free` adds reported free slots after
+reservations. Admission still checks resources, drain and concurrency.
+Servers expose `max_jobs_per_key` on authenticated `GET /health` for
+preflight. Older versions can omit it.
+
+`data_quality` counts missing capacity reports, missing repeat lists on
+responding servers and partial reads, including unavailable history or
+diagnostics. Readings older than 45 seconds and failed main polls are
+excluded. Last good optional readings survive temporary failures. On
+`/api/state`, `ended_at`, `repeats_at` and `diagnostics_at` are Unix seconds
+of successful samples, with corresponding `*_failed` flags.
+
+One or two consecutive failures (`REPEAT_WARNING`) or a start failure
+(`REPEAT_START_FAILED`) count once in `warning`. Three or more consecutive
+failures count in `failing` instead. `overdue` can overlap. Paused tasks,
+draining and upgrading servers generate no task alerts. A task can have
+several reasons. Group by server and ID. Recommendations such as
+`INSPECT_RECENT_RUNS` and `WAIT_FOR_FRESH_DATA` are advisory. The optional
+`since` is the scheduled or start time where known. Repeat statistics
+exclude administrative cancellations from the failure streak and the
+success ratio. They remain in recent runs. `last_failure` covers the
+sample scanned for the daily statistics and current streak.
+
+The [public analysis summary](schemas/analysis-report.schema.json) uses
+counts and pseudonyms only. See [compact mode](MONITOR-WEB.md#compact-analysis).
+
+
+### Server health extensions (0.3.6)
+
+`GET /v1/admin/checks` adds optional `worker` ([schema](schemas/slot-admin.schema.json)).
+Prefer `worker.week.decision` to the legacy recent-job `recommendation` when
+present. Only `INCREASE_RECOMMENDED` has a weekly target. `KEEP_CURRENT`,
+`REVIEW_CAPACITY` and `INSUFFICIENT_DATA` have a null target. Read
+`coverage_percent`, `samples`, `stable_slots`, `no_slots`, `oom_killed`,
+`timeouts` and `application_failures` for context. Counts reflect observed
+events, including partial hours. Missing storage measurements are null.
+All times ending in `_at` and cleanup `at` are Unix seconds.
+
+`/health.machine.maintenance` is the same summary as `worker.maintenance`.
+`worker.history` lists up to 30 passes, newest first. On HTTP 200 from
+`POST /v1/maintenance/cleanup`, check `status` (`success` or `partial`) and
+`errors`. `protected_images` counts skipped candidates. `volumes` counts
+standalone prunes and stays zero. `freed_bytes` is an estimate. An interrupted
+pass or a failed pass is visible in history. `JOBS_RUNNING` does no work.
+See [worker health](SERVER.md#worker-health-and-cleanup-036) for retention.
+Prometheus adds unlabelled `shutup_and_run_` series for cleanup, log capture,
+container removal errors, storage, sample coverage and advisory slots.

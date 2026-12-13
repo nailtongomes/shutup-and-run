@@ -368,3 +368,47 @@ Not exercised: anything on Windows. There the commands are forwarded into the WS
 - [ ] A disabled container does not start, not even with `managed start` (on purpose). For one run of a disabled one: `managed enable NAME`, `managed start NAME`, `managed disable NAME`; the run in progress finishes.
 
 Managed mode is also the easiest way to test a Windows PC without a poll URL: the checks in [WINDOWS-PENDING.md](WINDOWS-PENDING.md) that need a job running take a `once` container started with `managed start`.
+
+## Monitor transport and exact environment (0.3.2)
+
+`node --test tests/monitor/net.mjs` covers proxy HTML, malformed JSON,
+interrupted response bodies, timeouts and structured refusals without a DOM.
+`python3 tests/monitor/env-check.py target/debug/shutup-and-run` starts its own
+worker/monitor and verifies exact environment delivery and repeat cancellation
+with real Docker. It pulls `python:3-alpine` and removes only its own jobs.
+
+With the Playwright package installed, run
+`CHROMIUM=/path/to/chromium python3 tests/monitor/browser-fixture.py target/debug/shutup-and-run`.
+It starts the documented scene and a disposable monitor on ports 18895 and
+18905–18907, checks English/Portuguese desktop/mobile flows, reconciles HTML
+502 without resending DELETE (including a server switch while cancelling),
+and re-reads an interrupted environment diagnostic without launching a second
+job. The fixture stops its own processes. CI runs all three checks; its browser
+uses pinned Playwright tooling in RUNNER_TEMP and the runner's installed Chrome.
+
+## Recurring environment edits and fleet polling (0.3.3)
+
+Rust regressions cover legacy SQLite migration and reopen, atomic revision
+conflicts, exact replay, invalid edits with no partial change, metadata schemas,
+active interval/cron bookkeeping, next-run delivery, monitor KV resolution and
+worker identity changes. Twenty loopback workers exercise the four-worker bound
+and publication before a slow worker finishes. Optional-route authentication
+failures stop polling that machine immediately.
+
+`node --test tests/monitor/net.mjs tests/monitor/repeat-env.mjs` checks safe
+transport and pure edit deltas (keep, empty, remove, Unicode, CRLF and own edit-ID
+reconciliation). The desktop/mobile EN/PT browser suite checks the favicon,
+repeat filtering, secret-free previews, locked pending drafts, lost `502` replies
+and competing edits without a second write. `tests/monitor/env-check.py` uses
+real Docker to assert that an active container keeps its old values and its next
+execution receives exact edited values, preserves untouched keys and removes
+only explicitly deleted keys. Fixtures contain demonstration values only.
+
+## Automation management (0.3.3)
+
+The Rust suite covers shared revision conflicts, persisted pauses, timed cron
+resumption, no duplicate runs, active-container preservation, alert thresholds,
+administrative access, schema checks and import validation without dispatch.
+The Docker scenario pauses and resumes a real job, then checks its successor.
+The browser suite exercises section persistence, fleet search, pause confirmation,
+destination review and required values on desktop and mobile.

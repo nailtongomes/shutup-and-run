@@ -93,6 +93,7 @@ pub struct ConfigError(pub String);
 pub struct Settings {
     pub listen: SocketAddr,
     pub max_slots: usize,
+    pub remote_max_slots: Option<usize>,
     pub allowlist: Vec<String>,
     pub default_timeout_secs: u64,
     pub max_timeout_secs: u64,
@@ -862,6 +863,7 @@ impl Settings {
         Ok(Settings {
             listen,
             max_slots,
+            remote_max_slots: None,
             allowlist,
             default_timeout_secs,
             max_timeout_secs,

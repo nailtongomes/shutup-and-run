@@ -1,0 +1,11 @@
+{
+  "revision": 0,
+  "edit_id": "edit-example-1",
+  "set": {
+    "API_KEY": "fake-example-value",
+    "OPTIONAL_NOTE": ""
+  },
+  "remove": [
+    "OLD_KEY"
+  ]
+}

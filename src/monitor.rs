@@ -23,6 +23,12 @@
 //! changes the token or asks again, so a wrong token never reaches the
 //! server's ban (`auth_failures`); a `403` (this PC is banned) stops it too.
 
+pub(crate) mod automation;
+#[path = "monitor/env_check.rs"]
+mod env_check;
+#[path = "monitor/repeat_edit.rs"]
+mod repeat_edit;
+
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -41,6 +47,8 @@ use std::time::Duration;
 pub const PORT: u16 = 8789;
 /// How often each server is read: three small GETs.
 pub const POLL_SECS: u64 = 15;
+const POLL_PARALLEL: usize = 4;
+pub const STALE_SECS: i64 = 45;
 /// A server's diagnostics of its host (`GET /v1/diagnostics`, 0.2.61) are
 /// read this often: they sample the CPU for two seconds there.
 pub const DIAGNOSTICS_SECS: i64 = 300;
@@ -92,6 +100,8 @@ pub const RELAY_REFUSED: &str = "MONITOR_RELAY_REFUSED";
 #[serde(deny_unknown_fields)]
 pub struct Server {
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_name: String,
     pub url: String,
     pub token: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -143,6 +153,7 @@ impl Server {
                 self.name
             ));
         }
+        self.display_name = checked_display_name(&self.display_name)?;
         self.url = origin(&self.url)?;
         self.token = self.token.trim().to_string();
         if !(16..=512).contains(&self.token.len())
@@ -202,10 +213,51 @@ impl std::fmt::Debug for Book {
     }
 }
 
+/// Optional template contract: `true` explicitly permits an empty value.
+/// The names go to the panel; values never do.
+pub type RequiredEnv = BTreeMap<String, bool>;
+fn required_env_checked(required: &RequiredEnv) -> Result<(), String> {
+    if required.len() > 100
+        || required.keys().any(|n| {
+            n.is_empty()
+                || n.len() > 128
+                || !n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                || n.as_bytes()[0].is_ascii_digit()
+        })
+    {
+        return Err("required_env: at most 100 valid environment variable names".into());
+    }
+    Ok(())
+}
+fn require_env(request: &Value, required: &RequiredEnv) -> Result<(), String> {
+    required_env_checked(required)?;
+    for (name, allow_empty) in required {
+        let value = request
+            .get("env")
+            .and_then(|e| e.get(name))
+            .and_then(Value::as_str);
+        match value {
+            None => return Err(format!("required environment variable {name} is missing")),
+            Some("") if !allow_empty => {
+                return Err(format!("required environment variable {name} is empty"))
+            }
+            Some(value) if value.contains("{{") => {
+                return Err(format!(
+                    "required environment variable {name} has an unresolved reference"
+                ))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// A burst kept by name: its request, its count and, if any, its server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_env: RequiredEnv,
     pub name: String,
     pub request: Value,
     #[serde(default = "one")]
@@ -449,6 +501,7 @@ fn kv_checked(name: &str, value: &str) -> Result<(), String> {
 
 impl Template {
     fn checked(mut self) -> Result<Template, String> {
+        required_env_checked(&self.required_env)?;
         self.name = self.name.trim().to_string();
         let name_ok = (1..=60).contains(&self.name.chars().count())
             && self
@@ -726,7 +779,8 @@ async fn send(
 ) -> Result<(u16, Option<u64>, Vec<u8>), Fail> {
     let mut request = client
         .request(method, format!("{}{path}", server.url))
-        .bearer_auth(&server.token);
+        .bearer_auth(&server.token)
+        .header("x-request-id", crate::request_id::current());
     if let Some(json) = json {
         request = request.json(json);
     }
@@ -740,6 +794,16 @@ async fn send(
         .get(header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
+    if status >= 400 {
+        crate::request_id::upstream(
+            status,
+            retry_after,
+            response
+                .headers()
+                .get("cf-ray")
+                .and_then(|v| v.to_str().ok()),
+        );
+    }
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -811,10 +875,28 @@ fn error_text(body: &[u8]) -> String {
     serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
-        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_string())
+        .filter(|text| !text.contains('<'))
+        .unwrap_or_else(|| {
+            "upstream returned an invalid response; check the task state before retrying".into()
+        })
         .chars()
         .take(200)
         .collect()
+}
+
+// Older workers may lack optional routes. Authentication failures still stop
+// this machine immediately, including when its token expires during a cycle.
+async fn optional_json(
+    client: &reqwest::Client,
+    server: &Server,
+    path: &str,
+    seen: &Mutex<Option<String>>,
+) -> Result<Option<Value>, Fail> {
+    match call(client, server, reqwest::Method::GET, path, seen).await {
+        Ok(body) => Ok(serde_json::from_slice(&body).ok()),
+        Err(fail @ Fail::Stop(..)) => Err(fail),
+        Err(Fail::Keep(..)) => Ok(None),
+    }
 }
 
 /// The last ended jobs are asked again only when `/metrics` counts another
@@ -860,28 +942,18 @@ async fn read(server: &Server, diagnose: bool, before: Before, now: i64) -> Resu
     let ended = if same {
         None
     } else {
-        Some(
-            call(&client, server, get.clone(), ENDED_PATH, &seen)
-                .await
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()),
-        )
+        Some(optional_json(&client, server, ENDED_PATH, &seen).await?)
     };
     let diagnose = diagnose && has_diagnostics(&health);
     let repeats = if health["repeats"].as_u64().unwrap_or(0) > 0 {
-        call(&client, server, get.clone(), "/v1/repeats", &seen)
-            .await
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        optional_json(&client, server, "/v1/repeats", &seen).await?
     } else {
         None
     };
     let diagnostics = if diagnose {
         Some(
-            call(&client, server, get, "/v1/diagnostics", &seen)
-                .await
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            optional_json(&client, server, "/v1/diagnostics", &seen)
+                .await?
                 .filter(Value::is_object),
         )
     } else {
@@ -992,6 +1064,12 @@ struct Seen {
     ended: Option<Value>,
     ended_mark: Option<String>,
     ended_at: Option<i64>,
+    ended_failed: bool,
+    ended_attempt: Option<i64>,
+    repeats_at: Option<i64>,
+    repeats_failed: bool,
+    diagnostics_at: Option<i64>,
+    diagnostics_failed: bool,
     repeats: Option<Value>,
     diagnostics: Option<Value>,
     /// When the diagnostics were last asked for, answered or not.
@@ -1031,14 +1109,32 @@ impl Seen {
                 self.jobs = Some(answer.jobs);
                 self.metrics = Some(answer.metrics);
                 if let Some(ended) = answer.ended {
-                    self.ended = ended;
-                    self.ended_at = Some(now);
+                    self.ended_attempt = Some(now);
+                    self.ended_failed = true;
+                    if let Some(list) = ended.filter(|e| e["jobs"].is_array()) {
+                        self.ended_failed = false;
+                        self.ended = Some(list);
+                        self.ended_at = Some(now);
+                    }
                     self.ended_mark = Some(answer.ended_mark);
                 }
-                self.repeats = answer.repeats;
+                let list = answer.repeats.filter(|v| v["repeats"].is_array());
+                self.repeats_failed = self
+                    .health
+                    .as_ref()
+                    .is_some_and(|h| h["repeats"].as_u64().unwrap_or_default() > 0)
+                    && list.is_none();
+                if !self.repeats_failed {
+                    self.repeats = list;
+                    self.repeats_at = Some(now);
+                }
                 if let Some(diagnostics) = answer.diagnostics {
                     self.diagnosed_at = Some(now);
-                    self.diagnostics = diagnostics;
+                    self.diagnostics_failed = diagnostics.is_none();
+                    if diagnostics.is_some() {
+                        self.diagnostics = diagnostics;
+                        self.diagnostics_at = Some(now);
+                    }
                 }
             }
             Err(Fail::Stop(code, detail)) => {
@@ -1105,6 +1201,8 @@ pub struct Monitor {
     observe: Mutex<crate::observe::Observer>,
     /// The bursts this monitor sent, newest last (`SENT_FILE`).
     sent: Mutex<Vec<Sent>>,
+    probes: Mutex<HashMap<String, env_check::Pending>>,
+    poll_gate: tokio::sync::Mutex<()>,
     /// The web panel's own findings, from its access log (0.2.59).
     pub(crate) panel_findings: std::sync::OnceLock<PanelFindings>,
     /// The web panel's watch links of one run (`{watch}`, 0.2.66): set
@@ -1166,6 +1264,12 @@ async fn read_relay(relay: &RelayServer) -> Result<(Value, Value, Value), (&'sta
 
 /// `read_relay`, and the servers reached through it (0.2.50; `[]` from an
 /// older relay).
+type RelayAnswer = Result<(Value, Value, Value, Value), (&'static str, String)>;
+async fn read_relay_owned(relay: RelayServer) -> (RelayServer, RelayAnswer) {
+    let answer = read_relay_all(&relay).await;
+    (relay, answer)
+}
+
 async fn read_relay_all(
     relay: &RelayServer,
 ) -> Result<(Value, Value, Value, Value), (&'static str, String)> {
@@ -1266,6 +1370,8 @@ impl Monitor {
             relays_seen: Mutex::new(HashMap::new()),
             wake: tokio::sync::Notify::new(),
             log,
+            probes: Mutex::new(HashMap::new()),
+            poll_gate: tokio::sync::Mutex::new(()),
             screen: Mutex::new(None),
             screen_turn: tokio::sync::watch::channel(0).0,
             screen_port: std::sync::OnceLock::new(),
@@ -1280,8 +1386,11 @@ impl Monitor {
         }))
     }
 
-    /// Reads every server that is not stopped, all at once.
+    /// Read non-stopped servers with bounded parallelism; publish each result immediately.
     pub async fn poll_all(&self) {
+        let _cycle = self.poll_gate.lock().await;
+        use futures_util::StreamExt;
+        env_check::expire(self);
         let started = crate::status::now_unix();
         let (servers, plan): (Vec<Server>, Vec<(bool, Before)>) = {
             let book = self.book.lock().expect("book");
@@ -1296,23 +1405,45 @@ impl Monitor {
                         .is_none_or(|at| started - at >= DIAGNOSTICS_SECS);
                     let before = kept.map_or_else(Before::default, |x| Before {
                         ended_mark: x.ended_mark.clone(),
-                        ended_at: x.ended_at,
+                        ended_at: if x.ended_failed {
+                            x.ended_attempt
+                        } else {
+                            x.ended_at
+                        },
                     });
                     (s.clone(), (due, before))
                 })
                 .unzip()
         };
         let relays: Vec<RelayServer> = self.book.lock().expect("book").relays.clone();
-        let (results, relay_results) = futures_util::future::join(
-            futures_util::future::join_all(
-                servers
-                    .iter()
-                    .zip(plan)
-                    .map(|(server, (due, before))| read(server, due, before, started)),
-            ),
-            futures_util::future::join_all(relays.iter().map(read_relay_all)),
-        )
-        .await;
+        let server_reads = futures_util::stream::iter(servers.into_iter().zip(plan))
+            .map(|(server, (due, before))| async move {
+                let result = tokio::time::timeout(
+                    Duration::from_secs(POLL_SECS),
+                    read(&server, due, before, started),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(Fail::Keep(
+                        UNREACHABLE,
+                        "server read exceeded its time budget".into(),
+                    ))
+                });
+                self.apply_server(&server, result, crate::status::now_unix());
+            })
+            .buffer_unordered(POLL_PARALLEL)
+            .collect::<Vec<_>>();
+        let relay_reads = async {
+            let mut pending = futures_util::stream::iter(relays)
+                .map(read_relay_owned)
+                .buffer_unordered(2);
+            let mut results: Vec<(RelayServer, RelayAnswer)> = Vec::new();
+            while let Some(result) = pending.next().await {
+                results.push(result);
+            }
+            results
+        };
+        let (_, relay_results) = futures_util::future::join(server_reads, relay_reads).await;
         let now = crate::status::now_unix();
         // (relay, PC, when it was last seen connected) to keep in monitor.json.
         let mut sightings: Vec<(String, String, i64)> = Vec::new();
@@ -1320,8 +1451,8 @@ impl Monitor {
         {
             let book = self.book.lock().expect("book");
             let mut seen = self.relays_seen.lock().expect("relays");
-            for (relay, result) in relays.iter().zip(relay_results) {
-                if !book.relays.contains(relay) {
+            for (relay, result) in relay_results {
+                if !book.relays.contains(&relay) {
                     continue;
                 }
                 let s = seen.entry(relay.name.clone()).or_default();
@@ -1391,24 +1522,22 @@ impl Monitor {
                 log.raw(&format!("monitor: keeping the PCs seen: {e}"));
             }
         }
+        self.observe_tick(crate::status::now_unix());
+    }
+
+    fn apply_server(&self, server: &Server, result: Result<Answer, Fail>, now: i64) {
         let book = self.book.lock().expect("book");
-        let mut seen = self.seen.lock().expect("seen");
-        for (server, result) in servers.iter().zip(results) {
-            // Edited or removed while it was read: the answer is the old one's.
-            if !book.servers.contains(server) {
-                continue;
-            }
-            let line = seen
-                .entry(server.name.clone())
-                .or_default()
-                .apply(result, now);
-            if let (Some(line), Some(log)) = (line, &self.log) {
-                log.raw(&format!("monitor: {}: {line}", server.name));
-            }
+        if !book.servers.contains(server) {
+            return;
         }
-        drop(seen);
-        drop(book);
-        self.observe_tick(now);
+        let mut seen = self.seen.lock().expect("seen");
+        let line = seen
+            .entry(server.name.clone())
+            .or_default()
+            .apply(result, now);
+        if let (Some(line), Some(log)) = (line, &self.log) {
+            log.raw(&format!("monitor: {}: {line}", server.name));
+        }
     }
 
     /// One pass of `src/observe.rs` over what was just read.
@@ -1458,6 +1587,12 @@ impl Monitor {
     fn state(&self, lang: crate::hints::Lang) -> Value {
         let mut state = self.state_core(lang);
         state["observe"] = self.observation(lang);
+        state["operations"] = automation::summary(&state);
+        for server in state["servers"].as_array_mut().into_iter().flatten() {
+            if let Some(name) = server["name"].as_str() {
+                server["binding"] = json!(self.server_identity(name));
+            }
+        }
         state
     }
 
@@ -1471,6 +1606,7 @@ impl Monitor {
                 let s = seen.get(&server.name).cloned().unwrap_or_default();
                 json!({
                     "name": server.name,
+                    "display_name": server.display_name,
                     "url": server.url,
                     "fingerprint": server.fingerprint,
                     "code": s.code,
@@ -1479,11 +1615,19 @@ impl Monitor {
                     "stopped": s.stopped,
                     "checked_at": s.checked_at,
                     "ok_at": s.ok_at,
+                    "stale": s.ok_at.is_none_or(|at| crate::status::now_unix() - at > STALE_SECS),
                     "failing_since": s.failing_since,
                     "health": s.health,
                     "jobs": s.jobs,
                     "metrics": s.metrics,
                     "ended": s.ended,
+                    "ended_at": s.ended_at,
+                    "ended_failed": s.ended_failed,
+                    "ended_unsupported": s.health.as_ref().and_then(|h| h["version"].as_str()).and_then(version_of).is_some_and(|v| v < vec![0,2,38]),
+                    "repeats_at": s.repeats_at,
+                    "repeats_failed": s.repeats_failed,
+                    "diagnostics_at": s.diagnostics_at,
+                    "diagnostics_failed": s.diagnostics_failed,
                     "repeats": s.repeats,
                     "diagnostics": s.diagnostics,
                     "history": s.history,
@@ -1563,7 +1707,7 @@ impl Monitor {
             answers: s.code.is_none() && s.ok_at.is_some(),
             jobs: s.jobs,
             health: s.health,
-            repeats: s.repeats,
+            repeats: if s.repeats_failed { None } else { s.repeats },
         })
     }
 
@@ -1756,18 +1900,27 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/secrets/reveal", post(reveal_secret))
         .merge(assets())
         .route("/api/state", get(state))
+        .route("/api/automations", get(automation::report))
+        .route("/api/automations/validate", post(automation::validate))
+        .route("/api/automations/manage", post(automation::manage))
         .route("/api/observe/ack", post(acknowledge))
         .route("/api/observe/ack-server", post(acknowledge_server))
         .route("/api/servers", post(save_server))
+        .route("/api/servers/display-name", post(save_display_name))
         .route("/api/servers/remove", post(remove_server))
         .route("/api/servers/retry", post(retry_server))
         .route("/api/fingerprint", post(read_fingerprint))
         .route("/api/cancel", post(cancel))
         .route("/api/repeats/stop", post(stop_repeat))
+        .route("/api/repeats/check", post(check_repeat))
+        .route("/api/repeats/environment", post(repeat_edit::metadata))
+        .route("/api/repeats/environment/save", post(repeat_edit::save))
         .route("/api/repeats/run", post(run_repeat))
         .route("/api/cron", post(cron_preview))
         .route("/api/reuse", post(reuse))
         .route("/api/push", post(push))
+        .route("/api/env/check", post(env_check::start))
+        .route("/api/env/result", post(env_check::result))
         .route("/api/local/tasks", post(local_tasks))
         .route("/api/local/task", post(local_task))
         .route("/api/kv", post(set_kv))
@@ -1778,6 +1931,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/images/state", post(image_state))
         .route("/api/drain", post(set_drain))
         .route("/api/upgrade", post(upgrade_server))
+        .route("/api/server-admin", post(server_admin))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
         .route("/api/relays", post(save_relay))
@@ -1798,6 +1952,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
             post(import).layer(DefaultBodyLimit::max(SNAPSHOT_MAX_BYTES)),
         )
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(axum::middleware::from_fn(crate::request_id::correlate))
 }
 
 /// The page runs only its own script and talks only to this process, so a
@@ -1868,6 +2023,7 @@ pub(crate) fn shell(lang: &str, title: &str, script: &str, body: &str) -> String
         "<!doctype html>\n<html lang=\"{html_lang}\" data-lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <meta name=\"color-scheme\" content=\"light dark\">\n<title>{title}</title>\n\
+         <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n\
          <link rel=\"stylesheet\" href=\"/style.css\">\n<script src=\"/ui/theme.js\"></script>\n{script}\
          </head>\n<body>\n{}\n</body>\n</html>\n",
         body.replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
@@ -1898,6 +2054,13 @@ pub(crate) fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
             ),
         )
         .route("/ui/core.js", asset(JS, include_str!("monitor/ui/core.js")))
+        .route("/ui/net.js", asset(JS, include_str!("monitor/ui/net.js")))
+        .route(
+            "/ui/repeat-env.js",
+            asset(JS, include_str!("monitor/ui/repeat-env.js")),
+        )
+        .route("/favicon.svg", get(favicon))
+        .route("/favicon.ico", get(favicon))
         .route(
             "/ui/theme.js",
             asset(JS, include_str!("monitor/ui/theme.js")),
@@ -1905,8 +2068,25 @@ pub(crate) fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/ui/i18n.js", asset(JS, I18N_JS.as_str()))
 }
 
+pub(crate) async fn favicon(headers: HeaderMap) -> Response {
+    static_file(
+        &headers,
+        "image/svg+xml",
+        include_str!("monitor/favicon.svg"),
+    )
+}
+
 /// Every asset `assets` serves: the web panel lets them through its gate.
-pub(crate) const ASSETS: [&str; 4] = ["/style.css", "/ui/core.js", "/ui/theme.js", "/ui/i18n.js"];
+pub(crate) const ASSETS: [&str; 8] = [
+    "/favicon.svg",
+    "/favicon.ico",
+    "/ui/repeat-env.js",
+    "/ui/net.js",
+    "/style.css",
+    "/ui/core.js",
+    "/ui/theme.js",
+    "/ui/i18n.js",
+];
 
 async fn page(State(monitor): State<Arc<Monitor>>) -> Html<String> {
     let lang = if pt() { "pt" } else { "en" };
@@ -2116,6 +2296,44 @@ fn refused(status: StatusCode, error: impl Into<String>) -> Response {
     (status, Json(json!({"ok": false, "error": error.into()}))).into_response()
 }
 
+fn checked_display_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err("display name must be at most 80 printable characters".into());
+    }
+    Ok(name.to_owned())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisplayName {
+    name: String,
+    display_name: String,
+}
+
+async fn save_display_name(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<DisplayName>,
+) -> Response {
+    let display_name = match checked_display_name(&form.display_name) {
+        Ok(value) => value,
+        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+    };
+    let result = monitor.change(|book| {
+        let server = book
+            .servers
+            .iter_mut()
+            .find(|server| server.name == form.name)
+            .ok_or_else(|| "unknown server".to_owned())?;
+        server.display_name = display_name;
+        Ok(())
+    });
+    match result {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => refused(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ServerForm {
@@ -2149,6 +2367,9 @@ async fn save_server(
         };
         let server = Server {
             name: name.clone(),
+            display_name: old
+                .map(|i| book.servers[i].display_name.clone())
+                .unwrap_or_default(),
             url: form.url,
             token,
             fingerprint: form.fingerprint,
@@ -2262,6 +2483,8 @@ pub const MAX_SENT: usize = 100;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sent {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_env: RequiredEnv,
     pub server: String,
     pub at: i64,
     pub request: Value,
@@ -2331,6 +2554,7 @@ async fn reuse(State(monitor): State<Arc<Monitor>>, Json(form): Json<ReuseForm>)
             "at": sent.at,
             "request": sent.request,
             "count": sent.count,
+            "required_env": sent.required_env,
         }))
         .into_response(),
         None => Json(json!({"ok": true, "found": false})).into_response(),
@@ -2392,6 +2616,89 @@ impl Monitor {
             Err(_) => 502,
         }
     }
+}
+
+/// Read authoritative state after an uncertain cancellation; never resend DELETE.
+async fn check_repeat(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<CancelForm>,
+) -> Response {
+    if !job_id_ok(&form.id) {
+        return refused(StatusCode::BAD_REQUEST, "not a repeat id");
+    }
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(StatusCode::NOT_FOUND, "unknown server");
+    };
+    if let Some(response) = monitor.stopped(&form.name) {
+        return response;
+    }
+    let seen = Arc::new(Mutex::new(None));
+    let client = match client(&server.url, &server.fingerprint, seen.clone()) {
+        Ok(c) => c,
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let answer = send(
+        &client,
+        &server,
+        reqwest::Method::GET,
+        &format!("/v1/repeats/{}", form.id),
+        None,
+        &seen,
+    )
+    .await;
+    let removed = match answer {
+        Ok((404, _, body))
+            if serde_json::from_slice::<Value>(&body)
+                .ok()
+                .is_some_and(|v| v["error"] == "no such repeat") =>
+        {
+            Some(true)
+        }
+        Ok((200, _, body))
+            if serde_json::from_slice::<Value>(&body)
+                .ok()
+                .is_some_and(|v| v["id"] == form.id) =>
+        {
+            Some(false)
+        }
+        Ok((status @ (401 | 403), _, _)) => {
+            monitor.mark(
+                &form.name,
+                if status == 401 {
+                    TOKEN_REJECTED
+                } else {
+                    BANNED
+                },
+                "repeat state".into(),
+            );
+            return refused(
+                StatusCode::BAD_GATEWAY,
+                "authentication stopped; cancellation outcome unknown",
+            );
+        }
+        _ => None,
+    };
+    let jobs = call(
+        &client,
+        &server,
+        reqwest::Method::GET,
+        "/v1/jobs?state=running",
+        &seen,
+    )
+    .await;
+    let job_ended = match jobs {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
+            v["jobs"]
+                .as_array()
+                .map(|rows| !rows.iter().any(|r| r["repeat_id"] == form.id))
+        }),
+        Err(Fail::Stop(code, detail)) => {
+            monitor.mark(&form.name, code, detail);
+            None
+        }
+        _ => None,
+    };
+    Json(json!({"ok":true, "repeat_removed":removed, "job_ended":job_ended})).into_response()
 }
 
 /// `POST /api/repeats/stop`: `DELETE /v1/repeats/{id}` on the server
@@ -2782,6 +3089,8 @@ async fn screen_proxy(State(monitor): State<Arc<Monitor>>, request: Request) -> 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PushForm {
+    #[serde(default)]
+    required_env: RequiredEnv,
     name: String,
     /// A request as `POST /v1/jobs` takes it. Every `{i}` in it becomes the
     /// job's number, 1 to `count`.
@@ -2934,6 +3243,12 @@ fn burst_checked(request: &Value, count: u32) -> Result<(), String> {
     let Some(map) = request.as_object() else {
         return Err("the request is a JSON object, as POST /v1/jobs takes it".to_string());
     };
+    if map
+        .get("metadata")
+        .is_some_and(|m| m.to_string().contains("{{"))
+    {
+        return Err("metadata must not reference stored values".into());
+    }
     if !map.get("image").is_some_and(Value::is_string) {
         return Err("the request needs \"image\"".to_string());
     }
@@ -3128,7 +3443,9 @@ async fn push(
     // The values go into the request here and nowhere else: not the log,
     // not the answer, not a template.
     let kv = monitor.book.lock().expect("book").kv.clone();
-    if let Err(e) = with_kv(&form.request, &kv) {
+    if let Err(e) = with_kv(&numbered(&form.request, 1, "preview"), &kv)
+        .and_then(|request| require_env(&request, &form.required_env))
+    {
         return refused(StatusCode::BAD_REQUEST, e);
     }
     let links = monitor.watch_links.get().map(|w| &**w);
@@ -3188,6 +3505,7 @@ async fn push(
         .collect();
     if !ids.is_empty() {
         monitor.note_sent(Sent {
+            required_env: form.required_env.clone(),
             server: server.name.clone(),
             at: crate::status::now_unix(),
             request: form.request.clone(),
@@ -4169,6 +4487,7 @@ async fn new_server(
         let token = new_password()?;
         let server = Server {
             name: id.clone(),
+            display_name: String::new(),
             url: format!("{}/s/{id}", relay.base()),
             token: token.clone(),
             fingerprint: relay.fingerprint.clone(),
@@ -4552,6 +4871,18 @@ async fn relay(
     let Some(server) = monitor.server(name) else {
         return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
     };
+    let answer = relay_server(monitor, server, method, path, json).await;
+    monitor.wake.notify_one();
+    answer
+}
+
+async fn relay_server(
+    monitor: &Monitor,
+    server: Server,
+    method: reqwest::Method,
+    path: &str,
+    json: Option<Value>,
+) -> Response {
     if let Some(answer) = monitor.stopped(&server.name) {
         return answer;
     }
@@ -4561,7 +4892,6 @@ async fn relay(
         Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
     };
     let answer = send(&client, &server, method, path, json.as_ref(), &seen).await;
-    monitor.wake.notify_one();
     match answer {
         Ok((status, _, body)) => {
             let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
@@ -4589,6 +4919,74 @@ async fn relay(
         )
             .into_response(),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum AdminAction {
+    Checks,
+    History {
+        operation_id: Option<String>,
+    },
+    Slots {
+        max_slots: usize,
+        revision: i64,
+        operation_id: String,
+    },
+    Cleanup,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminForm {
+    name: String,
+    binding: String,
+    command: AdminAction,
+}
+
+async fn server_admin(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<AdminForm>,
+) -> Response {
+    use reqwest::Method;
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(StatusCode::NOT_FOUND, "unknown server");
+    };
+    if server.identity() != form.binding {
+        return refused(StatusCode::CONFLICT, "server identity changed");
+    }
+    let (method, path, body) = match form.command {
+        AdminAction::Checks => (Method::GET, "/v1/admin/checks".to_owned(), None),
+        AdminAction::History { operation_id } => {
+            let mut path = "/v1/admin/slots/history".to_owned();
+            if let Some(id) = operation_id {
+                if !crate::capacity::operation_ok(&id) {
+                    return refused(StatusCode::BAD_REQUEST, "invalid operation id");
+                }
+                path.push_str("?operation_id=");
+                path.push_str(&id);
+            }
+            (Method::GET, path, None)
+        }
+        AdminAction::Slots {
+            max_slots,
+            revision,
+            operation_id,
+        } => (
+            Method::PUT,
+            "/v1/admin/slots".to_owned(),
+            Some(
+                json!({ "max_slots": max_slots, "revision": revision, "operation_id": operation_id }),
+            ),
+        ),
+        AdminAction::Cleanup => (Method::POST, "/v1/maintenance/cleanup".to_owned(), None),
+    };
+    let changed = method != Method::GET;
+    let answer = relay_server(&monitor, server, method, &path, body).await;
+    if changed {
+        monitor.wake.notify_one();
+    }
+    answer
 }
 
 /// `POST /v1/images/pull`: the server starts the pull and answers at once.
@@ -4930,6 +5328,39 @@ fn off() -> Result<ExitCode, String> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn partial_readings_preserve_samples_but_do_not_count_stale_tasks() {
+        let mut s = Seen::default();
+        let answer = |valid: bool| Answer {
+            health: json!({"repeats":1,"slots_total":4,"slots_used":6,"slots_free":0}),
+            jobs: json!({"jobs":[]}),
+            metrics: Metrics::default(),
+            ended: Some(valid.then(|| json!({"jobs":[]}))),
+            ended_mark: String::new(),
+            repeats: valid
+                .then(|| json!({"repeats":[{"id":"a","stats":{"consecutive_failures":3}}]})),
+            diagnostics: Some(valid.then(|| json!({"supported":true}))),
+        };
+        s.apply(Ok(answer(true)), 10);
+        s.apply(Ok(answer(false)), 25);
+        assert!(s.ended_failed && s.repeats_failed && s.diagnostics_failed);
+        assert_eq!(
+            (s.ended_at, s.repeats_at, s.diagnostics_at),
+            (Some(10), Some(10), Some(10))
+        );
+        assert!(s.ended.is_some() && s.repeats.is_some() && s.diagnostics.is_some());
+        let report = automation::summary(&json!({"now":25,"servers":[s]}));
+        assert_eq!(report["data_quality"]["repeat_lists_missing"], 1);
+        assert_eq!(report["capacity"]["overcommitted_servers"], 1);
+        assert_eq!(report["automations"]["failing"], 0);
+        s.apply(Ok(answer(true)), 40);
+        assert!(!s.ended_failed && !s.repeats_failed && !s.diagnostics_failed);
+        assert_eq!(
+            automation::summary(&json!({"now":40,"servers":[s]}))["automations"]["failing"],
+            1
+        );
+    }
+
     use super::*;
     use crate::launcher::Launcher;
     use crate::mock::MockRuntime;
@@ -4953,6 +5384,7 @@ pub(crate) mod tests {
     fn server(name: &str, url: &str, token: &str) -> Server {
         Server {
             name: name.to_string(),
+            display_name: String::new(),
             url: url.to_string(),
             token: token.to_string(),
             fingerprint: FP.to_string(),
@@ -5078,6 +5510,7 @@ pub(crate) mod tests {
                 book.kv.insert("INTERNET_B".into(), secret.into());
                 for (name, on) in [("a-nightly", "client-a"), ("b-nightly", "client-b")] {
                     book.templates.push(Template {
+                        required_env: BTreeMap::new(),
                         name: name.into(),
                         request: json!({"image": "alpine"}),
                         count: 1,
@@ -5172,6 +5605,7 @@ pub(crate) mod tests {
                     .push(server("s1", "http://127.0.0.1:9", TOKEN).checked()?);
                 book.kv.insert("API_TOKEN".into(), secret.into());
                 book.templates.push(Template {
+                    required_env: BTreeMap::new(),
                     name: "nightly".into(),
                     request: json!({"image": "alpine", "job_key": "n-{i}"}),
                     count: 2,
@@ -5913,6 +6347,235 @@ pub(crate) mod tests {
             .await
         });
         (url, launcher, mock)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn environment_check_uses_real_python_and_the_normal_kv_path_without_disclosing_values() {
+        let (url, launcher, mock) = worker_as(30, "server", "pull_policy = \"missing\"").await;
+        let dir = temp_dir("env-check");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        answer(
+            &app,
+            local(
+                "POST",
+                "/api/servers",
+                Some(json!({"name":"s1","url":url,"token":TOKEN})),
+            ),
+        )
+        .await;
+        let secret = " \"ação\\$=\r\n{i}{run} ";
+        answer(
+            &app,
+            local(
+                "POST",
+                "/api/kv",
+                Some(json!({"name":"KEY","value":secret})),
+            ),
+        )
+        .await;
+        let request = json!({"image":"alpine", "env":{"API_KEY":"{{kv.KEY}}", "EMPTY":"", "EQUALS":"a=b=c", "COPY":"{i}"}, "repeat":{"after_secs":60}, "callback_url":"https://callback.example.com/secret"});
+        let (status, start) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/env/check",
+                Some(json!({"name":"s1","request":request})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{start}");
+        let id = start["id"].as_str().unwrap();
+        launcher.settled().await;
+        let spec = mock.specs().await.pop().unwrap();
+        assert!(
+            spec.env.iter().any(|v| v == &format!("API_KEY={secret}")),
+            "stored values are not numbered or trimmed"
+        );
+        assert!(spec.env.iter().any(|v| v == "COPY=1"));
+        let command = spec.command.as_ref().unwrap();
+        let mut child = std::process::Command::new(&command[0]);
+        child.args(&command[1..]);
+        for pair in &spec.env {
+            let (name, value) = pair.split_once('=').unwrap();
+            child.env(name, value);
+        }
+        let output = child.output().unwrap();
+        assert!(output.status.success());
+        let logs = String::from_utf8(output.stdout).unwrap();
+        assert!(!logs.contains(secret));
+        mock.set_output(id, &logs).await;
+        mock.stop(id, 0).await;
+        launcher.reap_once().await.unwrap();
+        let (_, result) = answer(
+            &app,
+            local(
+                "POST",
+                "/api/env/result",
+                Some(json!({"name":"s1","id":id})),
+            ),
+        )
+        .await;
+        assert_eq!(result["state"], "complete", "{result}");
+        assert!(result["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["state"] == "equal"));
+        assert!(!result.to_string().contains(secret));
+        assert_eq!(launcher.store().repeat_count().unwrap(), 0);
+        assert!(launcher
+            .store()
+            .get(id)
+            .unwrap()
+            .unwrap()
+            .callback_url
+            .is_none());
+        assert!(
+            !dir.join(SENT_FILE).exists(),
+            "diagnostic values are not saved as a pushed request"
+        );
+        let result = answer(
+            &app,
+            local(
+                "POST",
+                "/api/env/result",
+                Some(json!({"name":"other","id":id})),
+            ),
+        )
+        .await;
+        assert_eq!(result.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn required_env_is_checked_on_resolved_values_before_any_job_is_sent() {
+        let (url, launcher, mock) = worker_as(30, "server", "pull_policy = \"missing\"").await;
+        let monitor = Monitor::open(&temp_dir("required-env"), None).unwrap();
+        let app = router(monitor.clone());
+        answer(
+            &app,
+            local(
+                "POST",
+                "/api/servers",
+                Some(json!({"name":"s1","url":url,"token":TOKEN})),
+            ),
+        )
+        .await;
+        let mut push =
+            json!({"name":"s1","required_env":{"KEY":false},"request":{"image":"alpine","env":{}}});
+        for value in [
+            Value::Null,
+            json!(""),
+            json!("{{kv.MISSING}}"),
+            json!("{{ $json.missing }}"),
+        ] {
+            push["request"]["env"]["KEY"] = value;
+            let (status, _) = answer(&app, local("POST", "/api/push", Some(push.clone()))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(mock.start_count().await, 0);
+        push["required_env"]["KEY"] = json!(true);
+        push["request"]["env"]["KEY"] = json!("");
+        let (_, out) = answer(&app, local("POST", "/api/push", Some(push))).await;
+        assert_eq!(out["accepted"], 1, "{out}");
+        launcher.settled().await;
+        assert!(mock.specs().await[0].env.iter().any(|v| v == "KEY="));
+        let old: Template =
+            serde_json::from_value(json!({"name":"old","request":{"image":"alpine"}})).unwrap();
+        assert!(old.required_env.is_empty());
+    }
+
+    #[tokio::test]
+    async fn proxy_errors_are_structured_and_cancellation_readback_is_independent() {
+        use axum::routing::{delete, get};
+        let ids = Arc::new(Mutex::new(Vec::new()));
+        let saved = ids.clone();
+        let malformed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mode = malformed.clone();
+        let upstream = Router::new()
+            .route(
+                "/v1/repeats/{id}",
+                delete(move |headers: HeaderMap| {
+                    let saved = saved.clone();
+                    async move {
+                        saved
+                            .lock()
+                            .unwrap()
+                            .push(headers["x-request-id"].to_str().unwrap().to_string());
+                        (
+                            StatusCode::BAD_GATEWAY,
+                            [("cf-ray", "test-ray"), ("retry-after", "10")],
+                            "<html>Cloudflare failure</html>",
+                        )
+                    }
+                })
+                .get(move || {
+                    let mode = mode.clone();
+                    async move {
+                        if mode.load(std::sync::atomic::Ordering::Relaxed) {
+                            (
+                                StatusCode::NOT_FOUND,
+                                "<html>proxy has no such route</html>",
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({"error":"no such repeat"})),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route("/v1/jobs", get(|| async { Json(json!({"jobs":[]})) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, upstream).await.unwrap();
+        });
+        let monitor = Monitor::open(&temp_dir("html-error"), None).unwrap();
+        let app = router(monitor);
+        answer(
+            &app,
+            local(
+                "POST",
+                "/api/servers",
+                Some(json!({"name":"s1","url":url,"token":TOKEN})),
+            ),
+        )
+        .await;
+        let form = json!({"name":"s1","id":"a".repeat(32)});
+        let (status, out) =
+            answer(&app, local("POST", "/api/repeats/stop", Some(form.clone()))).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(out["upstream_status"], 502);
+        assert_eq!(out["cf_ray"], "test-ray");
+        assert_eq!(out["retry_after"], 10);
+        assert_eq!(out["safe_to_retry"], false);
+        assert_eq!(out["outcome"], "unknown");
+        assert!(!out.to_string().contains("<html>"));
+        assert_eq!(out["request_id"], ids.lock().unwrap()[0]);
+        let (_, check) = answer(
+            &app,
+            local("POST", "/api/repeats/check", Some(form.clone())),
+        )
+        .await;
+        assert_eq!(check["repeat_removed"], true);
+        assert_eq!(check["job_ended"], true);
+        malformed.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (_, unknown) = answer(&app, local("POST", "/api/repeats/check", Some(form))).await;
+        assert_eq!(
+            unknown["repeat_removed"],
+            Value::Null,
+            "proxy HTML 404 is not a worker confirmation"
+        );
+        assert_eq!(
+            ids.lock().unwrap().len(),
+            1,
+            "state reads never resend cancellation"
+        );
     }
 
     fn local(method: &str, uri: &str, body: Option<Value>) -> axum::http::Request<Body> {
@@ -7232,5 +7895,291 @@ pub(crate) mod tests {
             }
             assert!(named > 3, "{section}: the scan found the page's texts");
         }
+    }
+    #[tokio::test]
+    async fn twenty_servers_publish_fast_reads_before_a_slow_one_with_bounded_concurrency() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = temp_dir("twenty-bounded");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut tasks = Vec::new();
+        for n in 0..20 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            monitor.book.lock().unwrap().servers.push(server(
+                &format!("s{n}"),
+                &format!("http://{}", listener.local_addr().unwrap()),
+                TOKEN,
+            ));
+            let (active, peak, release) = (active.clone(), peak.clone(), release.clone());
+            let app = Router::new().fallback(axum::routing::any(move |uri: axum::http::Uri| {
+                let (active, peak, release) = (active.clone(), peak.clone(), release.clone());
+                async move {
+                    if uri.path() == "/health" {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        if n == 0 {
+                            release.notified().await;
+                        } else {
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                        }
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        Json(json!({"accepting":true,"repeats":0})).into_response()
+                    } else if uri.path() == "/metrics" {
+                        "".into_response()
+                    } else {
+                        Json(json!({"jobs":[]})).into_response()
+                    }
+                }
+            }));
+            tasks.push(tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            }));
+        }
+        let copied = monitor.clone();
+        let polling = tokio::spawn(async move {
+            copied.poll_all().await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if monitor
+                    .seen
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|s| s.ok_at.is_some())
+                    .count()
+                    == 19
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            !polling.is_finished(),
+            "fast results are visible while slow server still waits"
+        );
+        assert!((2..=POLL_PARALLEL).contains(&peak.load(Ordering::SeqCst)));
+        release.notify_one();
+        polling.await.unwrap();
+        assert_eq!(
+            monitor
+                .seen
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|s| s.ok_at.is_some())
+                .count(),
+            20
+        );
+        assert!(monitor.state(crate::hints::Lang::En)["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["stale"] == false));
+        monitor.seen.lock().unwrap().get_mut("s0").unwrap().ok_at =
+            Some(crate::status::now_unix() - STALE_SECS - 1);
+        assert_eq!(
+            monitor.state(crate::hints::Lang::En)["servers"][0]["stale"],
+            true
+        );
+        for task in tasks {
+            task.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn monitor_environment_edit_resolves_only_new_values_and_rejects_changed_target() {
+        let (url, launcher, _) = worker_as(30, "server", "pull_policy = \"missing\"").await;
+        let monitor = Monitor::open(&temp_dir("repeat-edit-proxy"), None).unwrap();
+        monitor
+            .book
+            .lock()
+            .unwrap()
+            .servers
+            .push(server("s1", &url, TOKEN));
+        monitor
+            .book
+            .lock()
+            .unwrap()
+            .kv
+            .insert("KEY".into(), " \r\nsecret=$=ação{i} ".into());
+        let app = router(monitor.clone());
+        let client = reqwest::Client::new();
+        let made:Value=client.post(format!("{url}/v1/jobs")).bearer_auth(TOKEN).json(&json!({"image":"alpine","env":{"OLD":"old-secret","KEEP":"kept-secret"},"repeat":{"cron":"* * * * *"}})).send().await.unwrap().json().await.unwrap();
+        let id = made["id"].as_str().unwrap();
+        let query = json!({"name":"s1","id":id});
+        let (status, meta) = answer(
+            &app,
+            local("POST", "/api/repeats/environment", Some(query.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{meta}");
+        assert_eq!(meta["environment"]["names"], json!(["KEEP", "OLD"]));
+        assert!(!meta.to_string().contains("secret"));
+        let edit = json!({"name":"s1","id":id,"binding":meta["binding"],"patch":{"revision":0,"edit_id":"proxy-test","set":{"NEW":"{{kv.KEY}}","EMPTY":""},"remove":["OLD"]}});
+        let before = launcher.store().repeat(id).unwrap().unwrap();
+        let (status, saved) = answer(
+            &app,
+            local("POST", "/api/repeats/environment/save", Some(edit.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["environment"]["revision"], 1);
+        assert!(!saved.to_string().contains("secret"));
+        let row = launcher.store().repeat(id).unwrap().unwrap();
+        let request: Value = serde_json::from_str(&row.request).unwrap();
+        assert_eq!(
+            request["env"],
+            json!({"KEEP":"kept-secret","NEW":" \r\nsecret=$=ação{i} ","EMPTY":""})
+        );
+        assert_eq!(row.next_at, before.next_at);
+        assert!(!monitor.dir.join(SENT_FILE).exists());
+        assert_eq!(
+            answer(
+                &app,
+                local("POST", "/api/repeats/environment/save", Some(edit.clone()))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        monitor.book.lock().unwrap().servers[0].token = "changed-token-value".into();
+        assert_eq!(
+            answer(
+                &app,
+                local("POST", "/api/repeats/environment/save", Some(edit))
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            launcher.store().repeat(id).unwrap().unwrap().env_revision,
+            1
+        );
+    }
+    #[tokio::test]
+    async fn authentication_failure_on_an_optional_read_stops_only_that_machine() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for code in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let copies = hits.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let app = Router::new().fallback(axum::routing::any(move |uri: axum::http::Uri| {
+                let hits = copies.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    if uri.path() == "/health" {
+                        Json(json!({"repeats":1})).into_response()
+                    } else if uri.path() == "/metrics" {
+                        "".into_response()
+                    } else if uri.query().is_some_and(|q| q.contains("ended")) {
+                        code.into_response()
+                    } else {
+                        Json(json!({"jobs":[]})).into_response()
+                    }
+                }
+            }));
+            let serving = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let monitor = Monitor::open(&temp_dir(&format!("optional-auth-{code}")), None).unwrap();
+            monitor
+                .book
+                .lock()
+                .unwrap()
+                .servers
+                .push(server("expired", &url, TOKEN));
+            monitor.poll_all().await;
+            assert!(monitor.seen.lock().unwrap()["expired"].stopped);
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                4,
+                "never request repeats after refused history read"
+            );
+            monitor.poll_all().await;
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                4,
+                "stopped machines wait for operator retry"
+            );
+            serving.abort();
+        }
+    }
+    #[tokio::test]
+    async fn automation_proxy_checks_binding_validates_portable_files_and_never_launches_imports() {
+        let (url, launcher, mock) = worker_as(30, "server", "pull_policy = \"missing\"").await;
+        let monitor = Monitor::open(&temp_dir("automation-proxy"), None).unwrap();
+        monitor
+            .book
+            .lock()
+            .unwrap()
+            .servers
+            .push(server("s1", &url, TOKEN));
+        let app = router(monitor.clone());
+        let request = json!({"image":"alpine","env":{"API_KEY":"private-value"},"repeat":{"cron":"* * * * *"}});
+        let made: Value = reqwest::Client::new()
+            .post(format!("{url}/v1/jobs"))
+            .bearer_auth(TOKEN)
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        monitor.poll_all().await;
+        let (status, report) = answer(&app, local("GET", "/api/automations", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        crate::contract::check_value_schema("monitor-report.schema.json", &report);
+        assert_eq!(report["automations"]["scheduled"], 1);
+        assert!(!report.to_string().contains("private-value"));
+        let path = "/api/automations/manage";
+        let mut form = json!({"name":"s1","id":made["id"],"binding":monitor.server_identity("s1")});
+        let (_, out) = answer(&app, local("POST", path, Some(form.clone()))).await;
+        let mut def = out["data"]["definition"].clone();
+        crate::contract::check_value_schema("automation.schema.json", &def);
+        assert!(!out.to_string().contains("private-value"));
+        let validate = "/api/automations/validate";
+        assert_eq!(
+            answer(&app, local("POST", validate, Some(def.clone())))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        def["required_env"] = json!(["A", "A"]);
+        assert_eq!(
+            answer(&app, local("POST", validate, Some(def))).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(burst_checked(
+            &json!({"image":"alpine","metadata":{"client":"{{ kv.KEY }}"}}),
+            1
+        )
+        .is_err());
+        form["edit"] = json!({"paused":true,"revision":0});
+        assert_eq!(
+            answer(&app, local("POST", path, Some(form.clone())))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        form["binding"] = json!("changed");
+        form["edit"] = json!({"paused":false,"revision":1});
+        assert_eq!(
+            answer(&app, local("POST", path, Some(form))).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            launcher.store().repeats().unwrap()[0].paused_until,
+            crate::repeat::NOT_DUE
+        );
+        assert_eq!(mock.start_count().await, 0);
     }
 }

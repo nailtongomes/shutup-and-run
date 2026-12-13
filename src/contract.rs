@@ -27,6 +27,18 @@ const BASE: &str =
 
 const SCHEMAS: &[(&str, &str)] = &[
     (
+        "monitor-report.schema.json",
+        include_str!("../docs/schemas/monitor-report.schema.json"),
+    ),
+    (
+        "analysis-report.schema.json",
+        include_str!("../docs/schemas/analysis-report.schema.json"),
+    ),
+    (
+        "slot-admin.schema.json",
+        include_str!("../docs/schemas/slot-admin.schema.json"),
+    ),
+    (
         "job-request.schema.json",
         include_str!("../docs/schemas/job-request.schema.json"),
     ),
@@ -106,7 +118,12 @@ const CALLBACK_EXAMPLES: &[(&str, &str)] = &[
 /// without the network.
 fn schema(reference: &str) -> jsonschema::Validator {
     let mut registry = jsonschema::Registry::new();
-    for (name, text) in SCHEMAS {
+    // A portable file has its own format version, separate from wire requests.
+    let portable = (
+        "automation.schema.json",
+        include_str!("../docs/schemas/automation.schema.json"),
+    );
+    for (name, text) in SCHEMAS.iter().chain(std::iter::once(&portable)) {
         let value: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
             value["$schema"], "https://json-schema.org/draft/2020-12/schema",
@@ -1612,4 +1629,53 @@ async fn a_canceled_job_and_a_busy_concurrency_key_match_the_contract() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed["jobs"], json!([]));
+}
+
+#[test]
+fn image_identity_and_repeat_stop_examples_match_the_additive_contract() {
+    let result = schema("job-result.schema.json");
+    let job: Value = serde_json::from_str(include_str!(
+        "../docs/schemas/examples/job-result.image-id.json"
+    ))
+    .unwrap();
+    assert_valid(&result, &job, "actual image identity");
+    let stop: Value =
+        serde_json::from_str(include_str!("../docs/schemas/examples/repeat-stop.json")).unwrap();
+    assert_valid(
+        &schema("job-result.schema.json#/$defs/repeat-stop"),
+        &stop,
+        "repeat stop",
+    );
+}
+
+pub(crate) fn check_value_schema(reference: &str, value: &Value) {
+    assert_valid(&schema(reference), value, reference);
+}
+#[test]
+fn environment_edit_examples_are_private_and_match_the_contract() {
+    let patch: Value = serde_json::from_str(include_str!(
+        "../docs/schemas/examples/repeat-env-patch.json"
+    ))
+    .unwrap();
+    check_value_schema("job-result.schema.json#/$defs/repeat-env-patch", &patch);
+    let mut meta: Value = serde_json::from_str(include_str!(
+        "../docs/schemas/examples/repeat-environment.json"
+    ))
+    .unwrap();
+    check_value_schema("job-result.schema.json#/$defs/repeat-environment", &meta);
+    meta["values"] = json!({"API_KEY":"must-never-be-returned"});
+    assert!(!schema("job-result.schema.json#/$defs/repeat-environment").is_valid(&meta));
+}
+
+#[test]
+fn automation_definition_excludes_credentials_and_commands() {
+    let mut example: Value =
+        serde_json::from_str(include_str!("../docs/schemas/examples/automation.json")).unwrap();
+    let validator = schema("automation.schema.json");
+    assert_valid(&validator, &example, "automation");
+    for key in ["command", "env", "callback_url", "token"] {
+        example[key] = json!("private");
+        assert!(!validator.is_valid(&example));
+        example.as_object_mut().unwrap().remove(key);
+    }
 }

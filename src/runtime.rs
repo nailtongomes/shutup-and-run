@@ -86,6 +86,11 @@ pub trait Runtime: Send + Sync {
     /// `id` is the job id. The container is named after it, and every other
     /// call takes that same id.
     async fn start(&self, id: &str, spec: &StartSpec) -> Result<(), RuntimeError>;
+    /// Immutable Docker image configuration digest actually used by this
+    /// container (not the mutable tag, nor a registry manifest digest).
+    async fn image_id(&self, _id: &str) -> Result<Option<String>, RuntimeError> {
+        Ok(None)
+    }
     async fn inspect(&self, id: &str) -> Result<Inspected, RuntimeError>;
     /// The limits on a container that still exists. None when it is gone.
     async fn applied(&self, id: &str) -> Result<Option<Applied>, RuntimeError>;
@@ -93,6 +98,13 @@ pub trait Runtime: Send + Sync {
     async fn kill(&self, id: &str) -> Result<(), RuntimeError>;
     async fn tail_logs(&self, id: &str, lines: usize) -> Result<String, RuntimeError>;
     async fn remove(&self, id: &str) -> Result<(), RuntimeError>;
+    /// Server janitor. A missing container does not count as a removal.
+    async fn remove_stopped(&self, id: &str) -> Result<bool, RuntimeError> {
+        self.remove(id).await.map(|_| true)
+    }
+    async fn local_image_id(&self, _image: &str) -> Result<Option<String>, RuntimeError> {
+        Ok(None)
+    }
     /// Stopped containers that still carry our label.
     async fn list_stopped(&self) -> Result<Vec<String>, RuntimeError>;
     async fn image_in_use(&self, image: &str) -> Result<bool, RuntimeError>;

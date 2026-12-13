@@ -222,6 +222,19 @@ pub(crate) fn data_root(daemon_json: &str) -> Option<std::path::PathBuf> {
 /// Bytes an unprivileged process could still write under `path`.
 #[cfg(unix)]
 pub fn disk_free(path: &Path) -> Option<u64> {
+    filesystem(path).map(|(bytes, _)| bytes)
+}
+#[cfg(unix)]
+pub(crate) fn free_inodes(path: &Path) -> Option<u64> {
+    filesystem(path).and_then(|(_, n)| n)
+}
+#[cfg(not(unix))]
+pub(crate) fn free_inodes(_path: &Path) -> Option<u64> {
+    None
+}
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn filesystem(path: &Path) -> Option<(u64, Option<u64>)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -233,7 +246,10 @@ pub fn disk_free(path: &Path) -> Option<u64> {
         }
         stat.assume_init()
     };
-    (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64)
+    Some((
+        (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64)?,
+        (stat.f_files > 0).then_some(stat.f_favail as u64),
+    ))
 }
 
 /// Bytes this user could still write on the drive that holds `path`.

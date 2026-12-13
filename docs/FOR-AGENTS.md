@@ -117,7 +117,7 @@ The JSON also carries `fix`. It is the same sentence under the name 0.2.8 used; 
 | `UPGRADE_RUNNING` | An update asked earlier is still running: wait about a minute for `GET /health` to answer on the new release. | Uma atualização pedida antes ainda está rodando: espere cerca de um minuto até `GET /health` responder na versão nova. |
 | `JOBS_RUNNING` | Jobs are running or an image is being prepared; call the cleanup (or the update) again once `GET /health` says `slots_used` 0, or let the cleanup run by itself in `cleanup_hours`. | Há tarefas rodando ou uma imagem sendo preparada; chame a limpeza (ou a atualização) de novo quando `GET /health` disser `slots_used` 0, ou deixe a limpeza rodar sozinha em `cleanup_hours`. |
 | `CGROUP_V1` | Docker limits each job, but on cgroup v1; for the server profile boot with cgroup v2 (`systemd.unified_cgroup_hierarchy=1`) or use Ubuntu 22.04 or newer. | O Docker limita cada tarefa, mas em cgroup v1; no perfil server, inicie com cgroup v2 (`systemd.unified_cgroup_hierarchy=1`) ou use Ubuntu 22.04 ou mais novo. |
-| `DISK_NEAR_MINIMUM` | Free disk space before jobs are refused: `POST /v1/maintenance/cleanup` while no job runs, or `docker image prune -af` for images no job needs. | Libere espaço em disco antes que as tarefas sejam recusadas: `POST /v1/maintenance/cleanup` sem tarefa rodando, ou `docker image prune -af` para imagens que nenhuma tarefa usa. |
+| `DISK_NEAR_MINIMUM` | Free disk space before jobs are refused: `POST /v1/maintenance/cleanup` while no job runs. Review remaining disk usage with the owner. | Libere espaço em disco antes que as tarefas sejam recusadas: `POST /v1/maintenance/cleanup` sem tarefa rodando, ou `docker image prune -af` para imagens que nenhuma tarefa usa. |
 | `CLEANUP_OVERDUE` | Run the cleanup in a quiet moment with `POST /v1/maintenance/cleanup`, or set cleanup_hours to a window when the server is idle for 30 minutes. | Rode a limpeza num momento tranquilo com `POST /v1/maintenance/cleanup`, ou ajuste cleanup_hours para uma janela em que o servidor fica 30 minutos ocioso. |
 | `LOW_DISK` | Free disk space: `docker image prune -af` (Windows: `wsl -d shutup-and-run -u root docker image prune -af`). To ask for less: `shutup-and-run config set min_free_disk 2g --apply`. | Libere espaço em disco: `docker image prune -af` (Windows: `wsl -d shutup-and-run -u root docker image prune -af`). Para exigir menos: `shutup-and-run config set min_free_disk 2g --apply`. |
 | `USER_ACTIVE` | The PC is in use and `min_idle_secs` makes jobs wait; it clears by itself. To start jobs at any time: `shutup-and-run config set min_idle_secs 0 --apply`. | O PC está em uso e `min_idle_secs` faz as tarefas esperarem; passa sozinho. Para começar tarefas a qualquer hora: `shutup-and-run config set min_idle_secs 0 --apply`. |
@@ -226,6 +226,11 @@ The JSON also carries `fix`. It is the same sentence under the name 0.2.8 used; 
 | `MONITOR_TOKEN_REJECTED` | Read the token on the server with `sudo shutup-and-run config get token --reveal` and save it with Edit; the monitor stopped so that three wrong tries do not ban this PC. | Leia o token no servidor com `sudo shutup-and-run config get token --reveal` e salve em Editar; o monitor parou para que três erros não banam este PC. |
 | `MONITOR_BANNED` | On the server run `sudo shutup-and-run bans list` and `sudo shutup-and-run bans lift YOUR_IP`, fix the token with Edit, then click Try again. | No servidor rode `sudo shutup-and-run bans list` e `sudo shutup-and-run bans lift SEU_IP`, corrija o token em Editar e clique em Tentar de novo. |
 | `MONITOR_CERT_CHANGED` | Compare it with `sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256` on the server, and save the new fingerprint with Edit only if it is that one. | Compare com `sudo openssl x509 -in /etc/shutup-and-run/cert.pem -noout -fingerprint -sha256` no servidor e salve a nova impressão digital em Editar só se for essa. |
+| `HTTP_ERROR` | Check the response status and task state before retrying; keep request_id and CF-Ray for diagnosis. | Confira o status da resposta e o estado da tarefa antes de tentar de novo; guarde request_id e CF-Ray para diagnóstico. |
+| `HTTP_INVALID_RESPONSE` | The intermediary did not return valid JSON. Check the task state before repeating a write. | O intermediário não retornou JSON válido. Confira o estado da tarefa antes de repetir uma escrita. |
+| `HTTP_NETWORK_ERROR` | Check connectivity and the task state. A lost connection does not confirm the operation failed. | Confira a conexão e o estado da tarefa. Uma conexão perdida não confirma que a operação falhou. |
+| `HTTP_TIMEOUT` | Check the task state before trying again. The operation may have completed after the connection timed out. | Confira o estado da tarefa antes de tentar de novo. A operação pode ter terminado após o timeout da conexão. |
+| `REPEAT_ENV_CONFLICT` | Reload the recurring task before editing again; another environment revision was saved. | Recarregue a tarefa recorrente antes de editar novamente; outra revisão do ambiente foi salva. |
 | `MONITOR_SERVER_ERROR` | Run `sudo shutup-and-run doctor` on the server and follow the hint of each failed line; the monitor keeps trying. | Rode `sudo shutup-and-run doctor` no servidor e siga a dica de cada linha que falhou; o monitor continua tentando. |
 | `MONITOR_FILE_INVALID` | Fix or move the monitor.json named in the error, then start `shutup-and-run monitor` again and restore your last snapshot. | Corrija ou mova o monitor.json citado no erro, inicie `shutup-and-run monitor` de novo e restaure o último snapshot. |
 | `MONITOR_NOT_STARTED` | Run `shutup-and-run monitor off`, end any shutup-and-run.exe left in Task Manager (Details tab), then run `shutup-and-run monitor on` again. | Rode `shutup-and-run monitor off`, encerre qualquer shutup-and-run.exe que sobrou no Gerenciador de Tarefas (aba Detalhes) e rode `shutup-and-run monitor on` de novo. |
@@ -492,3 +497,12 @@ shutup-and-run config set admin_password "NEW" --apply
 ```
 
 That password keeps a curious person out. It is not security: the machine's user can read the file.
+
+## Fleet operations (0.3.3)
+
+Read the administrative monitor's `GET /api/automations` for fleet counts
+and attention codes. Check stale workers before treating a missing task as
+removed. For a specific server, read `GET /v1/repeats/{id}/manage` with the
+worker token. A pause is a POST to that path with `{"revision":0,"paused":true}`
+using the actual revision. A 409 requires a fresh read. A lost response never
+justifies an automatic resubmission. [API and file format](INTEGRATION-CONTRACT.md#automation-management-033).

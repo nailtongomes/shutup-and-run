@@ -836,6 +836,7 @@ mod tests {
     fn each_image_gets_its_own_peak_and_the_memory_to_ask_for() {
         let mib = 1024 * 1024;
         let job = |n: i64, image: &str, peak: Option<u64>| JobRecord {
+            image_id: None,
             id: format!("job-{n}"),
             image: image.into(),
             job_key: None,
@@ -859,6 +860,7 @@ mod tests {
             job(4, "report", Some(200)),
             job(5, "report", None),
             JobRecord {
+                image_id: None,
                 ended_at: None,
                 ..job(6, "report", Some(5000))
             },

@@ -614,3 +614,5 @@ Licença MIT. Mais leitura:
 - [docs/SIZING.md](docs/SIZING.md): RAM e CPU do processo do launcher.
 - [CONTRIBUTING.md](CONTRIBUTING.md).
 - [AGENTS.md](AGENTS.md): notas para um agente de IA que programa neste repositório.
+
+[Fluxo para agentes e n8n, verificação de variáveis e cancelamento incerto](docs/AGENT-WORKFLOW.md).

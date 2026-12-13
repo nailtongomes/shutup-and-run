@@ -205,20 +205,31 @@ pub async fn pass(launcher: &Arc<Launcher>) {
             return;
         }
     };
+    let mut ready = Vec::new();
     for row in rows {
-        if let Err(err) = one(launcher, &store, row).await {
+        match prepare(launcher, &store, row).await {
+            Ok(Some(row)) => ready.push(row),
+            Ok(None) => {}
+            Err(err) => tracing::warn!(error = %err, "repeats"),
+        }
+    }
+    // Store order breaks ties. A frequently due repeat must wait behind
+    // older due work when the server has fewer slots than definitions.
+    ready.sort_by_key(|row| row.next_at);
+    for row in ready {
+        if let Err(err) = start(launcher, &store, row).await {
             tracing::warn!(error = %err, "repeats");
         }
     }
 }
 
-async fn one(
+async fn prepare(
     launcher: &Arc<Launcher>,
     store: &Store,
-    row: RepeatRow,
-) -> Result<(), crate::store::StoreError> {
+    mut row: RepeatRow,
+) -> Result<Option<RepeatRow>, crate::store::StoreError> {
     let Ok(plan) = serde_json::from_str::<Plan>(&row.plan) else {
-        return Ok(());
+        return Ok(None);
     };
     let now = launcher.now();
     let mut next_at = row.next_at;
@@ -229,12 +240,17 @@ async fn one(
             // Docker is asked: a container that ended with nobody told is
             // closed here.
             let job = match launcher.job(last, false).await {
-                Ok(Some(job)) if !job.is_finished() => return Ok(()),
+                Ok(Some(job)) if !job.is_finished() => return Ok(None),
                 Ok(job) => job,
                 // Docker did not answer: nothing is known, nothing is done.
-                Err(_) => return Ok(()),
+                Err(_) => return Ok(None),
             };
             (failures, next_at, may_yield) = account(&row, &plan, job.as_ref(), now);
+            if row.paused_until > 0 && row.paused_until < NOT_DUE && next_at < row.paused_until {
+                next_at = plan.schedule().map_or(row.paused_until, |c| {
+                    next_scheduled(&c, row.paused_until - 1)
+                });
+            }
             store.repeat_accounted(&row.id, last, failures, next_at, may_yield)?;
         }
     }
@@ -242,17 +258,17 @@ async fn one(
     // owed the next slot and runs once before it may give its turn again.
     if let Some(lent) = row.lent_to.as_deref() {
         match launcher.job(lent, false).await {
-            Ok(Some(job)) if !job.is_finished() => return Ok(()),
+            Ok(Some(job)) if !job.is_finished() => return Ok(None),
             Ok(_) => {
                 store.repeat_returned(&row.id, now)?;
                 next_at = next_at.min(now);
                 may_yield = false;
             }
-            Err(_) => return Ok(()),
+            Err(_) => return Ok(None),
         }
     }
-    if next_at > now {
-        return Ok(());
+    if row.paused_until > now || next_at > now {
+        return Ok(None);
     }
     if let Some(cron) = plan.schedule() {
         if next_at < launcher.started_at() && now - next_at > MISSED_SECS {
@@ -263,7 +279,7 @@ async fn one(
                 "skipped a start missed while the server was not running",
                 Some((failures, next)),
             )?;
-            return Ok(());
+            return Ok(None);
         }
     }
     if may_yield && launcher.demand() {
@@ -272,11 +288,23 @@ async fn one(
             tracing::info!(repeat = %row.id, "repeat idle, gives its turn to pushes");
             store.repeat_deferred(&row.id, why, None)?;
         }
-        return Ok(());
+        return Ok(None);
     }
+    row.next_at = next_at;
+    row.failures = failures;
+    Ok(Some(row))
+}
+
+async fn start(
+    launcher: &Arc<Launcher>,
+    store: &Store,
+    row: RepeatRow,
+) -> Result<(), crate::store::StoreError> {
+    let now = launcher.now();
+    let failures = row.failures;
     let request = serde_json::from_str::<Value>(&row.request)
         .map_err(|e| e.to_string())
-        .and_then(|value| crate::api::launch_request_from_value(value).map_err(|e| e.to_string()));
+        .and_then(|value| crate::api::automation::launch(value).map_err(|e| e.to_string()));
     let request = match request {
         Ok(request) => request,
         Err(err) => {
@@ -352,7 +380,10 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
             .flatten()
             .is_some_and(|job| !job.is_finished())
     });
-    let state = if running {
+    let paused = row.paused_until > now;
+    let state = if paused {
+        "paused"
+    } else if running {
         "running"
     } else if lent_to.is_some() {
         "lent"
@@ -370,6 +401,11 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
     };
     json!({
         "id": row.id,
+        "revision": row.env_revision,
+        "paused_until": (paused && row.paused_until<NOT_DUE).then_some(row.paused_until),
+        "active":running,
+        "metadata":request.get("metadata"),
+        "stats":store.automation_history(&row.id,now,false).ok(),
         "job_key": row.job_key,
         // Its name for people (0.2.68), from the env it keeps, as a run's.
         "label": label_of(&request),
@@ -388,7 +424,7 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
         "last_ended_at": last.as_ref().and_then(|job| job.ended_at),
         "last_exit_code": last.as_ref().and_then(|job| job.exit_code),
         "last_reason": last.as_ref().and_then(|job| job.reason.clone()),
-        "next_at": (!running && row.next_at < NOT_DUE).then_some(row.next_at),
+        "next_at": (!paused && !running && row.next_at < NOT_DUE).then_some(row.next_at),
         "lent_to": lent_to,
         "note": row.note,
     })
@@ -470,6 +506,9 @@ mod tests {
         assert!(err.contains("repeat:"), "{err}");
 
         let row = RepeatRow {
+            paused_until: 0,
+            env_revision: 0,
+            env_edit_id: None,
             id: "r".into(),
             job_key: None,
             request: "{}".into(),
@@ -485,6 +524,7 @@ mod tests {
             may_yield: false,
         };
         let run = |secs: i64, reason: &str| JobRecord {
+            image_id: None,
             id: "j".into(),
             image: "worker".into(),
             job_key: None,
