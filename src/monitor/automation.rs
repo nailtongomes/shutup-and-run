@@ -124,7 +124,99 @@ pub(crate) fn summary(state: &Value) -> Value {
 }
 
 pub(super) async fn report(State(m): State<Arc<Monitor>>) -> Json<Value> {
-    Json(summary(&m.state_core(crate::hints::Lang::En)))
+    let mut state = m.state_core(crate::hints::Lang::En);
+    state["observe"] = m.observation(crate::hints::Lang::En);
+    let mut out = summary(&state);
+    out["work"] = work(&state);
+    Json(out)
+}
+
+/// The ended jobs the monitor reads of each server (`monitor::ENDED_PATH`).
+const ENDED_READ: usize = 100;
+const HOUR: i64 = 3600;
+
+/// 0.3.8 (issue #137, A1): the numbers of the page's fleet lists, from the
+/// same readings: the jobs running on every server with a current reading,
+/// and what failed in the last hour, `partial` when the jobs read all ended
+/// within it (the page's "≥ N"). Fields of the servers' running and ended
+/// lists only: never an env, command, callback or log line.
+pub(crate) fn work(state: &Value) -> Value {
+    let now = state["now"].as_i64().unwrap_or_default();
+    let mut marks: BTreeMap<(String, String), Vec<Value>> = BTreeMap::new();
+    for f in state["observe"]["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let (Some(server), Some(job)) = (f["server"].as_str(), f["job"].as_str()) else {
+            continue;
+        };
+        if f["acknowledged"] == true || f["severity"] == "notice" {
+            continue;
+        }
+        marks
+            .entry((server.into(), job.into()))
+            .or_default()
+            .push(f["code"].clone());
+    }
+    let (mut jobs, mut failures, mut servers) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut left_out, mut partial) = (0, false);
+    for s in state["servers"].as_array().into_iter().flatten() {
+        let name = s["name"].as_str().unwrap_or_default();
+        if s["stale"] == true || !s["code"].is_null() || s["health"].is_null() {
+            left_out += 1;
+            continue;
+        }
+        let running = s["jobs"]["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+        for j in running {
+            let id = j["id"].as_str().unwrap_or_default();
+            jobs.push(json!({
+                "server": name, "id": id, "label": j["label"], "job_key": j["job_key"],
+                "image": j["image"], "phase": j["phase"], "started_at": j["started_at"],
+                "running_secs": j["started_at"].as_i64().map(|at| (now - at).max(0)),
+                "cpu_ms": j["cpu_ms"], "memory_peak_bytes": j["memory_peak_bytes"],
+                "flags": marks.get(&(name.to_string(), id.to_string())).cloned().unwrap_or_default(),
+            }));
+        }
+        let ended = s["ended"]["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+        let mine = ended.len() >= ENDED_READ
+            && ended
+                .iter()
+                .all(|j| j["ended_at"].as_i64().unwrap_or(0) >= now - HOUR);
+        partial |= mine;
+        let mut failed = 0;
+        for j in ended {
+            let ok = j["reason"] == "exited" && j["exit_code"] == 0 && j["oom_killed"] != true;
+            if ok
+                || j["reason"] == "launcher_kill"
+                || j["ended_at"].as_i64().unwrap_or(0) < now - HOUR
+            {
+                continue;
+            }
+            failed += 1;
+            failures.push(json!({
+                "server": name, "id": j["id"], "label": j["label"], "job_key": j["job_key"],
+                "image": j["image"], "reason": j["reason"], "exit_code": j["exit_code"],
+                "oom_killed": j["oom_killed"], "ended_at": j["ended_at"],
+            }));
+        }
+        servers.push(
+            json!({"server": name, "display_name": s["display_name"], "running": running.len(),
+            "failed_last_hour": failed, "failed_partial": mine}),
+        );
+    }
+    jobs.sort_by_key(|j| {
+        (
+            j["flags"].as_array().is_none_or(Vec::is_empty),
+            j["started_at"].as_i64().unwrap_or(i64::MAX),
+        )
+    });
+    failures.sort_by_key(|j| std::cmp::Reverse(j["ended_at"].as_i64().unwrap_or(0)));
+    json!({
+        "running": jobs.len(), "failed_last_hour": failures.len(), "failed_partial": partial,
+        "ended_read_per_server": ENDED_READ, "servers_left_out": left_out,
+        "servers": servers, "jobs": jobs, "failures": failures,
+    })
 }
 
 #[derive(Deserialize)]
