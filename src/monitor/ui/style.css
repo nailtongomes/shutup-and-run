@@ -14,7 +14,7 @@
     --muted: light-dark(#5b6470, #9aa3ad);
     --line: light-dark(#dde1e6, #2b3139);
     --ok: light-dark(#1a7f37, #3fb950);
-    --warn: light-dark(#9a6700, #d29922);
+    --warn: light-dark(#875a00, #d29922);
     --bad: light-dark(#c62828, #f47067);
     --off: light-dark(#8a919b, #6e7681);
     --accent: light-dark(#2f5fd0, #6d9cff);
@@ -411,7 +411,9 @@
     & #monitor-secondary > details { min-width: 0; margin: 0; padding-block: 8px; }
     & #monitor-secondary > details[open] { grid-column: 1 / -1; }
     & .secondary-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-    & #detail-more > .cols > .tiles { grid-column: 1 / -1; }
+    /* The server's card holds its address and five buttons: twice as wide. */
+    & #detail-more > .cols { margin-top: 12px; }
+    & .work-all { display: none; }
     & .push-template { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
     & #tpl-list { max-width: min(270px, 100%); }
     & #push-send { font-weight: 600; }
@@ -422,6 +424,10 @@
 
   @media (min-width: 1201px) {
     body:has(#monitor-header) .fleet-body:has(> #attention[hidden]) > #servers:not(.list) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  }
+  @media (min-width: 1000px) {
+    body:has(#monitor-header) #detail-more > .cols { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    body:has(#monitor-header) #detail-more > .cols > :last-child { grid-column: span 2; }
   }
   @media (max-width: 1200px) {
     body:has(#monitor-header) {
@@ -450,7 +456,12 @@
       & #servers.list .server-card-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
       & #servers.list .server-select { flex: 0 1 auto; min-width: 0; }
       & #servers.list .server-card .server-health { flex: 0 1 auto; min-width: 0; }
-      & .tile-sub, & #attention-link { display: none; }
+      & .tile-sub { display: none; }
+      /* What went wrong first, then the first jobs, all on asking. */
+      & #active-work { display: flex; flex-direction: column; }
+      & #active-work > #fleet-failures { order: -1; }
+      & #fleet-work:not(.all) tr.extra { display: none; }
+      & .work-all { display: block; margin: 8px 0 0; }
       & .menu > summary { display: inline-flex; align-items: center; }
       & .fleet-table { max-height: none; }
       & #fleet-work :is(td:nth-child(4), .mono) { display: none; }
@@ -458,7 +469,9 @@
       & #servers.list .server-facts { display: none; }
       & :is(.server-select, #detail button, .work-actions button, #push-card summary, #push-card button, .fleet-tile, .view-toggle button,
         #attention-link, #attention button, #fleet-work button, #fleet-failures button, .menu > summary, dialog.ask button) { min-height: 44px; }
-      & #servers.list .server-select { min-height: 0; }
+      & #servers.list .server-select { min-height: 32px; }
+      & :is(button, select, input:not([type=checkbox], [type=radio]), summary) { min-height: 32px; }
+      & :is(#secrets-link, #relays-docs, #automations-card .row > a) { display: inline-flex; align-items: center; min-height: 32px; }
       & #push-card summary { align-items: center; }
       & :is(#push-card .push-advanced, #active-work .work-debug) { display: none; }
       & .work-list > li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }

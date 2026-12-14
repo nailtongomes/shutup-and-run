@@ -1482,3 +1482,22 @@ each of twenty cards, and a phone starts with one line per server. Nothing is
 read or written that the page did not already read or write: the lists are
 made from `/api/state`. The cost is a longer page when no server is chosen,
 and a page that leaves out a server without a current reading, which it says.
+
+## 0.3.8 — What the fleet page counts, said plainly
+
+A review of 0.3.7 with twenty servers (issue #137) found the counts loose. The
+failures of the last hour came from the last 20 ended jobs of each server, so
+a busy server's hour was undercounted without a word: the monitor now reads
+the last 100 (the server gives up to 2000) and, when all of them ended within
+the hour, shows the count as "≥ N". It does not page back through the
+history for an exact number: one more read per busy server every two
+minutes for a figure that only has to say "many". "Above usual" marked every
+Observation finding about a job, notices too, and most rows went to the top:
+only a warning or a critical marks now. Two figures shared the name "Needs
+attention" (servers and lines); they are "Servers needing attention" and
+"Attention items". On a phone the failures come before the jobs, which show
+the first eight (marked, then longest) and the rest on asking, and every
+control is at least 32 px tall. The server's card in a server's details is
+twice as wide on a computer, for its address and five buttons. The warning
+colour of the light theme is a shade darker, for a contrast above 4.5:1 on
+the page's background.

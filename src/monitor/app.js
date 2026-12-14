@@ -30,6 +30,8 @@ function stale(s) { return !s.ok_at || !s.health || s.stale || (state.now + (per
 let selected = store.get("monitor.selected");
 let editing = null;
 const serverName = (server) => server.display_name || server.name;
+// The name the cards show, for a server known here by its name.
+const shownName = (name) => serverName(state.servers?.find((s) => s.name === name) || { name });
 let renderedAdmin = null;
 let adminBusy = false;
 
@@ -129,8 +131,17 @@ function serverStatus(server) {
 const fresh = (s) => !s.code && !!s.health && !stale(s);
 const jobName = (j) => j.label || j.job_key || j.image || j.id;
 const HOUR = 3600;
-// What failed in the last hour, from the ended jobs the server last gave.
+// What failed in the last hour, from the last ENDED_READ ended jobs the
+// server gave (`monitor::ENDED_PATH`); partial when all of them ended
+// within the hour, as the hour may hold more.
+const ENDED_READ = 100;
 const failedHour = (s) => (s.ended?.jobs || []).filter((j) => isBad(j) && j.ended_at >= state.now - HOUR);
+const hourPartial = (s) => {
+  const jobs = s.ended?.jobs || [];
+  return jobs.length >= ENDED_READ && jobs.every((j) => j.ended_at >= state.now - HOUR);
+};
+// A count in words: the key's `_one` form for one, when it has one.
+const counted = (key, n, ...rest) => fmt(T[n === 1 && T[key + "_one"] ? key + "_one" : key], n, ...rest);
 function nextStart(s) {
   const at = (s.repeats?.repeats || []).filter((r) => r.state !== "paused" && r.next_at > state.now).map((r) => r.next_at);
   return at.length ? Math.min(...at) : null;
@@ -139,7 +150,7 @@ function nextStart(s) {
 function jobFlags() {
   const flags = new Map();
   for (const f of state.observe?.findings || []) {
-    if (!f.server || !f.job || f.acknowledged) continue;
+    if (!f.server || !f.job || f.acknowledged || f.severity === "notice") continue;
     const key = f.server + "\0" + f.job;
     flags.set(key, [...(flags.get(key) || []), codeTitle(f.code)]);
   }
@@ -180,7 +191,7 @@ function serverItem({ server, tone, label, rank }) {
   const facts = [
     jobs[0]?.started_at ? esc(fmt(T.card_longest, span(state.now - jobs[0].started_at))) : "",
     next ? esc(fmt(T.card_next, clock(next))) : "",
-    failed ? `<span class="bad">${esc(fmt(T.card_failed, failed))}</span>` : "",
+    failed ? `<span class="bad">${hourPartial(server) ? "≥ " : ""}${esc(counted("card_failed", failed))}</span>` : "",
     ...(live ? lowRoom(h.machine || {}) : []).map((text) => `<span class="warn">${esc(text)}</span>`),
   ].filter(Boolean);
   return `<article class="server-card${chosen ? " selected" : ""}" data-paused="${!!h?.draining}" data-rank="${rank}">
@@ -198,12 +209,13 @@ function renderServers(servers) {
   const cards = servers.map(server => ({ server, ...serverStatus(server) }));
   cards.sort((a, b) => a.rank - b.rank || serverName(a.server).localeCompare(serverName(b.server)));
   let reporting = 0, repeatsReporting = 0;
-  const t = { attention: 0, full: 0, idle: 0, used: 0, total: 0, running: 0, failed: 0, failing: 0 };
+  const t = { attention: 0, full: 0, idle: 0, used: 0, total: 0, running: 0, failed: 0, failing: 0, partial: false };
   for (const { server, rank } of cards) {
     if (rank === 0) t.attention++;
     if (rank === 1) t.full++;
     if (rank === 3) t.idle++;
     t.failed += failedHour(server).length;
+    t.partial ||= hourPartial(server);
     if (!fresh(server) || !Number.isInteger(server.health.slots_total) || !Number.isInteger(server.health.slots_used) || !Number.isInteger(server.health.slots_free)) continue;
     reporting++;
     t.used += server.health.slots_used || 0;
@@ -224,7 +236,7 @@ function renderServers(servers) {
     [T.fleet_idle, none ? "–" : t.idle, "", "idle"],
     [T.slots, none ? "–" : fmt(T.slots_in_use, `${t.used}/${t.total}`), partial(reporting), ""],
     [T.running_now, none ? "–" : t.running, partial(reporting), "work"],
-    [T.fleet_failed_hour, t.failed, "", "failures", t.failed ? "bad" : ""],
+    [T.fleet_failed_hour, (t.partial ? "≥ " : "") + t.failed, t.partial ? T.failures_partial : "", "failures", t.failed ? "bad" : ""],
     [T.fleet_failing, repeatsReporting ? t.failing : "–", partial(repeatsReporting), "automations", t.failing ? "warn" : ""],
   ];
   const filter = filterServer.value;
@@ -297,6 +309,8 @@ function renderAttention(cards) {
 }
 
 // What runs on every server that answers, the marked and the longest first.
+const WORK_SHOWN = 8;
+let workAll = false;
 function fleetWorkCard(servers) {
   const flags = jobFlags();
   const rows = [];
@@ -307,16 +321,16 @@ function fleetWorkCard(servers) {
   }
   rows.sort((a, b) => (b.flags.length > 0) - (a.flags.length > 0) || (a.j.started_at ?? Infinity) - (b.j.started_at ?? Infinity));
   const screens = !(state.web && !state.web_screen);
-  let out = `<section class="card work-card" id="fleet-work" tabindex="-1"><h2>${esc(T.fleet_work_title)} <span class="muted">${rows.length}</span></h2>`;
+  let out = `<section class="card work-card${workAll ? " all" : ""}" id="fleet-work" tabindex="-1"><h2>${esc(T.fleet_work_title)} <span class="muted">${rows.length}</span></h2>`;
   if (left) out += `<p class="small warn">${esc(fmt(T.fleet_left_out, left))}</p>`;
   if (!rows.length) return out + `<p class="muted">${esc(T.fleet_work_empty)}</p></section>`;
   out += `<div class="table-wrap fleet-table"><table class="cards"><thead><tr><th scope="col">${esc(T.server)}</th><th scope="col">${esc(T.col_job)}</th>
     <th scope="col">${esc(T.col_running)}</th><th scope="col">${esc(T.col_usage)}</th><th scope="col">${esc(T.actions)}</th></tr></thead><tbody>`;
-  for (const { s, j, flags: f } of rows) {
+  for (const [i, { s, j, flags: f }] of rows.entries()) {
     const id = esc(j.id), srv = esc(s.name);
     let phase = j.phase === "starting" ? T.starting : "";
     if (j.pull_total_bytes) phase = fmt(T.pull, `${Math.round((100 * (j.pull_done_bytes || 0)) / j.pull_total_bytes)}%`);
-    out += `<tr class="${f.length ? "flagged" : ""}">
+    out += `<tr class="${[f.length ? "flagged" : "", i >= WORK_SHOWN ? "extra" : ""].join(" ").trim()}">
       <td data-label="${esc(T.server)}"><button type="button" class="link" data-select="${srv}">${esc(serverName(s))}</button></td>
       <td data-label="${esc(T.col_job)}"><div><strong title="${id}">${esc(jobName(j))}</strong>${flagMark(f)}${j.image && j.image !== jobName(j) ? `<div class="small muted mono">${esc(j.image)}</div>` : ""}</div></td>
       <td data-label="${esc(T.col_running)}">${j.started_at ? esc(span(state.now - j.started_at)) : "–"}${phase ? ` <span class="small muted">${esc(phase)}</span>` : ""}</td>
@@ -325,7 +339,9 @@ function fleetWorkCard(servers) {
         ${screens ? `<button type="button" class="small" data-screen="${id}" data-server="${srv}">${esc(T.take_control)}</button>` : ""}
         <button type="button" class="small danger" data-cancel="${id}" data-key="${esc(j.job_key ?? "")}" data-server="${srv}">${esc(T.cancel_job)}</button></td></tr>`;
   }
-  return out + `</tbody></table></div></section>`;
+  const more = rows.length > WORK_SHOWN
+    ? `<p class="work-all"><button type="button" data-work-all="${!workAll}">${esc(workAll ? T.work_fewer : fmt(T.work_all, rows.length))}</button></p>` : "";
+  return out + `</tbody></table></div>${more}</section>`;
 }
 
 // What failed in the last hour, across the fleet: one line per job and
@@ -335,6 +351,7 @@ const SERVERS_NAMED = 3;
 function fleetFailuresCard(servers) {
   const groups = new Map();
   let total = 0;
+  const partial = servers.some(hourPartial);
   for (const s of servers) for (const j of failedHour(s)) {
     total++;
     const key = jobName(j) + "\0" + outcome(j);
@@ -346,7 +363,8 @@ function fleetFailuresCard(servers) {
     groups.set(key, g);
   }
   const rows = [...groups.values()].sort((a, b) => b.j.ended_at - a.j.ended_at);
-  let out = `<section class="card work-card" id="fleet-failures" tabindex="-1"><h2>${esc(T.fleet_failures_title)} <span class="${total ? "bad" : "muted"}">${total}</span></h2>`;
+  let out = `<section class="card work-card" id="fleet-failures" tabindex="-1"><h2>${esc(T.fleet_failures_title)} <span class="${total ? "bad" : "muted"}">${partial ? "≥ " : ""}${total}</span></h2>`;
+  if (partial) out += `<p class="small muted">${esc(fmt(T.failures_partial_note, ENDED_READ))}</p>`;
   if (!rows.length) return out + `<p class="muted">${esc(T.fleet_failures_none)}</p></section>`;
   if (rows.length > FAILURES_SHOWN) out += `<p class="small muted">${esc(fmt(T.fleet_failures_more, FAILURES_SHOWN, rows.length))}</p>`;
   out += `<div class="table-wrap"><table class="cards"><thead><tr><th scope="col">${esc(T.col_job)}</th><th scope="col">${esc(T.col_result)}</th>
@@ -434,7 +452,7 @@ function render() {
   const read = !!server?.health;
   $("more-card").hidden = $("ended-card").hidden = $("charts-card").hidden = !read;
   if (read) {
-    $("detail-more").innerHTML = `<div class="cols">${machineReadings(server, serverStatus(server))}${imagesCard(server)}${countsCard(server)}${serverCard(server)}</div>`;
+    $("detail-more").innerHTML = `${machineReadings(server, serverStatus(server))}<div class="cols">${imagesCard(server)}${countsCard(server)}${serverCard(server)}</div>`;
     $("monitor-charts").innerHTML = chartSlots(server) + chartMemory(server);
     $("charts-count").textContent = 2;
     const images = Object.keys(server.metrics?.images || {}).length;
@@ -513,7 +531,7 @@ function detail(s) {
   <div class="small muted">${esc(T.read_ages)} · ${esc([[T.age_health,s.ok_at],[T.age_repeat,s.repeats_at],[T.age_ended,s.ended_at],[T.age_diag,s.diagnostics_at]]
     .filter(([,at]) => at).map(([label,at]) => label+" "+age(at)).join(" · ") || T.pending_read)}
     ${h ? " · "+esc(fmt(T.reserved_free,h.slots_free)) : ""}
-    ${h?.repeats_waiting ? " · "+esc(fmt(T.repeats_waiting,h.repeats_waiting)) : ""}</div>
+    ${h?.repeats_waiting ? " · "+esc(counted("repeats_waiting",h.repeats_waiting)) : ""}</div>
   ${partialReadings(s).length ? `<div class="small warn">${esc(partialReadings(s).join(" · "))}</div>` : ""}
   ${s.detail ? `<p class="small muted">${esc(s.detail)}</p>` : ""}
   ${s.hint ? `<p class="small muted">${esc(s.hint)}</p>` : ""}`;
@@ -522,7 +540,7 @@ function detail(s) {
 function machineReadings(s, status) {
   const h = s.health;
   const m = h.machine || {};
-  const freeLine = fmt(T.free, h.slots_free) + (h.repeats_waiting ? " · " + fmt(T.repeats_waiting, h.repeats_waiting) : "");
+  const freeLine = fmt(T.free, h.slots_free) + (h.repeats_waiting ? " · " + counted("repeats_waiting", h.repeats_waiting) : "");
   const c = m.last_cleanup;
   return `<div class="tiles">
     ${tile(T.slots, fmt(T.slots_in_use, `${h.slots_used}/${h.slots_total}`), freeLine, bar(h.slots_used, h.slots_total, null, status.tone))}
@@ -714,7 +732,7 @@ function bar(part, whole, min, cls) {
 
 // One line over the last 30 minutes, broken where the server did not answer.
 const W = 600, H = 150, PAD = { l: 66, r: 8, t: 8, b: 20 };
-function lineChart(points, value, top, limit, color, label, changingLimit) {
+function lineChart(name, points, value, top, limit, color, label, changingLimit) {
   const end = state.now, start = end - state.history_secs;
   const x = (at) => PAD.l + ((at - start) / (end - start)) * (W - PAD.l - PAD.r);
   const y = (v) => H - PAD.b - (top ? Math.min(v, top) / top : 0) * (H - PAD.t - PAD.b);
@@ -735,7 +753,7 @@ function lineChart(points, value, top, limit, color, label, changingLimit) {
   }).join("");
   const lim = limit ? `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${y(limit)}" y2="${y(limit)}" stroke="var(--limit)" stroke-dasharray="4 3"/>` : "";
   const dot = last ? `<circle cx="${x(last.at).toFixed(1)}" cy="${y(value(last)).toFixed(1)}" r="3" fill="${color}"/>` : "";
-  return `<svg viewBox="0 0 ${W} ${H}" role="img">${grid}${lim}
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(name)}">${grid}${lim}
     ${changingLimit ? `<path d="${series(changingLimit)}" fill="none" stroke="var(--limit)" stroke-dasharray="4 3"/>` : ""}
     <path d="${series(value)}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>${dot}
     <text x="${PAD.l}" y="${H - 4}" font-size="11" fill="var(--muted)">${esc(T.ago_30)}</text>
@@ -745,7 +763,7 @@ function lineChart(points, value, top, limit, color, label, changingLimit) {
 function chartSlots(s) {
   const total = Math.max(1, ...s.history.map((p) => Math.max(p.slots_total, p.slots_used)));
   return `<div class="card chart"><h3>${esc(T.chart_slots)}</h3>
-    ${lineChart(s.history, (p) => p.slots_used, total, null, "var(--chart1)", (v) => String(Math.round(v)), (p) => p.slots_total)}
+    ${lineChart(T.chart_slots, s.history, (p) => p.slots_used, total, null, "var(--chart1)", (v) => String(Math.round(v)), (p) => p.slots_total)}
     <div class="legend"><span><span class="swatch s1"></span>${esc(T.used)}</span><span><span class="swatch sl"></span>${esc(T.total)}</span></div></div>`;
 }
 
@@ -753,7 +771,7 @@ function chartMemory(s) {
   const total = Math.max(1, ...s.history.map((p) => p.memory_total));
   const min = s.history.length ? s.history[s.history.length - 1].min_free_memory : 0;
   return `<div class="card chart"><h3>${esc(T.chart_mem)}</h3>
-    ${lineChart(s.history, (p) => p.memory_available, total, min, "var(--chart2)", (v) => bytes(v))}
+    ${lineChart(T.chart_mem, s.history, (p) => p.memory_available, total, min, "var(--chart2)", (v) => bytes(v))}
     <div class="legend"><span><span class="swatch s2"></span>${esc(T.available)}</span><span><span class="swatch sl"></span>${esc(T.minimum)}</span></div></div>`;
 }
 
@@ -889,7 +907,7 @@ function endedRows(s) {
   if (!s.ended) return null;
   const x = extra[s.name];
   if (endedPrefs.limit > 20 && x && x.limit >= endedPrefs.limit) return x.jobs.slice(0, endedPrefs.limit);
-  return s.ended.jobs || [];
+  return (s.ended.jobs || []).slice(0, endedPrefs.limit);
 }
 
 // The choices of a filter, from the rows there are; the one chosen stays.
@@ -989,7 +1007,7 @@ function imagesCard(s) {
   const images = Object.entries(m.images || {}).sort((a, b) => b[1] - a[1]);
   let out = `<div class="card"><h2>${esc(T.images)}</h2>`;
   if (!images.length) out += `<p class="muted small">${esc(T.no_images)}</p>`;
-  else out += `<div class="table-wrap"><table><tbody>${images.map(([image, at]) => `<tr><td class="mono">${esc(image)}</td><td class="muted">${esc(when(at))}</td></tr>`).join("")}</tbody></table></div>`;
+  else out += `<div class="table-wrap"><table><tbody>${images.map(([image, at]) => `<tr><td class="mono">${esc(image)}</td><td class="muted wrap">${esc(when(at))}</td></tr>`).join("")}</tbody></table></div>`;
   if (m.prepare_failures) out += `<p class="bad small">${esc(fmt(T.prepare_failures, m.prepare_failures))}</p>`;
   return out + `</div>`;
 }
@@ -1062,6 +1080,10 @@ document.addEventListener("click", async (event) => {
     paintView();
   } else if (d.tile) {
     showTile(d.tile);
+  } else if (d.workAll) {
+    workAll = d.workAll === "true";
+    render();
+    if (!workAll) moveTo($("fleet-work"));
   } else if (d.wholeFleet !== undefined) {
     wholeFleet("fleet-work");
   } else if (d.maintenance && selectServer(d.maintenance)) {
@@ -1075,14 +1097,14 @@ document.addEventListener("click", async (event) => {
     await manageTask(d.machine, d.fleet);
   } else if (d.cancel) {
     const server = d.server || selected;
-    if (!(await ask({ text: fmt(T.confirm_cancel, d.cancel, d.key || "–", server), ok: T.do_cancel, cancel: T.keep, danger: true }))) return;
+    if (!(await ask({ text: fmt(T.confirm_cancel, d.cancel, d.key || "–", shownName(server)), ok: T.do_cancel, cancel: T.keep, danger: true }))) return;
     el.disabled = true;
     const r = await call("/api/cancel", { name: server, id: d.cancel });
     flash(r.ok ? fmt(T.cancelled, d.cancel) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 1500);
   } else if (d.stopRepeat) {
     const server = selected;
-    if (!(await ask({ text: fmt(T.confirm_stop_repeat, String(d.stopRepeat).slice(0, 12), d.key || "–", server), ok: T.stop_repeat, cancel: T.keep, danger: true }))) return;
+    if (!(await ask({ text: fmt(T.confirm_stop_repeat, String(d.stopRepeat).slice(0, 12), d.key || "–", shownName(server)), ok: T.stop_repeat, cancel: T.keep, danger: true }))) return;
     el.disabled = true;
     const r = await call("/api/repeats/stop", { name: server, id: d.stopRepeat });
     // A transport failure does not mean DELETE failed. Only read back state.
@@ -1166,7 +1188,7 @@ document.addEventListener("click", async (event) => {
     setTimeout(refresh, 800);
   } else if (d.upgrade) {
     // 0.2.68: the server updates itself, on an idle machine only.
-    if (!(await ask({ text: fmt(T.confirm_upgrade, selected), ok: T.upgrade }))) return;
+    if (!(await ask({ text: fmt(T.confirm_upgrade, shownName(selected)), ok: T.upgrade }))) return;
     el.disabled = true;
     const r = await call("/api/upgrade", { name: selected });
     const a = r.data.answer || {};
@@ -1460,7 +1482,7 @@ $("push-check").addEventListener("click", async () => {
 // after another, stopping where the rest would get the same answer.
 const STOPS = ["MONITOR_TOKEN_REJECTED", "MONITOR_BANNED", "MONITOR_CERT_CHANGED", "MONITOR_UNREACHABLE"];
 async function cancelMany(server, ids, label) {
-  if (!ids.length || !(await ask({ text: fmt(T.confirm_cancel_many, ids.length, label, server), ok: T.do_cancel_many, cancel: T.keep, danger: true }))) return;
+  if (!ids.length || !(await ask({ text: fmt(T.confirm_cancel_many, ids.length, label, shownName(server)), ok: T.do_cancel_many, cancel: T.keep, danger: true }))) return;
   let done = 0, problem = null;
   for (const id of ids) {
     const r = await call("/api/cancel", { name: server, id });
@@ -1815,7 +1837,7 @@ async function checkImage() {
 $("image-check").addEventListener("click", checkImage);
 $("image-pull").addEventListener("click", async () => {
   const image = $("image-name").value.trim();
-  if (!image || !(await ask({ text: fmt(T.confirm_image, image, selected), ok: T.image_pull }))) return;
+  if (!image || !(await ask({ text: fmt(T.confirm_image, image, shownName(selected)), ok: T.image_pull }))) return;
   const r = await call("/api/images/pull", { name: selected, image });
   if (!r.ok) { note("image-state", [r.data.status, r.data.error, r.data.hint].filter(Boolean).join(" — "), "bad"); return; }
   clearInterval(imageTimer);
@@ -1913,18 +1935,18 @@ function renderObserve() {
   const learning = Object.entries(o.learning_until || {}).filter(([, until]) => until > state.now)
     .map(([name, until]) => fmt(T.observe_learning, name, iso(until)));
   const rows = list.map((f) => `<tr class="${f.acknowledged ? "muted" : ""}">
-      <td><span class="dot ${SEV[f.severity] || ""}"></span> ${esc(T["sev_" + f.severity] || f.severity)}</td>
-      <td class="wrap"><strong>${esc(codeTitle(f.code))}</strong><br><span class="mono small muted">${esc(f.code)}</span></td>
-      <td class="mono small">${esc(findingWhere(f))}</td>
-      <td class="small">${esc(fmt(T.observe_since, span(Math.max(0, state.now - f.since))))}</td>
-      <td class="small wrap">${esc(evidenceText(f.evidence))}${detailText(f.detail) ? `<br><span class="mono" title="${esc(T.observe_names)}">${esc(detailText(f.detail))}</span>` : ""}<br><span class="muted">${esc(f.hint || "")}</span></td>
+      <td data-label="${esc(T.observe_severity)}"><div><span class="dot ${SEV[f.severity] || ""}"></span> ${esc(T["sev_" + f.severity] || f.severity)}</div></td>
+      <td class="wrap" data-label="${esc(T.observe_what)}"><div><strong>${esc(codeTitle(f.code))}</strong><br><span class="mono small muted">${esc(f.code)}</span></div></td>
+      <td class="mono small" data-label="${esc(T.observe_where)}"><div>${esc(findingWhere(f))}</div></td>
+      <td class="small" data-label="${esc(T.observe_when)}"><div>${esc(fmt(T.observe_since, span(Math.max(0, state.now - f.since))))}</div></td>
+      <td class="small wrap evidence"><div>${esc(evidenceText(f.evidence))}${detailText(f.detail) ? `<br><span class="mono" title="${esc(T.observe_names)}">${esc(detailText(f.detail))}</span>` : ""}<br><span class="muted">${esc(f.hint || "")}</span></div></td>
       <td class="actions">${f.acknowledged ? `<span class="small muted">${esc(T.observe_acked)}</span>` : f.ackable === false ? "" : `<button type="button" class="small" data-ack="${esc(f.key)}">${esc(T.observe_ack)}</button>`}</td></tr>`).join("");
   // 0.3.0: a server's open findings at once, but a critical one.
   const bulk = {};
   for (const f of open) if (f.server && f.severity !== "critical" && f.ackable !== false) bulk[f.server] = (bulk[f.server] || 0) + 1;
   const bulkRow = Object.entries(bulk).filter(([, n]) => n > 1)
     .map(([name, n]) => `<button type="button" class="small" data-ack-server="${esc(name)}" data-n="${n}">${esc(fmt(T.observe_ack_server, name, n))}</button>`).join(" ");
-  $("observe-list").innerHTML = (bulkRow ? `<p class="row">${bulkRow}</p>` : "") + (list.length ? `<div class="table-wrap"><table><thead><tr><th>${esc(T.observe_severity)}</th><th>${esc(T.observe_what)}</th>
+  $("observe-list").innerHTML = (bulkRow ? `<p class="row">${bulkRow}</p>` : "") + (list.length ? `<div class="table-wrap"><table class="cards"><thead><tr><th>${esc(T.observe_severity)}</th><th>${esc(T.observe_what)}</th>
     <th>${esc(T.observe_where)}</th><th>${esc(T.observe_when)}</th><th>${esc(T.observe_evidence)}</th><th scope="col">${esc(T.actions)}</th></tr></thead><tbody>${rows}</tbody></table></div>` : "")
     + learning.map((l) => `<p class="muted small">${esc(l)}</p>`).join("")
     + `<p class="muted small">${esc(T.observe_limits)}</p>`;
@@ -2430,6 +2452,11 @@ document.addEventListener("click", (event) => {
   const menu = $("more-menu");
   if (menu.open && (!menu.contains(event.target) || event.target.closest(".menu-list > :is(button, a)"))) menu.open = false;
 });
+$("more-menu").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !event.currentTarget.open) return;
+  event.currentTarget.open = false;
+  event.currentTarget.querySelector("summary").focus();
+});
 every(refresh, 5);
 
 let lastEnvCheck = null;
@@ -2604,7 +2631,11 @@ for (const el of document.querySelectorAll("details[id]:not(#ended-card, #push-c
 const notices = {REPEAT_SERVER_STALE:T.task_stale, REPEAT_OVERDUE:T.task_late,
   REPEAT_WARNING:T.recent_failure, REPEAT_START_FAILED:T.failed_start, REPEAT_FAILING:T.task_failing, REPEAT_NO_SUCCESS:T.task_no_success, REPEAT_LONG_RUNNING:T.task_long};
 $("fleet-filter").placeholder = T.task_search;
+$("fleet-filter").setAttribute("aria-label", T.task_search);
+$("kv-name").setAttribute("aria-label", T.kv_name);
+$("kv-value").setAttribute("aria-label", T.kv_value);
 for (const label of [T.task_attention,T.task_due,T.server,T.client_name]) $("fleet-sort").add(new Option(label));
+$("fleet-sort").setAttribute("aria-label", T.sort_by);
 $("fleet-filter").oninput = $("fleet-sort").onchange = renderFleet;
 function renderFleet() {
   if (!state) return;
@@ -2635,14 +2666,14 @@ function renderFleet() {
   rows.sort((a,b)=>[b.flags.length-a.flags.length,(a.r.next_at??Infinity)-(b.r.next_at??Infinity),
     serverName(a.s).localeCompare(serverName(b.s)),a.client.localeCompare(b.client)][sort] || a.name.localeCompare(b.name));
   $("fleet-count").textContent = rows.length + (alerts.length ? " · "+T.task_attention+" "+alerts.length : "");
-  $("fleet-list").innerHTML = '<table><thead><tr>'+[T.automations,T.client_name,T.server,T.state,T.task_due,T.actions].map(x=>'<th>'+esc(x)+'</th>').join("")+
+  $("fleet-list").innerHTML = '<table class="cards"><thead><tr>'+[T.automations,T.client_name,T.server,T.state,T.task_due,T.actions].map(x=>'<th>'+esc(x)+'</th>').join("")+
     '</tr></thead><tbody>'+rows.map(({s,r,name,client,tags,status,flags})=>
-      `<tr><td>${esc(name)}<div class="small muted">${esc(r.image||"")}</div></td>
-      <td>${esc(client)}<div class="small muted">${esc(tags)}</div></td>
-      <td>${esc(serverName(s))}</td>
-      <td>${esc(status)}<div class="warn small">${esc(flags.join(" · "))}</div></td>
-      <td>${r.next_at ? esc(when(r.next_at)) : "–"}</td>
-      <td>${r.stats ? `<button data-fleet="${esc(r.id)}" data-machine="${esc(s.name)}">${esc(T.manage_task)}</button>` : r.id ? esc(T.task_legacy) : ""}</td></tr>`).join("")+"</tbody></table>";
+      `<tr><td data-label="${esc(T.automations)}"><div>${esc(name)}<div class="small muted">${esc(r.image||"")}</div></div></td>
+      <td data-label="${esc(T.client_name)}"><div>${esc(client) || "–"}<div class="small muted">${esc(tags)}</div></div></td>
+      <td data-label="${esc(T.server)}"><div>${esc(serverName(s))}</div></td>
+      <td data-label="${esc(T.state)}"><div>${esc(status)}<div class="warn small">${esc(flags.join(" · "))}</div></div></td>
+      <td data-label="${esc(T.task_due)}"><div>${r.next_at ? esc(when(r.next_at)) : "–"}</div></td>
+      <td class="actions">${r.stats ? `<button data-fleet="${esc(r.id)}" data-machine="${esc(s.name)}">${esc(T.manage_task)}</button>` : r.id ? esc(T.task_legacy) : ""}</td></tr>`).join("")+"</tbody></table>";
 }
 let task = null;
 function showTask(a) {

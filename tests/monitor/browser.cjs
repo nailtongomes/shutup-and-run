@@ -54,7 +54,8 @@ async function checkFleet(browser, lang, width) {
       server.name = `worker-${index + 1}`;
       server.binding = server.name;
       server.display_name = `Worker ${index + 1}${index === 3 ? " · " + revision : ""}`;
-      server.jobs = {jobs: []};
+      // Every third server is full: its jobs fill the fleet's list.
+      server.jobs = {jobs: index % 3 === 0 ? first.jobs.jobs.map((job, n) => ({...job, id: `${index}${n}`.padEnd(64, 'c')})) : []};
       server.health.slots_total = 8;
       server.health.slots_used = index % 3 === 0 ? 8 : index % 3 === 1 ? 2 : 0;
       server.health.slots_free = 8 - server.health.slots_used;
@@ -73,12 +74,18 @@ async function checkFleet(browser, lang, width) {
     })];
     first.ended.jobs.push({...first.ended.jobs.at(-1), id:'f'.repeat(64), label:'Failing robot', job_key:'failing-robot',
       reason:'exited', exit_code:1, oom_killed:false, ended_at:snapshot.now - 60});
+    // A busy hour: the 100 jobs read all ended in it, so the count is partial.
+    while (first.ended.jobs.length < 100) first.ended.jobs.push({...first.ended.jobs[1], id:String(first.ended.jobs.length).padEnd(64, 'e'),
+      reason:'exited', exit_code:0, ended_at:snapshot.now - 120});
+    for (const job of first.ended.jobs) job.ended_at = Math.max(job.ended_at, snapshot.now - 3000);
+    const notices = snapshot.servers.flatMap(server => (server.jobs?.jobs || []).map(job => ({key:'over-' + job.id, severity:'notice',
+      since:snapshot.now, code:'OBSERVE_JOB_OVERRUNNING', server:server.name, job:job.id, acknowledged:false})));
     snapshot.observe = {findings: [{key:'disk-test', severity:'warning', since:snapshot.now, code:'OBSERVE_DISK_LOW',
       server:first.name, hint:'Check disk space', acknowledged:false},
       // The same cause as the server's own line: said once.
       {key:'down-test', severity:'warning', since:snapshot.now, code:'MONITOR_UNREACHABLE', server:'worker-3', acknowledged:false},
-      {key:'overrun-test', severity:'notice', since:snapshot.now, code:'OBSERVE_JOB_OVERRUNNING', server:first.name,
-        job:first.jobs.jobs.at(-1).id, acknowledged:false}]};
+      {key:'cpu-test', severity:'warning', since:snapshot.now, code:'OBSERVE_JOB_CPU_SUSTAINED', server:first.name,
+        job:first.jobs.jobs.at(-1).id, acknowledged:false}, ...notices]};
     snapshot.templates = [{name:'Queue', count:1, request:{image:'alpine:3.22'}}];
     snapshot.relays = [{name:'relay-fixture', address:'relay.example:7000', ok_at:snapshot.now,
       pcs:[{id:'relay-workstation', connected:true}]}];
@@ -112,9 +119,33 @@ async function checkFleet(browser, lang, width) {
     const work = page.locator('#fleet-work tbody tr');
     assert(await work.count() >= 1);
     assert.match(await work.first().textContent(), /Above usual|Acima do normal/, 'a job Observation marks comes first');
+    const marked = await page.locator('#fleet-work tr.flagged').count();
+    assert(marked >= 1 && marked * 2 < await work.count(), `a notice is not marked: ${marked} of ${await work.count()}`);
+    assert.match(await page.locator('[data-tile="failures"] b').textContent(), /^≥ \d+$/, 'a busy hour is said to be partial');
     assert.match(await page.locator('#fleet-failures').textContent(), /Failing robot/);
     assert.equal(await page.locator('[data-tile="failures"] b').textContent(), await page.locator('#fleet-failures h2 span').textContent());
+    if (width === 390) {
+      // A phone: failures before the jobs, the first jobs only, and attention counted at the top.
+      assert.equal(await page.locator('#fleet-work tbody tr:visible').count(), 8);
+      const tops = await page.evaluate(() => ['#fleet-failures', '#fleet-work'].map(s => document.querySelector(s).getBoundingClientRect().top + scrollY));
+      assert(tops[0] < tops[1] && tops[0] < 3 * 900, JSON.stringify(tops));
+      assert(await page.locator('#attention-link').isVisible());
+      await page.locator('[data-work-all="true"]').click();
+      assert.equal(await page.locator('#fleet-work tbody tr:visible').count(), await work.count());
+      await page.locator('[data-work-all="false"]').click();
+      const small = await page.evaluate(() => [...document.querySelectorAll('button, select, input, summary, a')].filter(el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.height < 32 && !['checkbox', 'radio'].includes(el.type) && el.closest('#monitor-main, #monitor-header');
+      }).map(el => el.outerHTML.slice(0, 80)));
+      assert.deepEqual(small, [], 'controls of at least 32 px on a phone');
+    }
+    const more = page.locator('#more-menu');
+    await more.locator('summary').click();
+    await page.keyboard.press('Escape');
+    assert.equal(await more.evaluate(el => el.open), false, 'Esc closes the More menu');
+    assert(await more.locator('summary').evaluate(el => el === document.activeElement));
     await page.locator('#fleet-work [data-cancel][data-server="rpa-server"]').first().click();
+    assert.match(await page.locator('dialog.ask').textContent(), /Operações/, 'the name the card shows');
     const [fleetCancel] = await Promise.all([
       page.waitForRequest('**/api/cancel'),
       page.locator('dialog.ask button[type=submit]').click(),
@@ -162,6 +193,15 @@ async function checkFleet(browser, lang, width) {
         return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth;
       })), 'recurring actions fit without horizontal scrolling');
       assert.match(await page.locator('#ended-summary').textContent(), /cancelled|canceladas/);
+      // The server's card is wide enough for its address and buttons in one row.
+      await page.locator('#more-card > summary').click();
+      const card = await page.locator('#detail-more [data-upgrade]').evaluate(button => {
+        const box = button.closest('.card').getBoundingClientRect();
+        const tops = [...button.parentElement.querySelectorAll('button')].map(b => Math.round(b.getBoundingClientRect().top));
+        return {width: box.width, rows: new Set(tops).size};
+      });
+      assert(card.width >= 500 && card.rows === 1, JSON.stringify(card));
+      await page.locator('#more-card > summary').click();
       await page.locator('#ended-card summary').click();
       await page.locator('#ended-table [data-sort="ended:ended_at"]').click();
       assert.equal(await page.locator('#ended-table th[aria-sort="ascending"]').count(), 1);

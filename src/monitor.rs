@@ -970,8 +970,10 @@ async fn read(server: &Server, diagnose: bool, before: Before, now: i64) -> Resu
     })
 }
 
-/// The last jobs that ended, for the page's table.
-const ENDED_PATH: &str = "/v1/jobs?state=ended&limit=20";
+/// The last jobs that ended, for the page's table (its first 20) and the
+/// failures of the last hour (0.3.8: 100, so that a busy server's hour is
+/// covered; the page says when it is not, `hourPartial` in app.js).
+const ENDED_PATH: &str = "/v1/jobs?state=ended&limit=100";
 
 /// The few lines of `/metrics` the page shows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
