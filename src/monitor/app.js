@@ -1,4 +1,4 @@
-import { environmentDelta, editOutcome } from "/ui/repeat-env.js";
+import { environmentDelta, editOutcome, requestDelta, SHOWN_FIELDS } from "/ui/repeat-env.js";
 // shutup-and-run monitor: the page. It talks only to this process
 // (/api/...), which talks to the servers. No library, nothing from outside.
 import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, request, span, stamp, store, texts, when } from "/ui/core.js";
@@ -596,8 +596,8 @@ function repeatsCard(s) {
       <div><span class="${failed ? (r.stats?.consecutive_failures >= 3 ? "bad" : "warn") : ""}">${esc(status)}${failed && !r.failures ? " · " + esc(r.stats?.consecutive_failures >= 3 ? T.task_failing : T.recent_failure) : ""}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}</span>
       <div class="small muted work-debug">${[next, r.note].filter(Boolean).map(esc).join(" · ")}</div></div>
       <div class="work-actions">
-        ${r.stats ? `<button type="button" data-manage="${id}">${esc(T.edit)}</button>`
-          : r.revision !== undefined ? `<button type="button" data-edit-repeat="${id}">${esc(T.edit)}</button>` : ""}
+        ${r.stats ? `<button type="button" data-manage="${id}">${esc(T.edit)}</button>` : ""}
+        ${r.revision !== undefined ? `<button type="button" data-edit-repeat="${id}" title="${esc(T.fix_repeat_title)}">${esc(T.fix_repeat)}</button>` : ""}
         <button type="button" data-run-repeat="${id}" data-key="${key}"${canRun ? "" : " disabled"}>${esc(T.run_repeat)}</button>
         <button type="button" class="danger" data-stop-repeat="${id}" data-key="${key}">${esc(T.stop_repeat)}</button>
       </div></li>`;
@@ -2518,6 +2518,9 @@ function lockRepeatEditor(e) {
   $("repeat-env-add").disabled = locked;
   $("repeat-env-name").disabled = locked;
   $("repeat-env-save").disabled = locked;
+  for (const el of $("repeat-req").querySelectorAll("input, select")) el.disabled = locked;
+  for (const el of document.querySelectorAll("[name=repeat-apply]")) el.disabled = locked;
+  for (const what of ["command", "callback"]) $(`repeat-req-${what}`).disabled = locked || $(`repeat-req-${what}-mode`).value !== "set";
 }
 function repeatRows() {
   return [...$("repeat-env-rows").children].map(row => ({name: row.dataset.name,
@@ -2536,8 +2539,38 @@ function addRepeatRow(name, fresh = false) {
   action.addEventListener("change", () => { value.disabled = action.value !== "set"; });
   $("repeat-env-rows").append(row);
 }
+// 0.3.8: the rest of the request, shown as the server describes it (never
+// its command or callback), from a server that does; an older one edits
+// the environment only.
+const reqModes = () => [["keep", T.repeat_env_keep], ["set", T.repeat_env_set], ["remove", T.repeat_env_remove]]
+  .map(([v, t]) => new Option(t, v));
+for (const what of ["command", "callback"]) {
+  $(`repeat-req-${what}-mode`).replaceChildren(...reqModes());
+  $(`repeat-req-${what}-mode`).setAttribute("aria-label", T[`repeat_req_${what}`]);
+  $(`repeat-req-${what}`).setAttribute("aria-label", T.repeat_env_value);
+  $(`repeat-req-${what}-mode`).addEventListener("change", () => { $(`repeat-req-${what}`).disabled = $(`repeat-req-${what}-mode`).value !== "set"; });
+}
+function fillRequest(e, request) {
+  e.request = request || null;
+  $("repeat-req").hidden = $("repeat-apply").hidden = !request;
+  if (!request) return;
+  for (const field of SHOWN_FIELDS) $(`repeat-req-${field}`).value = request[field] == null ? "" : String(request[field]);
+  for (const what of ["command", "callback"]) { $(`repeat-req-${what}-mode`).value = "keep"; $(`repeat-req-${what}`).value = ""; }
+  $("repeat-req-command-now").textContent = request.command_args ? fmt(T.repeat_req_args, request.command_args) : T.repeat_req_none;
+  $("repeat-req-callback-now").textContent = request.callback ? T.repeat_req_set : T.repeat_req_none;
+  document.querySelector("[name=repeat-apply][value=next]").checked = true;
+}
+function requestForm() {
+  const form = { command_mode: $("repeat-req-command-mode").value, command: $("repeat-req-command").value,
+    callback_mode: $("repeat-req-callback-mode").value, callback: $("repeat-req-callback").value };
+  for (const field of SHOWN_FIELDS) form[field] = $(`repeat-req-${field}`).value;
+  return form;
+}
+const RUN_TEXT = { next: "repeat_env_saved", restarted: "repeat_run_restarted", started: "repeat_run_started",
+  paused: "repeat_run_paused", not_stopped: "repeat_run_not_stopped", unchanged: "repeat_env_saved" };
 function fillRepeatEditor(e, data) {
   e.revision = data.environment.revision; e.binding = data.binding; e.pending = null;
+  fillRequest(e, data.environment.request);
   $("repeat-env-target").textContent = `${e.name} · ${data.server_url || ""} · ${e.id} · ${T.repeat_env_revision} ${e.revision}`;
   $("repeat-env-rows").replaceChildren();
   for (const name of data.environment.names) addRepeatRow(name);
@@ -2557,8 +2590,9 @@ async function loadRepeatEditor(e) {
 async function openRepeatEnvironment(name,id) {
   const e = {name,id,binding:null,pending:null,busy:false}; repeatEditor = e;
   $("repeat-env-rows").replaceChildren(); $("repeat-env-name").value = "";
-  $("repeat-env-target").textContent = `${name} · ${id}`;
+  $("repeat-env-target").textContent = `${shownName(name)} · ${id}`;
   $("repeat-env-note").textContent = "";
+  $("repeat-req").hidden = $("repeat-apply").hidden = true;
   $("repeat-env-check").hidden = true;
   $("repeat-env-dialog").showModal();
   await loadRepeatEditor(e);
@@ -2571,7 +2605,7 @@ async function checkRepeatEdit(e) {
   const outcome = editOutcome(r.data.environment,e.pending);
   if (outcome === "confirmed") {
     fillRepeatEditor(e,r.data);
-    note("repeat-env-note",fmt(T.repeat_env_saved,e.revision),"ok");
+    note("repeat-env-note",fmt(e.request ? T.repeat_saved_unknown_run : T.repeat_env_saved,e.revision),"ok");
     refresh();
   } else note("repeat-env-note",outcome === "conflict" ? T.repeat_env_conflict : T.repeat_env_unknown,"warn");
 }
@@ -2584,22 +2618,35 @@ $("repeat-env-add").addEventListener("click",()=>{
 $("repeat-env-save").addEventListener("click",async()=>{
   const e=repeatEditor;
   if (!e || e.busy || e.pending || !e.binding) return;
-  let delta;
-  try { delta=environmentDelta(repeatRows()); } catch { note("repeat-env-note",T.repeat_env_invalid,"bad"); return; }
-  const details=[`${e.name} · ${e.id} · ${T.repeat_env_revision} ${e.revision}`,
+  let delta, request = {};
+  try {
+    if (e.request) request = requestDelta(e.request, requestForm());
+    delta = environmentDelta(repeatRows(), Object.keys(request).length > 0);
+  } catch (error) { note("repeat-env-note", `${T.repeat_env_invalid} ${error.message}`, "bad"); return; }
+  const apply = e.request ? document.querySelector("[name=repeat-apply]:checked").value : null;
+  // What changes, by name; the shown fields with their values, the command
+  // and the callback by operation only, as the environment.
+  const said = (field, v) => v === null ? `${T.repeat_env_remove}: ${field}`
+    : ["command", "callback_url"].includes(field) ? `${T.repeat_env_set}: ${field}` : `${field}: ${e.request[field] ?? "–"} → ${v}`;
+  const details=[`${shownName(e.name)} · ${e.id} · ${T.repeat_env_revision} ${e.revision}`,
+    ...Object.entries(request).map(([field, v]) => said(field, v)),
     ...Object.entries(delta.set).map(([n,v])=>`${T.repeat_env_set}: ${n}${v === "" ? ` (${T.repeat_env_empty})` : ""}`),
-    ...delta.remove.map(n=>`${T.repeat_env_remove}: ${n}`)].join("\n");
+    ...delta.remove.map(n=>`${T.repeat_env_remove}: ${n}`),
+    ...(apply ? ["", apply === "now" ? T.repeat_apply_now : T.repeat_apply_next] : [])].join("\n");
+  const body = { ...(Object.keys(delta.set).length ? { set: delta.set } : {}), ...(delta.remove.length ? { remove: delta.remove } : {}),
+    ...(Object.keys(request).length ? { request } : {}), ...(apply ? { apply } : {}) };
   e.busy=true; lockRepeatEditor(e);
   try {
-    if (!(await ask({text:T.repeat_env_confirm,details,ok:T.save}))) return;
+    if (!(await ask({text:apply === "now" ? T.repeat_confirm_now : e.request ? T.repeat_confirm : T.repeat_env_confirm,details,ok:T.save,danger:apply === "now"}))) return;
     if (repeatEditor !== e) return;
     const pending={revision:e.revision,edit_id:crypto.randomUUID()};
     e.pending=pending; $("repeat-env-save").disabled=true;
     $("repeat-env-check").hidden=false;
-    const r=await call("/api/repeats/environment/save",{name:e.name,id:e.id,binding:e.binding,patch:{...pending,...delta}});
+    const r=await call("/api/repeats/environment/save",{name:e.name,id:e.id,binding:e.binding,patch:{...pending,...body}});
     if (repeatEditor !== e) return;
     if (r.ok && r.data.binding === e.binding && editOutcome(r.data.environment,pending) === "confirmed") {
-      fillRepeatEditor(e,r.data); note("repeat-env-note",fmt(T.repeat_env_saved,e.revision),"ok"); refresh();
+      const run = r.data.environment.run || "next";
+      fillRepeatEditor(e,r.data); note("repeat-env-note",fmt(T[RUN_TEXT[run] || "repeat_env_saved"],e.revision),run === "not_stopped" ? "warn" : "ok"); refresh();
     } else if ([400,413,422].includes(r.status) && r.data.outcome === "refused") {
       e.pending=null; $("repeat-env-save").disabled=false; $("repeat-env-check").hidden=true;
       note("repeat-env-note",r.data.error,"bad");

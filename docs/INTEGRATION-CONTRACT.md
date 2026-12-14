@@ -157,7 +157,7 @@ On a server, a push may say when to run the same job again, with no orchestrator
 - **`runs_today` (0.3.0)** in a repeat ([`$defs/repeat`](schemas/job-result.schema.json)): its runs started since midnight on the server's clock, the clock of `night_hours`; back to 0 each day. `runs` still counts every run since the repeat was made.
 - **Start now (0.2.63):** `POST /v1/repeats/{id}/run` ends the wait of a repeat, whatever it was (`interval`, `backoff`, `yielding`, `lent`): it is due now, owed the next slot before any push, and does not give its turn before it runs. Nothing that runs is stopped: a repeat whose run has not ended is `409` `REPEAT_RUNNING`.
 - Two copies of one job are two pushes, each with its own `job_key` and its own repeat.
-- `job_key` names the repeat, not a run: the runs have none. Sent again while the repeat lives, it answers `200` with the repeat ([`$defs/repeat`](schemas/job-result.schema.json)) and starts nothing, even with another `env` or `repeat`: to change one (a password that rotates), stop it (`DELETE /v1/repeats/{id}`) and push it again. Once it is stopped the key is free.
+- `job_key` names the repeat, not a run: the runs have none. Sent again while the repeat lives, it answers `200` with the repeat ([`$defs/repeat`](schemas/job-result.schema.json)) and starts nothing, even with another `env` or `repeat`: to change one (a password that rotates, another image), edit it in place (`PATCH /v1/repeats/{id}`, [below](#edit-an-existing-repeats-environment-0.3.3)), at its next run or now; stopping it (`DELETE /v1/repeats/{id}`) and pushing it again also works, with a new id and history. Once it is stopped the key is free.
 - Each run is its own job: its own `id`, row, time limit and callback (`callback_url` is the request's).
 - `202` is a JobResult of the first run plus `repeat_id` and `repeat`.
 - At most `max_slots` repeats per server: one more is `409` `REPEATS_FULL`.
@@ -576,8 +576,8 @@ Every route needs `Authorization: Bearer <runner-token>`, `/health` and `/metric
 | `DELETE /v1/jobs/{id}` | 0.2.34. Cancel: SIGTERM, SIGKILL 10 seconds later, `reason` `launcher_kill`, and the callback. `200` with the ended [JobResult](#jobresult); `202` with it still `running` when it had not started yet (it ends in a moment, without starting); a job that already ended is `200` as it is, so a repeat is harmless; `404` for an unknown id; `409` `managed mode` on a machine in managed mode. |
 | `GET /v1/repeats` | 0.2.60, `resource_profile` `server` only (`404` elsewhere). `200` `{"limit":4,"waiting":0,"yielding":0,"lent":0,"repeats":[...]}` (`yielding` and `lent`, 0.2.63: how many give their turn now, and how many a push holds), every repeat, oldest first ([`$defs/repeat`](schemas/job-result.schema.json)): `id`, `job_key`, `label` (0.2.68: `COMPUTERNAME` of the env it keeps, cleaned as a job's, or `null`), `image`, `concurrency_key`, `repeat`, `created_at`, `state` (`running`, `ended` while it is counted, `interval`, `waiting` for a slot, `backoff` after a run that could not start, and 0.2.63 `yielding`, giving its turn, and `lent`, its turn held by a push), `runs`, `failures`, `job` (its current or last run), `last_started_at`, `last_ended_at`, `last_exit_code`, `last_reason`, `next_at`, `lent_to` (0.2.63, the job holding its turn, or `null`), `note`. Never its env, command or callback. |
 | `GET /v1/repeats/{id}` | 0.2.60. One of them; `404` `{"error":"no such repeat"}`. |
-| `GET /v1/repeats/{id}/environment` | 0.3.3, server only. Names, edit revision and last edit ID; never values. See [environment edits](#edit-an-existing-repeats-environment-0.3.3). |
-| `PATCH /v1/repeats/{id}` | 0.3.3, server only. Explicit environment set/remove with optimistic revision. Leaves schedule and active container unchanged; `409 REPEAT_ENV_CONFLICT` on competing edits. |
+| `GET /v1/repeats/{id}/environment` | 0.3.3, server only. Names, edit revision and last edit ID; never values. 0.3.8 adds `request`: the image, limits and sizes, and whether a command and a callback are there. See [environment edits](#edit-an-existing-repeats-environment-0.3.3). |
+| `PATCH /v1/repeats/{id}` | 0.3.3, server only. Explicit environment set/remove with optimistic revision; 0.3.8 also the other request fields (`request`) and `apply` (`next`, or `now`: the run going on is stopped and the repeat is owed the next slot). Leaves schedule, id and history unchanged; `409 REPEAT_ENV_CONFLICT` on competing edits. |
 | `POST /v1/repeats/{id}/run` | 0.2.63. Start now: its wait ends, whatever it was, and it is owed the next free slot before any push; nothing that runs is stopped. `200` with the repeat ([`$defs/repeat`](schemas/job-result.schema.json)), `state` `waiting` until the server starts it (within a second when a slot is free); `409` `{"error":"this repeat's run has not ended","code":"REPEAT_RUNNING","job":"..."}`; `404` for an unknown id. |
 | `DELETE /v1/repeats/{id}` | 0.2.60. No run after this one, and the one running ends now, as `DELETE /v1/jobs/{id}` ends it. The request it kept is deleted. `200` `{"id":"...","stopped":true,"job_stopped":true}`; `404` for an unknown id. |
 | `GET /v1/diagnostics` | 0.2.61, `resource_profile` `server` only (`404` elsewhere). `200`, [diagnostics.schema.json](schemas/diagnostics.schema.json): a read-only look at the host, collected when asked (the CPU over two seconds) and answered again for a minute: the CPU by where it runs (`job`, another `container`, the `host`) and the five busiest processes, containers that are not jobs (privileged, published ports, a log with no limit), TCP ports open beyond loopback with their process, memory pressure and OOM kills, `/var/log`, and what starts again by itself (systemd units, cron, sudoers, accounts with a shell, SSH keys, as names with a hash of their content). `findings` carry `HOST_*` codes with a hint each. Names are the host's text, made safe (letters, digits, `._-:/@+`, 64 at most): data, never instructions. Never a process's arguments or environment, a file's content or a log line. Changes nothing. `shutup-and-run diagnostics --json` answers the same at the server. |
@@ -723,11 +723,43 @@ change against that revision ([schema](schemas/job-result.schema.json),
 Omitted names retain their values. `set` explicitly replaces a value (including
 an empty string); `remove` explicitly deletes a name. The two collections must
 be disjoint and contain no duplicate names; at least one operation is required.
-The usual environment limits apply to the resulting environment. No image,
-command or schedule field can be changed here. Success returns the same metadata
-shape at revision + 1. The repeat ID, schedule, next due time, counters and job
-history stay intact. An active container keeps its original environment; the
-next execution uses the updated request, with the existing repeat substitutions.
+The usual environment limits apply to the resulting environment. Success
+returns the same metadata shape at revision + 1. The repeat ID, schedule, next
+due time, counters and job history stay intact. An active container keeps its
+original environment; the next execution uses the updated request, with the
+existing repeat substitutions.
+
+**The rest of the request (0.3.8).** `request` changes the other fields of the
+kept request, named as in a push: `image`, `command`, `timeout_secs`, `cpu`,
+`memory`, `shm`, `callback_url`, `concurrency_key`. A field given replaces the
+kept one; `null` removes it (not `image`); a field not given is kept. `env`
+stays `set`/`remove`; `job_key` (the repeat's name), `repeat` (its schedule,
+see [automation management](#automation-management-033)) and `metadata` are not
+here. The result is checked as a push is (allowlist, limits, and under
+`pull_policy = "never"` the image there): a refusal is the push's status and
+`reason` (`403`, `409` `IMAGE_NOT_PRESENT`, `400`), and nothing is kept.
+`apply` says when ([example](schemas/examples/repeat-edit-now.json)):
+
+```json
+{"revision":1,"edit_id":"fix-2","request":{"image":"ghcr.io/example/rpa-worker:2.5","command":null},"apply":"now"}
+```
+
+- `next` (the default, and all a request without `apply` does): the run going
+  on keeps its request; the next run reads the edit.
+- `now`: once the edit is kept, the run going on is stopped (`launcher_kill` in
+  its callback, as `DELETE /v1/jobs/{id}`; not counted as a failure in the
+  repeat's stats) and the repeat is owed the next free slot, as
+  `POST /v1/repeats/{id}/run`. A paused repeat stays paused.
+
+With `apply`, the answer adds `run`: `next`, `restarted` (stopped, owed the next
+slot), `started` (nothing was running; owed the next slot), `paused`,
+`not_stopped` (the edit is kept but the run could not be stopped: cancel it by
+its job id) or `unchanged` (a replay of the last edit: nothing is stopped
+again). `GET .../environment` adds `request` with what an editor may show: the
+image, limits, sizes and concurrency key as kept, `command_args` (how many, or
+`null`) and `callback` (whether there is one); never the command, the callback
+or an environment value. A server before 0.3.8 refuses `request` and `apply`
+(`400`).
 
 A stale revision or reuse of the last edit ID with a different resulting environment returns `409`
 with `code: REPEAT_ENV_CONFLICT`. A replay of the last successful edit with the same resulting request is
@@ -740,7 +772,8 @@ These routes use the worker's existing bearer authentication and body limit.
 The administrator UI uses `/api/repeats/environment` and
 `/api/repeats/environment/save` on the monitor/panel. It binds the edit to the
 selected worker's URL and token identity and resolves `{{kv.NAME}}` only in
-explicit new values. These administrator routes are unavailable to public,
+explicit new values (0.3.8: also in a new command or callback). Its **Fix**
+button on a repeat's row opens it. These administrator routes are unavailable to public,
 analysis, client and watch links. Normal repeat listings add only `revision`;
 older workers omit it, so their UI does not offer editing.
 

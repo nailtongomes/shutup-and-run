@@ -5,5 +5,15 @@
   "names": [
     "API_KEY",
     "OPTIONAL_NOTE"
-  ]
+  ],
+  "request": {
+    "image": "ghcr.io/example/rpa-worker:2.4",
+    "timeout_secs": null,
+    "cpu": 1,
+    "memory": "1g",
+    "shm": null,
+    "concurrency_key": "client-example",
+    "command_args": 2,
+    "callback": true
+  }
 }

@@ -119,7 +119,15 @@ GET `/v1/repeats/{id}/environment` (names and edit metadata only) and PATCH
 `/v1/repeats/{id}` (revision, unique edit ID, disjoint set/remove). Preserve all
 scheduler bookkeeping and running containers. Use the existing scheduler lock
 and store CAS; the next run consumes the edited request. Never return existing
-values. Normal repeat listings expose only the additive revision. Monitor edit
+values. Since 0.3.8 (owner-approved, issue #137) the PATCH also takes `request`:
+the other fields of a push but `env`, `job_key`, `repeat` and `metadata`
+(`repeat_env::REQUEST_FIELDS`), checked as a push is
+(`Launcher::check_repeat_request`) before it is kept; and `apply`: `next`, or
+`now`, which stops the run that has not ended (`launcher_kill`, as a cancel)
+and owes the repeat the next slot as **Start now** does. That is the one way
+an edit touches a running container, and only when asked; a replay stops
+nothing. The metadata adds `request`: image, limits, sizes and key, and of the
+command and callback only whether they are there. Normal repeat listings expose only the additive revision. Monitor edit
 routes are administrator-only and bind writes to the worker identity. Resolve
 stored-value references only for explicit new values; never update pushed.json
 with edited secrets. On uncertain writes, read the revision and edit ID; never
