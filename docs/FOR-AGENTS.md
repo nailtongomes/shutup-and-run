@@ -506,3 +506,55 @@ removed. For a specific server, read `GET /v1/repeats/{id}/manage` with the
 worker token. A pause is a POST to that path with `{"revision":0,"paused":true}`
 using the actual revision. A 409 requires a fresh read. A lost response never
 justifies an automatic resubmission. [API and file format](INTEGRATION-CONTRACT.md#automation-management-033).
+
+### The monitor's read routes (0.3.8)
+
+The monitor answers on `http://127.0.0.1:8789` (loopback only), or on the web
+panel behind its administrator's sign-in. A `GET` needs nothing more; a `POST`
+needs `Origin: http://127.0.0.1:8789` (its own origin), as its page sends. No
+route gives a server's token (only **Secrets**, by name, when a person asks).
+
+| Route | What it gives |
+|---|---|
+| `GET /api/automations` | The page's numbers in one JSON ([schema](schemas/monitor-report.schema.json)): `fleet`, `capacity`, `data_quality`, `automations`, `attention`, and `work`: the jobs running on every server with a current reading (the marked first, then the longest) and what failed in the last hour, per server and in total. |
+| `GET /api/state` | Everything the page draws, larger: each server's last readings (`health`, running and ended jobs, repeats, metrics), relays, templates' names, Observation. Never a token or a value. |
+| `POST /api/ended` `{"name":"SERVER","limit":500}` | More of one server's ended jobs (1 to 2000): `{"ok":true,"answer":{"jobs":[...]}}`. |
+| `POST /api/log` `{"name":"SERVER","id":"JOB_ID"}` | One job with its last log lines, as `GET /v1/jobs/{id}?logs=true`. A log may hold what the job printed: keep it out of tickets. |
+
+`work` of `GET /api/automations`, shortened:
+
+```json
+{"running": 2, "failed_last_hour": 3, "failed_partial": false, "ended_read_per_server": 100, "servers_left_out": 1,
+ "servers": [{"server": "rpa-server", "display_name": "Operations", "running": 2, "failed_last_hour": 3, "failed_partial": false}],
+ "jobs": [{"server": "rpa-server", "id": "4f1c...", "label": "Robot NF 1", "job_key": null, "image": "ghcr.io/example/rpa-worker:2.4",
+   "phase": null, "started_at": 1765700000, "running_secs": 315, "cpu_ms": 41000, "memory_peak_bytes": 412000000,
+   "flags": ["OBSERVE_JOB_CPU_SUSTAINED"]}],
+ "failures": [{"server": "rpa-server", "id": "9a0b...", "label": null, "job_key": "invoice-1039", "image": "ghcr.io/example/rpa-worker:2.4",
+   "reason": "exited", "exit_code": 1, "oom_killed": false, "ended_at": 1765700120}]}
+```
+
+- `failed_partial` true: a server ended more than the 100 jobs the monitor reads
+  within the hour, so `failed_last_hour` is a minimum (the page shows "≥ N").
+- `servers_left_out`: servers with no current reading (stopped, unreachable, a
+  rejected token); their jobs are not in the lists. Read `attention` for why.
+- `flags`: Observation's warnings and criticals about that job; a notice is
+  not a flag.
+
+### Cancel and push through the monitor: what is safe to repeat
+
+- **Cancel** (`POST /api/cancel` `{"name":"SERVER","id":"JOB_ID"}`) is one
+  `DELETE /v1/jobs/{id}` on that server. Repeating it is harmless: a job that
+  already ended answers `200` as it is, and an unknown id `404`. After a lost
+  answer, read the job (`/api/log`) instead of guessing.
+- **Push** (`POST /api/push` `{"name":"SERVER","request":{...},"count":N}`)
+  sends each copy once and never again by itself; a refused copy comes back
+  with its reason and `Retry-After`. Only a `job_key` makes a repeat safe: on
+  the same server, the same key answers `200` with the job it already started
+  and starts nothing (`already_there` in the summary). Without a `job_key`, or
+  with `{run}` in it (a new value per push), sending again starts new jobs. After
+  a lost answer, send again only with the same `job_key`.
+- **Fix a repeat** (`POST /api/repeats/environment/save`, the **Fix** dialog,
+  [contract](INTEGRATION-CONTRACT.md#edit-an-existing-repeats-environment-0.3.3)):
+  after a lost answer, read `POST /api/repeats/environment` and compare the
+  revision and `edit_id`; never resend by itself. A replay of the same edit
+  answers `run: "unchanged"` and stops nothing.

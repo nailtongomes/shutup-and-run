@@ -5363,6 +5363,57 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn report_work_counts_what_the_fleet_lists_show() {
+        let now = 10_000;
+        let ended = |n: usize, at: i64, bad: bool| -> Vec<Value> {
+            (0..n)
+                .map(|i| json!({"id":format!("e{i}"),"job_key":format!("k{i}"),"image":"alpine","reason":"exited",
+                    "exit_code": i64::from(bad && i % 2 == 0),"oom_killed":false,"ended_at":at,"env":{"A":"private-value"}}))
+                .collect()
+        };
+        let busy = json!({"name":"busy","display_name":"Busy one","health":{},"code":null,"stale":false,
+            "jobs":{"jobs":[{"id":"j1","image":"alpine","label":"Robot","started_at":now - 600,"command":["private-arg"]},
+                {"id":"j2","image":"alpine","started_at":now - 60}]},
+            "ended":{"jobs":ended(100, now - 300, true)}});
+        let calm_ended = [
+            ended(1, now - 100, true),
+            ended(3, now - 4000, true),
+            vec![json!({"id":"c","reason":"launcher_kill","exit_code":137,"ended_at":now - 10})],
+        ]
+        .concat();
+        let calm = json!({"name":"calm","health":{},"code":null,"stale":false,"jobs":{"jobs":[]},
+            "ended":{"jobs":calm_ended}});
+        let down = json!({"name":"down","health":null,"code":"MONITOR_UNREACHABLE","jobs":{"jobs":[{"id":"x"}]}});
+        let state = json!({"now":now,"servers":[busy,calm,down],"observe":{"findings":[
+            {"server":"busy","job":"j2","severity":"warning","code":"OBSERVE_JOB_CPU_SUSTAINED","acknowledged":false},
+            {"server":"busy","job":"j1","severity":"notice","code":"OBSERVE_JOB_OVERRUNNING","acknowledged":false}]}});
+        let work = automation::work(&state);
+        let mut report = automation::summary(&state);
+        report["work"] = work.clone();
+        crate::contract::check_value_schema("monitor-report.schema.json", &report);
+        assert_eq!(
+            (work["running"].clone(), work["servers_left_out"].clone()),
+            (json!(2), json!(1))
+        );
+        // The marked first, a notice not marked, then the longest.
+        assert_eq!(work["jobs"][0]["id"], "j2");
+        assert_eq!(
+            work["jobs"][0]["flags"],
+            json!(["OBSERVE_JOB_CPU_SUSTAINED"])
+        );
+        assert_eq!(work["jobs"][1]["flags"], json!([]));
+        assert_eq!(work["jobs"][1]["running_secs"], 600);
+        // 50 of busy's 100 within the hour failed: a minimum; calm's one in the hour, not the cancel.
+        assert_eq!(work["failed_last_hour"], 51);
+        assert_eq!(work["failed_partial"], true);
+        assert_eq!(work["servers"][0]["failed_partial"], true);
+        assert_eq!(work["servers"][1]["failed_last_hour"], 1);
+        assert_eq!(work["servers"][1]["failed_partial"], false);
+        let text = work.to_string();
+        assert!(!text.contains("private-value") && !text.contains("private-arg"));
+    }
+
     use super::*;
     use crate::launcher::Launcher;
     use crate::mock::MockRuntime;

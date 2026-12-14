@@ -182,6 +182,229 @@
           }
         }
       }
+    },
+    "work": {
+      "description": "0.3.8, GET /api/automations only: the numbers of the page's fleet lists. Jobs running on the servers with a current reading and what failed in the last hour, from the last ended_read_per_server ended jobs of each; failed_partial when those all ended within the hour (the count is then a minimum). Never an env, command, callback or log line.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "running",
+        "failed_last_hour",
+        "failed_partial",
+        "ended_read_per_server",
+        "servers_left_out",
+        "servers",
+        "jobs",
+        "failures"
+      ],
+      "properties": {
+        "running": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed_last_hour": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed_partial": {
+          "type": "boolean"
+        },
+        "ended_read_per_server": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "servers_left_out": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "server",
+              "display_name",
+              "running",
+              "failed_last_hour",
+              "failed_partial"
+            ],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "running": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "failed_last_hour": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "failed_partial": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "server",
+              "id",
+              "label",
+              "job_key",
+              "image",
+              "phase",
+              "started_at",
+              "running_secs",
+              "cpu_ms",
+              "memory_peak_bytes",
+              "flags"
+            ],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "job_key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "image": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "phase": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "running_secs": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "cpu_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "memory_peak_bytes": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "flags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^OBSERVE_"
+                }
+              }
+            }
+          }
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "server",
+              "id",
+              "label",
+              "job_key",
+              "image",
+              "reason",
+              "exit_code",
+              "oom_killed",
+              "ended_at"
+            ],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "job_key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "image": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "oom_killed": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "ended_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
