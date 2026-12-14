@@ -494,6 +494,34 @@ async function checkFleet(browser, lang, width) {
       await page.waitForFunction(()=>!document.getElementById('repeat-env-save').disabled);
       assert.equal(await row('API_KEY').locator('textarea').inputValue(),'');
       await page.locator('#repeat-env-close').click();
+      // 0.3.8: the rest of the request, from the repeat's row, applied now.
+      metadata={...metadata,revision:3,edit_id:'another-editor',request:{image:'ghcr.io/example/rpa-worker:2.4',timeout_secs:600,
+        cpu:null,memory:'1g',shm:null,concurrency_key:'acme',command_args:2,callback:true}};
+      let fixed;
+      await page.unroute('**/api/repeats/environment/save');
+      await page.route('**/api/repeats/environment/save',async route=>{
+        fixed=route.request().postDataJSON();
+        metadata={...metadata,revision:4,edit_id:fixed.patch.edit_id,request:{...metadata.request,image:fixed.patch.request.image,command_args:null},run:'restarted'};
+        await route.fulfill({json:metaReply()});
+      });
+      await page.locator('[data-edit-repeat]').first().click();
+      await page.locator('#repeat-req').waitFor();
+      assert.equal(await page.locator('#repeat-req-image').inputValue(),'ghcr.io/example/rpa-worker:2.4');
+      assert.match(await page.locator('#repeat-req-command-now').textContent(),/2/);
+      assert(await page.locator('#repeat-req-command').isDisabled(),'the command is never shown, only replaced');
+      await page.locator('#repeat-req-image').fill('ghcr.io/example/rpa-worker:2.5');
+      await page.locator('#repeat-req-command-mode').selectOption('remove');
+      await page.locator('[name=repeat-apply][value=now]').check();
+      await page.locator('#repeat-env-save').click();
+      const confirmNow=await page.locator('dialog.ask').textContent();
+      assert.match(confirmNow,/rpa-worker:2\.4 → ghcr\.io\/example\/rpa-worker:2\.5/);
+      assert.match(confirmNow,/launcher_kill/);
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.waitForFunction(()=>/Revision 4 saved: the run|Revisão 4 salva: a execução/.test(document.getElementById('repeat-env-note').textContent));
+      assert.deepEqual(fixed.patch.request,{image:'ghcr.io/example/rpa-worker:2.5',command:null});
+      assert.equal(fixed.patch.apply,'now');
+      assert.equal(fixed.patch.set,undefined,'nothing of the environment is sent unasked');
+      await page.locator('#repeat-env-close').click();
       const stop = page.locator('[data-stop-repeat]').first();
       await stop.click();
       await page.locator('dialog.ask button[type=submit]').click();

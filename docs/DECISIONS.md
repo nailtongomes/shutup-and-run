@@ -1501,3 +1501,26 @@ control is at least 32 px tall. The server's card in a server's details is
 twice as wide on a computer, for its address and five buttons. The warning
 colour of the light theme is a shade darker, for a contrast above 4.5:1 on
 the page's background.
+
+## 0.3.8 — Fix a repeat in place, at its next run or now
+
+Operators changed a running repeat by stopping it, finding its run among the
+ended jobs, **Reuse**, and pushing again: four steps that lose the repeat's id,
+history and statistics and invite a push to the wrong server. The environment
+could already be edited in place (0.3.3), at the next run only, from inside
+another dialog. `PATCH /v1/repeats/{id}` now also takes the other fields of the
+kept request (image, command, limits, sizes, callback, concurrency key), checked
+as a push is before anything is kept, and `apply`: `next` as before, or `now`,
+which stops the run going on and owes the repeat the next slot, as **Start
+now** does. The repeat's row in the monitor has **Fix**, one dialog for the
+request and the environment, whose confirmation lists what changes by name
+(the shown fields with their old and new value; the command, the callback and
+the environment by operation only). The stopped run ends `launcher_kill`, which
+the repeat's stats already do not count as a failure, and its callback says so.
+`job_key` and the schedule stay out: the first names the repeat, the second has
+its own route (`/manage`). The editor shows the image, limits and sizes, which
+were never secret, and of the command and callback only whether they are
+there. A replay of the last edit answers `unchanged` and stops nothing again: a
+lost answer is read back, never resent, as before. The cost: "now" is a stop
+the operator asked for, not a graceful hand-over; a job that must not be cut
+waits for `next`.

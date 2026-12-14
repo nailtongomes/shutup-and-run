@@ -1658,11 +1658,25 @@ fn environment_edit_examples_are_private_and_match_the_contract() {
     ))
     .unwrap();
     check_value_schema("job-result.schema.json#/$defs/repeat-env-patch", &patch);
+    // 0.3.8: the rest of the request, applied now.
+    let now: Value = serde_json::from_str(include_str!(
+        "../docs/schemas/examples/repeat-edit-now.json"
+    ))
+    .unwrap();
+    check_value_schema("job-result.schema.json#/$defs/repeat-env-patch", &now);
+    let parsed: crate::repeat_env::Patch = serde_json::from_value(now.clone()).unwrap();
+    parsed.check().unwrap();
+    let mut job_key = now.clone();
+    job_key["request"]["job_key"] = json!("other");
+    assert!(!schema("job-result.schema.json#/$defs/repeat-env-patch").is_valid(&job_key));
     let mut meta: Value = serde_json::from_str(include_str!(
         "../docs/schemas/examples/repeat-environment.json"
     ))
     .unwrap();
     check_value_schema("job-result.schema.json#/$defs/repeat-environment", &meta);
+    let mut command = meta.clone();
+    command["request"]["command"] = json!(["private"]);
+    assert!(!schema("job-result.schema.json#/$defs/repeat-environment").is_valid(&command));
     meta["values"] = json!({"API_KEY":"must-never-be-returned"});
     assert!(!schema("job-result.schema.json#/$defs/repeat-environment").is_valid(&meta));
 }

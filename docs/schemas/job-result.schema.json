@@ -312,7 +312,12 @@
                 "null"
               ]
             },
-            "last_failure": { "type": ["integer", "null"] },
+            "last_failure": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "last_success": {
               "type": [
                 "number",
@@ -404,8 +409,85 @@
             "type": "string",
             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$"
           }
+        },
+        "request": {
+          "description": "0.3.8. What an editor may show of the kept request: never the command or callback, only whether they are there.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "timeout_secs",
+            "cpu",
+            "memory",
+            "shm",
+            "concurrency_key",
+            "command_args",
+            "callback"
+          ],
+          "properties": {
+            "image": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_secs": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "cpu": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "memory": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ]
+            },
+            "shm": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ]
+            },
+            "concurrency_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "command_args": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "callback": {
+              "type": "boolean"
+            }
+          }
+        },
+        "run": {
+          "description": "0.3.8, in the answer of a PATCH that sent apply: what became of the run.",
+          "enum": [
+            "next",
+            "unchanged",
+            "paused",
+            "started",
+            "restarted",
+            "not_stopped"
+          ]
         }
-      }
+      },
+      "description": "GET /v1/repeats/{id}/environment and the answer of PATCH /v1/repeats/{id}: names and edit state, never a value of env, command or callback."
     },
     "repeat-env-patch": {
       "type": "object",
@@ -445,6 +527,94 @@
             "type": "string",
             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$"
           }
+        },
+        "request": {
+          "description": "0.3.8. Fields of the kept request to change, as a push names them; null removes one (image cannot be removed). Not env (set/remove), job_key, repeat or metadata.",
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "image": {
+              "$ref": "job-request.schema.json#/properties/image"
+            },
+            "command": {
+              "anyOf": [
+                {
+                  "$ref": "job-request.schema.json#/properties/command"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timeout_secs": {
+              "anyOf": [
+                {
+                  "$ref": "job-request.schema.json#/properties/timeout_secs"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cpu": {
+              "anyOf": [
+                {
+                  "$ref": "job-request.schema.json#/properties/cpu"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "memory": {
+              "anyOf": [
+                {
+                  "$ref": "job-request.schema.json#/properties/memory"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shm": {
+              "anyOf": [
+                {
+                  "$ref": "job-request.schema.json#/properties/shm"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "callback_url": {
+              "anyOf": [
+                {
+                  "$ref": "job-request.schema.json#/properties/callback_url"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "concurrency_key": {
+              "anyOf": [
+                {
+                  "$ref": "job-request.schema.json#/properties/concurrency_key"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "apply": {
+          "description": "0.3.8. next (the default): the next run reads the edit. now: the run that has not ended is stopped (launcher_kill) and the repeat is owed the next slot; a paused one stays paused.",
+          "enum": [
+            "next",
+            "now"
+          ]
         }
       },
       "anyOf": [
@@ -467,8 +637,14 @@
               "minItems": 1
             }
           }
+        },
+        {
+          "required": [
+            "request"
+          ]
         }
-      ]
+      ],
+      "description": "PATCH /v1/repeats/{id} (0.3.3; request and apply since 0.3.8): at least one of set, remove or request."
     }
   }
 }

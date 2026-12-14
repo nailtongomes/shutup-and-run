@@ -1180,6 +1180,17 @@ impl Launcher {
         })
     }
 
+    /// An edited repeat's request (0.3.8, `PATCH /v1/repeats/{id}`) is
+    /// checked as a push's is before it is kept: the allowlist, the limits,
+    /// and under `pull_policy = "never"` its image there. Nothing starts.
+    pub async fn check_repeat_request(&self, req: LaunchRequest) -> Result<(), LaunchError> {
+        let Checked { spec, .. } = check_request(req, &self.settings, JobSource::Push)?;
+        if self.settings.pull_policy == PullPolicy::Never && !self.image_here(&spec.image).await {
+            return Err(LaunchError::ImageNotPresent(spec.image));
+        }
+        Ok(())
+    }
+
     /// Whether `image` is on the machine, asking Docker at most once per
     /// `IMAGE_SEEN_SECS` for an image that is. An absent one is asked
     /// every time, so a job sent the moment its preparation ends starts.

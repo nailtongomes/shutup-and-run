@@ -331,8 +331,29 @@
   <h2 data-t="repeat_edit"></h2>
   <p id="repeat-env-target" class="mono"></p>
   <p class="small muted" data-t="repeat_edit_help"></p>
+  <fieldset id="repeat-req" hidden>
+    <legend data-t="repeat_req_title"></legend>
+    <div class="repeat-req-fields">
+      <label><span data-t="repeat_req_image"></span><input id="repeat-req-image" class="mono" autocomplete="off" spellcheck="false"></label>
+      <label><span data-t="repeat_req_timeout"></span><input id="repeat-req-timeout_secs" inputmode="numeric" autocomplete="off"></label>
+      <label><span data-t="repeat_req_cpu"></span><input id="repeat-req-cpu" inputmode="decimal" autocomplete="off"></label>
+      <label><span data-t="repeat_req_memory"></span><input id="repeat-req-memory" class="mono" autocomplete="off" spellcheck="false"></label>
+      <label><span data-t="repeat_req_shm"></span><input id="repeat-req-shm" class="mono" autocomplete="off" spellcheck="false"></label>
+      <label><span data-t="repeat_req_key"></span><input id="repeat-req-concurrency_key" class="mono" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div class="row"><span data-t="repeat_req_command"></span><select id="repeat-req-command-mode"></select><span id="repeat-req-command-now" class="small muted"></span></div>
+    <textarea id="repeat-req-command" class="mono" rows="2" spellcheck="false" autocomplete="off" placeholder='["--day", "1"]' disabled></textarea>
+    <div class="row"><span data-t="repeat_req_callback"></span><select id="repeat-req-callback-mode"></select><span id="repeat-req-callback-now" class="small muted"></span></div>
+    <input id="repeat-req-callback" class="mono" type="url" autocomplete="off" spellcheck="false" disabled>
+  </fieldset>
+  <h3 data-t="repeat_env_title"></h3>
   <div id="repeat-env-rows"></div>
   <div class="row"><input id="repeat-env-name" class="mono" autocomplete="off" spellcheck="false" aria-label="Environment name"><button type="button" id="repeat-env-add" data-t="repeat_env_add"></button></div>
+  <fieldset id="repeat-apply" hidden>
+    <legend data-t="repeat_apply"></legend>
+    <label><input type="radio" name="repeat-apply" value="next" checked> <span data-t="repeat_apply_next"></span></label>
+    <label><input type="radio" name="repeat-apply" value="now"> <span data-t="repeat_apply_now"></span></label>
+  </fieldset>
   <p id="repeat-env-note" class="small" aria-live="polite"></p>
   <div class="row">
     <button type="button" id="repeat-env-save" class="primary" data-t="save"></button>

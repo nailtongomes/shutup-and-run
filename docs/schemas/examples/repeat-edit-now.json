@@ -1,0 +1,13 @@
+{
+  "revision": 1,
+  "edit_id": "fix-example-2",
+  "request": {
+    "image": "ghcr.io/example/rpa-worker:2.5",
+    "timeout_secs": 1800,
+    "command": null
+  },
+  "set": {
+    "API_KEY": "fake-example-value"
+  },
+  "apply": "now"
+}

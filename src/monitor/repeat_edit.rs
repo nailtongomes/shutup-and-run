@@ -1,5 +1,7 @@
-//! Admin-only proxy for environment edit metadata and an explicit PATCH.
-//! The worker keeps the values; only selected new values travel to it.
+//! Admin-only proxy for a repeat's edit metadata and an explicit PATCH:
+//! its environment (0.3.3) and the rest of its request, at the next run or
+//! now (0.3.8). The worker keeps the values; only selected new values
+//! travel to it.
 use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +17,13 @@ struct Metadata {
     revision: i64,
     edit_id: Option<String>,
     names: Vec<String>,
+    /// 0.3.8: the request's image, sizes and limits, and whether it has a
+    /// command and a callback; absent from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<Value>,
+    /// 0.3.8: what became of the run, when `apply` was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run: Option<String>,
 }
 async fn forward(
     monitor: &Monitor,
@@ -55,7 +64,12 @@ async fn forward(
     monitor.wake.notify_one();
     match response {
         Ok((200, _, body)) => match serde_json::from_slice::<Metadata>(&body) {
-            Ok(meta) if meta.id == id && meta.revision >= 0 && meta.names.len() <= 128 => {
+            Ok(meta)
+                if meta.id == id
+                    && meta.revision >= 0
+                    && meta.names.len() <= 128
+                    && meta.request.as_ref().is_none_or(Value::is_object) =>
+            {
                 Json(json!({"ok":true,"environment":meta,"binding":server.identity(),"server_url":server.url}))
                     .into_response()
             }
@@ -109,6 +123,12 @@ pub(super) async fn save(
         .and_then(|v| serde_json::from_value(v).map_err(|_| "invalid environment values".into()))
     {
         Ok(set) => set,
+        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+    };
+    // A new command or callback may name a value too (`{{kv.NAME}}`).
+    form.patch.request = match with_kv(&Value::Object(form.patch.request), &kv) {
+        Ok(Value::Object(request)) => request,
+        Ok(_) => return refused(StatusCode::BAD_REQUEST, "invalid request fields"),
         Err(e) => return refused(StatusCode::BAD_REQUEST, e),
     };
     forward(

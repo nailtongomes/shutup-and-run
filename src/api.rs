@@ -472,11 +472,22 @@ async fn edit_repeat_env(
         Ok(value) => value,
         Err(e) => return bad_request(&e),
     };
+    // 0.3.8: a change beyond the environment is checked as a push is.
+    if !patch.request.is_empty() {
+        let checked = match automation::launch(request.clone()) {
+            Ok(req) => launcher.check_repeat_request(req).await,
+            Err(_) => return bad_request("a request field has the wrong type or form"),
+        };
+        if let Err(err) = checked {
+            return refusal(err);
+        }
+    }
     let replay = row.env_edit_id.as_deref() == Some(&patch.edit_id)
         && row.env_revision == patch.revision + 1
         && serde_json::from_str::<Value>(&row.request).ok().as_ref() == Some(&request);
     if replay {
-        return environment_reply(&row);
+        // A replay changes nothing and stops nothing, `apply` or not.
+        return edit_reply(&row, patch.apply.map(|_| "unchanged"));
     }
     if row.env_revision != patch.revision || row.env_edit_id.as_deref() == Some(&patch.edit_id) {
         return error_body(
@@ -493,8 +504,16 @@ async fn edit_repeat_env(
             edited.env_revision += 1;
             edited.env_edit_id = Some(patch.edit_id);
             edited.request = request.to_string();
-            tracing::info!(repeat = %id, revision = edited.env_revision, "repeat environment edited");
-            environment_reply(&edited)
+            let fields: Vec<&str> = patch.request.keys().map(String::as_str).collect();
+            tracing::info!(repeat = %id, revision = edited.env_revision, ?fields, apply = ?patch.apply, "repeat edited");
+            let run = match patch.apply {
+                Some(crate::repeat_env::Apply::Now) => {
+                    Some(apply_now(&launcher, &edited, _one).await)
+                }
+                Some(crate::repeat_env::Apply::Next) => Some("next"),
+                None => None,
+            };
+            edit_reply(&edited, run)
         }
         Ok(false) => error_body(
             StatusCode::CONFLICT,
@@ -509,6 +528,73 @@ async fn edit_repeat_env(
             None,
         ),
     }
+}
+
+/// The edit's metadata and, when `apply` was given, what became of the run
+/// (0.3.8): `next`, `unchanged` (a replay), `paused`, `started` (owed the
+/// next slot), `restarted` (the run that had not ended was stopped, and
+/// the repeat is owed the next slot) or `not_stopped`.
+fn edit_reply(row: &crate::store::RepeatRow, run: Option<&'static str>) -> Response {
+    let mut body = crate::repeat_env::metadata(row);
+    if let Some(run) = run {
+        body["run"] = json!(run);
+    }
+    let mut response = Json(body).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// `"apply": "now"` once the edit is kept: the run that has not ended is
+/// stopped (`launcher_kill`, not a failure in the repeat's stats) and the
+/// repeat is owed the next slot, as `POST /v1/repeats/{id}/run` does; a
+/// paused one keeps its pause. Its next run reads the edited request.
+async fn apply_now(
+    launcher: &Arc<Launcher>,
+    row: &crate::store::RepeatRow,
+    one: tokio::sync::MutexGuard<'_, ()>,
+) -> &'static str {
+    let now = launcher.now();
+    if row.paused_until > now {
+        return "paused";
+    }
+    let store = launcher.store();
+    let running = match row.last_job.as_deref() {
+        Some(last) => match launcher.job(last, false).await {
+            Ok(Some(job)) if !job.is_finished() => Some(last.to_string()),
+            Ok(_) => None,
+            Err(_) => return "not_stopped",
+        },
+        None => None,
+    };
+    let mut outcome = "started";
+    if let Some(job) = &running {
+        // Not under the pass's lock: a stop waits for Docker.
+        drop(one);
+        match launcher.stop(job).await {
+            Ok(_) => outcome = "restarted",
+            Err(err) => {
+                tracing::warn!(repeat = %row.id, job = %job, error = %err, "edited repeat: its run was not stopped");
+                return "not_stopped";
+            }
+        }
+        let _again = launcher.managed_pass.lock().await;
+        // A run started meanwhile already reads the edited request.
+        match store.repeat(&row.id) {
+            Ok(Some(now_row)) if now_row.last_job.as_deref() == Some(job.as_str()) => {}
+            _ => return outcome,
+        }
+        if store.repeat_run_now(&row.id, launcher.now()).is_err() {
+            return "next";
+        }
+    } else if store.repeat_run_now(&row.id, now).is_err() {
+        return "next";
+    } else {
+        drop(one);
+    }
+    launcher.managed_changed.notify_one();
+    outcome
 }
 
 /// `DELETE /v1/repeats/{id}`: no run after this one, and this one ends now
@@ -4923,6 +5009,118 @@ pub(crate) mod tests {
             0,
             "editing a cron starts no job"
         );
+    }
+
+    #[tokio::test]
+    async fn request_edits_apply_next_or_now_and_keep_the_repeat() {
+        let h = server_harness(2, "");
+        prepared(&h.app, WORKER).await;
+        prepared(&h.app, "alpine:3.20").await;
+        let body = json!({"image":WORKER,"job_key":"fix-me","command":["echo","private-arg"],
+            "env":{"KEY":"old-value"},"repeat":{"after_secs":60}})
+        .to_string();
+        let (status, made) = send(&h.app, "POST", "/v1/jobs", Some(&body)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{made}");
+        let id = made["repeat_id"].as_str().unwrap().to_string();
+        let first = made["id"].as_str().unwrap().to_string();
+        h.launcher.settled().await;
+        let path = format!("/v1/repeats/{id}");
+        let (_, meta) = send(&h.app, "GET", &format!("{path}/environment"), None).await;
+        crate::contract::check_value_schema(
+            "job-result.schema.json#/$defs/repeat-environment",
+            &meta,
+        );
+        assert_eq!(meta["request"]["image"], WORKER);
+        assert_eq!(meta["request"]["command_args"], 2);
+        assert_eq!(meta["request"]["callback"], false);
+        assert!(
+            !meta.to_string().contains("private-arg") && !meta.to_string().contains("old-value")
+        );
+
+        // Refused as a push would be, nothing kept.
+        let before = h.launcher.store().repeat(&id).unwrap().unwrap();
+        for (request, code) in [
+            (json!({"image":"someone/else:1"}), StatusCode::FORBIDDEN),
+            (json!({"image":"alpine:3.21"}), StatusCode::CONFLICT),
+            (json!({"image":null}), StatusCode::BAD_REQUEST),
+            (json!({"job_key":"other"}), StatusCode::BAD_REQUEST),
+            (json!({"timeout_secs":"soon"}), StatusCode::BAD_REQUEST),
+            (json!({"privileged":true}), StatusCode::BAD_REQUEST),
+        ] {
+            let edit = json!({"revision":0,"edit_id":"refused","request":request}).to_string();
+            let (status, answer) = send(&h.app, "PATCH", &path, Some(&edit)).await;
+            assert_eq!(status, code, "{request} {answer}");
+            assert_eq!(h.launcher.store().repeat(&id).unwrap().unwrap(), before);
+        }
+
+        // At the next run: the run going on keeps its request.
+        let edit = json!({"revision":0,"edit_id":"next-1","apply":"next",
+            "request":{"image":"alpine:3.20","command":null,"timeout_secs":600}})
+        .to_string();
+        let (status, edited) = send(&h.app, "PATCH", &path, Some(&edit)).await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        crate::contract::check_value_schema(
+            "job-result.schema.json#/$defs/repeat-environment",
+            &edited,
+        );
+        assert_eq!(
+            (edited["revision"].clone(), edited["run"].clone()),
+            (json!(1), json!("next"))
+        );
+        assert_eq!(edited["request"]["command_args"], Value::Null);
+        assert!(!h
+            .launcher
+            .store()
+            .get(&first)
+            .unwrap()
+            .unwrap()
+            .is_finished());
+        assert_eq!(h.mock.start_count().await, 1);
+
+        // Now: the run is stopped and the repeat is owed the next slot.
+        let now = json!({"revision":1,"edit_id":"now-1","apply":"now","set":{"KEY":"new-value"}})
+            .to_string();
+        let (status, edited) = send(&h.app, "PATCH", &path, Some(&now)).await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        assert_eq!(edited["run"], "restarted");
+        let stopped = h.launcher.store().get(&first).unwrap().unwrap();
+        assert_eq!(stopped.reason.as_deref(), Some(crate::REASON_LAUNCHER));
+        crate::repeat::pass(&h.launcher).await;
+        h.launcher.settled().await;
+        assert_eq!(h.mock.start_count().await, 2);
+        let spec = h.mock.specs().await.pop().unwrap();
+        assert_eq!(spec.image, "alpine:3.20");
+        assert!(spec.command.is_none());
+        assert!(spec.env.contains(&"KEY=new-value".into()));
+        let row = h.launcher.store().repeat(&id).unwrap().unwrap();
+        assert_eq!(
+            (row.id.as_str(), row.job_key.as_deref(), row.runs),
+            (id.as_str(), Some("fix-me"), 2)
+        );
+        let view = send(&h.app, "GET", &path, None).await.1;
+        assert_eq!(view["stats"]["consecutive_failures"], 0, "{view}");
+
+        // A replay stops nothing again.
+        let (status, replay) = send(&h.app, "PATCH", &path, Some(&now)).await;
+        assert_eq!(
+            (status, replay["run"].clone()),
+            (StatusCode::OK, json!("unchanged"))
+        );
+        let running = h
+            .launcher
+            .store()
+            .repeat(&id)
+            .unwrap()
+            .unwrap()
+            .last_job
+            .unwrap();
+        assert!(!h
+            .launcher
+            .store()
+            .get(&running)
+            .unwrap()
+            .unwrap()
+            .is_finished());
     }
 
     #[tokio::test]
