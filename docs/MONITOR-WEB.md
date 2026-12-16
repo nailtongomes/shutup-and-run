@@ -3,7 +3,7 @@
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
 - **You** sign in with one administrator's credential. You then get the whole monitor page: servers, relays, values, templates, push, cancel, snapshot and restore, and **Take control** of a job's screen (on the screens' name, below). The managed containers of your PC are left out, because a browser elsewhere cannot reach them.
-- **A client** opens a link that you make on `/web`. It shows one server's running jobs (job, key, image, phase, how long it has run, CPU, memory), refreshed every few seconds, and what you ticked for that link:
+- **A client** opens a link that you make on `/web`. It shows one server's running jobs (name, key, phase, how long it has run, CPU, memory; since 0.3.9 not the image), refreshed every few seconds, and what you ticked for that link:
   - **see the log** (on by default): what a running job prints, whole. A job that prints a token or a password shows it to the client: make that link without the log;
   - **watch the screen**: the job's screen, pictures only. The panel drops the mouse, the keyboard and the clipboard before they reach the job, whatever the browser sends;
   - **control the screen**: the same screen with the mouse and the keyboard (it includes watching);

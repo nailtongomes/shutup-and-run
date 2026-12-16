@@ -1044,7 +1044,6 @@ fn client_upcoming(reading: &monitor::Reading) -> Value {
                 "ref": r["id"].as_str().map(repeat_ref),
                 "job_key": r["job_key"],
                 "label": r["label"],
-                "image": r["image"],
                 "state": state,
                 "place": place,
                 "next_at": if state == "running" { Value::Null } else { r["next_at"].clone() },
@@ -1074,7 +1073,6 @@ fn client_job(job: &Value) -> Value {
     let mut out = serde_json::Map::new();
     for key in [
         "id",
-        "image",
         "job_key",
         "label",
         "phase",
@@ -4161,7 +4159,6 @@ mod tests {
             [
                 "after_secs",
                 "cron",
-                "image",
                 "job",
                 "job_key",
                 "label",
@@ -4197,7 +4194,6 @@ mod tests {
             [
                 "cpu_ms",
                 "id",
-                "image",
                 "job_key",
                 "label",
                 "memory_peak_bytes",

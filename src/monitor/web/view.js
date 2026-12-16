@@ -65,25 +65,28 @@ async function state() {
   const repeats = s.upcoming?.repeats || [];
   upcoming(s.upcoming, s.jobs);
   if (!s.jobs.length) { $("jobs").innerHTML = `<p class="muted">${esc(T.none)}</p>`; return true; }
-  let out = `<div class="table-wrap"><table class="cards"><thead><tr><th></th><th>${esc(T.name)}</th><th>${esc(T.job)}</th><th>${esc(T.image)}</th><th>${esc(T.phase)}</th><th>${esc(T.time)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem)}</th></tr></thead><tbody>`;
+  // Its name, phase, time and use; the actions last (0.3.9: no image, and
+  // its id only as the name's tip).
+  let out = `<div class="table-wrap"><table class="cards"><thead><tr><th>${esc(T.name)}</th><th>${esc(T.phase)}</th><th>${esc(T.time)}</th><th>${esc(T.cpu)}</th><th>${esc(T.mem)}</th><th>${esc(T.actions)}</th></tr></thead><tbody>`;
   for (const j of s.jobs) {
     let phase = j.phase === "starting" ? T.starting : j.phase === "running" ? T.running : j.phase;
     if (j.pull_total_bytes) phase += " · " + fmt(T.pull, Math.round((100 * (j.pull_done_bytes || 0)) / j.pull_total_bytes) + "%");
     const id = esc(j.id);
+    // A screen only once it runs: not while it starts or its image downloads.
+    const live = j.phase !== "starting" && !j.pull_total_bytes;
     const buttons = [
       can.logs ? `<button type="button" class="small" data-log="${id}" data-name="${esc(nameOf(j))}">${esc(T.log)}</button>` : "",
-      screen ? `<button type="button" class="small" data-screen="${id}" data-name="${esc(nameOf(j))}">${esc(can.control ? T.control : T.watch)}</button>` : "",
+      screen && live ? `<button type="button" class="small" data-screen="${id}" data-name="${esc(nameOf(j))}">${esc(can.control ? T.control : T.watch)}</button>` : "",
       can.cancel ? `<button type="button" class="small danger" data-cancel="${id}" data-name="${esc(nameOf(j))}">${esc(T.cancel)}</button>` : "",
     ].filter(Boolean).join(" ");
     const l = (key) => `data-label="${esc(T[key])}"`;
     // Its name (0.2.67): COMPUTERNAME of its env, else its job_key.
-    let name = j.label ? `<b>${esc(j.label)}</b>${j.job_key ? `<div class="muted small mono">${esc(j.job_key)}</div>` : ""}` : `<span class="mono">${esc(j.job_key ?? "–")}</span>`;
+    let name = j.label ? `<b>${esc(j.label)}</b>${j.job_key ? `<div class="muted small mono">${esc(j.job_key)}</div>` : ""}` : `<span class="mono">${esc(j.job_key ?? String(j.id ?? "").slice(0, 12))}</span>`;
     // A run of a repeat (0.2.68): it comes back by itself.
     const rep = repeats.find((x) => x.job && x.job === j.id);
     if (rep) name += `<div class="small muted">${esc(fmt(T.repeats_every, every_(rep), rep.runs_today ?? "–"))}</div>`;
-    out += `<tr><td class="actions">${buttons}</td><td ${l("name")}><div>${name}</div></td><td class="mono" ${l("job")} title="${id}">${esc(String(j.id).slice(0, 12))}</td>
-      <td class="mono" ${l("image")}>${esc(j.image)}</td><td ${l("phase")}>${esc(phase)}</td><td ${l("time")}>${j.started_at ? esc(span(s.now - j.started_at)) : "–"}</td>
-      <td ${l("cpu")}>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td ${l("mem")}>${esc(bytes(j.memory_peak_bytes))}</td></tr>`;
+    out += `<tr><td ${l("name")} title="${id}"><div>${name}</div></td><td ${l("phase")}>${esc(phase)}</td><td ${l("time")}>${j.started_at ? esc(span(s.now - j.started_at)) : "–"}</td>
+      <td ${l("cpu")}>${j.cpu_ms != null ? esc((j.cpu_ms / 1000).toFixed(1) + " s") : "–"}</td><td ${l("mem")}>${esc(bytes(j.memory_peak_bytes))}</td><td class="actions">${buttons}</td></tr>`;
   }
   $("jobs").innerHTML = out + "</tbody></table></div>";
   return true;
@@ -227,6 +230,9 @@ $("jobs").addEventListener("click", async (e) => {
   $("log-title").textContent = fmt(T.log_of, e.target.closest("[data-log]").dataset.name || id.slice(0, 12));
   $("log").textContent = "…";
   $("log-card").hidden = false;
+  // On a phone it opens below what comes next: go there (0.3.9).
+  $("log-card").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  $("log-close").focus({ preventScroll: true });
   log();
 });
 // Start a repeat early (0.3.0): its wait ends and it takes the next free

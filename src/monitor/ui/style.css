@@ -166,6 +166,7 @@
   th { color: var(--muted); font-weight: 600; font-size: 12px; position: sticky; top: 0; background: var(--card); }
   tbody tr:hover { background: var(--sunken); }
   td.wrap { white-space: normal; }
+  td.wrap.mono { overflow-wrap: anywhere; }
   #ended-image { max-width: 18em; }
   /* A column's header sorts; a cell's value filters (0.2.67). */
   th button.sort, td button.cell { all: unset; cursor: pointer; font: inherit; color: inherit; }
@@ -291,7 +292,7 @@
     }
     & .fleet-heading { margin-bottom: 8px; min-height: 34px; }
     & .fleet-heading h2, & .selected-server h2 { font-size: 20px; margin: 0; }
-    & .fleet-filters #server-search { flex: 0 1 20ch; width: 20ch; min-width: 0; }
+    & .fleet-filters #server-search { flex: 0 1 30ch; width: 30ch; min-width: 0; }
     & .fleet-filters select { width: auto; }
     & .server-card[hidden] { display: none; }
     & #attention-link {
@@ -411,7 +412,7 @@
     & #monitor-secondary > details { min-width: 0; margin: 0; padding-block: 8px; }
     & #monitor-secondary > details[open] { grid-column: 1 / -1; }
     & .secondary-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-    /* The server's card holds its address and five buttons: twice as wide. */
+    /* The server's card holds its address and its buttons: twice as wide. */
     & #detail-more > .cols { margin-top: 12px; }
     & .work-all { display: none; }
     & .push-template { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }

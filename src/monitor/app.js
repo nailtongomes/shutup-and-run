@@ -90,26 +90,42 @@ function partialReadings(s) {
 
 const age = at => at ? fmt(T.ago_short, span(Math.max(0, state.now - at))) : "–";
 const searchServer = $("server-search"), filterServer = $("server-filter");
-searchServer.placeholder = T.filter_servers;
+// With a keyboard, the key that goes there (0.3.9).
+searchServer.placeholder = T.filter_servers + (matchMedia("(pointer: fine)").matches ? "  ( / )" : "");
 searchServer.setAttribute("aria-label", T.filter_servers);
 filterServer.setAttribute("aria-label", T.server);
 for (const [key, label] of Object.entries({all:T.fleet_all, attention:T.fleet_attention, full:T.fleet_full, idle:T.fleet_idle, paused:T.fleet_paused})) {
   filterServer.add(new Option(label, key));
 }
+// The filter is kept, like the view; the search is not (0.3.9).
+filterServer.value = [...filterServer.options].some((o) => o.value === store.get("monitor.filter")) ? store.get("monitor.filter") : "all";
 function filterServers() {
   const query = searchServer.value.toLowerCase().trim();
   const filter = filterServer.value;
+  store.set("monitor.filter", filter === "all" ? null : filter);
   let visible = 0;
-  for (const el of $("servers").querySelectorAll(".server-card")) {
+  const cards = $("servers").querySelectorAll(".server-card");
+  for (const el of cards) {
     const button = el.querySelector("[data-select]");
     const matches = filter === "all" || (filter === "paused" ? el.dataset.paused === "true" :
       el.dataset.rank === ({attention:"0", full:"1", idle:"3"})[filter]);
-    el.hidden = !matches || !(button.dataset.select + " " + button.textContent).toLowerCase().includes(query);
+    // A server by its name, or by a job it runs (0.3.9).
+    el.hidden = !matches || !(button.dataset.select + " " + button.textContent + " " + el.dataset.jobs).toLowerCase().includes(query);
     if (!el.hidden) visible++;
   }
   $("server-empty").hidden = visible > 0 || !(query || filter !== "all");
+  $("server-shown").hidden = !(query || filter !== "all");
+  $("server-shown").textContent = fmt(T.servers_shown, visible, cards.length);
 }
 searchServer.oninput = filterServers;
+searchServer.onkeydown = (e) => { if (e.key === "Escape" && searchServer.value) { e.preventDefault(); searchServer.value = ""; filterServers(); } };
+// "/" goes to the search, from anywhere but a field or a dialog.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, select, [contenteditable], dialog")) return;
+  e.preventDefault();
+  searchServer.focus();
+  searchServer.select();
+});
 filterServer.onchange = () => render();
 
 function serverStatus(server) {
@@ -188,13 +204,16 @@ function serverItem({ server, tone, label, rank }) {
   const work = !live ? "–" : names.length ? names.slice(0, 2).join(", ") + (names.length > 2 ? ` +${names.length - 2}` : "") : T.nothing_running;
   const failed = failedHour(server).length;
   const next = live ? nextStart(server) : null;
+  // What needs a person first: failures, room, an update (0.3.9); then times.
   const facts = [
-    jobs[0]?.started_at ? esc(fmt(T.card_longest, span(state.now - jobs[0].started_at))) : "",
-    next ? esc(fmt(T.card_next, clock(next))) : "",
     failed ? `<span class="bad">${hourPartial(server) ? "≥ " : ""}${esc(counted("card_failed", failed))}</span>` : "",
     ...(live ? lowRoom(h.machine || {}) : []).map((text) => `<span class="warn">${esc(text)}</span>`),
+    live && h.machine?.profile === "server" && !atLeast(h.version, state.version) ? `<span class="warn" title="${esc(fmt(T.card_update_title, h.version ?? "–", state.version))}">${esc(T.card_update)}</span>` : "",
+    jobs[0]?.started_at ? esc(fmt(T.card_longest, span(state.now - jobs[0].started_at))) : "",
+    next ? esc(fmt(T.card_next, clock(next))) : "",
   ].filter(Boolean);
-  return `<article class="server-card${chosen ? " selected" : ""}" data-paused="${!!h?.draining}" data-rank="${rank}">
+  const keys = jobs.flatMap((j) => [j.label, j.job_key]).filter(Boolean).join(" ");
+  return `<article class="server-card${chosen ? " selected" : ""}" data-paused="${!!h?.draining}" data-rank="${rank}" data-jobs="${esc(keys)}">
       <div class="server-card-top">
         <button type="button" class="link server-select" aria-pressed="${chosen}" data-select="${id}" title="${name}">${name}</button>
         <span class="server-health ${tone}" title="${esc(server.detail || label)}"><span class="dot ${tone}" aria-hidden="true"></span>${esc(label)}</span>
@@ -336,8 +355,8 @@ function fleetWorkCard(servers) {
       <td data-label="${esc(T.col_running)}">${j.started_at ? esc(span(state.now - j.started_at)) : "–"}${phase ? ` <span class="small muted">${esc(phase)}</span>` : ""}</td>
       <td data-label="${esc(T.col_usage)}">${esc([j.cpu_ms != null ? (j.cpu_ms / 1000).toFixed(0) + " s" : "–", bytes(j.memory_peak_bytes)].join(" · "))}</td>
       <td class="actions"><button type="button" class="small" data-log="${id}" data-server="${srv}">${esc(T.log)}</button>
-        ${screens ? `<button type="button" class="small" data-screen="${id}" data-server="${srv}">${esc(T.take_control)}</button>` : ""}
-        <button type="button" class="small danger" data-cancel="${id}" data-key="${esc(j.job_key ?? "")}" data-server="${srv}">${esc(T.cancel_job)}</button></td></tr>`;
+        ${screens && screenReady(j) ? `<button type="button" class="small" data-screen="${id}" data-name="${esc(jobName(j))}" data-server="${srv}">${esc(T.take_control)}</button>` : ""}
+        <button type="button" class="small danger" data-cancel="${id}" data-name="${esc(jobName(j))}" data-server="${srv}">${esc(T.cancel_job)}</button></td></tr>`;
   }
   const more = rows.length > WORK_SHOWN
     ? `<p class="work-all"><button type="button" data-work-all="${!workAll}">${esc(workAll ? T.work_fewer : fmt(T.work_all, rows.length))}</button></p>` : "";
@@ -582,8 +601,11 @@ function repeatsCard(s) {
     const key = esc(r.job_key ?? r.image ?? "");
     const status = T.repeat_states?.[r.state] || r.state;
     const failed = failingRepeat(r) && !s.health.draining && !s.health.upgrading && !s.repeats_failed && !s.code && !stale(s);
-    const next = r.next_at ? (r.next_at <= state.now ? T.repeat_states.waiting : clock(r.next_at)) : "";
-    const canRun = !["paused", "running", "ended"].includes(r.state) && s.repeats.yielding !== undefined;
+    // Its next start as a time; one already due is said by its state.
+    const next = r.next_at > state.now ? clock(r.next_at) : "";
+    // Why Start now waits, said on the button (0.3.9).
+    const whyNot = s.repeats.yielding === undefined ? T.run_repeat_old : r.state === "paused" ? T.run_repeat_paused
+      : ["running", "ended"].includes(r.state) ? T.run_repeat_running : "";
     out += `<li data-repeat-row data-search="${esc([s.name,r.id,r.job_key,r.label,r.image,status,r.repeat?.cron].filter(Boolean).join(" ").toLowerCase())}">
       <div><strong title="${id}">${esc(r.label || r.job_key || r.image || r.id)}</strong>
         <details class="work-debug" id="repeat-detail-${id}"><summary>${esc(r.image || T.task_details)}</summary>
@@ -594,11 +616,11 @@ function repeatsCard(s) {
           <button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${id}">${esc(T.reuse)}</button>
         </details></div>
       <div><span class="${failed ? (r.stats?.consecutive_failures >= 3 ? "bad" : "warn") : ""}">${esc(status)}${failed && !r.failures ? " · " + esc(r.stats?.consecutive_failures >= 3 ? T.task_failing : T.recent_failure) : ""}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}</span>
-      <div class="small muted work-debug">${[next, r.note].filter(Boolean).map(esc).join(" · ")}</div></div>
+      <div class="small muted">${esc(next)}${r.note ? `<span class="work-debug">${next ? " · " : ""}${esc(r.note)}</span>` : ""}</div></div>
       <div class="work-actions">
         ${r.stats ? `<button type="button" data-manage="${id}">${esc(T.edit)}</button>` : ""}
         ${r.revision !== undefined ? `<button type="button" data-edit-repeat="${id}" title="${esc(T.fix_repeat_title)}">${esc(T.fix_repeat)}</button>` : ""}
-        <button type="button" data-run-repeat="${id}" data-key="${key}"${canRun ? "" : " disabled"}>${esc(T.run_repeat)}</button>
+        <button type="button" data-run-repeat="${id}" data-name="${esc(r.label || r.job_key || r.image || "")}"${whyNot ? ` disabled title="${esc(whyNot)}"` : ""}>${esc(T.run_repeat)}</button>
         <button type="button" class="danger" data-stop-repeat="${id}" data-key="${key}">${esc(T.stop_repeat)}</button>
       </div></li>`;
   }
@@ -775,9 +797,15 @@ function chartMemory(s) {
     <div class="legend"><span><span class="swatch s2"></span>${esc(T.available)}</span><span><span class="swatch sl"></span>${esc(T.minimum)}</span></div></div>`;
 }
 
+// A screen once the job runs: not while it starts or its image downloads.
+const screenReady = (j) => j.phase !== "starting" && !j.pull_total_bytes;
+// The marked first, then the longest running: the server's list as the fleet's.
+const byWork = (flags, server) => (a, b) => (flags.has(server + "\0" + b.id) - flags.has(server + "\0" + a.id)) ||
+  (a.started_at ?? Infinity) - (b.started_at ?? Infinity);
+
 function jobsCard(s) {
-  const jobs = s.jobs?.jobs || [];
   const flags = jobFlags();
+  const jobs = [...(s.jobs?.jobs || [])].sort(byWork(flags, s.name));
   let out = `<section class="card work-card" id="jobs-card"><h2>${esc(T.running_now)} <span class="muted">${jobs.length}</span></h2>`;
   if (!jobs.length) return out + `<p class="muted">${esc(T.no_jobs)}</p></section>`;
   const byKey = new Map();
@@ -785,6 +813,7 @@ function jobsCard(s) {
     const key = job.concurrency_key ?? "";
     byKey.set(key, (byKey.get(key) || 0) + 1);
   }
+  const screens = !(state.web && !state.web_screen);
   out += `<ul class="work-list">`;
   for (const j of jobs) {
     let phase = j.phase === "starting" ? T.starting : j.phase === "running" ? T.running : j.phase;
@@ -797,12 +826,12 @@ function jobsCard(s) {
           <div class="small muted">${esc([j.id, j.image_id, j.concurrency_key, j.cpu_ms != null ? (j.cpu_ms / 1000).toFixed(1) + " s CPU" : null,
             j.memory_peak_bytes != null ? bytes(j.memory_peak_bytes) : null].filter(Boolean).join(" · "))}</div>
           <button type="button" class="small" data-reuse="${id}" data-repeat="${esc(j.repeat_id ?? "")}">${esc(T.reuse)}</button>
-          ${state.web && !state.web_screen ? "" : `<button type="button" class="small" data-screen="${id}">${esc(T.take_control)}</button>`}
         </details></div>
       <div>${esc(phase)} <span class="small muted">${j.started_at ? esc(span(state.now - j.started_at)) : ""}</span></div>
       <div class="work-actions">
-        <button type="button" class="work-debug" data-log="${id}">${esc(T.log)}</button>
-        <button type="button" class="danger" data-cancel="${id}" data-key="${esc(j.job_key ?? "")}">${esc(T.cancel_job)}</button>
+        <button type="button" data-log="${id}">${esc(T.log)}</button>
+        ${screens && screenReady(j) ? `<button type="button" data-screen="${id}" data-name="${esc(jobName(j))}">${esc(T.take_control)}</button>` : ""}
+        <button type="button" class="danger" data-cancel="${id}" data-name="${esc(jobName(j))}">${esc(T.cancel_job)}</button>
       </div>
     </li>`;
   }
@@ -1007,7 +1036,7 @@ function imagesCard(s) {
   const images = Object.entries(m.images || {}).sort((a, b) => b[1] - a[1]);
   let out = `<div class="card"><h2>${esc(T.images)}</h2>`;
   if (!images.length) out += `<p class="muted small">${esc(T.no_images)}</p>`;
-  else out += `<div class="table-wrap"><table><tbody>${images.map(([image, at]) => `<tr><td class="mono">${esc(image)}</td><td class="muted wrap">${esc(when(at))}</td></tr>`).join("")}</tbody></table></div>`;
+  else out += `<div class="table-wrap"><table><tbody>${images.map(([image, at]) => `<tr><td class="mono wrap">${esc(image)}</td><td class="muted wrap">${esc(when(at))}</td></tr>`).join("")}</tbody></table></div>`;
   if (m.prepare_failures) out += `<p class="bad small">${esc(fmt(T.prepare_failures, m.prepare_failures))}</p>`;
   return out + `</div>`;
 }
@@ -1057,9 +1086,7 @@ function serverCard(s) {
     ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>` : ""}
     ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(T.upgrade_failed, clock(s.health.upgrade_failed_at)))}</dd>` : ""}
     ${s.health ? hostLines(s.diagnostics, s.diagnostics_failed) : ""}</dl>
-    <div class="row"><button type="button" data-edit="${esc(s.name)}">${esc(T.edit)}</button>
-    <button type="button" data-share="${esc(s.name)}">${esc(T.share)}</button>
-    ${s.health ? `<button type="button" data-drain="${s.health.draining ? "false" : "true"}">${esc(s.health.draining ? T.resume : T.pause)}</button>` : ""}
+    <div class="row"><button type="button" data-share="${esc(s.name)}">${esc(T.share)}</button>
     ${s.health && s.health.machine?.profile === "server" ? `<button type="button" data-upgrade="1"${atLeast(s.health.version, state.version) ? "" : ' class="primary"'} title="${esc(T.upgrade_title)}">${esc(T.upgrade)}</button>` : ""}
     <button type="button" class="danger" data-remove="${esc(s.name)}">${esc(T.remove)}</button></div></div>`;
 }
@@ -1097,10 +1124,12 @@ document.addEventListener("click", async (event) => {
     await manageTask(d.machine, d.fleet);
   } else if (d.cancel) {
     const server = d.server || selected;
-    if (!(await ask({ text: fmt(T.confirm_cancel, d.cancel, d.key || "–", shownName(server)), ok: T.do_cancel, cancel: T.keep, danger: true }))) return;
+    // Its name and short id, never the 64 characters (0.3.9).
+    const job = d.name && d.name !== d.cancel ? d.name : String(d.cancel).slice(0, 12);
+    if (!(await ask({ text: fmt(T.confirm_cancel, job, String(d.cancel).slice(0, 12), shownName(server)), ok: T.do_cancel, cancel: T.keep, danger: true }))) return;
     el.disabled = true;
     const r = await call("/api/cancel", { name: server, id: d.cancel });
-    flash(r.ok ? fmt(T.cancelled, d.cancel) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
+    flash(r.ok ? fmt(T.cancelled, job) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 1500);
   } else if (d.stopRepeat) {
     const server = selected;
@@ -1120,18 +1149,19 @@ document.addEventListener("click", async (event) => {
     await openRepeatEnvironment(selected, d.editRepeat);
   } else if (d.runRepeat) {
     const server = selected;
-    if (!(await ask({ text: fmt(T.confirm_run_repeat, String(d.runRepeat).slice(0, 12), d.key || "–", server), ok: T.run_repeat, cancel: T.keep }))) return;
+    const name = d.name || String(d.runRepeat).slice(0, 12);
+    if (!(await ask({ text: fmt(T.confirm_run_repeat, name, String(d.runRepeat).slice(0, 12), shownName(server)), ok: T.run_repeat, cancel: T.keep }))) return;
     el.disabled = true;
     const r = await call("/api/repeats/run", { name: server, id: d.runRepeat });
     const answer = (r.data && r.data.answer) || {};
     const done = r.ok && r.data.ok;
-    flash(done ? fmt(T.repeat_run, String(d.runRepeat).slice(0, 12)) : [answer.error || r.data.error, r.data.hint].filter(Boolean).join(" — "), done ? "ok" : "bad");
+    flash(done ? fmt(T.repeat_run, name) : [answer.error || r.data.error, r.data.hint].filter(Boolean).join(" — "), done ? "ok" : "bad");
     setTimeout(refresh, 1500);
   } else if (d.reuse !== undefined) {
     reuse(d.reuse, d.repeat);
   } else if (d.screen) {
     const server = d.server || selected;
-    if (!(await ask({ text: fmt(T.confirm_screen, String(d.screen).slice(0, 12), server), ok: T.take_control }))) return;
+    if (!(await ask({ text: fmt(T.confirm_screen, d.name && d.name !== d.screen ? d.name : String(d.screen).slice(0, 12), shownName(server)), ok: T.take_control }))) return;
     takeScreen(server, d.screen, el);
   } else if (d.screenOpen && state && state.screen) {
     takeScreen(state.screen.name, state.screen.id, el);
