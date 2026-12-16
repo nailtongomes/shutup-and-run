@@ -45,6 +45,9 @@ async function checkFleet(browser, lang, width) {
     first.health.max_jobs_per_key = 1;
     first.ended.jobs[0].reason = 'launcher_kill';
     first.repeats.yielding = 0;
+    // 0.3.9: a job that starts has no screen yet; a server at the monitor's version is not "update available".
+    first.jobs.jobs[0].phase = 'starting';
+    second.health.version = snapshot.version;
     const failed = first.repeats.repeats.at(-1);
     failed.stats = {...failed.stats, consecutive_failures:3};
     failed.failures = 3;
@@ -123,6 +126,12 @@ async function checkFleet(browser, lang, width) {
     assert(marked >= 1 && marked * 2 < await work.count(), `a notice is not marked: ${marked} of ${await work.count()}`);
     assert.match(await page.locator('[data-tile="failures"] b').textContent(), /^≥ \d+$/, 'a busy hour is said to be partial');
     assert.match(await page.locator('#fleet-failures').textContent(), /Failing robot/);
+    // 0.3.9: Take control only on a job that runs; which servers to update, on their cards.
+    const startingId = await page.evaluate(() => fetch('/api/state?x=1').then(r => r.json()).then(s => s.servers[0].jobs.jobs[0].id));
+    assert.equal(await page.locator(`#fleet-work [data-screen="${startingId}"]`).count(), 0, 'no screen while a job starts');
+    assert.equal(await page.locator(`#fleet-work [data-log="${startingId}"]`).count(), 1);
+    assert.match(await page.locator('#servers [data-select="rpa-server"]').locator('../..').textContent(), /outdated|desatualizado/);
+    assert.doesNotMatch(await page.locator('#servers [data-select="office-box"]').locator('../..').textContent(), /outdated|desatualizado/);
     assert.equal(await page.locator('[data-tile="failures"] b').textContent(), await page.locator('#fleet-failures h2 span').textContent());
     if (width === 390) {
       // A phone: failures before the jobs, the first jobs only, and attention counted at the top.
@@ -146,6 +155,7 @@ async function checkFleet(browser, lang, width) {
     assert(await more.locator('summary').evaluate(el => el === document.activeElement));
     await page.locator('#fleet-work [data-cancel][data-server="rpa-server"]').first().click();
     assert.match(await page.locator('dialog.ask').textContent(), /Operações/, 'the name the card shows');
+    assert.doesNotMatch(await page.locator('dialog.ask').textContent(), /[0-9a-f]{20}/, 'a job by its name, not its 64 characters');
     const [fleetCancel] = await Promise.all([
       page.waitForRequest('**/api/cancel'),
       page.locator('dialog.ask button[type=submit]').click(),
@@ -162,9 +172,21 @@ async function checkFleet(browser, lang, width) {
     assert.equal(await page.locator('.server-card:visible').count(),1);
     await page.locator('#server-search').fill('rpa-server');
     assert.equal(await page.locator('.server-card:visible').count(),1);
-    await page.locator('#server-search').fill('');
+    // A server by a job it runs (0.3.9), "/" to get there and Esc to clear.
+    await page.locator('#server-search').fill('Robot NF 2');
+    assert(await page.locator('.server-card:visible [data-select="rpa-server"]').count() === 1);
+    assert.match(await page.locator('#server-shown').textContent(), /^\d+ (of|de) 20$/);
+    await page.locator('#server-search').press('Escape');
+    assert.equal(await page.locator('#server-search').inputValue(), '');
+    assert.equal(await page.locator('#server-shown').isVisible(), false);
+    if (width === 1440) {
+      await page.locator('#fleet-title').click();
+      await page.keyboard.press('/');
+      assert(await page.locator('#server-search').evaluate(el => el === document.activeElement), '"/" goes to the search');
+    }
     await page.locator('#server-filter').selectOption('attention');
     assert.equal(await page.locator('.server-card:visible:not([data-rank="0"])').count(),0);
+    assert.equal(await page.evaluate(() => localStorage.getItem('monitor.filter')), 'attention', 'the filter is kept');
     await page.locator('#servers [data-select="worker-5"]').click();
     assert.match(await page.locator('#detail').textContent(), /Recorrências indisponíveis|Recurring jobs unavailable/);
     assert.match(await page.locator('#ended-table').textContent(), /Histórico indisponível|History unavailable/);
@@ -180,6 +202,15 @@ async function checkFleet(browser, lang, width) {
       document.querySelector('#detail').getBoundingClientRect().top < innerHeight);
     assert.equal(await page.locator('#detail').evaluate(el => el === document.activeElement), true);
     assert.match(await page.locator('[data-repeat-row]').first().textContent(), /Inbox sync/);
+    // 0.3.9: Log and Take control on the job's row, on a phone too, without opening its details.
+    const runningRow = page.locator('#jobs-card .work-list > li').filter({has: page.locator('[data-screen]')}).first();
+    assert(await runningRow.locator('.work-actions [data-screen]').isVisible(), 'Take control without opening the details');
+    assert(await runningRow.locator('.work-actions [data-log]').isVisible(), 'Log on a phone too');
+    assert.equal(await page.locator(`#jobs-card [data-screen="${startingId}"]`).count(), 0);
+    assert.equal(await page.locator('#jobs-card details [data-screen]').count(), 0);
+    // Why Start now waits; the next start shown on a phone too.
+    assert.match(await page.locator('[data-repeat-row]').filter({hasText: 'Robot NF 1'}).locator('[data-run-repeat]').getAttribute('title'), /ended|terminou/);
+    assert.match(await page.locator('[data-repeat-row]').filter({hasText: 'Filing queue X'}).textContent(), /\d{1,2}:\d{2}/);
     if (width === 1440) {
       const size = await page.evaluate(() => ({
         height:document.documentElement.scrollHeight,
@@ -201,6 +232,7 @@ async function checkFleet(browser, lang, width) {
         return {width: box.width, rows: new Set(tops).size};
       });
       assert(card.width >= 500 && card.rows === 1, JSON.stringify(card));
+      assert.equal(await page.locator('#detail-more :is([data-drain], [data-edit])').count(), 0, 'Pause and Edit only once, at the top');
       await page.locator('#more-card > summary').click();
       await page.locator('#ended-card summary').click();
       await page.locator('#ended-table [data-sort="ended:ended_at"]').click();

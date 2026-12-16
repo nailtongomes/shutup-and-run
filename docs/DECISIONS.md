@@ -1524,3 +1524,31 @@ there. A replay of the last edit answers `unchanged` and stops nothing again: a
 lost answer is read back, never resent, as before. The cost: "now" is a stop
 the operator asked for, not a graceful hand-over; a job that must not be cut
 waits for `next`.
+
+## 0.3.9 — A lighter page for many servers, and a client's view without the image
+
+**Take control** sat inside the job's details, under its image, and on a phone
+the job's **Log** was hidden with them: to watch a robot one had to open a
+summary first, or could not at all. Both are now on the job's row, beside
+**Cancel**, and **Take control** shows only once the job runs (not while it
+starts or its image downloads, when there is no screen yet), on the server's
+card, the fleet's list and the client's view alike. The server's jobs follow
+the fleet's order: the marked first, then the longest running.
+
+A client's link no longer receives the image of a job or a repeat
+(`client_job`, `client_upcoming`): the client watches its robots by name, the
+image is the operator's detail. The job's short id leaves the table too, kept
+as the name's tip; the actions go last; **Log** scrolls to the log.
+
+For many servers: the search finds a server by a job it runs (its label or
+`job_key`), `/` goes to it and Esc clears it; the filter is kept between visits
+(the search is not: a stale search would hide servers without saying so), and
+says "5 of 20" while it narrows; a server card says "outdated" when its
+version is older than the monitor's; the server's card in Machine details drops
+Edit and Pause, already at the top. Confirmations name a job, not its 64
+characters, and the server as the page shows it. A repeat's next start shows
+on a phone, and a disabled **Start now** says why.
+
+The cost: a client who told robots apart by their image now needs a label or a
+`job_key`; and "outdated" compares with the monitor's own release, so
+a monitor older than its servers says nothing.
