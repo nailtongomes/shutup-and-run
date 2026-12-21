@@ -2018,6 +2018,8 @@ let logFor = null;
 let logTimer = null;
 let logBusy = false;
 let logRaw = "";
+// The job the log's window shows, as its server answered it (Copy for AI).
+let logJob = null;
 // A line that looks like an error, in English or Portuguese. Only a mark.
 const ERR_LINE = /\b(errors?|erros?|fail(ed|ure|s)?|falh(a|as|ou)|exception|traceback|panic(ked)?|fatal|critical|denied|refused|killed)\b/i;
 function paintLog() {
@@ -2044,6 +2046,7 @@ async function openLog(id, server, quiet) {
     $("log-count").textContent = "";
     $("log-screen").hidden = true;
     logRaw = "";
+    logJob = null;
     pre.textContent = "";
     if (!$("log-dialog").open) $("log-dialog").showModal();
   }
@@ -2063,6 +2066,7 @@ async function openLog(id, server, quiet) {
   $("log-screen").hidden = !running || !!(state && state.web && !state.web_screen);
   $("log-meta").textContent = meta + (job.image_id ? ` | ${job.image_id}` : "");
   logRaw = job.logs || "";
+  logJob = { ...job, server: logFor.name };
   paintLog();
   if (!quiet || atEnd) pre.scrollTop = pre.scrollHeight;
 }
@@ -2103,6 +2107,31 @@ $("log-copy").addEventListener("click", async () => {
   $("log-copy").textContent = T.log_copied;
   setTimeout(() => { $("log-copy").textContent = T.log_copy; }, 1500);
 });
+// 0.3.10: what an AI needs to say why, in one paste: how it ended, the next
+// step, and the end of the log.
+const AI_LINES = 100, AI_CHARS = 12000;
+function aiText(job, raw) {
+  const running = job.status === "running";
+  const failed = !running && !(job.reason === "exited" && job.exit_code === 0 && !job.oom_killed) && job.reason !== "launcher_kill";
+  const lines = raw.replace(/\n$/, "").split("\n").slice(-AI_LINES);
+  while (lines.length > 1 && lines.join("\n").length > AI_CHARS) lines.shift();
+  const facts = fmt(T.log_ai_facts, job.server, [job.id, job.job_key].filter(Boolean).join(" · "), job.image || "–", running ? T.running : outcome(job));
+  return [failed ? T.log_ai_failed : T.log_ai_other, "", facts, running ? "" : endHint(job), "", fmt(T.log_ai_lines, lines.length), "-----", lines.join("\n"), "-----"]
+    .filter((part, i, all) => part || all[i - 1]).join("\n");
+}
+$("log-ai").addEventListener("click", async () => {
+  if (!logJob) return;
+  const text = aiText(logJob, logRaw);
+  try { await navigator.clipboard.writeText(text); } catch (_) {
+    // Not allowed to copy: the box has it, selected.
+    const pre = $("log-text"); pre.textContent = text;
+    window.getSelection().selectAllChildren(pre);
+    return;
+  }
+  $("log-ai").textContent = T.log_copied;
+  setTimeout(() => { $("log-ai").textContent = T.log_ai; }, 1500);
+});
+$("log-ai").title = T.log_ai_title;
 $("log-download").addEventListener("click", () => {
   if (!logFor) return;
   download(new Blob([logRaw], { type: "text/plain" }), `shutup-and-run-${logFor.id}.log`);
@@ -2471,7 +2500,7 @@ $("push-docs").textContent = T.push_docs;
 $("push-docs").href = "/docs?lang=" + LANG + "#push";
 $("relays-docs").href = "/docs?lang=" + LANG + "#relays";
 $("push-request").value = "{}";
-for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"], ["push-cron", "push_cron"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv_ended"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-screen", "take_control"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
+for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"], ["push-cron", "push_cron"], ["log-first-error", "log_first_error"], ["restore-open", "restore_open"], ["restore-go", "restore_go"], ["restore-cancel", "cancel"], ["snap-save", "export"], ["snap-cancel", "cancel"], ["ended-csv", "csv_ended"], ["tpl-load", "tpl_load"], ["tpl-save", "tpl_save"], ["tpl-delete", "tpl_delete"], ["copy-curl", "copy_curl"], ["copy-n8n", "copy_n8n"], ["image-pull", "image_pull"], ["image-check", "image_check"], ["kv-save", "kv_save"], ["relay-add", "relay_add"], ["relays-docs", "relays_docs"], ["relay-save", "save"], ["relay-cancel", "cancel"], ["invite-go", "i_make"], ["invite-copy", "i_copy"], ["invite-message", "i_message"], ["invite-close", "cancel"], ["ns-go", "ns_make"], ["ns-copy", "i_copy"], ["ns-close", "cancel"], ["env-copy", "env_copy"], ["env-use", "env_use"], ["env-real-env", "env_real_env"], ["env-real-json", "env_real_json"], ["log-screen", "take_control"], ["log-refresh", "log_refresh"], ["log-copy", "log_copy"], ["log-ai", "log_ai"], ["log-download", "log_download"], ["log-close", "log_close"]]) $(id).textContent = T[key];
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;

@@ -3021,7 +3021,7 @@ async fn close_screen(State(monitor): State<Arc<Monitor>>) -> Response {
     Json(json!({"ok": true})).into_response()
 }
 
-fn job_id_ok(id: &str) -> bool {
+pub(crate) fn job_id_ok(id: &str) -> bool {
     (1..=80).contains(&id.len())
         && id
             .chars()

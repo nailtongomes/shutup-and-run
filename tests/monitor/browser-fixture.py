@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory(prefix='sar-browser-') as tmp:
     with (folder / 'fixture.log').open('w') as log:
         scene = subprocess.Popen([sys.executable, str(root / 'scripts/monitor-scene.py'), '18905', token], stdout=log, stderr=log)
         monitor = subprocess.Popen([binary, 'monitor', 'serve', '--port', '18895'], env={**os.environ, 'XDG_CONFIG_HOME': tmp}, stdout=log, stderr=log)
+        running = [monitor, scene]
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             ready = False
@@ -40,8 +41,23 @@ with tempfile.TemporaryDirectory(prefix='sar-browser-') as tmp:
                 time.sleep(0.1)
             assert ready, 'fixture readiness timeout'
             subprocess.run(['node', str(root / 'tests/monitor/browser.cjs')], env={**os.environ, 'URL': 'http://127.0.0.1:18895'}, check=True)
+            # The web panel over the same scene: an agent's key and /mcp (0.3.10).
+            credential = subprocess.run([binary, 'monitor', 'web-credential', '--dir', str(config)],
+                                        stdout=subprocess.PIPE, check=True, text=True).stdout.split()
+            credential = next(word for word in credential if word.startswith('sarw_'))
+            panel = subprocess.Popen([binary, 'monitor', 'web', '--listen', '127.0.0.1:18897', '--dir', str(config)], stdout=log, stderr=log)
+            running.append(panel)
+            for _ in range(300):
+                assert panel.poll() is None, 'the panel stopped before readiness'
+                try:
+                    with opener.open('http://127.0.0.1:18897/login', timeout=2):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            subprocess.run(['node', str(root / 'tests/monitor/agents.cjs')],
+                           env={**os.environ, 'URL': 'http://127.0.0.1:18897', 'CREDENTIAL': credential, 'TOKEN': token}, check=True)
         finally:
-            for process in [monitor, scene]:
+            for process in running:
                 process.terminate()
                 try:
                     process.wait(timeout=10)

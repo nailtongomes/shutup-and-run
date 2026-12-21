@@ -1,0 +1,111 @@
+// The web panel's AI agents (0.3.10), in a real browser, in both languages, on
+// a desktop and a phone: a key made, shown once, used at /mcp, its logs tick,
+// its rotation and its end; and Copy for AI in a job's log.
+const assert = require('node:assert/strict');
+const {chromium} = require('playwright');
+const {URL, CREDENTIAL, TOKEN} = process.env;
+
+async function mcp(key, method, params = {}) {
+  const r = await fetch(URL + '/mcp', {method:'POST', headers:{'content-type':'application/json', authorization:`Bearer ${key}`},
+    body:JSON.stringify({jsonrpc:'2.0', id:1, method, params})});
+  return {status:r.status, body:r.status === 200 ? await r.json() : null};
+}
+const names = async key => (await mcp(key, 'tools/list')).body.result.tools.map(t => t.name);
+const tool = async (key, name, args = {}) => {
+  const {body} = await mcp(key, 'tools/call', {name, arguments:args});
+  assert.equal(body.result.isError, false, JSON.stringify(body));
+  const text = body.result.content[0].text;
+  assert(!text.includes(TOKEN) && !text.includes('127.0.0.1'), 'a token or an address in ' + name);
+  return JSON.parse(text);
+};
+
+async function check(browser, lang, width) {
+  const context = await browser.newContext({locale:lang === 'pt' ? 'pt-BR' : 'en-US', viewport:{width, height:900},
+    permissions:['clipboard-read', 'clipboard-write']});
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.addInitScript(l => { try { localStorage.setItem('monitor.lang', l); } catch {} }, lang);
+  await page.goto(URL + '/login');
+  assert.equal(await page.evaluate(c => fetch('/api/web/login', {method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({credential:c})}).then(r => r.status), CREDENTIAL), 200);
+  await page.goto(URL + '/web');
+  await page.locator('#agents p').waitFor();
+  const label = `Agent ${lang} ${width} <b>`;
+  // No name, no key.
+  await page.locator('#agent-create').click();
+  assert.equal(await page.locator('#agent-made').isVisible(), false);
+  await page.locator('#agent-label').fill(label);
+  await page.locator('#agent-create').click();
+  await page.locator('#agent-made').waitFor();
+  const first = await page.locator('#agent-key').inputValue();
+  assert.match(first, /^sara_[0-9a-f]{64}$/);
+  assert.equal(await page.locator('#agent-url').inputValue(), URL + '/mcp');
+  await page.locator('#agent-copy-cli').click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
+    `claude mcp add --transport http shutup-and-run ${URL}/mcp --header "Authorization: Bearer ${first}"`);
+  assert(await page.locator('#agents').textContent().then(t => t.includes(label)), 'the name as typed, not as HTML');
+  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs']);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+
+  // The logs tick asks first; refused, it stays off.
+  const tick = page.locator('[data-agent-logs]');
+  await tick.click();
+  await page.locator('dialog.ask button[type=button]').first().click();
+  await page.waitForFunction(() => !document.querySelector('[data-agent-logs]').checked);
+  assert.equal((await names(first)).length, 3);
+  await tick.click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  for (let i = 0; i < 50 && (await names(first)).length < 4; i++) await page.waitForTimeout(100);
+  assert.equal((await names(first)).at(-1), 'job_log');
+
+  // What an agent reads is what the page shows.
+  let fleet = await tool(first, 'fleet_status');
+  for (let i = 0; i < 100 && !fleet.running.length; i++) { await page.waitForTimeout(200); fleet = await tool(first, 'fleet_status'); }
+  assert.deepEqual(fleet.servers.map(s => s.server), ['rpa-server', 'office-box']);
+  assert(fleet.running.length > 0);
+  const one = await tool(first, 'server_status', {server:'rpa-server'});
+  assert(one.machine.memory_total_mib > 0);
+  const ended = await tool(first, 'ended_jobs', {failures_only:false, hours:168});
+  assert(ended.totals.ended > 0 && ended.groups.length > 0, JSON.stringify(ended));
+  assert.match((await tool(first, 'job_log', {server:'rpa-server', id:fleet.running[0].id})).log, /signed in/);
+
+  // Rotated, then revoked: each stops the key at once. Not shown after a reload.
+  await page.locator('[data-agent-rotate]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  await page.waitForFunction(old => document.getElementById('agent-key').value !== old, first);
+  const second = await page.locator('#agent-key').inputValue();
+  assert.equal((await mcp(first, 'ping')).status, 401);
+  assert.equal((await mcp(second, 'ping')).status, 200);
+  await page.reload();
+  await page.locator('[data-agent-revoke]').waitFor();
+  assert(!(await page.content()).includes(second));
+  assert.equal(await page.locator('#agent-made').isVisible(), false);
+  await page.locator('[data-agent-revoke]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  await page.locator('#agents p').waitFor();
+  assert.equal((await mcp(second, 'ping')).status, 401);
+
+  // Copy for AI: how it ended and the log, in the page's language.
+  await page.goto(URL + '/');
+  await page.locator('[data-log]').first().waitFor();
+  await page.evaluate(() => document.querySelector('[data-log]').click());
+  await page.waitForFunction(() => document.getElementById('log-text').textContent.includes('signed in'));
+  await page.locator('#log-ai').click();
+  await page.waitForFunction(() => /Copied|Copiado/.test(document.getElementById('log-ai').textContent));
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(copied, lang === 'pt' ? /Diga .*\n\nServidor: / : /Tell me .*\n\nServer: /);
+  assert.match(copied, /-----\nportal: signed in\nqueue: 14 documents\nnf 3141: saved\n-----$/);
+  assert(!copied.includes(TOKEN) && !copied.includes('undefined') && !copied.includes('null'), copied);
+  assert.deepEqual(errors, []);
+  await context.close();
+  console.log(`PASS: ${lang} ${width}: an agent's key, /mcp and Copy for AI`);
+}
+
+(async () => {
+  const browser = await chromium.launch(process.env.CHROMIUM ? {executablePath:process.env.CHROMIUM} : {});
+  try {
+    for (const lang of ['en', 'pt']) for (const width of [1440, 390]) await check(browser, lang, width);
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -735,13 +735,16 @@ mod tests {
             json!({"at": 11, "ip": "198.51.100.1", "who": "link:ab12", "what": "cancel:job-1"}),
             json!({"at": 12, "ip": "198.51.100.2", "who": "link", "what": "link_blocked x10"}),
             json!({"at": 13, "ip": "198.51.100.3", "who": "admin", "what": "POST /api/web/shares"}),
+            // An agent's calls (0.3.10) name a server and a job: counted only.
+            json!({"at": 14, "ip": "198.51.100.4", "who": "agent:cd34", "what": "mcp:job_log:office/job-9"}),
             json!({"at": 1, "ip": "198.51.100.3", "who": "admin", "what": "login"}),
         ];
         let out = access_counts(&entries, 10);
         assert_eq!(
             out,
-            json!({"link_opened": 1, "cancel": 1, "link_blocked": 1, "POST /api/web/shares": 1})
+            json!({"link_opened": 1, "cancel": 1, "link_blocked": 1, "POST /api/web/shares": 1, "mcp": 1})
         );
+        assert!(!out.to_string().contains("office") && !out.to_string().contains("job-9"));
         assert!(!out.to_string().contains("198.51.100"));
     }
 }
