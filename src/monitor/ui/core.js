@@ -130,6 +130,31 @@ export function dismiss(key) {
 }
 
 /**
+ * Opens a dialog with its X at the top right (0.3.11), which does what the
+ * dialog's own Close or Cancel does (`data-close`). It is out of the way
+ * while the dialog opens, so the first field takes the focus.
+ */
+export function openDialog(dialog) {
+  let x = dialog.querySelector(":scope > .dialog-x");
+  if (!x) {
+    x = document.createElement("button");
+    x.type = "button";
+    x.className = "dialog-x";
+    x.textContent = "×";
+    x.title = C.close;
+    x.setAttribute("aria-label", C.close);
+    x.addEventListener("click", () => {
+      const own = dialog.querySelector("[data-close]");
+      if (own) own.click(); else dialog.close("");
+    });
+    dialog.prepend(x);
+  }
+  x.inert = true;
+  if (!dialog.open) dialog.showModal();
+  x.inert = false;
+}
+
+/**
  * A confirmation that does not block the page. `text` up to its first blank
  * line is the title, the rest the explanation; `details` is shown as it is
  * (ids, a summary). With `input`, it asks for one value and answers it.
@@ -169,6 +194,7 @@ export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, d
   actions.className = "actions";
   const no = document.createElement("button");
   no.type = "button";
+  no.dataset.close = "";
   no.textContent = cancel;
   const yes = document.createElement("button");
   yes.type = "submit";
@@ -188,7 +214,7 @@ export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, d
       dialog.remove();
       resolve(yesSaid ? (field ? field.value.trim() : true) : false);
     });
-    dialog.showModal();
+    openDialog(dialog);
     (field ?? (danger ? no : yes)).focus();
   });
 }

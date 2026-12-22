@@ -410,6 +410,13 @@
             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$"
           }
         },
+        "env": {
+          "description": "0.3.11. The values as they are kept, in the answer to `?values=true` only.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "request": {
           "description": "0.3.8. What an editor may show of the kept request: never the command or callback, only whether they are there.",
           "type": "object",

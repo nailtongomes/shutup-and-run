@@ -427,21 +427,34 @@ async fn repeat_status(State(launcher): State<Arc<Launcher>>, Path(id): Path<Str
     }
 }
 
-fn environment_reply(row: &crate::store::RepeatRow) -> Response {
-    let mut response = Json(crate::repeat_env::metadata(row)).into_response();
+fn environment_reply(row: &crate::store::RepeatRow, values: bool) -> Response {
+    let body = if values {
+        crate::repeat_env::with_values(row)
+    } else {
+        crate::repeat_env::metadata(row)
+    };
+    let mut response = Json(body).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
-/// Names and edit revision only: never the saved values.
+#[derive(serde::Deserialize)]
+struct EnvironmentQuery {
+    #[serde(default)]
+    values: bool,
+}
+
+/// Names and edit revision; with `?values=true` (0.3.11) the kept values
+/// too, so whoever only lists names never receives a secret unasked.
 async fn repeat_environment(
     State(launcher): State<Arc<Launcher>>,
     Path(id): Path<String>,
+    Query(query): Query<EnvironmentQuery>,
 ) -> Response {
     match launcher.store().repeat(&id) {
-        Ok(Some(row)) => environment_reply(&row),
+        Ok(Some(row)) => environment_reply(&row, query.values),
         Ok(None) => error_body(StatusCode::NOT_FOUND, "no such repeat", None),
         Err(_) => error_body(StatusCode::BAD_GATEWAY, "repeat history unavailable", None),
     }
@@ -4908,6 +4921,25 @@ pub(crate) mod tests {
             assert_eq!(meta["revision"], 0);
             assert_eq!(meta["names"], json!(["KEY", "REMOVE"]));
             assert!(!meta.to_string().contains("old-value"));
+            // 0.3.11: the values, only to who asks for them.
+            let (status, shown) =
+                send(&h.app, "GET", &format!("{meta_path}?values=true"), None).await;
+            assert_eq!(status, StatusCode::OK, "{shown}");
+            assert_eq!(
+                shown["env"],
+                json!({"KEY":"old-value","REMOVE":"old-removed"})
+            );
+            assert_eq!(shown["names"], meta["names"]);
+            assert!(
+                !shown.to_string().contains("unchanged"),
+                "never the command"
+            );
+            crate::contract::check_value_schema(
+                "job-result.schema.json#/$defs/repeat-environment",
+                &shown,
+            );
+            let (_, off) = send(&h.app, "GET", &format!("{meta_path}?values=false"), None).await;
+            assert_eq!(off, meta);
             let value = " \r\n\"ação🔑\\$= ";
             let patch = json!({"revision":0,"edit_id":"edit-once","set":{"KEY":value,"EMPTY":""},"remove":["REMOVE"]}).to_string();
             let (status, edited) = send(&h.app, "PATCH", &path, Some(&patch)).await;
@@ -5164,7 +5196,7 @@ pub(crate) mod tests {
             StatusCode::NOT_FOUND
         );
         let request = Request::builder()
-            .uri(format!("{path}/environment"))
+            .uri(format!("{path}/environment?values=true"))
             .body(Body::empty())
             .unwrap();
         assert_eq!(

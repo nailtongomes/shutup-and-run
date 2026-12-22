@@ -115,11 +115,17 @@ The scratch image is the Dockerfile with the musl binary copied to `./shutup-and
 ## Recurring environment edits (owner-approved, 0.3.3)
 
 `src/repeat_env.rs` and `src/monitor/repeat_edit.rs` add authenticated server-only
-GET `/v1/repeats/{id}/environment` (names and edit metadata only) and PATCH
+GET `/v1/repeats/{id}/environment` (names and edit metadata; the kept values only with
+`?values=true`, 0.3.11) and PATCH
 `/v1/repeats/{id}` (revision, unique edit ID, disjoint set/remove). Preserve all
 scheduler bookkeeping and running containers. Use the existing scheduler lock
-and store CAS; the next run consumes the edited request. Never return existing
-values. Since 0.3.8 (owner-approved, issue #137) the PATCH also takes `request`:
+and store CAS; the next run consumes the edited request. The values of a repeat's
+environment are for its editor (0.3.11, owner-approved: a hidden value
+could not be corrected): the monitor asks for them only when the person opens
+it, puts `{{kv.NAME}}` in place of each value of its store before the answer
+reaches the page (`repeat_edit::as_reference`), and the page drops them as it
+closes. Never in a listing, an edit's reply, a log line, MCP, a client's link or
+the analysis link; the command and the callback stay unseen. Since 0.3.8 (owner-approved, issue #137) the PATCH also takes `request`:
 the other fields of a push but `env`, `job_key`, `repeat` and `metadata`
 (`repeat_env::REQUEST_FIELDS`), checked as a push is
 (`Launcher::check_repeat_request`) before it is kept; and `apply`: `next`, or
@@ -131,6 +137,7 @@ command and callback only whether they are there. Normal repeat listings expose 
 routes are administrator-only and bind writes to the worker identity. Resolve
 stored-value references only for explicit new values; never update pushed.json
 with edited secrets. On uncertain writes, read the revision and edit ID; never
-automatically resend. The browser's blank Keep is distinct from explicit empty
+automatically resend. The browser sends only what the person changed; from a
+worker before 0.3.11 (names only) its blank Keep is distinct from explicit empty
 Replace and Remove. Keep contract schemas, migration, actual-container and
 EN/PT desktop/mobile browser regressions aligned with this behavior.

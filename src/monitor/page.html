@@ -44,7 +44,30 @@
       </section>
     </div>
   </section>
-  <section id="detail" tabindex="-1" aria-labelledby="server-heading" hidden></section>
+  <section id="server-box">
+    <div id="detail" tabindex="-1" role="region" aria-labelledby="server-heading" hidden></div>
+    <details id="tools-card" hidden>
+      <summary><span data-t="tools_title"></span> <span id="tools-target"></span> <span class="secondary-count" id="images-count"></span></summary>
+      <p class="muted small" data-t="image_intro"></p>
+      <div class="row">
+        <input id="image-name" class="mono" placeholder="ghcr.io/owner/image:tag" autocomplete="off" spellcheck="false">
+        <button type="button" id="image-pull"></button>
+        <button type="button" id="image-check"></button>
+        <span id="image-state" class="small"></span>
+      </div>
+    </details>
+    <details id="server-admin-card" hidden>
+      <summary data-t="server_admin"></summary>
+      <p id="server-admin-summary" class="small"></p>
+      <div class="row">
+        <button type="button" id="admin-slots" data-t="adjust_slots"></button>
+        <button type="button" id="admin-checks" data-t="admin_checks"></button>
+        <button type="button" id="admin-history" data-t="admin_history"></button>
+        <button type="button" id="admin-cleanup" data-t="admin_clean"></button>
+      </div>
+      <div id="server-admin-result" role="status"></div>
+    </details>
+  </section>
   <details id="push-card" class="card" hidden>
     <summary><span data-t="push_title"></span> <strong id="push-target"></strong></summary>
     <p class="small" data-t="execute_notice"></p>
@@ -100,6 +123,7 @@
       <summary><h2 class="inline" data-t="ended_title"></h2> <span id="ended-summary" class="small"></span></summary>
       <div class="row">
         <label class="small"><input id="ended-failed" type="checkbox"> <span data-t="f_failed"></span></label>
+        <label class="small"><input id="ended-short" type="checkbox"> <span data-t="f_short"></span></label>
         <input id="ended-search" class="mono" type="search" autocomplete="off" spellcheck="false">
         <label class="small"><span data-t="f_period"></span> <select id="ended-period"><option value="all" data-t="f_period_all"></option><option value="h1" data-t="f_period_h1"></option><option value="today" data-t="f_period_today"></option><option value="h24" data-t="f_period_h24"></option></select></label>
         <label class="small"><span data-t="reason"></span> <select id="ended-reason"></select></label>
@@ -109,6 +133,7 @@
         <button type="button" id="ended-csv" class="small" data-csv="ended"></button>
       </div>
       <p id="ended-stats" class="small muted"></p>
+      <p id="ended-hidden" class="small" hidden></p>
       <div id="ended-table"></div>
     </details>
     <details id="charts-card" class="card" hidden>
@@ -116,27 +141,6 @@
       <div id="monitor-charts" class="charts"></div>
     </details>
     <details id="more-card" class="card"><summary><span data-t="machine_details"></span> <span class="secondary-count" id="machine-count"></span></summary><div id="detail-more"></div></details>
-    <details id="tools-card" class="card" hidden>
-      <summary><span data-t="tools_title"></span> <span id="tools-target"></span> <span class="secondary-count" id="images-count"></span></summary>
-      <p class="muted small" data-t="image_intro"></p>
-      <div class="row">
-        <input id="image-name" class="mono" placeholder="ghcr.io/owner/image:tag" autocomplete="off" spellcheck="false">
-        <button type="button" id="image-pull"></button>
-        <button type="button" id="image-check"></button>
-        <span id="image-state" class="small"></span>
-      </div>
-    </details>
-    <details id="server-admin-card" class="card" hidden>
-      <summary data-t="server_admin"></summary>
-      <p id="server-admin-summary" class="small"></p>
-      <div class="row">
-        <button type="button" id="admin-slots" data-t="adjust_slots"></button>
-        <button type="button" id="admin-checks" data-t="admin_checks"></button>
-        <button type="button" id="admin-history" data-t="admin_history"></button>
-        <button type="button" id="admin-cleanup" data-t="cleanup"></button>
-      </div>
-      <div id="server-admin-result" role="status"></div>
-    </details>
     <details id="observe-card" class="card">
       <summary><h2 class="inline" data-t="observe_title"></h2> <span id="observe-sum" class="small"></span></summary>
       <p class="muted small" data-t="observe_lead"></p>
@@ -199,7 +203,7 @@
     <p id="form-error" class="bad" hidden></p>
     <div class="row">
       <button type="submit" id="form-save" class="primary"></button>
-      <button type="button" id="form-cancel"></button>
+      <button type="button" id="form-cancel" data-close></button>
     </div>
   </form>
 </dialog>
@@ -220,7 +224,7 @@
     <p id="relay-error" class="bad" hidden></p>
     <div class="row">
       <button type="submit" id="relay-save" class="primary"></button>
-      <button type="button" id="relay-cancel"></button>
+      <button type="button" id="relay-cancel" data-close></button>
     </div>
   </form>
 </dialog>
@@ -251,7 +255,7 @@
       <button type="submit" id="invite-go" class="primary"></button>
       <button type="button" id="invite-copy" hidden></button>
       <button type="button" id="invite-message" hidden></button>
-      <button type="button" id="invite-close"></button>
+      <button type="button" id="invite-close" data-close></button>
     </div>
   </form>
 </dialog>
@@ -272,7 +276,7 @@
     <div class="row">
       <button type="submit" id="ns-go" class="primary"></button>
       <button type="button" id="ns-copy" hidden></button>
-      <button type="button" id="ns-close"></button>
+      <button type="button" id="ns-close" data-close></button>
     </div>
   </form>
 </dialog>
@@ -293,7 +297,7 @@
     <button type="button" id="log-copy"></button>
     <button type="button" id="log-ai"></button>
     <button type="button" id="log-download"></button>
-    <button type="button" id="log-close" class="primary"></button>
+    <button type="button" id="log-close" data-close class="primary"></button>
   </div>
 </dialog>
 
@@ -307,7 +311,7 @@
     <p id="snap-error" class="bad" hidden></p>
     <div class="row">
       <button type="submit" id="snap-save" class="primary"></button>
-      <button type="button" id="snap-cancel"></button>
+      <button type="button" id="snap-cancel" data-close></button>
     </div>
   </form>
 </dialog>
@@ -324,7 +328,7 @@
     <div id="restore-plan"></div>
     <div class="row">
       <button type="submit" id="restore-go" class="primary" disabled></button>
-      <button type="button" id="restore-cancel"></button>
+      <button type="button" id="restore-cancel" data-close></button>
     </div>
   </form>
 </dialog>
@@ -332,7 +336,10 @@
 <dialog id="repeat-env-dialog" class="wide">
   <h2 data-t="repeat_edit"></h2>
   <p id="repeat-env-target" class="mono"></p>
-  <p class="small muted" data-t="repeat_edit_help"></p>
+  <p id="repeat-env-help" class="small muted"></p>
+  <h3 data-t="repeat_env_title"></h3>
+  <div id="repeat-env-rows"></div>
+  <div class="row"><input id="repeat-env-name" class="mono" autocomplete="off" spellcheck="false" placeholder="API_TOKEN" aria-label="Environment name"><button type="button" id="repeat-env-add" data-t="repeat_env_add"></button></div>
   <fieldset id="repeat-req" hidden>
     <legend data-t="repeat_req_title"></legend>
     <div class="repeat-req-fields">
@@ -348,9 +355,6 @@
     <div class="row"><span data-t="repeat_req_callback"></span><select id="repeat-req-callback-mode"></select><span id="repeat-req-callback-now" class="small muted"></span></div>
     <input id="repeat-req-callback" class="mono" type="url" autocomplete="off" spellcheck="false" disabled>
   </fieldset>
-  <h3 data-t="repeat_env_title"></h3>
-  <div id="repeat-env-rows"></div>
-  <div class="row"><input id="repeat-env-name" class="mono" autocomplete="off" spellcheck="false" aria-label="Environment name"><button type="button" id="repeat-env-add" data-t="repeat_env_add"></button></div>
   <fieldset id="repeat-apply" hidden>
     <legend data-t="repeat_apply"></legend>
     <label><input type="radio" name="repeat-apply" value="next" checked> <span data-t="repeat_apply_next"></span></label>
@@ -361,12 +365,11 @@
     <button type="button" id="repeat-env-save" class="primary" data-t="save"></button>
     <button type="button" id="repeat-env-check" hidden data-t="repeat_env_check"></button>
     <button type="button" id="repeat-env-reload" data-t="repeat_env_reload"></button>
-    <button type="button" id="repeat-env-close" data-t="close"></button>
+    <button type="button" id="repeat-env-close" data-close data-t="close"></button>
   </div>
 </dialog>
 
 <dialog id="automation-dialog" class="wide">
- <form method="dialog"><button class="small" data-t="close"></button></form>
  <h2 id="auto-title"></h2>
  <p id="auto-info" class="small"></p>
  <div id="auto-editor">

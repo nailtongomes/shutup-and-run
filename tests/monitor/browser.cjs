@@ -77,8 +77,14 @@ async function checkFleet(browser, lang, width) {
     })];
     first.ended.jobs.push({...first.ended.jobs.at(-1), id:'f'.repeat(64), label:'Failing robot', job_key:'failing-robot',
       reason:'exited', exit_code:1, oom_killed:false, ended_at:snapshot.now - 60});
+    // Three short ones: nothing to do, a start that failed, one that broke.
+    const done = first.ended.jobs[1];
+    first.ended.jobs.unshift(
+      {...done, id:'1'.repeat(64), label:null, job_key:'short-idle', duration_secs:12, reason:'exited', exit_code:0, ended_at:snapshot.now - 120},
+      {...done, id:'2'.repeat(64), label:null, job_key:'short-no-start', duration_secs:null, started_at:null, reason:'start_failed', exit_code:null, ended_at:snapshot.now - 120},
+      {...done, id:'3'.repeat(64), label:null, job_key:'short-broken', duration_secs:59, reason:'exited', exit_code:1, ended_at:snapshot.now - 120});
     // A busy hour: the 100 jobs read all ended in it, so the count is partial.
-    while (first.ended.jobs.length < 100) first.ended.jobs.push({...first.ended.jobs[1], id:String(first.ended.jobs.length).padEnd(64, 'e'),
+    while (first.ended.jobs.length < 100) first.ended.jobs.push({...done, id:String(first.ended.jobs.length).padEnd(64, 'e'),
       reason:'exited', exit_code:0, ended_at:snapshot.now - 120});
     for (const job of first.ended.jobs) job.ended_at = Math.max(job.ended_at, snapshot.now - 3000);
     const notices = snapshot.servers.flatMap(server => (server.jobs?.jobs || []).map(job => ({key:'over-' + job.id, severity:'notice',
@@ -224,17 +230,41 @@ async function checkFleet(browser, lang, width) {
         return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth;
       })), 'recurring actions fit without horizontal scrolling');
       assert.match(await page.locator('#ended-summary').textContent(), /cancelled|canceladas/);
-      // The server's card is wide enough for its address and buttons in one row.
-      await page.locator('#more-card > summary').click();
-      const card = await page.locator('#detail-more [data-upgrade]').evaluate(button => {
-        const box = button.closest('.card').getBoundingClientRect();
-        const tops = [...button.parentElement.querySelectorAll('button')].map(b => Math.round(b.getBoundingClientRect().top));
-        return {width: box.width, rows: new Set(tops).size};
-      });
-      assert(card.width >= 500 && card.rows === 1, JSON.stringify(card));
-      assert.equal(await page.locator('#detail-more :is([data-drain], [data-edit])').count(), 0, 'Pause and Edit only once, at the top');
-      await page.locator('#more-card > summary').click();
+      // 0.3.11: every action on the server in one row of its own card, and once.
+      const actions = page.locator('#server-box .server-actions button');
+      assert.equal(new Set(await actions.evaluateAll(all => all.map(b => Math.round(b.getBoundingClientRect().top)))).size, 1);
+      for (const action of ['push-server', 'drain', 'upgrade', 'panel="tools-card"', 'panel="server-admin-card"', 'edit', 'share', 'remove']) {
+        assert.equal(await page.locator(`#server-box .server-actions [data-${action}]`).count(), 1, action);
+      }
+      assert.equal(await page.locator('#monitor-secondary :is([data-upgrade], [data-share], [data-remove], #image-pull, #admin-slots)').count(), 0);
+      // One panel at a time; what is typed in it stays across a reading.
+      const tools = page.locator('[data-panel="tools-card"]');
+      assert.equal(await page.locator('#image-name').isVisible(), false);
+      await tools.click();
+      await page.locator('#image-name').fill('ghcr.io/example/new:1');
+      await page.waitForResponse('**/api/state?*');
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator('#image-name').inputValue(), 'ghcr.io/example/new:1');
+      assert.equal(await tools.getAttribute('aria-expanded'), 'true');
+      await page.locator('[data-panel="server-admin-card"]').click();
+      assert.equal(await page.locator('#image-name').isVisible(), false);
+      assert(await page.locator('#admin-cleanup').isVisible());
+      await page.locator('[data-panel="server-admin-card"]').click();
+      assert.equal(await page.locator('#admin-cleanup').isVisible(), false);
+      assert.equal(await page.locator('[data-panel="server-admin-card"]').getAttribute('aria-expanded'), 'false');
       await page.locator('#ended-card summary').click();
+      // 0.3.11: runs under a minute stay out of the list until asked for.
+      assert.equal(await page.locator('#ended-table').getByText('short-').count(), 0);
+      assert.match(await page.locator('#ended-hidden').textContent(), /3 (under 60 s hidden, 2|de menos de 60 s escondida\(s\), 2)/);
+      assert.equal(await page.locator('#ended-table tbody tr').count(), 20, 'the short ones do not use up the rows');
+      await page.locator('#ended-search').fill('short-no-start');
+      assert.match(await page.locator('#ended-hidden').textContent(), /^1 .*1 /);
+      await page.locator('[data-ended-short]').click();
+      assert.equal(await page.locator('#ended-table tbody tr').count(), 1);
+      assert.equal(await page.locator('#ended-hidden').isVisible(), false);
+      assert.equal(await page.evaluate(() => localStorage.getItem('monitor.ended.short')), '1');
+      await page.locator('#ended-short').uncheck();
+      await page.locator('#ended-search').fill('');
       await page.locator('#ended-table [data-sort="ended:ended_at"]').click();
       assert.equal(await page.locator('#ended-table th[aria-sort="ascending"]').count(), 1);
       assert.equal(await page.locator('button[aria-sort]').count(), 0);
@@ -419,7 +449,7 @@ async function checkFleet(browser, lang, width) {
         cleanups++;
         return route.fulfill({json:{ok:false,status:409,answer:{code:'JOBS_RUNNING'}}});
       });
-      await page.locator('#server-admin-card > summary').click();
+      await page.locator('[data-panel="server-admin-card"]').click();
       await page.locator('#admin-checks').click();
       await page.locator('#server-admin-result').getByText(/Suggested capacity: 6|Capacidade sugerida: 6/).waitFor();
       weekly = true;
@@ -554,6 +584,66 @@ async function checkFleet(browser, lang, width) {
       assert.equal(fixed.patch.apply,'now');
       assert.equal(fixed.patch.set,undefined,'nothing of the environment is sent unasked');
       await page.locator('#repeat-env-close').click();
+      // 0.3.11: a server that gives the values. What is untouched is not sent.
+      const crlf='a\r\nb';
+      metadata={...metadata,revision:5,names:['CRLF','DROP','LINES','PASS','URL'],
+        env:{CRLF:crlf,DROP:'gone',LINES:'one\ntwo ação',PASS:'{{kv.PORTAL}}',URL:'https://old.example/'}};
+      let edited;
+      await page.unroute('**/api/repeats/environment/save');
+      await page.route('**/api/repeats/environment/save',async route=>{
+        edited=route.request().postDataJSON();
+        const {env:_,...reply}={...metadata,revision:6,edit_id:edited.patch.edit_id,run:'next',names:['CRLF','LINES','NEW','PASS','URL']};
+        await route.fulfill({json:{...metaReply(),environment:reply}});
+        const env={...metadata.env,...edited.patch.set}; delete env.DROP;
+        metadata={...reply,env};
+      });
+      await page.locator('[data-edit-repeat]').first().click();
+      await row('PASS').waitFor();
+      const value=n=>row(n).locator('textarea').inputValue();
+      assert.equal(await value('PASS'),'{{kv.PORTAL}}');
+      assert.equal(await value('LINES'),'one\ntwo ação');
+      assert.equal(await value('CRLF'),JSON.stringify(crlf),'line ends a field would lose show as JSON');
+      assert(await row('CRLF').locator('[data-json]').isChecked());
+      assert.equal(await page.locator('#repeat-env-rows select').count(),0);
+      await page.locator('#repeat-env-save').click();
+      assert.equal(await page.locator('dialog.ask').count(),0,'opened and saved untouched: nothing to send');
+      await row('URL').locator('textarea').fill('https://new.example/');
+      await row('LINES').locator('textarea').fill('x');
+      await row('LINES').locator('textarea').fill('one\ntwo ação');
+      await row('DROP').locator('[data-env-drop]').click();
+      await row('PASS').locator('[data-env-drop]').click();
+      await row('PASS').locator('[data-env-drop]').click();
+      await page.locator('#repeat-env-name').fill('NEW');
+      await page.locator('#repeat-env-add').click();
+      await row('NEW').locator('textarea').fill('{{kv.PORTAL}}');
+      await page.locator('#repeat-env-save').click();
+      const said=await page.locator('dialog.ask pre').textContent();
+      assert.match(said,/URL: https:\/\/old\.example\/ → https:\/\/new\.example\//);
+      assert(!/LINES|PASS|CRLF/.test(said),said);
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.waitForFunction(()=>/Revision 6 saved|Revisão 6 salva/.test(document.getElementById('repeat-env-note').textContent));
+      assert.deepEqual(edited.patch.set,{URL:'https://new.example/',NEW:'{{kv.PORTAL}}'});
+      assert.deepEqual(edited.patch.remove,['DROP']);
+      assert.equal(await value('URL'),'https://new.example/','the values are there again after a save');
+      assert.equal(await row('DROP').count(),0);
+      // The X of every dialog does what its Close does, and takes no focus.
+      const x=page.locator('#repeat-env-dialog > .dialog-x');
+      await page.locator('#repeat-env-dialog').evaluate(d=>d.scrollTo(0,d.scrollHeight));
+      const box=await x.boundingBox(), whole=await page.locator('#repeat-env-dialog').boundingBox();
+      assert(box.x+box.width>whole.x+whole.width-30 && box.y<whole.y+40,JSON.stringify([box,whole]));
+      await x.click();
+      assert.equal(await page.locator('#repeat-env-dialog').isVisible(),false);
+      // The values leave the page with the dialog.
+      await page.waitForFunction(()=>!document.getElementById('repeat-env-rows').children.length);
+      await page.locator('#detail [data-edit]').click();
+      assert.equal(await page.evaluate(()=>document.activeElement.name),'name','the first field keeps the focus');
+      await page.locator('#server-form [name=token]').fill('typed');
+      await page.locator('#form-dialog > .dialog-x').click();
+      assert.equal(await page.locator('#server-form [name=token]').inputValue(),'','as Cancel does');
+      await page.locator('#detail [data-remove]').click();
+      await page.locator('dialog.ask > .dialog-x').click();
+      assert.equal(await page.locator('dialog.ask').count(),0);
+      assert.equal(await page.locator('#servers [data-select="rpa-server"]').count(),1,'the X never confirms');
       const stop = page.locator('[data-stop-repeat]').first();
       await stop.click();
       await page.locator('dialog.ask button[type=submit]').click();

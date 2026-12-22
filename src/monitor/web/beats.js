@@ -2,7 +2,7 @@
 // and when, by event, and who went quiet. The signs come to the public
 // /beat from scripts the panel does not run; this page only reads them,
 // removes one, and turns the beats link (/b/SECRET) on, off or anew.
-import { $, ask, esc, every, fill, fmt, notify, onUnauthorized, request, texts, when } from "/ui/core.js";
+import { $, ask, esc, every, fill, fmt, notify, onUnauthorized, request, store, texts, when } from "/ui/core.js";
 
 const T = texts("beats");
 fill(T);
@@ -37,10 +37,14 @@ function interval(secs) {
 const STATE = { ok: "ok", late: "warn", silent: "bad", failed: "bad" };
 const okMark = (ok) => (ok === true ? " ✓" : ok === false ? " ✗" : "");
 
+const byName = new Intl.Collator(document.documentElement.lang, { numeric: true, sensitivity: "base" });
 function paint() {
   if (!data) return;
   const q = $("filter").value.trim().toLowerCase();
   const list = data.beats.filter((b) => !q || `${b.script} ${b.machine}`.toLowerCase().includes(q));
+  // By name, so the scripts of one prefix stand together (0.3.11); else as
+  // the panel gives them, the ones in trouble first.
+  if ($("order").value === "name") list.sort((a, b) => byName.compare(a.script, b.script) || byName.compare(a.machine, b.machine));
   const n = (s) => data.beats.filter((b) => b.state === s).length;
   $("counts").innerHTML = ["ok", "late", "silent", "failed"].filter((s) => n(s))
     .map((s) => `<span class="${STATE[s]}">${esc(T["s_" + s])}: ${n(s)}</span>`).join(" · ");
@@ -93,6 +97,8 @@ async function load() {
   if (first) paintHow(d.limits);
 }
 
+$("order").value = store.get("monitor.beats.order") === "state" ? "state" : "name";
+$("order").addEventListener("change", (e) => { store.set("monitor.beats.order", e.target.value); paint(); });
 $("filter").addEventListener("input", paint);
 $("beats").addEventListener("click", async (e) => {
   const el = e.target.closest("button[data-script]");

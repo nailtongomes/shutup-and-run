@@ -398,7 +398,8 @@ failures stop polling that machine immediately.
 `node --test tests/monitor/net.mjs tests/monitor/repeat-env.mjs` checks safe
 transport and pure edit deltas (keep, empty, remove, Unicode, CRLF and own edit-ID
 reconciliation). The desktop/mobile EN/PT browser suite checks the favicon,
-repeat filtering, secret-free previews, locked pending drafts, lost `502` replies
+repeat filtering, the values of an environment and what an edit of them sends
+(0.3.11), secret-free previews against an older server, locked pending drafts, lost `502` replies
 and competing edits without a second write. `tests/monitor/env-check.py` uses
 real Docker to assert that an active container keeps its old values and its next
 execution receives exact edited values, preserves untouched keys and removes

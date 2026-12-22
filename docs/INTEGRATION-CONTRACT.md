@@ -576,7 +576,7 @@ Every route needs `Authorization: Bearer <runner-token>`, `/health` and `/metric
 | `DELETE /v1/jobs/{id}` | 0.2.34. Cancel: SIGTERM, SIGKILL 10 seconds later, `reason` `launcher_kill`, and the callback. `200` with the ended [JobResult](#jobresult); `202` with it still `running` when it had not started yet (it ends in a moment, without starting); a job that already ended is `200` as it is, so a repeat is harmless; `404` for an unknown id; `409` `managed mode` on a machine in managed mode. |
 | `GET /v1/repeats` | 0.2.60, `resource_profile` `server` only (`404` elsewhere). `200` `{"limit":4,"waiting":0,"yielding":0,"lent":0,"repeats":[...]}` (`yielding` and `lent`, 0.2.63: how many give their turn now, and how many a push holds), every repeat, oldest first ([`$defs/repeat`](schemas/job-result.schema.json)): `id`, `job_key`, `label` (0.2.68: `COMPUTERNAME` of the env it keeps, cleaned as a job's, or `null`), `image`, `concurrency_key`, `repeat`, `created_at`, `state` (`running`, `ended` while it is counted, `interval`, `waiting` for a slot, `backoff` after a run that could not start, and 0.2.63 `yielding`, giving its turn, and `lent`, its turn held by a push), `runs`, `failures`, `job` (its current or last run), `last_started_at`, `last_ended_at`, `last_exit_code`, `last_reason`, `next_at`, `lent_to` (0.2.63, the job holding its turn, or `null`), `note`. Never its env, command or callback. |
 | `GET /v1/repeats/{id}` | 0.2.60. One of them; `404` `{"error":"no such repeat"}`. |
-| `GET /v1/repeats/{id}/environment` | 0.3.3, server only. Names, edit revision and last edit ID; never values. 0.3.8 adds `request`: the image, limits and sizes, and whether a command and a callback are there. See [environment edits](#edit-an-existing-repeats-environment-0.3.3). |
+| `GET /v1/repeats/{id}/environment` | 0.3.3, server only. Names, edit revision and last edit ID. With `?values=true` (0.3.11) also `env`, the values as they are kept; without it, never a value. 0.3.8 adds `request`: the image, limits and sizes, and whether a command and a callback are there. See [environment edits](#edit-an-existing-repeats-environment-0.3.3). |
 | `PATCH /v1/repeats/{id}` | 0.3.3, server only. Explicit environment set/remove with optimistic revision; 0.3.8 also the other request fields (`request`) and `apply` (`next`, or `now`: the run going on is stopped and the repeat is owed the next slot). Leaves schedule, id and history unchanged; `409 REPEAT_ENV_CONFLICT` on competing edits. |
 | `POST /v1/repeats/{id}/run` | 0.2.63. Start now: its wait ends, whatever it was, and it is owed the next free slot before any push; nothing that runs is stopped. `200` with the repeat ([`$defs/repeat`](schemas/job-result.schema.json)), `state` `waiting` until the server starts it (within a second when a slot is free); `409` `{"error":"this repeat's run has not ended","code":"REPEAT_RUNNING","job":"..."}`; `404` for an unknown id. |
 | `DELETE /v1/repeats/{id}` | 0.2.60. No run after this one, and the one running ends now, as `DELETE /v1/jobs/{id}` ends it. The request it kept is deleted. `200` `{"id":"...","stopped":true,"job_stopped":true}`; `404` for an unknown id. |
@@ -712,7 +712,10 @@ unchanged. Header values are diagnostic references, never authorization.
 
 On a server, authenticated `GET /v1/repeats/{id}/environment` returns only
 `id`, `revision`, `edit_id` and variable `names`, with `Cache-Control: no-store`.
-It never returns existing values. `PATCH /v1/repeats/{id}` accepts an environment
+With `?values=true` (0.3.11) it also returns `env`, each name with its value as it
+is kept, secrets included: ask for it only to show or compare them, and do not
+log the answer. A server before 0.3.11 ignores the parameter and gives the names
+only. No other answer has a value: not a listing, nor the reply to an edit. `PATCH /v1/repeats/{id}` accepts an environment
 change against that revision ([schema](schemas/job-result.schema.json),
 [example](schemas/examples/repeat-env-patch.json)):
 
@@ -771,7 +774,8 @@ These routes use the worker's existing bearer authentication and body limit.
 
 The administrator UI uses `/api/repeats/environment` and
 `/api/repeats/environment/save` on the monitor/panel. It binds the edit to the
-selected worker's URL and token identity and resolves `{{kv.NAME}}` only in
+selected worker's URL and token identity, shows the values with each one of the
+monitor's store as `{{kv.NAME}}` (0.3.11), and resolves `{{kv.NAME}}` only in
 explicit new values (0.3.8: also in a new command or callback). Its **Fix**
 button on a repeat's row opens it. These administrator routes are unavailable to public,
 analysis, client and watch links. Normal repeat listings add only `revision`;

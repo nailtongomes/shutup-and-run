@@ -1,5 +1,20 @@
-// No values from the server enter this form. Only explicit set/remove rows
-// produce a delta; an untouched blank field means keep, not delete.
+// Only what the person changed produces a delta. From a server of 0.3.11 a
+// row starts with its value (a stored one as {{kv.NAME}}), and one left as
+// it was is kept; from an older one only the names come, a blank field means
+// keep, and only an explicit Replace or Remove changes it.
+
+// A text a <textarea> does not give back as it got it: shown as JSON.
+export const needsJson = (value) => /[\r\u0000-\u0008\u000b-\u001f]/.test(value);
+// How a value enters its field; `was` is what the field is compared to.
+export function shownValue(value) {
+  const json = needsJson(value);
+  return {json, text: json ? JSON.stringify(value) : value};
+}
+// What a row with its value asks for: nothing unless it changed.
+export function rowMode(row) {
+  if (row.removed) return 'remove';
+  return row.fresh || row.text !== row.was.text || row.json !== row.was.json ? 'set' : 'keep';
+}
 export function environmentDelta(rows, optional = false) {
   const set = Object.create(null), remove = [], names = new Set();
   for (const row of rows) {

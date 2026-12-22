@@ -235,6 +235,8 @@ It is kept in `beats.json` next to `monitor.json` (mode 600), written at most ev
 
 Anyone who learns the panel's address can send a sign under any name, so a sign is a report, not proof: the address of each line is on the page to tell yours from a stranger's.
 
+The list is by script name, A to Z (0.3.11), so the scripts of one prefix stand together, then by machine; **trouble first** is the other order, and the browser keeps the choice.
+
 **The beats link (n8n, AI).** On `/beats`, **Turn on** makes `https://monitor.example.com/b/SECRET` (256 random bits), which answers every line as JSON, by script and machine, without the senders' addresses, with a note on how to read it. An n8n Schedule Trigger and an HTTP Request on it are enough to consolidate, alert or hand it to an AI. Off until you turn it on, since it names your scripts and machines; **New link** stops the old one at once; every visit is in the access log (`beats_link_opened`, and `beats_link_refused` for a wrong one, which counts with the wrong links). The analysis link counts the lines by state (`panel.beats`) and never names one.
 
 ### A link to watch one run (0.2.66)
@@ -312,14 +314,24 @@ Without Docker, the same binary runs it: `shutup-and-run monitor web --dir /var/
 
 ## Editing recurring environment variables (0.3.3)
 
-In a server's repeats table, **Edit environment** works for intervals and cron.
-Existing values remain on the worker. Each name starts as **Keep**: an untouched
+In a server's repeats table, **Fix** works for intervals and cron. Since 0.3.11 it
+shows each variable with its value, from a server of 0.3.11 or later: change the
+text, **Remove** a line (and **Undo** it), or add a name; only what changed is sent, and
+the confirmation says old and new. A value that is in **Values** shows as
+`{{kv.NAME}}`, inside a longer text too, and never as itself; one that shows as it is
+was typed so when the task was pushed, or changed in **Values** since: the repeat
+still has the old one, and `{{kv.NAME}}` in its place gives it the new. A stored
+value of fewer than 6 characters is recognized only in a variable of the same name.
+The values leave the page when the dialog closes.
+
+From an older server only the names come, and the editor is the one before:
+existing values remain on the worker. Each name starts as **Keep**: an untouched
 blank field does not erase a secret. Choose **Replace** to enter a new value
 (an explicit empty value is allowed), or **Remove** to delete it. Add new names
-with the name field. The confirmation lists names and operations only.
+with the name field. There the confirmation lists names and operations only.
 
 Text is literal, including spaces, quotes, Unicode and `=`. Browsers normalize
-textarea line endings; for an exact CRLF value, enable **JSON string** and enter
+textarea line endings; for an exact CRLF value, enable **JSON** and enter
 a JSON string such as `"first\r\nsecond"`. Stored-value references work in new
 values. Editing changes the next execution and leaves the current container,
 schedule, ID and history intact. A competing edit requires reloading. If a reply
@@ -362,7 +374,9 @@ produce one `REPEAT_SERVER_STALE` instead. These signals never launch tasks.
 
 ### Server administration
 
-Open **Server administration** on the selected server to adjust its slots,
+Every action on the selected server is in its card (0.3.11): push, pause, update,
+prepare an image, administration, edit, share, remove, above its slots, load,
+memory, disk and last cleanup. Open **Server administration** there to adjust its slots,
 view recent capacity changes, run filtered diagnostics and see a consultative
 capacity estimate, or clean up idle Docker resources. The local machine owner
 enables slot edits with `SHUTUP_AND_RUN_REMOTE_MAX_SLOTS` on the worker service.
