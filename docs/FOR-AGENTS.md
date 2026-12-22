@@ -576,6 +576,8 @@ route gives a server's token (only **Secrets**, by name, when a person asks).
   a lost answer, send again only with the same `job_key`.
 - **Fix a repeat** (`POST /api/repeats/environment/save`, the **Fix** dialog,
   [contract](INTEGRATION-CONTRACT.md#edit-an-existing-repeats-environment-0.3.3)):
-  after a lost answer, read `POST /api/repeats/environment` and compare the
+  `POST /api/repeats/environment` has `environment.env` (0.3.11): each variable's
+  value, a stored one as `{{kv.NAME}}`; send only what changes. After a lost
+  answer, read it again and compare the
   revision and `edit_id`; never resend by itself. A replay of the same edit
   answers `run: "unchanged"` and stops nothing.

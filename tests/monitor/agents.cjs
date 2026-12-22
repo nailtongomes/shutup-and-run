@@ -98,6 +98,20 @@ async function check(browser, lang, width) {
   assert.match(copied, lang === 'pt' ? /Diga .*\n\nServidor: / : /Tell me .*\n\nServer: /);
   assert.match(copied, /-----\nportal: signed in\nqueue: 14 documents\nnf 3141: saved\n-----$/);
   assert(!copied.includes(TOKEN) && !copied.includes('undefined') && !copied.includes('null'), copied);
+  // Signs of life by name (0.3.11): a prefix's scripts together, or trouble first.
+  for (const [script, ok] of [['nfe-10', true], ['boleto-a', true], ['NFE-2', false], ['zeta', true]]) {
+    await fetch(`${URL}/beat?script=${script}&machine=PC-${lang}-${width}&event=done&ok=${ok}`);
+  }
+  await page.goto(URL + '/beats');
+  await page.locator('#filter').fill(`PC-${lang}-${width}`);
+  const order = () => page.locator('#beats td:first-child strong').allTextContents();
+  await page.waitForFunction(() => document.querySelectorAll('#beats tbody tr').length === 4);
+  assert.deepEqual(await order(), ['boleto-a', 'NFE-2', 'nfe-10', 'zeta']);
+  await page.locator('#order').selectOption('state');
+  assert.equal((await order())[0], 'NFE-2');
+  await page.reload();
+  await page.locator('#beats strong').first().waitFor();
+  assert.equal(await page.locator('#order').inputValue(), 'state', 'the order is kept');
   assert.deepEqual(errors, []);
   await context.close();
   console.log(`PASS: ${lang} ${width}: an agent's key, /mcp and Copy for AI`);

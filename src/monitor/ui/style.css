@@ -498,3 +498,42 @@
     & #repeat-apply label { display: flex; gap: 6px; align-items: baseline; margin: 4px 0; }
   }
 }
+
+@layer pages {
+  /* 0.3.11: one card for the server: what it is, what it can do, how it is. */
+  #server-box:has(> #detail:not([hidden])) {
+    margin: 0 0 12px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    & .tiles { margin: 10px 0 0; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+    & .server-health { flex-wrap: wrap; }
+    & .selected-server { flex-wrap: nowrap; align-items: flex-start; & > div { min-width: 0; } & > button { flex: none; } }
+    & > details { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+    & > details:not([open]) { display: none; }
+  }
+  .server-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .server-actions button[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+  .server-facts-line { color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+  /* The X of every dialog, there while its content scrolls. */
+  dialog > .dialog-x {
+    position: sticky; top: 0; float: right; z-index: 2; display: grid; place-items: center; width: 32px; height: 32px; min-height: 32px; padding: 0; margin: -6px -6px 0 8px;
+    font-size: 20px; line-height: 1; color: var(--muted); background: var(--card);
+    &:hover { color: var(--text); }
+  }
+  .env-row {
+    display: grid; grid-template-columns: minmax(120px, 26%) minmax(0, 1fr) auto auto; gap: 4px 8px; align-items: center;
+    padding: 4px 0 4px 8px; border-left: 3px solid transparent; border-bottom: 1px solid var(--line);
+    & code { overflow-wrap: anywhere; }
+    & textarea { width: 100%; min-height: 30px; max-height: 12em; field-sizing: content; resize: vertical; overflow-wrap: anywhere; }
+    &.changed { border-left-color: var(--accent); }
+    &.removed { border-left-color: var(--bad); & code { text-decoration: line-through; } & textarea { opacity: .5; } }
+  }
+  @media (max-width: 640px) {
+    dialog > .dialog-x { width: 44px; height: 44px; }
+    #server-box:has(> #detail:not([hidden])) {
+      & .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+      & .tile { padding: 6px 10px; }
+      & .tile:first-child { grid-column: 1 / -1; }
+      & .tile .value { font-size: 16px; }
+    }
+    .env-row { grid-template-columns: minmax(0, 1fr) auto auto; & textarea { grid-column: 1 / -1; grid-row: 2; } }
+  }
+}

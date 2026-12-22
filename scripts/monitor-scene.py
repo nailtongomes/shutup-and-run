@@ -264,6 +264,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(page.encode(), "text/html")
         if path == "/v1/diagnostics":
             return self.send(diagnostics(n))
+        if "/environment" in path:
+            rid = path.split("/")[3]
+            env = {"COMPUTERNAME": "Filing queue X", "PORTAL_URL": "https://portal.example/login",
+                   "PORTAL_PASSWORD": "demo-portal-password", "QUEUE": "invoices",
+                   "WEBHOOK": "https://hooks.example/run?key=demo-portal-password"}
+            body = {"id": rid, "revision": 0, "edit_id": None, "names": sorted(env), "request": {
+                "image": IMAGE, "timeout_secs": 1800, "cpu": 1, "memory": "1g", "shm": None,
+                "concurrency_key": "queue-x", "command_args": None, "callback": True}}
+            if "values=true" in path:
+                body["env"] = env
+            return self.send(body)
         if path.startswith("/v1/repeats"):
             return self.send({"limit": health(n)["slots_total"], "waiting": 0, "repeats": repeats(n)})
         if path == "/metrics":

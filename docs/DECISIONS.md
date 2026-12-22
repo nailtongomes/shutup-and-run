@@ -1587,3 +1587,30 @@ for this, and real names.
 The cost: whoever holds a key reads the fleet by name until it is revoked, and
 names reach the AI's provider; a `job_key` with a person's tax id goes with
 them. The page says so where the key is made.
+
+## 0.3.11 — A repeat's environment is shown to who fixes it
+
+Since 0.3.3 the editor of a repeat had only the names of its variables: old
+secrets stayed out of the browser, and the owner could replace a value but not
+see which one was wrong. In use, that hid the very mistake the editor was opened
+to find, and most values there are `{{kv.NAME}}`, whose name is no secret. The owner
+asked for the values to show.
+
+- **Only when asked.** The server gives them with `?values=true`. Without it the
+  route answers names as before, so a tool that logs that answer today does not
+  start to log secrets with an update.
+- **A stored value stays off the page.** The server keeps the value put in at
+  send time, not the reference. The monitor compares each one with its store and
+  puts `{{kv.NAME}}` back, inside a longer text too. This also tells the case that
+  matters: a value changed in **Values** since no longer matches, and shows. Below 6
+  characters (8 inside a text) a match is chance and is left alone, unless the
+  variable has the stored value's name.
+- **Not the command and the callback.** They keep Replace and Remove; nobody
+  asked, and a callback often has a key in its address.
+- **Short runs out of the ended list, not out of the counts.** A run under 60
+  seconds found nothing to do or never started. The list says how many it hides
+  and how many of them failed; the summary and the fleet's failures count them.
+
+The cost: a value typed in a push as it is shows on the page to whoever has the
+administrator's session or this PC, as **Secrets** already does for the store, and
+the server's token now reads what its holder once sent.

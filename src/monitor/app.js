@@ -1,7 +1,7 @@
-import { environmentDelta, editOutcome, requestDelta, SHOWN_FIELDS } from "/ui/repeat-env.js";
+import { environmentDelta, editOutcome, requestDelta, rowMode, shownValue, SHOWN_FIELDS } from "/ui/repeat-env.js";
 // shutup-and-run monitor: the page. It talks only to this process
 // (/api/...), which talks to the servers. No library, nothing from outside.
-import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, request, span, stamp, store, texts, when } from "/ui/core.js";
+import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, openDialog, request, span, stamp, store, texts, when } from "/ui/core.js";
 
 const T = texts("monitor");
 
@@ -471,7 +471,7 @@ function render() {
   const read = !!server?.health;
   $("more-card").hidden = $("ended-card").hidden = $("charts-card").hidden = !read;
   if (read) {
-    $("detail-more").innerHTML = `${machineReadings(server, serverStatus(server))}<div class="cols">${imagesCard(server)}${countsCard(server)}${serverCard(server)}</div>`;
+    $("detail-more").innerHTML = `<div class="cols">${imagesCard(server)}${countsCard(server)}${serverCard(server)}</div>`;
     $("monitor-charts").innerHTML = chartSlots(server) + chartMemory(server);
     $("charts-count").textContent = 2;
     const images = Object.keys(server.metrics?.images || {}).length;
@@ -537,24 +537,45 @@ function detail(s) {
   const status = serverStatus(s);
   const name = esc(serverName(s));
   const h = s.health;
+  const admin = h?.machine?.profile === "server";
+  const old = admin && !atLeast(h.version, state.version);
+  // A panel of this card (its fields stay across the readings, below).
+  const panel = (card, text) => `<button type="button" data-panel="${card}" aria-controls="${card}" aria-expanded="${$(card).open}">${esc(text)}</button>`;
   return `<div class="selected-server">
-    <div><h2 id="server-heading">${name}</h2><p class="server-health ${status.tone}"><span class="dot ${status.tone}" aria-hidden="true"></span>${esc(status.label)}</p></div>
-    <div class="row">
-      <button type="button" class="primary" data-push-server="${id}">${esc(T.push_task)}</button>
-      ${h ? `<button type="button" data-drain="${h.draining ? "false" : "true"}" data-machine="${id}">${esc(h.draining ? T.resume : T.pause)}</button>` : ""}
-      <button type="button" data-edit="${id}">${esc(T.edit_server)}</button>
-      <button type="button" data-whole-fleet>${esc(T.whole_fleet)}</button>
-      ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
-    </div>
+    <div><h2 id="server-heading">${name}</h2><p class="server-health ${status.tone}"><span class="dot ${status.tone}" aria-hidden="true"></span>${esc(status.label)}
+      <span class="server-facts-line"><span class="mono">${esc(s.url)}</span>${h ? ` · ${serverVersion(h.version)}` : ""}</span></p></div>
+    <button type="button" data-whole-fleet>${esc(T.whole_fleet)}</button>
+  </div>
+  <div class="server-actions" role="group" aria-label="${esc(T.server_actions)}">
+    <button type="button" class="primary" data-push-server="${id}">${esc(T.push_task)}</button>
+    ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
+    ${h ? `<button type="button" data-drain="${h.draining ? "false" : "true"}" data-machine="${id}">${esc(h.draining ? T.resume : T.pause)}</button>` : ""}
+    ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, state.version) : T.upgrade)}</button>` : ""}
+    ${panel("tools-card", T.image_pull)}
+    ${admin ? panel("server-admin-card", T.server_admin) : ""}
+    <button type="button" data-edit="${id}">${esc(T.edit_server)}</button>
+    <button type="button" data-share="${id}">${esc(T.share)}</button>
+    <button type="button" class="danger" data-remove="${id}">${esc(T.remove)}</button>
   </div>
   <div class="small muted">${esc(T.read_ages)} · ${esc([[T.age_health,s.ok_at],[T.age_repeat,s.repeats_at],[T.age_ended,s.ended_at],[T.age_diag,s.diagnostics_at]]
-    .filter(([,at]) => at).map(([label,at]) => label+" "+age(at)).join(" · ") || T.pending_read)}
-    ${h ? " · "+esc(fmt(T.reserved_free,h.slots_free)) : ""}
-    ${h?.repeats_waiting ? " · "+esc(counted("repeats_waiting",h.repeats_waiting)) : ""}</div>
+    .filter(([,at]) => at).map(([label,at]) => label+" "+age(at)).join(" · ") || T.pending_read)}</div>
   ${partialReadings(s).length ? `<div class="small warn">${esc(partialReadings(s).join(" · "))}</div>` : ""}
   ${s.detail ? `<p class="small muted">${esc(s.detail)}</p>` : ""}
-  ${s.hint ? `<p class="small muted">${esc(s.hint)}</p>` : ""}`;
+  ${s.hint ? `<p class="small muted">${esc(s.hint)}</p>` : ""}
+  ${h ? machineReadings(s, status) : ""}`;
 }
+
+// The two panels of the server's card, opened from its actions: one at a
+// time, closed out of the way.
+const PANELS = ["tools-card", "server-admin-card"];
+function openPanel(card, open = true) {
+  for (const id of PANELS) $(id).open = open && id === card;
+  paintPanels();
+}
+function paintPanels() {
+  for (const el of document.querySelectorAll("#detail [data-panel]")) el.setAttribute("aria-expanded", String($(el.dataset.panel).open));
+}
+for (const id of PANELS) $(id).addEventListener("toggle", paintPanels);
 
 function machineReadings(s, status) {
   const h = s.health;
@@ -563,7 +584,6 @@ function machineReadings(s, status) {
   const c = m.last_cleanup;
   return `<div class="tiles">
     ${tile(T.slots, fmt(T.slots_in_use, `${h.slots_used}/${h.slots_total}`), freeLine, bar(h.slots_used, h.slots_total, null, status.tone))}
-    ${tile(T.state, status.label, `${fmt(T.profile, m.profile ?? "–")} · ${fmt(T.mode, h.mode ?? "–")}`, "", status.tone)}
     ${tile(T.load, m.load1 == null ? "–" : Number(m.load1).toFixed(2), fmt(T.cpus, m.cpus ?? "–"))}
     ${tile(T.memory, bytes(m.memory_available_bytes), fmt(T.min_total, bytes(m.min_free_memory_bytes), bytes(m.memory_total_bytes)))}
     ${tile(T.disk, bytes(m.disk_free_bytes), fmt(T.min, bytes(m.min_free_disk_bytes)))}
@@ -858,7 +878,12 @@ const PERIODS = ["all", "h1", "today", "h24"];
 const endedPrefs = {
   failed: store.get("monitor.ended.failed") === "1", limit: Number(store.get("monitor.ended.limit")) || 20, search: "",
   period: PERIODS.includes(store.get("monitor.ended.period")) ? store.get("monitor.ended.period") : "all", reason: "", image: "",
+  short: store.get("monitor.ended.short") === "1",
 };
+// 0.3.11: a run under a minute found nothing to do, or its container did not
+// start: out of the list until the person asks for them.
+const SHORT_SECS = 60;
+const isShort = (j) => (j.duration_secs ?? 0) < SHORT_SECS;
 if (![20, 100, 500].includes(endedPrefs.limit)) endedPrefs.limit = 20;
 
 // A server of 0.2.67 or later lists up to 2000 ended jobs; before, 500.
@@ -935,8 +960,14 @@ async function fetchExtra() {
 function endedRows(s) {
   if (!s.ended) return null;
   const x = extra[s.name];
-  if (endedPrefs.limit > 20 && x && x.limit >= endedPrefs.limit) return x.jobs.slice(0, endedPrefs.limit);
-  return (s.ended.jobs || []).slice(0, endedPrefs.limit);
+  const jobs = endedPrefs.limit > 20 && x && x.limit >= endedPrefs.limit ? x.jobs : s.ended.jobs || [];
+  // The short ones do not use up the rows asked for: the next ones come in.
+  const rows = [], hidden = [];
+  for (const j of jobs) {
+    if (rows.length >= endedPrefs.limit) break;
+    (endedPrefs.short || !isShort(j) ? rows : hidden).push(j);
+  }
+  return { rows, hidden };
 }
 
 // The choices of a filter, from the rows there are; the one chosen stays.
@@ -961,14 +992,17 @@ function endedStats(jobs) {
 }
 
 function renderEnded(s) {
-  const all = endedRows(s);
+  const read = endedRows(s);
+  const all = read && read.rows;
   // Closed, the card is one line: how many ended and how many failed.
-  const failed = (all || []).filter(isBad).length;
-  $("ended-summary").textContent = all === null ? "" : fmt(failed ? T.ended_sum : T.ended_sum_ok, all.length, failed);
-  const cancelled = (all || []).filter(j => resultOf(j) === "cancelled").length;
+  const both = read ? [...read.rows, ...read.hidden] : [];
+  const failed = both.filter(isBad).length;
+  $("ended-summary").textContent = all === null ? "" : fmt(failed ? T.ended_sum : T.ended_sum_ok, both.length, failed);
+  const cancelled = both.filter(j => resultOf(j) === "cancelled").length;
   if (cancelled) $("ended-summary").textContent += " · " + fmt(T.cancel_count, cancelled);
   $("ended-summary").className = `small ${failed ? "bad" : "muted"}`;
   if (s.ended_failed && all) $("ended-summary").textContent += " · " + T.stale_data;
+  $("ended-hidden").hidden = true;
   if (all === null) { $("ended-count").textContent = ""; $("ended-stats").textContent = ""; $("ended-table").innerHTML = `<p class="muted small">${esc(s.ended_unsupported ? T.old_server : s.ended_failed ? T.partial_ended : T.pending_read)}</p>`; return; }
   options("ended-reason", all.map(reasonOf), endedPrefs.reason);
   options("ended-image", all.map((j) => j.image), endedPrefs.image);
@@ -976,6 +1010,11 @@ function renderEnded(s) {
   const jobs = sorted(all.filter((j) => endedMatch(j, state.now)), "ended");
   $("ended-count").textContent = fmt(T.ended_shown, jobs.length, all.length);
   $("ended-stats").textContent = endedStats(jobs);
+  // What the other filters would show, said with how many of them failed.
+  const hidden = read.hidden.filter((j) => endedMatch(j, state.now));
+  const bad = hidden.filter(isBad).length;
+  $("ended-hidden").hidden = !hidden.length;
+  $("ended-hidden").innerHTML = hidden.length ? `<span class="${bad ? "warn" : "muted"}">${esc(fmt(bad ? T.ended_hidden_bad : T.ended_hidden, hidden.length, bad))}</span> <button type="button" class="small" data-ended-short>${esc(T.ended_show)}</button>` : "";
   if (!jobs.length) { $("ended-table").innerHTML = `<p class="muted">${esc(all.length ? "–" : T.no_ended)}</p>`; return; }
   let out = `<div class="table-wrap"><table><thead><tr>
     <th>${esc(T.id)}</th>${th("ended", "job_key", T.job_key)}${th("ended", "concurrency_key", T.ckey)}${th("ended", "image", T.image)}
@@ -1004,7 +1043,7 @@ async function endedCsv(button) {
   button.disabled = false;
   const got = r.ok && r.data.answer && Array.isArray(r.data.answer.jobs) ? r.data.answer.jobs : null;
   if (!got) { flash([r.data.error || T.csv_failed, r.data.hint].filter(Boolean).join(" — "), "bad"); return; }
-  const rows = sorted(got.filter((j) => endedMatch(j, state.now)), "ended")
+  const rows = sorted(got.filter((j) => (endedPrefs.short || !isShort(j)) && endedMatch(j, state.now)), "ended")
     .map((j) => Object.assign({}, j, { started_at: iso(j.started_at), ended_at: iso(j.ended_at) }));
   const cols = ["id", "label", "job_key", "concurrency_key", "image", "reason", "exit_code", "oom_killed", "started_at", "ended_at", "duration_secs",
     "cpu_ms", "memory_peak_bytes", "network_bytes", "disk_bytes", "repeat_id"];
@@ -1016,6 +1055,7 @@ function endedChanged() {
   store.set("monitor.ended.failed", endedPrefs.failed ? "1" : "0");
   store.set("monitor.ended.limit", String(endedPrefs.limit));
   store.set("monitor.ended.period", endedPrefs.period);
+  store.set("monitor.ended.short", endedPrefs.short ? "1" : "0");
   const s = state && (state.servers || []).find((x) => x.name === selected);
   if (s && s.health) renderEnded(s);
   if (state) fetchExtra();
@@ -1025,6 +1065,8 @@ $("ended-card").open = store.get("monitor.ended.open") === "1";
 $("ended-card").addEventListener("toggle", (e) => store.set("monitor.ended.open", e.target.open ? "1" : "0"));
 $("ended-period").value = endedPrefs.period;
 $("ended-failed").addEventListener("change", (e) => { endedPrefs.failed = e.target.checked; endedChanged(); });
+const showShort = (on) => { endedPrefs.short = $("ended-short").checked = on; endedChanged(); };
+$("ended-short").addEventListener("change", (e) => showShort(e.target.checked));
 $("ended-search").addEventListener("input", (e) => { endedPrefs.search = e.target.value; endedChanged(); });
 $("ended-limit").addEventListener("change", (e) => { endedPrefs.limit = Number(e.target.value) || 20; endedChanged(); });
 $("ended-period").addEventListener("change", (e) => { endedPrefs.period = PERIODS.includes(e.target.value) ? e.target.value : "all"; endedChanged(); });
@@ -1083,12 +1125,10 @@ function serverCard(s) {
     ${s.fingerprint ? `<dt>${esc(T.fingerprint)}</dt><dd class="mono">${esc(s.fingerprint)}</dd>` : ""}
     <dt>${esc(T.checked)}</dt><dd>${s.checked_at ? esc(clock(s.checked_at)) : "–"}</dd>
     <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd>
-    ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>` : ""}
+    ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>
+    <dt>${esc(T.state)}</dt><dd>${esc(`${fmt(T.profile, s.health.machine?.profile ?? "–")} · ${fmt(T.mode, s.health.mode ?? "–")}`)}</dd>` : ""}
     ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(T.upgrade_failed, clock(s.health.upgrade_failed_at)))}</dd>` : ""}
-    ${s.health ? hostLines(s.diagnostics, s.diagnostics_failed) : ""}</dl>
-    <div class="row"><button type="button" data-share="${esc(s.name)}">${esc(T.share)}</button>
-    ${s.health && s.health.machine?.profile === "server" ? `<button type="button" data-upgrade="1"${atLeast(s.health.version, state.version) ? "" : ' class="primary"'} title="${esc(T.upgrade_title)}">${esc(T.upgrade)}</button>` : ""}
-    <button type="button" class="danger" data-remove="${esc(s.name)}">${esc(T.remove)}</button></div></div>`;
+    ${s.health ? hostLines(s.diagnostics, s.diagnostics_failed) : ""}</dl></div>`;
 }
 
 // ---- actions
@@ -1114,9 +1154,13 @@ document.addEventListener("click", async (event) => {
   } else if (d.wholeFleet !== undefined) {
     wholeFleet("fleet-work");
   } else if (d.maintenance && selectServer(d.maintenance)) {
-    $("server-admin-card").open = true;
+    openPanel("server-admin-card");
     moveTo($("server-admin-card").querySelector("summary"));
     await runServerAdmin("checks");
+  } else if (d.panel) {
+    const open = !$(d.panel).open;
+    openPanel(d.panel, open);
+    if (open) $(d.panel).scrollIntoView({ behavior: "smooth", block: "nearest" });
   } else if (d.openObservation !== undefined) {
     $("observe-card").open = true;
     moveTo($("observe-card").querySelector("summary"));
@@ -1202,11 +1246,14 @@ document.addEventListener("click", async (event) => {
     const s = sorts[which];
     if (s.col !== col) { s.col = col; s.dir = 1; } else if (s.dir > 0) s.dir = -1; else s.col = "";
     render();
+  } else if (d.endedShort !== undefined) {
+    showShort(true);
+    $("ended-short").focus();
   } else if (d.find !== undefined) {
     endedPrefs.search = d.find; $("ended-search").value = d.find; endedChanged();
   } else if (d.fixImage) {
     $("image-name").value = d.fixImage;
-    $("tools-card").open = true;
+    openPanel("tools-card");
     $("tools-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
     $("image-pull").click();
   } else if (d.drain) {
@@ -1257,7 +1304,7 @@ function openForm(server) {
   field("token").required = !server;
   $("token-note").textContent = server ? T.token_keep : T.token_new;
   $("form-error").hidden = true;
-  $("form-dialog").showModal();
+  openDialog($("form-dialog"));
 }
 
 $("save-display-name").addEventListener("click", async () => {
@@ -1312,7 +1359,7 @@ $("add").addEventListener("click", () => openForm(null));
 
 // ---- the snapshot: this monitor whole, to restore on another PC
 
-const PAGE_KEYS = ["monitor.lang", "monitor.theme", "monitor.selected", "monitor.view", "monitor.ended.failed", "monitor.ended.limit", "monitor.ended.period", "monitor.notify"];
+const PAGE_KEYS = ["monitor.lang", "monitor.theme", "monitor.selected", "monitor.view", "monitor.ended.failed", "monitor.ended.limit", "monitor.ended.period", "monitor.ended.short", "monitor.notify"];
 function pagePrefs() {
   const out = {};
   for (const key of PAGE_KEYS) { const v = store.get(key); if (v != null) out[key] = v; }
@@ -1326,7 +1373,7 @@ function openSnap(server) {
   $("snap-form").reset(); snapError("");
   $("snap-form").querySelector("h2").textContent = server ? fmt(T.share_title, server) : T.snap_title;
   $("snap-form").querySelector("p").textContent = server ? T.share_intro : T.snap_intro;
-  $("snap-dialog").showModal();
+  openDialog($("snap-dialog"));
 }
 $("export").addEventListener("click", () => openSnap(null));
 $("snap-cancel").addEventListener("click", () => { $("snap-form").reset(); $("snap-dialog").close(); });
@@ -1369,7 +1416,7 @@ $("import").addEventListener("change", async (event) => {
   $("restore-file").textContent = file.name;
   $("restore-pw").hidden = !(parsed && parsed.sealed);
   $("restore-plan").innerHTML = "";
-  $("restore-dialog").showModal();
+  openDialog($("restore-dialog"));
   if (!$("restore-pw").hidden) restoreForm().elements.password.focus(); else restorePreview();
 });
 async function restorePreview() {
@@ -1427,6 +1474,7 @@ restoreForm().addEventListener("submit", async (event) => {
   endedPrefs.failed = store.get("monitor.ended.failed") === "1";
   endedPrefs.limit = [20, 100, 500].includes(Number(store.get("monitor.ended.limit"))) ? Number(store.get("monitor.ended.limit")) : 20;
   $("ended-failed").checked = endedPrefs.failed;
+  endedPrefs.short = $("ended-short").checked = store.get("monitor.ended.short") === "1";
   $("ended-limit").value = String(endedPrefs.limit);
   endedPrefs.period = PERIODS.includes(store.get("monitor.ended.period")) ? store.get("monitor.ended.period") : "all";
   $("ended-period").value = endedPrefs.period;
@@ -2048,7 +2096,7 @@ async function openLog(id, server, quiet) {
     logRaw = "";
     logJob = null;
     pre.textContent = "";
-    if (!$("log-dialog").open) $("log-dialog").showModal();
+    openDialog($("log-dialog"));
   }
   const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
   logBusy = true;
@@ -2268,7 +2316,7 @@ function openNewServer(relay) {
   $("ns-copy").hidden = true;
   $("ns-error").hidden = true;
   $("ns-line").value = "";
-  $("ns-dialog").showModal();
+  openDialog($("ns-dialog"));
 }
 $("ns-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2400,7 +2448,7 @@ function openRelay(relay) {
   $("relay-token-note").textContent = relay ? T.token_keep : T.token_new;
   $("relay-join-note").textContent = relay && relay.has_join_token ? T.token_keep : T.token_new;
   $("relay-error").hidden = true;
-  $("relay-dialog").showModal();
+  openDialog($("relay-dialog"));
 }
 $("relay-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2436,7 +2484,7 @@ function openInvite(relay) {
   $("invite-message").hidden = true;
   $("invite-error").hidden = true;
   $("invite-line").value = "";
-  $("invite-dialog").showModal();
+  openDialog($("invite-dialog"));
 }
 async function openPublic(relay) {
   const r = await call("/api/relays/public", { relay });
@@ -2504,6 +2552,8 @@ for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"]
 $("ended-search").placeholder = T.f_search;
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;
+$("ended-short").checked = endedPrefs.short;
+$("ended-short").parentElement.title = T.f_short_title;
 $("ended-limit").value = String(endedPrefs.limit);
 paintNotify();
 document.querySelectorAll("[data-t]").forEach((el) => { el.textContent = T[el.dataset.t]; });
@@ -2569,6 +2619,7 @@ function lockRepeatEditor(e) {
   if (repeatEditor !== e) return;
   const locked = e.busy || !!e.pending || !e.binding;
   for (const row of $("repeat-env-rows").children) {
+    if (row.was) { for (const el of row.querySelectorAll("button, textarea, input")) el.disabled = locked || (row.removed && el.tagName !== "BUTTON"); continue; }
     const action = row.querySelector("select");
     action.disabled = locked;
     row.querySelector("[data-json]").disabled = locked;
@@ -2582,9 +2633,36 @@ function lockRepeatEditor(e) {
   for (const what of ["command", "callback"]) $(`repeat-req-${what}`).disabled = locked || $(`repeat-req-${what}-mode`).value !== "set";
 }
 function repeatRows() {
-  return [...$("repeat-env-rows").children].map(row => ({name: row.dataset.name,
-    mode: row.querySelector("select").value, text: row.querySelector("textarea").value,
-    json: row.querySelector("[data-json]").checked}));
+  return [...$("repeat-env-rows").children].map(row => {
+    const text = row.querySelector("textarea").value, json = row.querySelector("[data-json]").checked;
+    const mode = row.was ? rowMode({ text, json, was: row.was, removed: row.removed, fresh: row.fresh }) : row.querySelector("select").value;
+    return { name: row.dataset.name, mode, text, json };
+  });
+}
+// A variable with its value (0.3.11): change the text, or remove it.
+function addValueRow(name, value, fresh = false) {
+  const row = document.createElement("div");
+  row.className = "env-row"; row.dataset.name = name;
+  row.innerHTML = `<code>${esc(name)}</code><textarea rows="1" class="mono" spellcheck="false" autocomplete="off" aria-label="${esc(name)}"></textarea>
+    <label class="small" title="${esc(T.repeat_env_json_title)}"><input type="checkbox" data-json> JSON</label><button type="button" class="small" data-env-drop></button>`;
+  const text = row.querySelector("textarea"), json = row.querySelector("[data-json]"), drop = row.querySelector("[data-env-drop]");
+  const shown = shownValue(value);
+  text.value = shown.text; json.checked = shown.json;
+  // As the field gives it back, so an untouched one is never a change.
+  row.was = { text: text.value, json: json.checked }; row.fresh = fresh; row.removed = false;
+  const paint = () => {
+    const mode = rowMode({ text: text.value, json: json.checked, was: row.was, removed: row.removed, fresh });
+    row.classList.toggle("changed", mode === "set"); row.classList.toggle("removed", mode === "remove");
+    drop.textContent = row.removed ? T.repeat_env_undo : T.repeat_env_remove;
+    drop.classList.toggle("danger", !row.removed);
+    text.disabled = json.disabled = row.removed;
+    text.rows = Math.min(8, Math.max(1, text.value.split("\n").length, Math.ceil(text.value.length / 90)));
+  };
+  text.addEventListener("input", paint); json.addEventListener("change", paint);
+  drop.addEventListener("click", () => { if (fresh) { row.remove(); return; } row.removed = !row.removed; paint(); });
+  paint();
+  $("repeat-env-rows").append(row);
+  if (fresh) text.focus();
 }
 function addRepeatRow(name, fresh = false) {
   const row = document.createElement("div");
@@ -2598,6 +2676,8 @@ function addRepeatRow(name, fresh = false) {
   action.addEventListener("change", () => { value.disabled = action.value !== "set"; });
   $("repeat-env-rows").append(row);
 }
+// A value in the confirmation: one line, cut when it is long.
+const brief = (v) => { const one = JSON.stringify(v).slice(1, -1); return v === "" ? `(${T.repeat_env_empty})` : one.length > 80 ? one.slice(0, 77) + "…" : one; };
 // 0.3.8: the rest of the request, shown as the server describes it (never
 // its command or callback), from a server that does; an older one edits
 // the environment only.
@@ -2632,7 +2712,10 @@ function fillRepeatEditor(e, data) {
   fillRequest(e, data.environment.request);
   $("repeat-env-target").textContent = `${e.name} · ${data.server_url || ""} · ${e.id} · ${T.repeat_env_revision} ${e.revision}`;
   $("repeat-env-rows").replaceChildren();
-  for (const name of data.environment.names) addRepeatRow(name);
+  // A server before 0.3.11 gives the names only: Keep, Replace or Remove.
+  e.values = data.environment.env || null;
+  for (const name of [...data.environment.names].sort()) e.values ? addValueRow(name, e.values[name] ?? "") : addRepeatRow(name);
+  $("repeat-env-help").textContent = e.values ? T.repeat_edit_help : T.repeat_edit_help_old;
   $("repeat-env-check").hidden = true;
   $("repeat-env-save").disabled = false;
 }
@@ -2644,16 +2727,16 @@ async function loadRepeatEditor(e) {
   if (!r.ok) { note("repeat-env-note", r.data.error, "bad"); return; }
   if (e.binding && e.binding !== r.data.binding) { note("repeat-env-note", T.repeat_env_target_changed, "bad"); return; }
   fillRepeatEditor(e,r.data); lockRepeatEditor(e);
-  note("repeat-env-note",T.repeat_edit_help,"muted");
+  note("repeat-env-note","","muted");
 }
 async function openRepeatEnvironment(name,id) {
   const e = {name,id,binding:null,pending:null,busy:false}; repeatEditor = e;
   $("repeat-env-rows").replaceChildren(); $("repeat-env-name").value = "";
   $("repeat-env-target").textContent = `${shownName(name)} · ${id}`;
-  $("repeat-env-note").textContent = "";
+  $("repeat-env-note").textContent = $("repeat-env-help").textContent = "";
   $("repeat-req").hidden = $("repeat-apply").hidden = true;
   $("repeat-env-check").hidden = true;
-  $("repeat-env-dialog").showModal();
+  openDialog($("repeat-env-dialog"));
   await loadRepeatEditor(e);
 }
 async function checkRepeatEdit(e) {
@@ -2672,7 +2755,8 @@ $("repeat-env-add").addEventListener("click",()=>{
   if (!repeatEditor || repeatEditor.busy || repeatEditor.pending) return;
   const name = $("repeat-env-name").value.trim();
   if (!/^[A-Za-z_][A-Za-z0-9_]{0,255}$/.test(name) || repeatRows().some(r=>r.name===name)) { note("repeat-env-note",T.repeat_env_invalid,"bad"); return; }
-  addRepeatRow(name,true); $("repeat-env-name").value="";
+  if (repeatEditor.values) addValueRow(name,"",true); else addRepeatRow(name,true);
+  $("repeat-env-name").value="";
 });
 $("repeat-env-save").addEventListener("click",async()=>{
   const e=repeatEditor;
@@ -2689,7 +2773,8 @@ $("repeat-env-save").addEventListener("click",async()=>{
     : ["command", "callback_url"].includes(field) ? `${T.repeat_env_set}: ${field}` : `${field}: ${e.request[field] ?? "–"} → ${v}`;
   const details=[`${shownName(e.name)} · ${e.id} · ${T.repeat_env_revision} ${e.revision}`,
     ...Object.entries(request).map(([field, v]) => said(field, v)),
-    ...Object.entries(delta.set).map(([n,v])=>`${T.repeat_env_set}: ${n}${v === "" ? ` (${T.repeat_env_empty})` : ""}`),
+    ...Object.entries(delta.set).map(([n,v])=>e.values ? `${n}: ${n in e.values ? brief(e.values[n]) + " → " : "+ "}${brief(v)}`
+      : `${T.repeat_env_set}: ${n}${v === "" ? ` (${T.repeat_env_empty})` : ""}`),
     ...delta.remove.map(n=>`${T.repeat_env_remove}: ${n}`),
     ...(apply ? ["", apply === "now" ? T.repeat_apply_now : T.repeat_apply_next] : [])].join("\n");
   const body = { ...(Object.keys(delta.set).length ? { set: delta.set } : {}), ...(delta.remove.length ? { remove: delta.remove } : {}),
@@ -2705,7 +2790,15 @@ $("repeat-env-save").addEventListener("click",async()=>{
     if (repeatEditor !== e) return;
     if (r.ok && r.data.binding === e.binding && editOutcome(r.data.environment,pending) === "confirmed") {
       const run = r.data.environment.run || "next";
-      fillRepeatEditor(e,r.data); note("repeat-env-note",fmt(T[RUN_TEXT[run] || "repeat_env_saved"],e.revision),run === "not_stopped" ? "warn" : "ok"); refresh();
+      const shown = !!e.values;
+      fillRepeatEditor(e,r.data);
+      // The reply to an edit names the variables only: their values again.
+      if (shown) {
+        const again = await call("/api/repeats/environment",{name:e.name,id:e.id});
+        if (repeatEditor !== e) return;
+        if (again.ok && again.data.binding === e.binding) fillRepeatEditor(e,again.data);
+      }
+      note("repeat-env-note",fmt(T[RUN_TEXT[run] || "repeat_env_saved"],e.revision),run === "not_stopped" ? "warn" : "ok"); refresh();
     } else if ([400,413,422].includes(r.status) && r.data.outcome === "refused") {
       e.pending=null; $("repeat-env-save").disabled=false; $("repeat-env-check").hidden=true;
       note("repeat-env-note",r.data.error,"bad");
@@ -2791,7 +2884,7 @@ function showTask(a) {
   $("auto-history").closest("details").open=false;
   $("auto-target").replaceChildren(...state.servers.map(s=>new Option(serverName(s),s.name)));
   $("auto-target").value=a.name || selected;
-  $("automation-dialog").showModal();
+  openDialog($("automation-dialog"));
 }
 async function manageTask(name,id) {
   const s=state.servers.find(s=>s.name===name);

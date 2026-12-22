@@ -2,7 +2,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 const source=await readFile(new URL('../../src/monitor/ui/repeat-env.js',import.meta.url),'utf8');
-const {environmentDelta,editOutcome,requestDelta}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const {environmentDelta,editOutcome,requestDelta,rowMode,shownValue}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 test('untouched blanks are kept; explicit empty set and remove are distinct',()=>{
  const d=environmentDelta([{name:'SECRET',mode:'keep',text:''},{name:'EMPTY',mode:'set',text:''},{name:'OLD',mode:'remove',text:'never sent'}]);
  assert.deepEqual({...d.set},{EMPTY:''});assert.deepEqual(d.remove,['OLD']);
@@ -37,4 +37,17 @@ test('request fields: shown and unchanged are kept, emptied are removed, secrets
 });
 test('an environment delta may be empty when the request changes',()=>{
  assert.deepEqual(JSON.parse(JSON.stringify(environmentDelta([{name:'A',mode:'keep',text:''}],true))),{set:{},remove:[]});
+});
+test('a value shown is sent only when it changed',()=>{
+ assert.deepEqual(shownValue('a\nb\tção'),{json:false,text:'a\nb\tção'});
+ for(const v of ['a\r\nb','\u0001','\r']) assert.deepEqual(shownValue(v),{json:true,text:JSON.stringify(v)});
+ const was=shownValue('kept');
+ const row=(o={})=>({text:'kept',json:false,was,removed:false,fresh:false,...o});
+ assert.equal(rowMode(row()),'keep');
+ assert.equal(rowMode(row({text:''})),'set');
+ assert.equal(rowMode(row({json:true})),'set');
+ assert.equal(rowMode(row({text:'new',removed:true})),'remove');
+ assert.equal(rowMode(row({text:'',was:shownValue(''),fresh:true})),'set','a new empty variable is one');
+ const d=environmentDelta([{name:'A',...row(),mode:rowMode(row())},{name:'B',text:'',json:false,mode:rowMode(row({text:''}))}]);
+ assert.deepEqual(JSON.parse(JSON.stringify(d)),{set:{B:''},remove:[]});
 });

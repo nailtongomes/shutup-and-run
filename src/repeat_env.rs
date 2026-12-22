@@ -1,8 +1,9 @@
 //! Edits of a repeat's kept request: its environment (0.3.3) and, since
 //! 0.3.8, the other fields of a push but its `job_key` and `repeat`, applied
-//! at the next run or now. No existing value of the environment, command or
-//! callback leaves the worker. Revisions concern configuration edits, not
-//! the scheduler's run bookkeeping.
+//! at the next run or now. The environment's values leave the worker only
+//! when the token holder asks for them by name of the parameter (`values`,
+//! 0.3.11); the command and the callback never do. Revisions concern
+//! configuration edits, not the scheduler's run bookkeeping.
 use crate::store::RepeatRow;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -135,6 +136,18 @@ impl Patch {
         Ok(request)
     }
 }
+/// `metadata` with the environment as it is kept (0.3.11), for an editor
+/// that shows what it changes: `GET .../environment?values=true` only.
+pub fn with_values(row: &RepeatRow) -> Value {
+    let mut out = metadata(row);
+    let request = serde_json::from_str::<Value>(&row.request).unwrap_or(Value::Null);
+    out["env"] = match &request["env"] {
+        Value::Object(env) => json!(env),
+        _ => json!({}),
+    };
+    out
+}
+
 /// Names and edit state; since 0.3.8 also what the editor may show of the
 /// rest of the request: its sizes, limits and image, and of its command and
 /// callback only whether they are there (never a value of either, or of

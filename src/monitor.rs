@@ -3710,13 +3710,14 @@ const SNAPSHOT_MIN_PASSWORD: usize = 8;
 /// A snapshot is the list plus a little: 200 values of 64 KiB is 13 MiB.
 const SNAPSHOT_MAX_BYTES: usize = 24 * 1024 * 1024;
 /// The page's own preferences, kept in the browser, that a snapshot carries.
-const PAGE_KEYS: [&str; 7] = [
+const PAGE_KEYS: [&str; 8] = [
     "monitor.lang",
     "monitor.theme",
     "monitor.selected",
     "monitor.ended.failed",
     "monitor.ended.limit",
     "monitor.ended.open",
+    "monitor.ended.short",
     "monitor.notify",
 ];
 
@@ -8061,6 +8062,12 @@ pub(crate) mod tests {
             .unwrap()
             .kv
             .insert("KEY".into(), " \r\nsecret=$=ação{i} ".into());
+        monitor
+            .book
+            .lock()
+            .unwrap()
+            .kv
+            .insert("STORED".into(), "kept-secret".into());
         let app = router(monitor.clone());
         let client = reqwest::Client::new();
         let made:Value=client.post(format!("{url}/v1/jobs")).bearer_auth(TOKEN).json(&json!({"image":"alpine","env":{"OLD":"old-secret","KEEP":"kept-secret"},"repeat":{"cron":"* * * * *"}})).send().await.unwrap().json().await.unwrap();
@@ -8073,7 +8080,12 @@ pub(crate) mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{meta}");
         assert_eq!(meta["environment"]["names"], json!(["KEEP", "OLD"]));
-        assert!(!meta.to_string().contains("secret"));
+        // 0.3.11: as it is kept, a stored value by its reference only.
+        assert_eq!(
+            meta["environment"]["env"],
+            json!({"KEEP":"{{kv.STORED}}","OLD":"old-secret"})
+        );
+        assert!(!meta.to_string().contains("kept-secret"));
         let edit = json!({"name":"s1","id":id,"binding":meta["binding"],"patch":{"revision":0,"edit_id":"proxy-test","set":{"NEW":"{{kv.KEY}}","EMPTY":""},"remove":["OLD"]}});
         let before = launcher.store().repeat(id).unwrap().unwrap();
         let (status, saved) = answer(

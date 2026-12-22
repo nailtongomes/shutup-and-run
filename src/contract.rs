@@ -1677,6 +1677,12 @@ fn environment_edit_examples_are_private_and_match_the_contract() {
     let mut command = meta.clone();
     command["request"]["command"] = json!(["private"]);
     assert!(!schema("job-result.schema.json#/$defs/repeat-environment").is_valid(&command));
+    // 0.3.11: the values under `env`, of `?values=true` only; texts.
+    let mut shown = meta.clone();
+    shown["env"] = json!({"API_KEY":"demo-value","OPTIONAL_NOTE":""});
+    check_value_schema("job-result.schema.json#/$defs/repeat-environment", &shown);
+    shown["env"]["API_KEY"] = json!(1);
+    assert!(!schema("job-result.schema.json#/$defs/repeat-environment").is_valid(&shown));
     meta["values"] = json!({"API_KEY":"must-never-be-returned"});
     assert!(!schema("job-result.schema.json#/$defs/repeat-environment").is_valid(&meta));
 }
