@@ -1614,3 +1614,28 @@ asked for the values to show.
 The cost: a value typed in a push as it is shows on the page to whoever has the
 administrator's session or this PC, as **Secrets** already does for the store, and
 the server's token now reads what its holder once sent.
+
+## CI in parallel, once a commit, and a release that builds while it waits (December 2026)
+
+On 0.3.11 a commit's CI took 19 to 22 minutes and ran twice, for the push and
+for the pull request; a replaced commit's runs went on to their end; and the
+release took 30 more, 22 of them waiting for `main`'s CI before it built
+anything. The time was in two chains: `accept`, eleven tests one after the
+other, and `windows` or `musl` followed by `windows-update`.
+
+- **Once a commit.** A pull request's run is on its merge with `main`, which is
+  what will be there. A new commit cancels the run of the one before, in a pull
+  request only.
+- **Build once, test side by side.** The `build-*` jobs upload the binary and the
+  tests take it. No test was dropped or shortened. More machines, less compiling.
+- **The gate of a release is before `publish`, not before the build** (it was
+  before the build since 0.2.47). What must never happen is publishing what did
+  not pass; a build nobody can download costs only its minutes.
+  `scripts/lint-config.sh` fails when `publish` does not need the gate.
+- **No cache of compiled dependencies.** It would be one more thing that can make
+  a green run mean less, and a release must not use it. To weigh again if
+  compiling is what is left.
+
+The cost: a branch without a pull request has no CI until someone runs the
+workflow by hand, and so does one that conflicts with `main`; a red CI on `main`
+wastes the release's builds; and `ci.yml` is longer.

@@ -1,8 +1,26 @@
 name: ci
 
+# One run a commit: a branch's work runs in its pull request (on the merge
+# with main; one that conflicts with main does not run until it is solved),
+# and main runs on its own push, which release.yml waits for. A branch
+# without a pull request: "Run workflow".
+#
+# Each binary is built once, in a build-* job, and the tests take it from
+# there, side by side. The run lasts as long as its longest chain, so a new
+# test goes in the shortest job that has what it needs. A job starts on a
+# clean machine: a script pulls the images it uses.
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+
+# A new commit ends the pull request's run of the one before. Nothing else is
+# ever cancelled: a run of main has a group of its own.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -41,16 +59,95 @@ jobs:
         with:
           command: check advisories licenses bans sources
 
-  # The Windows .exe is the WSL supervisor. Before anything is installed the
-  # runner has no shutup-and-run distribution, so the doctor must stop early
-  # and exit 1. The runner does have WSL2: the windows-update job installs.
-  windows:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shutup-and-run-linux
+          path: target/release/shutup-and-run
+          retention-days: 7
+
+  build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked
+      # Also for tests/windows-sandbox/run.ps1 -Exe, before a release has this build.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shutup-and-run-windows-exe
+          path: target/release/shutup-and-run.exe
+          retention-days: 7
+
+  # The Linux release binaries, each built on its own kind of machine:
+  # x86_64, and aarch64 on GitHub's ARM runner (an ARM server: Oracle's
+  # Ampere, AWS Graviton; 0.2.45). Each is installed by install.sh from a
+  # local release and smoked, pushed and polled tasks included.
+  build-musl:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - name: musl packages
+        timeout-minutes: 10
+        run: bash scripts/ci-apt.sh musl-tools build-essential
+      - name: static musl binary
+        env:
+          TARGET_CC: musl-gcc
+        run: cargo build --release --locked --target "$TARGET"
+      - name: binary is static
+        run: |
+          bin="target/${TARGET}/release/shutup-and-run"
+          file "$bin" | grep -E 'statically linked|static-pie linked'
+          ldd "$bin" >/tmp/ldd.txt 2>&1 || true
+          cat /tmp/ldd.txt
+          if grep -E '=>|not found' /tmp/ldd.txt | grep -v 'statically linked'; then
+            echo "dynamic dependency"
+            exit 1
+          fi
+          grep -E 'statically linked|not a dynamic executable' /tmp/ldd.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shutup-and-run-musl-${{ matrix.arch }}
+          path: target/${{ env.TARGET }}/release/shutup-and-run
+          retention-days: 7
+
+  windows-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked
+
+  # The Windows .exe is the WSL supervisor. Before anything is installed the
+  # runner has no shutup-and-run distribution, so the doctor must stop early
+  # and exit 1. The runner does have WSL2: the windows-update job installs.
+  windows:
+    runs-on: windows-latest
+    needs: build-windows
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: shutup-and-run-windows-exe
+          path: target/release
       - name: the .exe runs and the doctor fails cleanly without WSL
         shell: pwsh
         run: |
@@ -368,12 +465,6 @@ jobs:
             Remove-Item -Recurse -Force (Split-Path $config) -ErrorAction SilentlyContinue
           }
           exit 0
-      # For tests/windows-sandbox/run.ps1 -Exe, before a release has this build.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: shutup-and-run-windows-exe
-          path: target/release/shutup-and-run.exe
-          retention-days: 7
 
   # The update that failed on a real PC. The Windows runner has WSL2, so this
   # is the whole thing: the latest release installed in its own distribution,
@@ -383,7 +474,7 @@ jobs:
   # start, which must leave the previous one installed and running.
   windows-update:
     runs-on: windows-latest
-    needs: [windows, musl]
+    needs: [build-windows, build-musl]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -392,7 +483,7 @@ jobs:
           path: build
       - uses: actions/download-artifact@v8
         with:
-          name: shutup-and-run-musl
+          name: shutup-and-run-musl-x86_64
           path: build
       - name: install.ps1 over a running older release, and a rollback
         shell: powershell
@@ -481,27 +572,42 @@ jobs:
           & $installed wsl uninstall --purge
           exit 0
 
+  # The binary against this runner's Docker, in three jobs of about the same
+  # length.
   accept:
     runs-on: ubuntu-latest
+    needs: build-linux
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - name: release binary
-        run: cargo build --release --locked
+      - uses: actions/download-artifact@v8
+        with:
+          name: shutup-and-run-linux
+          path: target/release
+      # An artifact loses its mode.
+      - run: chmod +x "target/release/shutup-and-run"
       - name: acceptance, then smoke.sh against the same instance
         timeout-minutes: 30
         run: sudo SHUTUP_AND_RUN_SMOKE=1 bash scripts/accept.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
       - name: exact environment delivery through monitor and Docker
         timeout-minutes: 5
         run: python3 tests/monitor/env-check.py target/release/shutup-and-run
-      - name: monitor browser regressions (desktop and mobile, EN/PT)
-        timeout-minutes: 5
-        run: |
-          npm install --prefix "$RUNNER_TEMP/monitor-browser" --no-audit --no-fund playwright@1.62.1
-          export NODE_PATH="$RUNNER_TEMP/monitor-browser/node_modules"
-          CHROMIUM="$(command -v google-chrome)"
-          export CHROMIUM
-          python3 tests/monitor/browser-fixture.py target/release/shutup-and-run
+      # Internet sharing on Linux: a relay on loopback, `internet on` as a
+      # systemd unit, curl through it, a pause, the relay restarted.
+      - name: internet sharing, relay and PC on this runner
+        timeout-minutes: 10
+        run: sudo bash tests/internet/local.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
+
+  accept-poll:
+    runs-on: ubuntu-latest
+    needs: build-linux
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: shutup-and-run-linux
+          path: target/release
+      # An artifact loses its mode.
+      - run: chmod +x "target/release/shutup-and-run"
       # Pull mode end to end: the mock poll URL offers tasks, this worker
       # runs them and calls back, and one task that hangs is killed.
       - name: poll cycle against the mock
@@ -512,6 +618,32 @@ jobs:
       - name: one task from the poll to its callback
         timeout-minutes: 8
         run: sudo bash tests/poll-mock/cycle.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run" one
+      - name: monitor browser regressions (desktop and mobile, EN/PT)
+        timeout-minutes: 5
+        run: |
+          npm install --prefix "$RUNNER_TEMP/monitor-browser" --no-audit --no-fund playwright@1.62.1
+          export NODE_PATH="$RUNNER_TEMP/monitor-browser/node_modules"
+          CHROMIUM="$(command -v google-chrome)"
+          export CHROMIUM
+          python3 tests/monitor/browser-fixture.py target/release/shutup-and-run
+      # The monitor of servers against a worker over TLS: the fingerprint
+      # read and pinned, a wrong one refused, a running job listed and
+      # cancelled, a wrong token stopping the polling before the ban.
+      - name: the monitor of servers
+        timeout-minutes: 5
+        run: sudo bash tests/server/monitor.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
+
+  accept-screen:
+    runs-on: ubuntu-latest
+    needs: build-linux
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: shutup-and-run-linux
+          path: target/release
+      # An artifact loses its mode.
+      - run: chmod +x "target/release/shutup-and-run"
       # The heavy test job: build the Selenium probe image and run it through
       # the same cycle. Its screenshot is kept as an artifact.
       - name: selenium probe image
@@ -536,23 +668,12 @@ jobs:
       - name: a server's burst
         timeout-minutes: 10
         run: sudo bash tests/server/burst.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
-      # The monitor of servers against a worker over TLS: the fingerprint
-      # read and pinned, a wrong one refused, a running job listed and
-      # cancelled, a wrong token stopping the polling before the ban.
-      - name: the monitor of servers
-        timeout-minutes: 5
-        run: sudo bash tests/server/monitor.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
       # A server reached through the relay (0.2.50): no port of its own
       # open, its API at /s/ID on the relay's port, the servers' token, the
       # relay restarted.
       - name: a server reached through the relay
         timeout-minutes: 5
         run: sudo bash tests/server/reach.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
-      # Internet sharing on Linux: a relay on loopback, `internet on` as a
-      # systemd unit, curl through it, a pause, the relay restarted.
-      - name: internet sharing, relay and PC on this runner
-        timeout-minutes: 10
-        run: sudo bash tests/internet/local.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -571,7 +692,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android, x86_64-linux-android
+          targets: aarch64-linux-android
           components: clippy
       - run: bash scripts/android-ndk.sh >> "$GITHUB_ENV"
       - run: cargo clippy --all-targets --locked --target aarch64-linux-android -- -D warnings
@@ -590,17 +711,24 @@ jobs:
           name: shutup-and-run-aarch64-linux-android
           path: target/aarch64-linux-android/release/shutup-and-run
           retention-days: 7
+
+  android-termux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - run: bash scripts/android-ndk.sh >> "$GITHUB_ENV"
       - run: cargo build --release --locked --target x86_64-linux-android
       - name: internet sharing in Termux
         timeout-minutes: 15
         run: bash tests/internet/termux.sh target/x86_64-linux-android/release/shutup-and-run
 
-  # The Linux release binaries, each built on its own kind of machine:
-  # x86_64, and aarch64 on GitHub's ARM runner (an ARM server: Oracle's
-  # Ampere, AWS Graviton; 0.2.45). Each is installed by install.sh from a
-  # local release and smoked, pushed and polled tasks included.
+  # What a release does with that binary: install, smoke, update, uninstall.
   musl:
     name: ${{ matrix.arch == 'x86_64' && 'musl' || format('musl-{0}', matrix.arch) }}
+    needs: build-musl
     strategy:
       fail-fast: false
       matrix:
@@ -615,39 +743,18 @@ jobs:
       ASSET: shutup-and-run-${{ matrix.arch }}-unknown-linux-musl
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
         with:
-          targets: ${{ env.TARGET }}
-      - name: musl packages
-        timeout-minutes: 10
-        run: bash scripts/ci-apt.sh musl-tools build-essential
-      - name: static musl binary
-        env:
-          TARGET_CC: musl-gcc
-        run: cargo build --release --locked --target "$TARGET"
+          name: shutup-and-run-musl-${{ matrix.arch }}
+          path: target/${{ env.TARGET }}/release
+      # An artifact loses its mode.
+      - run: chmod +x "target/${TARGET}/release/shutup-and-run"
       # The tests on ARM too; the check job runs them on x86_64.
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.arch == 'aarch64'
       - name: tests on ARM
         if: matrix.arch == 'aarch64'
         run: cargo test --locked
-      # For the Windows update job: the Linux binary of this build's version,
-      # which no release has yet.
-      - uses: actions/upload-artifact@v7
-        if: matrix.arch == 'x86_64'
-        with:
-          name: shutup-and-run-musl
-          path: target/${{ env.TARGET }}/release/shutup-and-run
-          retention-days: 7
-      - name: binary is static
-        run: |
-          bin="target/${TARGET}/release/shutup-and-run"
-          file "$bin" | grep -E 'statically linked|static-pie linked'
-          ldd "$bin" >/tmp/ldd.txt 2>&1 || true
-          cat /tmp/ldd.txt
-          if grep -E '=>|not found' /tmp/ldd.txt | grep -v 'statically linked'; then
-            echo "dynamic dependency"
-            exit 1
-          fi
-          grep -E 'statically linked|not a dynamic executable' /tmp/ldd.txt
       - name: the scratch image starts
         run: |
           cp "target/${TARGET}/release/shutup-and-run" ./shutup-and-run
@@ -726,6 +833,29 @@ jobs:
       - name: install.sh updates keep the profile
         timeout-minutes: 15
         run: sudo bash tests/server/update.sh "target/${TARGET}/release/shutup-and-run"
+
+  relay-tls:
+    name: ${{ matrix.arch == 'x86_64' && 'relay-tls' || format('relay-tls-{0}', matrix.arch) }}
+    needs: build-musl
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: shutup-and-run-musl-${{ matrix.arch }}
+          path: target/${{ env.TARGET }}/release
+      # An artifact loses its mode.
+      - run: chmod +x "target/${TARGET}/release/shutup-and-run"
       # The relay of TLS as an operator runs it: examples/relay/compose.yml
       # with certbot (from Pebble), a PC by sars://, curl, requests, httpx
       # and rpa-worker-selenium (this machine's architecture) through the
