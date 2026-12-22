@@ -58,9 +58,10 @@ PY
 
 # A release is built while main's CI runs; only this `needs` holds its publishing.
 release=.github/workflows/release.yml
-grep -A1 -E '^  publish:$' "$release" | grep -qE 'needs: \[.*\bci\b.*\]' \
-  && grep -A20 -E '^  ci:$' "$release" | grep -q 'scripts/wait-ci.sh' \
-  || fail "$release: publish does not wait for this commit's CI"
+if ! grep -A1 -E '^  publish:$' "$release" | grep -qE 'needs: \[.*\bci\b.*\]' \
+  || ! grep -A20 -E '^  ci:$' "$release" | grep -q 'scripts/wait-ci.sh'; then
+  fail "$release: publish does not wait for this commit's CI"
+fi
 
 site=$(mktemp -d)
 bash scripts/build-site.sh "$site/out" >/dev/null || fail "the project's page names a file it lacks"
