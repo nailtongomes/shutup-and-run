@@ -639,10 +639,11 @@ async function checkFleet(browser, lang, width) {
       assert.equal(await page.evaluate(()=>document.activeElement.name),'name','the first field keeps the focus');
       await page.locator('#server-form [name=token]').fill('typed');
       await page.locator('#form-dialog > .dialog-x').click();
-      assert.equal(await page.locator('#server-form [name=token]').inputValue(),'','as Cancel does');
+      // As Cancel does; a dialog's close event comes a task after the click.
+      await page.waitForFunction(()=>document.querySelector('#server-form [name=token]').value==='');
       await page.locator('#detail [data-remove]').click();
       await page.locator('dialog.ask > .dialog-x').click();
-      assert.equal(await page.locator('dialog.ask').count(),0);
+      await page.locator('dialog.ask').waitFor({state:'detached'});
       assert.equal(await page.locator('#servers [data-select="rpa-server"]').count(),1,'the X never confirms');
       const stop = page.locator('[data-stop-repeat]').first();
       await stop.click();
