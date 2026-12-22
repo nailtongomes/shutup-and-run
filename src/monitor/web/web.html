@@ -20,6 +20,24 @@
     <button id="analysis-on-btn" type="button" class="small primary" data-t="analysis_turn_on"></button>
   </div>
 </section>
+<section class="card" id="agents-card">
+  <h2 data-t="agents"></h2>
+  <p class="small muted" data-t="agents_lead"></p>
+  <div class="row">
+    <label class="small"><span data-t="agent_label"></span> <input id="agent-label" maxlength="60"></label>
+    <label class="small"><span data-t="days"></span> <input id="agent-days" type="number" min="0" max="3650" value="0"></label>
+    <label class="small"><input id="agent-logs" type="checkbox"> <span data-t="agent_logs"></span></label>
+    <button id="agent-create" type="button" class="primary" data-t="agent_create"></button>
+  </div>
+  <p class="small muted" data-t="agent_logs_note"></p>
+  <div id="agent-made" class="flash ok" hidden>
+    <p class="small" data-t="agent_made"></p>
+    <p><label class="small"><span data-t="agent_url"></span> <input id="agent-url" class="mono wide" readonly></label></p>
+    <p><label class="small"><span data-t="agent_key"></span> <input id="agent-key" class="mono wide" readonly></label></p>
+    <p><button id="agent-copy-key" type="button" class="small primary" data-t="agent_copy_key"></button> <button id="agent-copy-cli" type="button" class="small" data-t="agent_copy_cli"></button></p>
+  </div>
+  <div id="agents"></div>
+</section>
 <section class="card">
   <h2 data-t="links"></h2>
   <p class="small muted" data-t="links_lead"></p>

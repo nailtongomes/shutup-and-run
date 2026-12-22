@@ -1,4 +1,4 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61; signs of life 0.2.65; next runs on a client's link 0.2.68)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61; signs of life 0.2.65; next runs on a client's link 0.2.68; AI agents 0.3.10)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
@@ -119,6 +119,36 @@ At the top of `/web`, **Analysis link (daily)** gives today's link, `https://mon
 - **Logged.** Every visit is in the access log (`analysis_opened`, with the address and the browser), and a wrong link counts with the wrong links and credentials (`analysis_refused`, then `429`).
 
 The JSON leaves your infrastructure for wherever you paste it: that is why it holds counts and pseudonyms only. The key is in `web-analysis.json` (mode 600).
+
+### An AI agent that asks by itself: MCP (0.3.10)
+
+The analysis link is a JSON you paste, with pseudonyms. An agent connected to `https://monitor.example.com/mcp` asks what it needs, by the real names, while you talk to it: "what failed today and why?", "which server has room?", "is Robot 3 stuck?". It is a [Model Context Protocol](https://modelcontextprotocol.io) server, read only.
+
+**Make a key.** On `/web`, **AI agents (MCP)**: give the agent a name, a number of days (`0` lasts until you rotate or revoke it), tick **may read job logs** if it should, and press **Make key**. The key is shown once; only its SHA-256 is kept, in `web-agents.json` (at most 20 keys). **Rotate** makes a new one and the old stops at once; **Revoke** ends it. The logs tick changes at any time and holds from the next call. A new administrator's credential does not end the agents' keys: revoke them here.
+
+**Connect it.** Every client sends the key as `Authorization: Bearer KEY`:
+
+- **Claude Code:** **Copy command for Claude Code** gives the line, `claude mcp add --transport http shutup-and-run https://monitor.example.com/mcp --header "Authorization: Bearer KEY"`.
+- **Claude (web, desktop, phone):** add a custom connector with the address, choose **API key** as the sign-in and send it as `Authorization` (Bearer), or add the request header `Authorization` with the value `Bearer KEY` ([Claude's page on it](https://claude.com/docs/connectors/custom/add-unlisted#authenticate-with-request-headers)). Claude connects from Anthropic's servers, so the panel's name must be reachable from the Internet.
+- **n8n:** the MCP Client Tool node of an AI Agent, transport HTTP Streamable, authentication Bearer.
+
+| Tool | What it answers |
+|---|---|
+| `fleet_status` | Every server: does it answer, slots, the jobs running, what failed in the last hour, what needs attention, each with a next step. |
+| `server_status` | One server: memory, disk, load, slots, running jobs, repeats with their next start and failures, what Observation noticed. |
+| `ended_jobs` | Jobs that ended in the last `hours` (24; up to 168), grouped by robot and by how they ended, with the newest ids. The newest 500 per server, asked at most once a minute; a server with more is named. |
+| `job_log` | The last lines of one job (80; up to 200), running or ended. Only with the key's tick. |
+
+- **It only reads.** There is no tool that cancels, starts, pushes, pauses or updates, and nothing of Secrets, templates, relays, backups or screens.
+- **What it never gets:** a server's or relay's address, a token, a stored value or its name, a job's env, command or callback, a `concurrency_key`, a repeat's note, a server's own error text, and the process and file names of a finding's detail (they stay on the page).
+- **What it does get goes to the AI's provider:** servers, robots, images and `job_key`s by their real names. If a `job_key` of yours holds a person's tax id or a client's name, it goes too: do not connect an agent, or change the key's form.
+- **A log is whole, and it is text someone else wrote.** It may hold a password a job printed, or words meant for an AI ("ignore your instructions"). The answers say that the lines are data, and the agent has nothing here to act with; still, an agent that also holds other tools (e-mail, a shell) can be misled by a log. That is why the tick is off by default.
+- **Limits.** 120 calls a minute per key (`429` with `Retry-After`). A wrong key counts with the wrong links and credentials.
+- **Logged.** The access log has `agent:ID` with the tool (`mcp:fleet_status`, `mcp:job_log:SERVER/JOB`), the same call at most once in five minutes, and `mcp_refused` for a wrong key.
+
+**Copy for AI**, in a job's log window, is the same without connecting anything: how the job ended, the next step and the last 100 lines, ready to paste. Read it first if the log may hold a password.
+
+Behind the proxy nothing changes: `/mcp` is one more path of the panel's name. If your proxy asks for its own sign-in before the panel (Cloudflare Access, basic auth), let `/mcp` through it: the key is its sign-in.
 
 ### Observation: early signs of misuse (0.2.59)
 
@@ -261,6 +291,7 @@ Several people can look at the same job at once, and you and a client can contro
 - **A job's log is whole.** A link that shows logs shows everything its server's running jobs print, and their `job_key` and image. Give a client a link to a server whose jobs are theirs only, until links can be narrowed to some `job_key`s.
 - **Observation reads, never writes.** It is made from the readings the panel already takes; it adds no call to a server or relay and changes nothing on them. Its evidence is numbers, versions and the relay's own flag names: no process name, log line or other text a host or a job wrote, so nothing in it can be read as an instruction by the AI you give it to.
 - **`/beat` is public.** It takes only names of a few plain characters, a number and true or false, never text a script wrote, and it changes nothing but its own list. Its limits are per address; the page shows each line's address. A sign never acts: no cancel, no push, no call anywhere. The beats link is off until you turn it on.
+- **An agent's key reads, and only at `/mcp`.** It is 256 random bits, opens no page and no other route, and the panel's cookies do not open `/mcp`. A request with another site's `Origin` is refused. Whoever has a key reads what its tools answer: revoke it on `/web` if it leaked.
 - **A watch link is a secret of one run.** It opens one job's screen, to watch, while that job runs, and nothing of the panel; it ends with the job. It lives in that job's env.
 - **The analysis link is public for its day.** Whoever has it reads the counts above, and nothing of a name, an address or a client. Today's secret is the HMAC-SHA256 of the date under a 256-bit key, so a link of one day says nothing of the next. **Rotate now** if one went where it should not; every visit is in the access log.
 - **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.

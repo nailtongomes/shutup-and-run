@@ -90,6 +90,69 @@ $("analysis-off").addEventListener("click", async () => {
 });
 $("analysis-on-btn").addEventListener("click", () => analysis({ on: true }));
 
+// AI agents (0.3.10): a key each for /mcp, shown once.
+let agentKeys = [];
+function showKey(d) {
+  $("agent-made").hidden = false;
+  $("agent-url").value = location.origin + "/mcp";
+  $("agent-key").value = d.key;
+  $("agent-key").select();
+}
+async function agents() {
+  const d = await call("/api/web/agents");
+  if (!d) return;
+  agentKeys = d.agents;
+  if (!d.agents.length) { $("agents").innerHTML = `<p class="muted">${esc(T.agents_none)}</p>`; return; }
+  let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_agent)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_expires)}</th><th>${esc(T.c_used)}</th><th>${esc(T.c_can)}</th><th></th></tr></thead><tbody>`;
+  for (const a of d.agents) {
+    const id = esc(a.id);
+    out += `<tr><td>${esc(a.label)} <span class="muted mono">${id}</span></td><td>${esc(when(a.rotated || a.created))}</td>
+      <td>${a.expires ? esc(when(a.expires)) : esc(T.never)}${a.expired ? `<br><span class="small bad">${esc(T.s_expired)}</span>` : ""}</td>
+      <td class="small">${a.seen ? esc(when(a.seen)) : `<span class="muted">${esc(T.seen_none)}</span>`}</td>
+      <td class="small"><label><input type="checkbox" data-agent-logs="${id}"${a.logs ? " checked" : ""}> ${esc(T.agent_logs)}</label></td>
+      <td class="actions">${a.expired ? "" : `<button type="button" class="small" data-agent-rotate="${id}">${esc(T.rotate)}</button> `}<button type="button" class="small danger" data-agent-revoke="${id}">${esc(T.revoke)}</button></td></tr>`;
+  }
+  $("agents").innerHTML = out + "</tbody></table></div>";
+}
+const agentName = (id) => agentKeys.find((a) => a.id === id)?.label || id;
+$("agent-create").addEventListener("click", async () => {
+  const label = $("agent-label").value.trim();
+  if (!label) { notify(T.no_agent_label, "warn"); $("agent-label").focus(); return; }
+  const d = await call("/api/web/agents", { label, days: Number($("agent-days").value) || 0, logs: $("agent-logs").checked });
+  if (!d) return;
+  showKey(d);
+  $("agent-label").value = "";
+  $("agent-logs").checked = false;
+  agents();
+});
+$("agents").addEventListener("click", async (e) => {
+  const rotate = e.target.closest("[data-agent-rotate]")?.dataset.agentRotate;
+  const revoke = e.target.closest("[data-agent-revoke]")?.dataset.agentRevoke;
+  if (rotate) {
+    if (!(await ask({ text: fmt(T.confirm_agent_rotate, agentName(rotate)), ok: T.do_rotate, danger: true }))) return;
+    const d = await call("/api/web/agents/rotate", { id: rotate });
+    if (d) showKey(d);
+  } else if (revoke) {
+    if (!(await ask({ text: fmt(T.confirm_agent_revoke, agentName(revoke)), ok: T.do_revoke, danger: true }))) return;
+    if (await call("/api/web/agents/revoke", { id: revoke })) $("agent-made").hidden = true;
+  } else return;
+  agents();
+});
+$("agents").addEventListener("change", async (e) => {
+  const id = e.target.dataset.agentLogs;
+  if (!id) return;
+  const logs = e.target.checked;
+  if (!logs || (await ask({ text: fmt(T.confirm_agent_logs, agentName(id)), ok: T.do_allow, danger: true }))) await call("/api/web/agents/permissions", { id, logs });
+  agents();
+});
+$("agent-copy-key").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("agent-key").value); notify(T.copied); } catch { $("agent-key").select(); }
+});
+$("agent-copy-cli").addEventListener("click", async () => {
+  const line = `claude mcp add --transport http shutup-and-run ${$("agent-url").value} --header "Authorization: Bearer ${$("agent-key").value}"`;
+  try { await navigator.clipboard.writeText(line); notify(T.copied); } catch { $("agent-key").select(); }
+});
+
 // Watch links of one run (0.2.66): made by {watch} in a push, one per job.
 async function watches() {
   const d = await call("/api/web/watches");
@@ -117,7 +180,7 @@ $("watches").addEventListener("click", async (e) => {
   watches();
 });
 
-const reload = () => { links(); access(); analysis(); watches(); };
+const reload = () => { links(); access(); analysis(); agents(); watches(); };
 // Who is watching changes by itself: the card is read again while shown.
 every(watches, 15);
 

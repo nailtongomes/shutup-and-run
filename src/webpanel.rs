@@ -2,7 +2,7 @@
 //! anywhere, behind the owner's own reverse proxy (Caddy, cloudflared), as
 //! the image `ghcr.io/nailtongomes/shutup-and-run-monitor` (0.2.56).
 //!
-//! Two kinds of visitor, and nothing else:
+//! Two kinds of visitor:
 //!
 //! - The administrator: one credential, made by `monitor web-credential`
 //!   and printed once at that terminal; only its SHA-256 is kept
@@ -17,6 +17,9 @@
 //!   their cancel; never the server's address, token, metrics, other
 //!   servers or anything of the monitor. Rotating the link, revoking it or
 //!   taking a tick away holds at the next request.
+//!
+//! And an AI agent, with a key of its own made on `/web`: `/mcp`, read only
+//! (`mcp`, 0.3.10).
 //!
 //! A job's screen is served only on a second name (`--screen-url`), by a
 //! listener of its own (`screen_router`), never on the panel's origin.
@@ -46,6 +49,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+mod mcp;
 
 /// Where the image listens; the compose file publishes it on loopback only.
 pub const LISTEN: &str = "127.0.0.1:8789";
@@ -469,6 +474,8 @@ pub struct Web {
     /// WebSockets).
     watch_seen: Mutex<HashMap<String, (i64, bool)>>,
     watching: Mutex<HashMap<String, usize>>,
+    /// AI agents (`mcp`, 0.3.10): their keys, and what `/mcp` counts.
+    mcp: mcp::Mcp,
 }
 
 /// Who a request is, once the gate let it through.
@@ -527,6 +534,7 @@ impl Web {
             watches: Mutex::new(crate::watch::Watches::open(dir)),
             watch_seen: Mutex::new(HashMap::new()),
             watching: Mutex::new(HashMap::new()),
+            mcp: mcp::Mcp::open(dir),
         });
         if bound {
             let shares = web.shares.lock().expect("shares").clone();
@@ -1655,6 +1663,14 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/w/{secret}/open", get(open_watch_screen))
         .route("/api/web/watches", get(list_watches))
         .route("/api/web/watches/end", post(end_watch))
+        .route(
+            "/mcp",
+            post(mcp::serve).layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
+        )
+        .route("/api/web/agents", get(mcp::list).post(mcp::create))
+        .route("/api/web/agents/rotate", post(mcp::rotate))
+        .route("/api/web/agents/revoke", post(mcp::revoke))
+        .route("/api/web/agents/permissions", post(mcp::permissions))
         .with_state(web.clone());
     panel
         .fallback_service(admin_monitor)
@@ -1679,6 +1695,11 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
     if path == "/beat" {
         // Signs of life (0.2.65): public, from scripts on other machines,
         // held by its own limits (`crate::beats`), never logged in.
+        return next.run(request).await;
+    }
+    if path == "/mcp" {
+        // An AI agent (0.3.10): its own key, asked by the route itself,
+        // never a cookie; it sends no origin.
         return next.run(request).await;
     }
     if method == Method::POST && !own_origin(request.headers()) {
@@ -3548,7 +3569,7 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
-    fn temp_dir(name: &str) -> PathBuf {
+    pub(super) fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "sar-web-{name}-{}-{}",
             std::process::id(),
@@ -3559,7 +3580,7 @@ mod tests {
     }
 
     /// A panel over a monitor.json with two servers, nothing running.
-    fn panel(name: &str) -> (Arc<Web>, PathBuf) {
+    pub(super) fn panel(name: &str) -> (Arc<Web>, PathBuf) {
         let dir = temp_dir(name);
         std::fs::write(
             dir.join("monitor.json"),
@@ -3575,7 +3596,7 @@ mod tests {
         (web, dir)
     }
 
-    struct Call<'a> {
+    pub(super) struct Call<'a> {
         method: &'a str,
         path: &'a str,
         cookie: Option<String>,
@@ -3586,7 +3607,7 @@ mod tests {
     }
 
     impl<'a> Call<'a> {
-        fn get(path: &'a str) -> Self {
+        pub(super) fn get(path: &'a str) -> Self {
             Call {
                 method: "GET",
                 path,
@@ -3597,7 +3618,7 @@ mod tests {
                 forwarded: None,
             }
         }
-        fn post(path: &'a str, body: Value) -> Self {
+        pub(super) fn post(path: &'a str, body: Value) -> Self {
             Call {
                 method: "POST",
                 path,
@@ -3608,13 +3629,16 @@ mod tests {
                 forwarded: None,
             }
         }
-        fn cookie(mut self, cookie: &str) -> Self {
+        pub(super) fn cookie(mut self, cookie: &str) -> Self {
             self.cookie = Some(cookie.to_string());
             self
         }
     }
 
-    async fn call(web: &Arc<Web>, c: Call<'_>) -> (StatusCode, HeaderMap, Value, String) {
+    pub(super) async fn call(
+        web: &Arc<Web>,
+        c: Call<'_>,
+    ) -> (StatusCode, HeaderMap, Value, String) {
         let mut request = Request::builder()
             .method(c.method)
             .uri(c.path)
@@ -3892,7 +3916,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    async fn admin(web: &Arc<Web>) -> String {
+    pub(super) async fn admin(web: &Arc<Web>) -> String {
         let credential = new_credential(&web.dir).unwrap();
         let (status, headers, _, _) = call(
             web,

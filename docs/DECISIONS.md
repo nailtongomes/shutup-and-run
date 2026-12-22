@@ -1552,3 +1552,38 @@ on a phone, and a disabled **Start now** says why.
 The cost: a client who told robots apart by their image now needs a label or a
 `job_key`; and "outdated" compares with the monitor's own release, so
 a monitor older than its servers says nothing.
+
+## 0.3.10 — An AI agent reads the panel over MCP, with a key of its own
+
+The routes written for agents in 0.3.8 answer on the owner's PC only: on the web
+panel they need the administrator's session, which also opens Secrets, pushes
+and cancels, and no agent should hold it. The analysis link is safe to give away
+and so has no names and no log: an AI reads that `f-3a9` failed twelve times and
+cannot say which robot, or why. The owner approved a second kind of credential
+for this, and real names.
+
+- **MCP inside the panel, not a chat.** A chat in the page would need an AI
+  provider's key in the panel, a bill, and the first connection of the monitor
+  to something that is not a server or relay of the owner's. With MCP the agent
+  the owner already uses comes to the panel.
+- **By hand, no crate.** The 2026-07-28 revision has no session and no stream:
+  one POST, one JSON. Clients that still open with `initialize` are answered
+  too, from the same route; the cost is two eras in one function until the
+  older clients are gone.
+- **Read only.** A log is text someone else wrote and may try to steer the
+  agent. With nothing to act with here, the worst is a wrong answer. A tool
+  that cancels or starts is a later decision, with a tick of its own.
+- **Logs are a tick per key, off.** A job may print a password. To a key
+  without it `job_log` does not exist, rather than being refused.
+- **A finding's `detail` stays on the page**: it has names from a host's
+  processes and files, and from `/beat`, which anyone may write to.
+- **Answers as text, not also as `structuredContent`**: some clients give the
+  model both, and it would pay twice for the same rows. Lists stop at 40 rows
+  and say how many were left out.
+- **The access log has a call once in five minutes**, not every call: an agent
+  that asks all day would push the sign-ins out of a file that keeps its newest
+  half.
+
+The cost: whoever holds a key reads the fleet by name until it is revoked, and
+names reach the AI's provider; a `job_key` with a person's tax id goes with
+them. The page says so where the key is made.

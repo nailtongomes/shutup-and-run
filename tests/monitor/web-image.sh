@@ -141,16 +141,52 @@ PY
 [[ $(call GET /api/web/watches "$admin") == 200 ]] || fail "the watch links: $(cat "$work/body")"
 grep -q '"screen":true' "$work/body" || fail "the watch links do not see the screens' name"
 
+# An AI agent (0.3.10): a key of its own at /mcp, read only; the session is
+# no key, the key is no session, and a revoked one stops.
+mcp() {
+  local key=$1 body=$2
+  curl -sS -o "$work/body" -w '%{http_code}' -H "authorization: Bearer $key" \
+    -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+    --data "$body" "$base/mcp"
+}
+hello='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+status='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fleet_status","arguments":{}}}'
+[[ $(call POST /mcp "$admin" "$hello") == 401 ]] || fail "the administrator's cookie opened /mcp"
+[[ $(mcp sara_wrong "$hello") == 401 ]] || fail "a wrong agent key was not 401"
+[[ $(call POST /api/web/agents "" '{"label":"CI"}') == 401 ]] || fail "an agent key without a session"
+[[ $(call POST /api/web/agents "$admin" '{"label":"CI"}') == 200 ]] || fail "making an agent key: $(cat "$work/body")"
+agent_key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["key"])' "$work/body")
+agent_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["agent"]["id"])' "$work/body")
+[[ $(mcp "$agent_key" "$hello") == 200 ]] || fail "initialize: $(cat "$work/body")"
+grep -q '"protocolVersion":"2025-11-25"' "$work/body" || fail "initialize answered $(cat "$work/body")"
+[[ $(mcp "$agent_key" "$status") == 200 ]] || fail "fleet_status: $(cat "$work/body")"
+python3 - "$work/body" <<'PY'
+import json, sys
+result = json.load(open(sys.argv[1]))["result"]
+assert result["isError"] is False, result
+fleet = json.loads(result["content"][0]["text"])
+assert [s["server"] for s in fleet["servers"]] == ["vm-1"], fleet
+assert fleet["servers"][0]["state"] == "not_answering", fleet
+text = json.dumps(fleet)
+for never in ("ci-made-up-token", "127.0.0.1"):
+    assert never not in text, (never, text)
+PY
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "authorization: Bearer $agent_key" "$base/api/state")
+[[ $code == 401 ]] || fail "the agent's key opened /api/state: $code"
+[[ $(call POST /api/web/agents/revoke "$admin" "{\"id\":\"$agent_id\"}") == 200 ]] || fail "revoking an agent key"
+[[ $(mcp "$agent_key" "$hello") == 401 ]] || fail "a revoked agent key still opens /mcp"
+
 [[ $(call GET /api/web/access "$admin") == 200 ]] || fail "the access log"
-python3 - "$work/body" "$credential" "${link#/v/}" "${beats_link#/b/}" <<'PY'
+python3 - "$work/body" "$credential" "${link#/v/}" "${beats_link#/b/}" "$agent_key" <<'PY'
 import json, sys
 log = json.load(open(sys.argv[1]))
 whats = [e["what"] for e in log["entries"]]
-for want in ("login", "login_refused", "link_opened", "view", "screen_refused", "beats_link_opened", "watch_refused"):
+for want in ("login", "login_refused", "link_opened", "view", "screen_refused", "beats_link_opened", "watch_refused", "mcp:fleet_status", "mcp_refused"):
     assert want in whats, (want, whats)
 assert "beat_new ci-script (ci-vm)" in whats, whats
 text = json.dumps(log)
 assert sys.argv[2] not in text and sys.argv[3] not in text, "a secret in the access log"
 assert sys.argv[4] not in text, "the beats link's secret in the access log"
+assert sys.argv[5] not in text, "an agent's key in the access log"
 PY
-echo "ok: the web panel's image (credential, link, client view, permissions, screens' name, rotation, signs of life, watch links, access log)"
+echo "ok: the web panel's image (credential, link, client view, permissions, screens' name, rotation, signs of life, watch links, an agent's key, access log)"
