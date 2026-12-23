@@ -46,15 +46,18 @@ async function call(path, body) {
 
 // One job's screen at a time, in one tab of its own: taking another job's
 // screen reuses that tab, and the monitor ends the connection before.
-async function takeScreen(server, id, el) {
-  const tab = window.open("about:blank", "shutup-and-run-screen");
+// A Windows server's desktop (`desktop`, web panel only) has a tab of its own
+// per server: several stay open.
+async function takeScreen(server, id, el, desktop) {
+  const tab = window.open("about:blank", desktop ? "_blank" : "shutup-and-run-screen");
   if (tab) tab.opener = null;
   el.disabled = true;
-  const r = await call("/api/screen", { name: server, id });
+  const r = desktop ? await call("/api/desktop", { name: server, control: desktop.control }) : await call("/api/screen", { name: server, id });
   el.disabled = false;
   if (r.ok) {
     if (tab) tab.location.href = r.data.url;
-    flash(tab ? fmt(T.screen_taken, String(id).slice(0, 12)) : fmt(T.screen_popup, r.data.url), tab ? "ok" : "warn");
+    const taken = desktop ? fmt(T.desktop_open, shownName(server)) : fmt(T.screen_taken, String(id).slice(0, 12));
+    flash(tab ? taken : fmt(T.screen_popup, r.data.url), tab ? "ok" : "warn");
   } else {
     if (tab) tab.close();
     flash([r.data.error, r.data.hint].filter(Boolean).join(" — "), "bad");
@@ -548,6 +551,8 @@ function detail(s) {
   </div>
   <div class="server-actions" role="group" aria-label="${esc(T.server_actions)}">
     <button type="button" class="primary" data-push-server="${id}">${esc(T.push_task)}</button>
+    ${state.web && h?.desktop ? `<button type="button" data-desktop="watch">${esc(T.desktop_watch)}</button>
+    <button type="button" data-desktop="control">${esc(T.desktop_control)}</button>` : ""}
     ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
     ${h ? `<button type="button" data-drain="${h.draining ? "false" : "true"}" data-machine="${id}">${esc(h.draining ? T.resume : T.pause)}</button>` : ""}
     ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, state.version) : T.upgrade)}</button>` : ""}
@@ -1207,6 +1212,10 @@ document.addEventListener("click", async (event) => {
     const server = d.server || selected;
     if (!(await ask({ text: fmt(T.confirm_screen, d.name && d.name !== d.screen ? d.name : String(d.screen).slice(0, 12), shownName(server)), ok: T.take_control }))) return;
     takeScreen(server, d.screen, el);
+  } else if (d.desktop) {
+    const control = d.desktop === "control";
+    if (control && !(await ask({ text: fmt(T.confirm_desktop, shownName(selected)), ok: T.desktop_control }))) return;
+    takeScreen(selected, null, el, { control });
   } else if (d.screenOpen && state && state.screen) {
     takeScreen(state.screen.name, state.screen.id, el);
   } else if (d.screenClose) {
@@ -2306,8 +2315,18 @@ function serversLine(r) {
 }
 
 const nsField = (name) => $("ns-form").elements.namedItem(name);
+// A Windows server runs scripts, by their addresses; its desktop opens on the
+// web panel (0.3.12).
+function nsSystem() {
+  const windows = nsField("windows").checked;
+  $("ns-desktop").hidden = !windows;
+  $("ns-allow").textContent = windows ? T.ns_allow_windows : T.ns_allow;
+  nsField("allowlist").placeholder = windows ? "https://scripts.example.com/rpa/" : "ghcr.io/you/worker";
+}
+nsField("windows").addEventListener("change", nsSystem);
 function openNewServer(relay) {
   $("ns-form").reset();
+  nsSystem();
   $("ns-form").dataset.relay = relay;
   $("ns-title").textContent = fmt(T.ns_title, relay);
   $("ns-ask").hidden = false;
@@ -2320,15 +2339,16 @@ function openNewServer(relay) {
 }
 $("ns-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const r = await call("/api/relays/server", { relay: $("ns-form").dataset.relay, id: nsField("id").value, allowlist: nsField("allowlist").value });
+  const r = await call("/api/relays/server", { relay: $("ns-form").dataset.relay, id: nsField("id").value, allowlist: nsField("allowlist").value,
+    windows: nsField("windows").checked, desktop: nsField("windows").checked && nsField("desktop").checked });
   if (!r.ok) { $("ns-error").textContent = r.data.error; $("ns-error").hidden = false; return; }
   $("ns-error").hidden = true;
   $("ns-ask").hidden = true;
   $("ns-out").hidden = false;
   $("ns-go").hidden = true;
   $("ns-copy").hidden = false;
-  $("ns-line").value = r.data.lines.linux;
-  $("ns-note").textContent = fmt(T.ns_note, r.data.url);
+  $("ns-line").value = r.data.lines.linux || r.data.lines.windows;
+  $("ns-note").textContent = fmt(r.data.lines.linux ? T.ns_note : T.ns_note_windows, r.data.url);
   $("ns-close").textContent = T.log_close;
   refresh();
 });

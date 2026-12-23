@@ -35,7 +35,7 @@
 //! Internet by itself. Cookies are `Secure`, `HttpOnly`, `SameSite=Strict`;
 //! a POST needs its own origin.
 
-use crate::monitor::{self, Monitor};
+use crate::monitor::{self, Monitor, Shown};
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -50,7 +50,9 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod desktop;
 mod mcp;
+mod novnc;
 
 /// Where the image listens; the compose file publishes it on loopback only.
 pub const LISTEN: &str = "127.0.0.1:8789";
@@ -411,7 +413,10 @@ enum Who {
 struct Grant {
     who: Who,
     server: String,
-    job: String,
+    shown: Shown,
+    /// Which server the desktop is of (`Monitor::server_identity`): another
+    /// one put under the same name closes it. Empty for a job's screen.
+    identity: String,
     control: bool,
 }
 
@@ -421,6 +426,14 @@ impl Grant {
             Who::Admin(_) => "admin".to_string(),
             Who::Link(id) => format!("link:{id}"),
             Who::Watch(id) => format!("watch:{id}"),
+        }
+    }
+
+    /// The screen's name in the log: a job's id, or `desktop`.
+    fn what(&self) -> &str {
+        match &self.shown {
+            Shown::Job(id) => id,
+            Shown::Desktop => "desktop",
         }
     }
 }
@@ -825,7 +838,14 @@ impl Web {
                     })
             }
         };
-        who && self.running(&grant.server, &grant.job)
+        who && match &grant.shown {
+            Shown::Job(id) => self.running(&grant.server, id),
+            // The whole machine: the administrator's, whatever asked for it.
+            Shown::Desktop => {
+                matches!(grant.who, Who::Admin(_))
+                    && self.monitor.server_identity(&grant.server).as_ref() == Some(&grant.identity)
+            }
+        }
     }
 
     /// Every open screen asks again whether it may stay.
@@ -1523,7 +1543,12 @@ async fn open_watch_screen(
         )
             .into_response();
     }
-    if web.monitor.probe_screen(&watch.server, &job).await.is_err() {
+    if web
+        .monitor
+        .probe_screen(&watch.server, &Shown::Job(job.clone()))
+        .await
+        .is_err()
+    {
         return (
             StatusCode::BAD_GATEWAY,
             Html(message_page(
@@ -1536,7 +1561,8 @@ async fn open_watch_screen(
     let grant = Grant {
         who: Who::Watch(watch.id.clone()),
         server: watch.server.clone(),
-        job,
+        shown: Shown::Job(job),
+        identity: String::new(),
         control: false,
     };
     match web.ticket(grant) {
@@ -1627,6 +1653,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/view/api/cancel", post(view_cancel))
         .route("/view/api/advance", post(view_advance))
         .route("/api/screen", post(admin_screen))
+        .route("/api/desktop", post(desktop::open))
         .route("/web", get(web_page))
         .route("/api/web/shares", get(list_shares).post(new_share))
         .route("/api/web/shares/rotate", post(rotate_share))
@@ -2103,13 +2130,18 @@ async fn view_screen(
     if web.screens.is_none() {
         return no_screens();
     }
-    if let Err(answer) = web.monitor.probe_screen(&share.server, &form.id).await {
+    if let Err(answer) = web
+        .monitor
+        .probe_screen(&share.server, &Shown::Job(form.id.clone()))
+        .await
+    {
         return *answer;
     }
     let grant = Grant {
         who: Who::Link(share.id.clone()),
         server: share.server.clone(),
-        job: form.id.clone(),
+        shown: Shown::Job(form.id.clone()),
+        identity: String::new(),
         control: share.can.control,
     };
     match web.ticket(grant) {
@@ -2236,13 +2268,18 @@ async fn admin_screen(
     if web.screens.is_none() {
         return no_screens();
     }
-    if let Err(answer) = web.monitor.probe_screen(&form.name, &form.id).await {
+    if let Err(answer) = web
+        .monitor
+        .probe_screen(&form.name, &Shown::Job(form.id.clone()))
+        .await
+    {
         return *answer;
     }
     let grant = Grant {
         who: Who::Admin(key),
         server: form.name,
-        job: form.id,
+        shown: Shown::Job(form.id),
+        identity: String::new(),
         control: true,
     };
     match web.ticket(grant) {
@@ -3173,6 +3210,9 @@ pub fn screen_router(web: Arc<Web>) -> Router {
     Router::new()
         .route("/t/{ticket}", get(redeem))
         .route("/x/{id}/{*rest}", get(screen_pass))
+        // The stylesheet and the texts of the desktop's page: no secret, and
+        // no answer of the panel.
+        .merge(monitor::assets())
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(axum::middleware::from_fn_with_state(
             web.clone(),
@@ -3209,8 +3249,11 @@ async fn screen_gate(State(web): State<Arc<Web>>, mut request: Request, next: Ne
 /// only unless it may control (the page's word; the proxy's is
 /// `crate::viewonly`). The WebSocket's path lands on `/x/ID/websockify`
 /// whether noVNC resolves it against the page or the root.
-fn screen_viewer(id: &str, control: bool) -> String {
-    let view_only = if control { "" } else { "&view_only=1" };
+fn screen_viewer(id: &str, grant: &Grant) -> String {
+    if grant.shown == Shown::Desktop {
+        return desktop::viewer(id, &grant.server, grant.control);
+    }
+    let view_only = if grant.control { "" } else { "&view_only=1" };
     format!("/x/{id}/vnc.html?path=../../x/{id}/websockify&autoconnect=1&reconnect=1&resize=scale{view_only}")
 }
 
@@ -3295,13 +3338,13 @@ async fn redeem(
         ip,
         &headers,
         &grant.label(),
-        &format!("screen_opened:{}/{}:{how}", grant.server, grant.job),
+        &format!("screen_opened:{}/{}:{how}", grant.server, grant.what()),
     );
     let cookie = HeaderValue::from_str(&format!(
         "{SCREEN_COOKIE}={browser}; Path=/; Max-Age={SCREEN_SECS}; HttpOnly; Secure; SameSite=Lax"
     ))
     .expect("cookie");
-    let Ok(location) = HeaderValue::from_str(&screen_viewer(&id, grant.control)) else {
+    let Ok(location) = HeaderValue::from_str(&screen_viewer(&id, &grant)) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     (
@@ -3318,7 +3361,7 @@ async fn redeem(
 /// `/x/ID/...`: that path of the job's screen, while it may stay open.
 async fn screen_pass(
     State(web): State<Arc<Web>>,
-    UrlPath((id, _rest)): UrlPath<(String, String)>,
+    UrlPath((id, rest)): UrlPath<(String, String)>,
     request: Request,
 ) -> Response {
     let Some(screens) = &web.screens else {
@@ -3341,6 +3384,9 @@ async fn screen_pass(
             .into_response();
     };
     let websocket = crate::screen::is_websocket(request.headers());
+    if grant.shown == Shown::Desktop && !websocket {
+        return desktop::file(request.headers(), &rest);
+    }
     if websocket {
         let origin = request
             .headers()
@@ -3390,7 +3436,14 @@ async fn screen_pass(
     });
     let view_only = (!grant.control).then(crate::viewonly::ViewOnly::new);
     web.monitor
-        .screen_request(&grant.server, &grant.job, &path, request, close, view_only)
+        .screen_request(
+            &grant.server,
+            &grant.shown,
+            &path,
+            request,
+            close,
+            view_only,
+        )
         .await
 }
 
@@ -3678,7 +3731,7 @@ mod tests {
         )
     }
 
-    fn cookie_from(headers: &HeaderMap) -> String {
+    pub(super) fn cookie_from(headers: &HeaderMap) -> String {
         let set = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
         assert!(
             set.contains("HttpOnly") && set.contains("Secure") && set.contains("SameSite=Strict"),
@@ -4364,7 +4417,7 @@ mod tests {
 
     /// A raw request to the screens' listener: the head and body read so
     /// far, and the socket, still open after a 101.
-    async fn raw(host: &str, text: &str) -> (String, tokio::net::TcpStream) {
+    pub(super) async fn raw(host: &str, text: &str) -> (String, tokio::net::TcpStream) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut socket = tokio::net::TcpStream::connect(host).await.unwrap();
         socket.write_all(text.as_bytes()).await.unwrap();
@@ -4386,7 +4439,7 @@ mod tests {
         }
     }
 
-    fn header_of<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    pub(super) fn header_of<'a>(head: &'a str, name: &str) -> Option<&'a str> {
         head.split("\r\n").find_map(|line| {
             let (k, v) = line.split_once(':')?;
             k.eq_ignore_ascii_case(name).then(|| v.trim())

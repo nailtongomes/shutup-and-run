@@ -157,10 +157,10 @@ impl ViewOnly {
 
 /// A frame read: its opcode, its payload unmasked, and how many bytes it
 /// took.
-type Frame = (u8, Vec<u8>, usize);
+pub(crate) type Frame = (u8, Vec<u8>, usize);
 
 /// One whole frame at the start of `buf`; `None` until it is all there.
-fn parse_frame(buf: &[u8]) -> Result<Option<Frame>, &'static str> {
+pub(crate) fn parse_frame(buf: &[u8]) -> Result<Option<Frame>, &'static str> {
     if buf.len() < 2 {
         return Ok(None);
     }

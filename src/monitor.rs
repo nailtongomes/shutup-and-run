@@ -1961,7 +1961,12 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
 /// name or an image a server sends cannot become code that reaches out.
 pub(crate) async fn locked_down(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    let headers = response.headers_mut();
+    lock_down(response.headers_mut());
+    response
+}
+
+/// What every page of ours answers with: nothing from outside, in no frame.
+pub(crate) fn lock_down(headers: &mut HeaderMap) {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
@@ -1981,7 +1986,6 @@ pub(crate) async fn locked_down(request: Request, next: Next) -> Response {
     headers
         .entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-store"));
-    response
 }
 
 /// A file of the page that changes only with the binary (0.2.62): an ETag
@@ -2813,13 +2817,36 @@ async fn delete_on(monitor: &Monitor, name: &str, path: &str) -> Response {
 // ---------------------------------------------------------------------------
 // A job's screen, one at a time, with the mouse and the keyboard
 
+/// What a screen shows: a running job's, or a Windows server's own desktop
+/// (`src/desktop.rs`, 0.3.12).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Shown {
+    Job(String),
+    Desktop,
+}
+
+impl Shown {
+    /// Its route on the server; `None` for what is not a job's id.
+    fn route(&self) -> Option<String> {
+        match self {
+            Shown::Job(id) => job_id_ok(id).then(|| format!("/v1/jobs/{id}/screen")),
+            Shown::Desktop => Some("/v1/desktop".to_string()),
+        }
+    }
+}
+
 impl Monitor {
     /// Whether the job's screen answers now (`GET /v1/jobs/{id}/screen`,
-    /// 0.2.49), or the answer for the page: the server's code and its hint.
-    pub(crate) async fn probe_screen(&self, name: &str, id: &str) -> Result<(), Box<Response>> {
-        if !job_id_ok(id) {
+    /// 0.2.49), or the desktop (`GET /v1/desktop`), or the answer for the
+    /// page: the server's code and its hint.
+    pub(crate) async fn probe_screen(
+        &self,
+        name: &str,
+        shown: &Shown,
+    ) -> Result<(), Box<Response>> {
+        let Some(path) = shown.route() else {
             return Err(Box::new(refused(StatusCode::BAD_REQUEST, "not a job id")));
-        }
+        };
         let Some(server) = self.server(name) else {
             return Err(Box::new(refused(
                 StatusCode::NOT_FOUND,
@@ -2834,7 +2861,6 @@ impl Monitor {
             Ok(client) => client,
             Err(e) => return Err(Box::new(refused(StatusCode::BAD_GATEWAY, e))),
         };
-        let path = format!("/v1/jobs/{id}/screen");
         let failed = |code: &'static str, detail: String| {
             (
                 StatusCode::BAD_GATEWAY,
@@ -2867,10 +2893,18 @@ impl Monitor {
             }
             _ => {
                 let answer = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
-                let code = match answer["code"].as_str() {
-                    Some(c) if c == crate::screen::VIEW_OFF => crate::screen::VIEW_OFF,
-                    _ => crate::screen::NOT_AVAILABLE,
+                let known: &[&'static str] = match shown {
+                    Shown::Job(_) => &[crate::screen::VIEW_OFF, crate::screen::NOT_AVAILABLE],
+                    Shown::Desktop => &[
+                        crate::desktop::VIEW_OFF,
+                        crate::desktop::PASSWORD_REFUSED,
+                        crate::desktop::NOT_AVAILABLE,
+                    ],
                 };
+                let code = known
+                    .iter()
+                    .find(|c| answer["code"].as_str() == Some(c))
+                    .unwrap_or(&known[known.len() - 1]);
                 let detail = match answer["error"].as_str() {
                     Some(error) => error.to_string(),
                     // No code: a server before 0.2.49, without the route.
@@ -2882,14 +2916,15 @@ impl Monitor {
     }
 
     /// One request of a job's screen, `path` and its query being that path
-    /// of `/v1/jobs/{id}/screen` on the server named `name`, with the token,
+    /// of `/v1/jobs/{id}/screen` (or of `/v1/desktop`, whose only one is its
+    /// WebSocket) on the server named `name`, with the token,
     /// over the pinned certificate: a file of noVNC, or its WebSocket
     /// joined until `until` ends, through `view_only` when given. Whoever
     /// calls has checked who may, and the WebSocket's `Origin`.
     pub(crate) async fn screen_request(
         &self,
         name: &str,
-        id: &str,
+        shown: &Shown,
         path: &str,
         request: Request,
         until: Option<crate::screen::Until>,
@@ -2898,9 +2933,10 @@ impl Monitor {
         let Some(server) = self.server(name) else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        if self.stopped(&server.name).is_some() || !job_id_ok(id) {
+        let route = shown.route();
+        let (None, Some(route)) = (self.stopped(&server.name), route) else {
             return StatusCode::FORBIDDEN.into_response();
-        }
+        };
         // The URL library resolves `..` and `%2e%2e`: a script of the job's
         // own page could climb out of `/v1/jobs/{id}/screen` to the
         // server's other routes, with this monitor's token.
@@ -2913,8 +2949,8 @@ impl Monitor {
             return StatusCode::BAD_REQUEST.into_response();
         }
         let target = match request.uri().query() {
-            Some(query) => format!("/v1/jobs/{id}/screen{path}?{query}"),
-            None => format!("/v1/jobs/{id}/screen{path}"),
+            Some(query) => format!("{route}{path}?{query}"),
+            None => format!("{route}{path}"),
         };
         if crate::screen::is_websocket(request.headers()) {
             let address = address_of(&server.url).to_string();
@@ -2989,7 +3025,10 @@ async fn take_screen(
             "the screen's listener of this monitor is not up",
         );
     };
-    if let Err(answer) = monitor.probe_screen(&form.name, &form.id).await {
+    if let Err(answer) = monitor
+        .probe_screen(&form.name, &Shown::Job(form.id.clone()))
+        .await
+    {
         return *answer;
     }
     let Some(server) = monitor.server(&form.name) else {
@@ -3081,7 +3120,7 @@ async fn screen_proxy(State(monitor): State<Arc<Monitor>>, request: Request) -> 
         let _ = turn.changed().await;
     });
     monitor
-        .screen_request(&name, &id, &path, request, Some(until), None)
+        .screen_request(&name, &Shown::Job(id), &path, request, Some(until), None)
         .await
 }
 
@@ -4424,6 +4463,13 @@ struct NewServerForm {
     /// placeholder, set later on the server.
     #[serde(default)]
     allowlist: String,
+    /// A Windows server of scripts (0.2.51): the allowlist is addresses, and
+    /// the line is PowerShell's.
+    #[serde(default)]
+    windows: bool,
+    /// Windows: its desktop on the web panel too (0.3.12).
+    #[serde(default)]
+    desktop: bool,
 }
 
 /// The line of a server reached through `relay` (0.2.50): its id, a
@@ -4465,9 +4511,15 @@ async fn new_server(
         .split([',', ' ', '\n'])
         .filter(|i| !i.is_empty())
     {
-        let ok = image
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._:/@-".contains(c));
+        if form.windows {
+            if let Err(e) = crate::native::validate_entry(image) {
+                return refused(StatusCode::BAD_REQUEST, format!("{image:?}: {e}"));
+            }
+        }
+        let ok = form.windows
+            || image
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._:/@-".contains(c));
         if !ok {
             return refused(
                 StatusCode::BAD_REQUEST,
@@ -4511,11 +4563,26 @@ async fn new_server(
             let linux = format!(
                 "curl -fsSL {raw}/install.sh | sudo SHUTUP_AND_RUN_PROFILE=server SHUTUP_AND_RUN_REACH='{reach}' SHUTUP_AND_RUN_API_TOKEN='{token}'{allow} bash"
             );
+            let allow = match images.is_empty() {
+                true => String::new(),
+                false => format!("$env:SHUTUP_AND_RUN_ALLOWLIST = '{}'; ", images.join(",")),
+            };
+            let desktop = match form.desktop {
+                true => "$env:SHUTUP_AND_RUN_DESKTOP = '1'; ",
+                false => "",
+            };
+            let windows = format!(
+                "$env:SHUTUP_AND_RUN_PROFILE = 'server'; $env:SHUTUP_AND_RUN_REACH = '{reach}'; $env:SHUTUP_AND_RUN_API_TOKEN = '{token}'; {allow}{desktop}irm {raw}/install.ps1 | iex"
+            );
             Json(json!({
                 "ok": true,
                 "id": id,
                 "url": url,
-                "lines": {"linux": linux, "reach": reach},
+                "lines": match form.windows {
+                    // Nothing in it has a quote: words, addresses, hex.
+                    true => json!({"windows": windows, "reach": reach}),
+                    false => json!({"linux": linux, "reach": reach}),
+                },
             }))
             .into_response()
         }
@@ -6023,6 +6090,49 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{again}");
+        // A Windows one (0.3.12): PowerShell's line, addresses of scripts in
+        // its allowlist and nothing that could leave a quote.
+        let windows = |id: &str, allowlist: &str, desktop: bool| {
+            local(
+                "POST",
+                "/api/relays/server",
+                Some(json!({"relay": "tls", "id": id, "allowlist": allowlist,
+                            "windows": true, "desktop": desktop})),
+            )
+        };
+        for bad in [
+            "ghcr.io/example/worker",
+            "https://scripts.example.com/rpa/';calc;'",
+        ] {
+            let (status, refused) = answer(&app, windows("win-1", bad, true)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        }
+        let (status, made) = answer(
+            &app,
+            windows("win-1", "https://scripts.example.com/rpa/", true),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        assert!(made["lines"]["linux"].is_null(), "{made}");
+        let line = made["lines"]["windows"].as_str().unwrap();
+        let reach_of = made["lines"]["reach"].as_str().unwrap();
+        for part in [
+            "$env:SHUTUP_AND_RUN_PROFILE = 'server'; ",
+            "$env:SHUTUP_AND_RUN_ALLOWLIST = 'https://scripts.example.com/rpa/'; ",
+            "$env:SHUTUP_AND_RUN_DESKTOP = '1'; ",
+            &format!("$env:SHUTUP_AND_RUN_REACH = '{reach_of}'; "),
+        ] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+        assert!(line.ends_with("/install.ps1 | iex"), "{line}");
+        assert!(!line.contains(admin) && !line.contains(join), "{line}");
+        let (_, plain) = answer(&app, windows("win-2", "", false)).await;
+        let line = plain["lines"]["windows"].as_str().unwrap();
+        assert!(
+            !line.contains("DESKTOP") && !line.contains("ALLOWLIST"),
+            "{line}"
+        );
+        monitor.book.lock().unwrap().servers.truncate(1);
         let api = axum::Router::new().route("/health", axum::routing::get(|| async { "up" }));
         crate::reach::spawn(reach, api);
         let seen = Arc::new(Mutex::new(None));
@@ -7888,7 +7998,7 @@ pub(crate) mod tests {
     fn every_text_a_page_names_is_in_i18n_json_in_both_languages() {
         let all: Value = serde_json::from_str(include_str!("monitor/ui/i18n.json")).unwrap();
         same_shape("", &all["en"], &all["pt"]);
-        let pages: [(&str, &[&str]); 7] = [
+        let pages: [(&str, &[&str]); 8] = [
             ("common", &[include_str!("monitor/ui/core.js")]),
             (
                 "monitor",
@@ -7930,6 +8040,13 @@ pub(crate) mod tests {
                 &[
                     include_str!("monitor/web/beats.js"),
                     include_str!("monitor/web/beats.html"),
+                ],
+            ),
+            (
+                "desktop",
+                &[
+                    include_str!("monitor/web/desktop.js"),
+                    include_str!("monitor/web/desktop.html"),
                 ],
             ),
         ];

@@ -249,6 +249,8 @@ Com cloudflared na frente do Caddy (túnel → Caddy → painel), ponha no topo 
 
 Os servidores pelo relay (`https://RELAY:7000/s/ID`) funcionam igual; um servidor que você alcança por um IP da sua rede não responde daqui, e precisa de um reach antes (**+ Novo servidor**). Se o container não alcançar o endereço público do próprio relay, descomente o `extra_hosts` do compose com o nome do relay. Você também assume o controle de uma tarefa pelo painel (**Assumir controle**), na mesma tela, ao mesmo tempo que o cliente se ele puder. Tamanho: cerca de 15 a 30 MiB e poucos por cento de um núcleo para 32 servidores e 200 clientes olhando ([SIZING.md](SIZING.md#the-web-panel)); o compose reserva 256 MiB.
 
+**Área de trabalho de uma VM Windows (0.3.12).** Um servidor Windows seu (sem WSL) pode mostrar a área de trabalho no painel web, para assistir ou controlar, sem AnyDesk e sem porta aberta. No monitor, **+ Novo servidor**, marque Windows e a área de trabalho, e rode a linha no PowerShell da VM. Ela instala o TightVNC preso à própria máquina. Precisa de `MONITOR_SCREEN_URL` no painel e de logon automático na VM. É só do administrador: nenhum link de cliente a abre. Detalhes e limites: [SERVER.md](SERVER.md#its-desktop-on-the-web-panel-0312).
+
 **Sinais de vida (0.2.65).** Para scripts em máquinas que você não controla (um contêiner em outro lugar, a VM Windows de um cliente, uma tarefa agendada), uma linha no fim do script chama a rota pública `/beat` do painel, e a página **Sinais de vida** (`/beats`) mostra, por script e máquina, quando deu sinal pela última vez, a hora e a contagem de cada evento, o estado (em dia, atrasado, silencioso, falhou) e a origem:
 
 ```bash

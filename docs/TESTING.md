@@ -413,3 +413,22 @@ administrative access, schema checks and import validation without dispatch.
 The Docker scenario pauses and resumes a real job, then checks its successor.
 The browser suite exercises section persistence, fleet search, pause confirmation,
 destination review and required values on desktop and mobile.
+
+## A Windows server's desktop (0.3.12)
+
+- `cargo test desktop`: the bridge against a made-up VNC server (with and
+  without a password, a wrong one, 3.3, a refusal, none at all), the DES answer
+  against openssl's, the panel end to end: watched, no key reaches the machine;
+  a client's link, a watch link and no session never open it; signed out, it
+  closes.
+- `tests/monitor/browser-fixture.py` (above) also runs `desktop.cjs` over
+  `fake-desktop.py`, on ports 18898, 18899 and 18908, in both languages on a
+  desktop and a phone.
+- CI's Windows job installs the real TightVNC with `install.ps1`, and checks
+  that it answers `GET /v1/desktop`, listens on loopback only, has no firewall
+  rule, and that the install does not print its password.
+- By hand, a real VNC server on Linux: `Xtigervnc :77 -rfbport 5977 ...`, then
+  `SAR_VNC_PORT=5977 SAR_VNC_PASSWORD=... cargo test --lib -- --ignored
+  --nocapture a_real_vnc`, which prints a server's URL and token to list in
+  `monitor web --screen-url`. The rest needs a Windows VM:
+  [WINDOWS-PENDING.md](WINDOWS-PENDING.md).

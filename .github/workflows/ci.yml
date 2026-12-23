@@ -400,12 +400,13 @@ jobs:
       # A Windows server set up by the install line (0.2.52): config.json in
       # the user's profile, the logon task shutup-and-run-server, /health
       # with the token it was given, its allowlist; then the same line with
-      # no variables is its update: the token kept, a new process. The token
+      # no variables is its update: the token kept, a new process; then its
+      # desktop (0.3.12), with the real TightVNC, on loopback only. The token
       # is made up for this run. Last in this job: once the server's config
       # is there the .exe's commands are the server's.
       - name: install.ps1 as a Windows server, then its update
         shell: powershell
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           $ErrorActionPreference = "Stop"
           $asset = "shutup-and-run-x86_64-pc-windows-msvc.exe"
@@ -456,6 +457,29 @@ jobs:
             $second = @(Servers)
             if ($second.Count -ne 1) { throw "$($second.Count) servers running after the update" }
             if ($second[0].ProcessId -eq $first[0].ProcessId) { throw "the update did not restart the server" }
+
+            # The desktop, off until asked for: TightVNC as a service, only for
+            # this machine, and its password in config.json and nowhere else.
+            function Desktop { (& curl.exe -s -H "Authorization: Bearer $token" http://127.0.0.1:18787/v1/desktop) -join "" }
+            if ((Desktop) -notmatch "DESKTOP_VIEW_OFF") { throw "the desktop is not off by default: $(Desktop)" }
+            $env:SHUTUP_AND_RUN_DESKTOP = "1"
+            $said = (powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 *>&1 | Out-String)
+            $said
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 with the desktop exited $LASTEXITCODE" }
+            $password = (Get-Content -Raw $config | ConvertFrom-Json).desktop_password
+            if ("$password".Length -ne 8) { throw "no password of the desktop in config.json" }
+            if ($said.Contains($password)) { throw "the install printed the desktop's password" }
+            for ($i = 0; ((Desktop) -notmatch '"ready"') -and ($i -lt 20); $i++) { Start-Sleep -Seconds 1 }
+            if ((Desktop) -notmatch '"ready"') { throw "TightVNC does not answer the server: $(Desktop)" }
+            $open = @(Get-NetTCPConnection -State Listen -LocalPort 5900, 5800 -ErrorAction SilentlyContinue)
+            $wide = @($open | Where-Object { $_.LocalAddress -notin "127.0.0.1", "::1" })
+            if ($open.Count -eq 0 -or $wide.Count -gt 0) { throw "TightVNC listens on: $(($open | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ', ')" }
+            if (Get-NetFirewallRule -DisplayName "*TightVNC*" -ErrorAction SilentlyContinue) { throw "TightVNC has a firewall rule" }
+            # Again: nothing changes.
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 again with the desktop exited $LASTEXITCODE" }
+            if ((Get-Content -Raw $config | ConvertFrom-Json).desktop_password -ne $password) { throw "the install changed the desktop's password" }
+            if ((Desktop) -notmatch '"ready"') { throw "the desktop did not survive the update: $(Desktop)" }
           } finally {
             Stop-Process -Id $files.Id -Force -ErrorAction SilentlyContinue
             cmd.exe /c "schtasks.exe /End /TN shutup-and-run-server >nul 2>&1"

@@ -1639,3 +1639,35 @@ other, and `windows` or `musl` followed by `windows-update`.
 The cost: a branch without a pull request has no CI until someone runs the
 workflow by hand, and so does one that conflicts with `main`; a red CI on `main`
 wastes the release's builds; and `ci.yml` is longer.
+
+## A Windows server's desktop, through VNC on its own loopback (0.3.12)
+
+The owner has Windows VMs whose robots open visible browsers, and entered each
+with AnyDesk or TeamViewer to pass a login or see why one stopped. AGENTS.md
+said a Windows server had no screen. The owner asked for that rule to change.
+
+- **The machine's desktop, not a job's.** On Windows the jobs share one desktop,
+  so a "job's screen" would be the same picture under a false name. It is a
+  button on the server, and the administrator's only: a client's link that could
+  open it would open the machine.
+- **TightVNC, not a screen capture of ours.** The lock screen, the sign-in and an
+  administrator's prompt are on desktops that only a service may read. TightVNC
+  does that and can be held to loopback. It is GPL: the install downloads it from
+  its own site, by SHA-256, and the project ships none of it.
+- **The server signs in to VNC.** VNC's password is eight characters under DES.
+  It guards one thing, another user of the same machine reaching port 5900. The
+  bridge gives it there and greets the browser with no password, behind the API
+  token, the relay's TLS and the panel's session. `des` is a dependency for that.
+- **noVNC and the page are the panel's.** 54 files unchanged (MPL 2.0) in the
+  binary, about 580 KB. Serving them from each server would put a page of the
+  Windows machine in the administrator's browser, and tie its look to its version.
+- **Turned on at the machine only** (`OnPage::No`, no API). The token already
+  runs scripts there, but looking at a person's desktop is another thing to agree
+  to.
+- **The web panel only.** The PC's monitor would need the same page on its own
+  screen listener. Nobody asked; it can come later.
+
+The cost: a second program on the VM, with its own updates to follow. Its
+password is on the installer's command line for seconds. A session open by RDP
+is not the console, so VNC shows the sign-in screen then. Before a logon there is
+no server, so no desktop: the hypervisor's console stays the way in.

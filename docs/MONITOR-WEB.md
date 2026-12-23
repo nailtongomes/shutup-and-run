@@ -1,4 +1,4 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61; signs of life 0.2.65; next runs on a client's link 0.2.68; AI agents 0.3.10)
+# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61; signs of life 0.2.65; next runs on a client's link 0.2.68; AI agents 0.3.10; a Windows server's desktop 0.3.12)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
@@ -274,6 +274,10 @@ The job needs noVNC on its port 6080 and the server `screen_view` on (a server's
 3. Every request of that screen asks again whether the link (or your session) still allows it and whether the job still runs. The open connection asks on every change of links and every five seconds, and ends when the answer is no: rotated, revoked, a tick taken away, signed out, or the job ended.
 
 Several people can look at the same job at once, and you and a client can control the same screen at once, as two people at one VNC. Each screen opened is in the access log (`screen_opened:SERVER/JOB:watch` or `:control`), and so is every cancel (`cancel:JOB`).
+
+### A Windows server's desktop (0.3.12)
+
+A [Windows server](SERVER.md#its-desktop-on-the-web-panel-0312) with `desktop_view` on has **Watch screen** and **Control screen** on its page. It is the machine's whole desktop, so it is yours only: a client's link and a watch link never open it, whatever is ticked. The rest is as for a job's screen: a ticket used once, a tab on the screens' name, a question every few seconds whether your session still stands, and the access log (`screen_opened:SERVER/desktop:watch` or `:control`). It also closes when that server's address or token changes under the same name. The page and [noVNC](https://github.com/novnc/noVNC) 1.7.0 (MPL 2.0, `src/monitor/novnc`) come from the panel, not from the Windows machine. Watching is held by the panel, which passes on only what asks for pictures.
 
 ## Security
 

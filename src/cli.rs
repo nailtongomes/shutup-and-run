@@ -1606,6 +1606,12 @@ pub async fn base_checks() -> (Found, Option<Settings>) {
     // A Windows server has no Docker: its jobs are scripts (0.2.51).
     if let Some(settings) = settings.as_ref().filter(|s| s.scripts) {
         checks.push(python_check(settings));
+        if settings.desktop_view {
+            checks.push(match crate::desktop::connect(settings).await {
+                Ok(_) => check("desktop", true, "the VNC server answers on 127.0.0.1"),
+                Err((code, detail)) => soft("desktop", false, detail).coded(code),
+            });
+        }
     } else {
         let docker = match crate::bollard_rt::connect_docker() {
             Ok(docker) => tokio::time::timeout(Duration::from_secs(10), docker.ping())
