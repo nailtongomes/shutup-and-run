@@ -30,6 +30,20 @@ async function check(browser, lang, width) {
   await page.goto(URL + '/login');
   assert.equal(await page.evaluate(c => fetch('/api/web/login', {method:'POST', headers:{'content-type':'application/json'},
     body:JSON.stringify({credential:c})}).then(r => r.status), CREDENTIAL), 200);
+  // A Windows server's desktop with no address for screens on this panel: said, not a button that fails (0.3.13).
+  await page.route('**/api/state?*', async route => {
+    const response = await route.fetch({url:route.request().url().replace(/&since=\w+/, '')});
+    const snapshot = await response.json();
+    snapshot.servers.find(s => s.name === 'office-box').health.desktop = true;
+    await route.fulfill({json:snapshot});
+  });
+  await page.evaluate(() => localStorage.setItem('monitor.selected', 'office-box'));
+  await page.goto(URL + '/');
+  await page.locator('#desktop-no-url').waitFor();
+  assert.match(await page.locator('#desktop-no-url').textContent(), /MONITOR_SCREEN_URL/);
+  assert.equal(await page.locator('[data-desktop]').count(), 0);
+  await page.unrouteAll({behavior:'ignoreErrors'});
+  await page.evaluate(() => localStorage.removeItem('monitor.selected'));
   await page.goto(URL + '/web');
   await page.locator('#agents p').waitFor();
   const label = `Agent ${lang} ${width} <b>`;

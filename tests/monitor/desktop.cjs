@@ -14,7 +14,8 @@ const until = async (what, test) => {
 
 async function check(browser, lang, width) {
   const T = TEXTS[lang].desktop, M = TEXTS[lang].monitor;
-  const context = await browser.newContext({locale:lang === 'pt' ? 'pt-BR' : 'en-US', viewport:{width, height:800}});
+  const context = await browser.newContext({locale:lang === 'pt' ? 'pt-BR' : 'en-US', viewport:{width, height:800},
+    permissions:['clipboard-read', 'clipboard-write']});
   const errors = [];
   context.on('page', p => {
     p.on('pageerror', e => errors.push(String(e)));
@@ -30,6 +31,16 @@ async function check(browser, lang, width) {
   await page.locator('[data-desktop="watch"]').waitFor();
   assert.equal(await page.locator('[data-desktop="watch"]').textContent(), M.desktop_watch);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+
+  assert.equal(await page.locator('#desktop-no-url').count(), 0);
+  // Nothing changed: only the time comes, and the page keeps what it shows (0.3.13).
+  await page.waitForResponse(async r => r.url().includes('&since=') && (await r.json()).same === true, {timeout:30000});
+  await page.locator('[data-desktop="watch"]').waitFor();
+  // A Windows server updates at the machine: the line, not a refusal.
+  await page.locator('[data-upgrade]').click();
+  assert.match(await page.locator('dialog.ask pre').textContent(), /^irm https:.*install\.ps1 \| iex$/);
+  await page.locator('dialog.ask button[type=submit]').click();
+  await until('the line copied', async () => /install\.ps1 \| iex$/.test(await page.evaluate(() => navigator.clipboard.readText())));
 
   const open = async (how, confirm) => {
     const [tab] = await Promise.all([context.waitForEvent('page'), (async () => {

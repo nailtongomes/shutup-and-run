@@ -458,6 +458,14 @@ jobs:
             if ($second.Count -ne 1) { throw "$($second.Count) servers running after the update" }
             if ($second[0].ProcessId -eq $first[0].ProcessId) { throw "the update did not restart the server" }
 
+            # A key and --apply: the server restarts on it by itself (0.3.13).
+            $applied = (& $installed config set max_slots 2 --apply) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw "config set --apply exited ${LASTEXITCODE}: $applied" }
+            $slots = (& curl.exe -s -H "Authorization: Bearer $token" http://127.0.0.1:18787/health | ConvertFrom-Json).slots_total
+            if ($slots -ne 2) { throw "after --apply the server has $slots slots: $applied" }
+            $third = @(Servers)
+            if ($third.Count -ne 1 -or $third[0].ProcessId -eq $second[0].ProcessId) { throw "--apply did not restart the one server" }
+
             # The desktop, off until asked for: TightVNC as a service, only for
             # this machine, and its password in config.json and nowhere else.
             function Desktop { (& curl.exe -s -H "Authorization: Bearer $token" http://127.0.0.1:18787/v1/desktop) -join "" }

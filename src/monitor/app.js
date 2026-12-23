@@ -65,12 +65,20 @@ async function takeScreen(server, id, el, desktop) {
   refresh();
 }
 
+// A Windows server (0.2.51): `os` since 0.3.13, only one of them has a desktop.
+const onWindows = (s) => s?.health?.machine?.os === "windows" || !!s?.health?.desktop;
+const WINDOWS_LINE = "irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex";
+
 // An answer to what the person did: a notice in the corner (ui/core.js).
 const flash = (text, cls) => notify(text, cls || "ok");
 
 async function refresh() {
-  const r = await request("/api/state?lang=" + LANG);
-  if (r.ok) { state = r.data; stateReceivedAt = performance.now(); dismiss("local_down"); }
+  // Nothing changed since the state held: only the time comes (0.3.13).
+  const r = await request(`/api/state?lang=${LANG}${state?.tag ? `&since=${state.tag}` : ""}`);
+  if (r.ok) {
+    if (r.data.same) state.now = r.data.now; else state = r.data;
+    stateReceivedAt = performance.now(); dismiss("local_down");
+  }
   else if (r.status === 0) notify(T.local_down, "bad", { key: "local_down" });
   render();
   if (state) fetchExtra();
@@ -551,17 +559,18 @@ function detail(s) {
   </div>
   <div class="server-actions" role="group" aria-label="${esc(T.server_actions)}">
     <button type="button" class="primary" data-push-server="${id}">${esc(T.push_task)}</button>
-    ${state.web && h?.desktop ? `<button type="button" data-desktop="watch">${esc(T.desktop_watch)}</button>
+    ${state.web && state.web_screen && h?.desktop ? `<button type="button" data-desktop="watch">${esc(T.desktop_watch)}</button>
     <button type="button" data-desktop="control">${esc(T.desktop_control)}</button>` : ""}
     ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
     ${h ? `<button type="button" data-drain="${h.draining ? "false" : "true"}" data-machine="${id}">${esc(h.draining ? T.resume : T.pause)}</button>` : ""}
-    ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, state.version) : T.upgrade)}</button>` : ""}
+    ${admin ? `<button type="button" data-upgrade="1" title="${esc(onWindows(s) ? T.upgrade_windows_title : T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, state.version) : T.upgrade)}</button>` : ""}
     ${panel("tools-card", T.image_pull)}
     ${admin ? panel("server-admin-card", T.server_admin) : ""}
     <button type="button" data-edit="${id}">${esc(T.edit_server)}</button>
     <button type="button" data-share="${id}">${esc(T.share)}</button>
     <button type="button" class="danger" data-remove="${id}">${esc(T.remove)}</button>
   </div>
+  ${state.web && !state.web_screen && h?.desktop ? `<p class="small muted" id="desktop-no-url">${esc(T.desktop_no_url)}</p>` : ""}
   <div class="small muted">${esc(T.read_ages)} · ${esc([[T.age_health,s.ok_at],[T.age_repeat,s.repeats_at],[T.age_ended,s.ended_at],[T.age_diag,s.diagnostics_at]]
     .filter(([,at]) => at).map(([label,at]) => label+" "+age(at)).join(" · ") || T.pending_read)}</div>
   ${partialReadings(s).length ? `<div class="small warn">${esc(partialReadings(s).join(" · "))}</div>` : ""}
@@ -1273,6 +1282,12 @@ document.addEventListener("click", async (event) => {
     flash(r.ok ? fmt(draining ? T.paused_ok : T.resumed_ok, server) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 800);
   } else if (d.upgrade) {
+    // A Windows server updates at the machine: its line, to copy (0.3.13).
+    if (onWindows(state.servers.find((s) => s.name === selected))) {
+      if (!(await ask({ text: fmt(T.upgrade_windows, shownName(selected)), details: WINDOWS_LINE, ok: T.upgrade_windows_copy }))) return;
+      try { await navigator.clipboard.writeText(WINDOWS_LINE); flash(T.upgrade_windows_copied); } catch (_) { flash(WINDOWS_LINE, "warn"); }
+      return;
+    }
     // 0.2.68: the server updates itself, on an idle machine only.
     if (!(await ask({ text: fmt(T.confirm_upgrade, shownName(selected)), ok: T.upgrade }))) return;
     el.disabled = true;

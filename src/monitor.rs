@@ -1992,23 +1992,71 @@ pub(crate) fn lock_down(headers: &mut HeaderMap) {
 /// of its content and `no-cache`, so a browser asks again and gets a `304`
 /// with no body when it has it already; a phone does not download the
 /// stylesheet, the scripts and the texts (about 100 KB) at every visit.
+/// Compressed for a browser that takes it (0.3.13), once per file.
 pub(crate) fn static_file(request: &HeaderMap, kind: &'static str, body: &'static str) -> Response {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     body.hash(&mut hasher);
-    let tag = format!("\"{}-{:016x}\"", env!("CARGO_PKG_VERSION"), hasher.finish());
+    let hash = hasher.finish();
+    let gzip = takes_gzip(request) && body.len() >= GZIP_MIN;
+    // Each form of the file has its own tag.
+    let form = if gzip { "-gz" } else { "" };
+    let tag = format!("\"{}-{hash:016x}{form}\"", env!("CARGO_PKG_VERSION"));
+    // A proxy that compresses by itself makes the tag a weak one.
     let fresh = request
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|t| t.trim().trim_start_matches("W/") == tag)
+        });
     let kept = [
         (header::ETAG, tag),
         (header::CACHE_CONTROL, "no-cache".to_string()),
+        (header::VARY, "Accept-Encoding".to_string()),
     ];
     if fresh {
         return (StatusCode::NOT_MODIFIED, kept).into_response();
     }
-    (kept, [(header::CONTENT_TYPE, kind)], body).into_response()
+    let kind = [(header::CONTENT_TYPE, kind)];
+    if !gzip {
+        return (kept, kind, body).into_response();
+    }
+    static FILES: Mutex<BTreeMap<u64, axum::body::Bytes>> = Mutex::new(BTreeMap::new());
+    let packed = FILES
+        .lock()
+        .expect("files")
+        .entry(hash)
+        .or_insert_with(|| gzipped(body.as_bytes(), 9).into())
+        .clone();
+    (kept, kind, [(header::CONTENT_ENCODING, "gzip")], packed).into_response()
+}
+
+/// Below this a body goes as it is: compressing it saves no packet.
+const GZIP_MIN: usize = 1024;
+
+/// Whether `Accept-Encoding` names gzip, and not to refuse it (`q=0`).
+fn takes_gzip(request: &HeaderMap) -> bool {
+    let accepted = request
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    accepted.split(',').any(|one| {
+        let mut parts = one.split(';').map(str::trim);
+        parts.next() == Some("gzip")
+            && !parts.any(|p| {
+                p.strip_prefix("q=")
+                    .is_some_and(|q| q.parse::<f32>().is_ok_and(|q| q == 0.0))
+            })
+    })
+}
+
+fn gzipped(body: &[u8], level: u32) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(level));
+    // Writing to memory does not fail.
+    let _ = out.write_all(body);
+    out.finish().unwrap_or_default()
 }
 
 fn pt() -> bool {
@@ -2244,16 +2292,53 @@ async fn app_js(headers: HeaderMap) -> Response {
 }
 
 /// The hints in the page's language, which its EN/PT button may have changed.
+///
+/// `since` is the `tag` of the state the page holds (0.3.13): with nothing
+/// changed the answer is `same` and the time, not the whole fleet again. The
+/// page asks every few seconds and a server is read every `POLL_SECS`.
+/// Compressed: it names servers and jobs, and carries no token or value.
 async fn state(
     State(monitor): State<Arc<Monitor>>,
-    axum::extract::Query(query): axum::extract::Query<LangQuery>,
-) -> Json<Value> {
+    axum::extract::Query(query): axum::extract::Query<StateQuery>,
+    headers: HeaderMap,
+) -> Response {
+    use std::hash::{Hash, Hasher};
     let lang = match query.lang.as_deref() {
         Some("pt") => crate::hints::Lang::Pt,
         Some("en") => crate::hints::Lang::En,
         _ => crate::hints::lang(),
     };
-    Json(monitor.state(lang))
+    let mut state = monitor.state(lang);
+    // Both clocks out of the tag: they change every second.
+    let now = state["now"].take();
+    let report_now = state["operations"]["now"].take();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    state.to_string().hash(&mut hasher);
+    let tag = format!("{:016x}", hasher.finish());
+    if query.since.as_deref() == Some(&tag) {
+        return Json(json!({"same": true, "tag": tag, "now": now})).into_response();
+    }
+    state["now"] = now;
+    state["operations"]["now"] = report_now;
+    state["tag"] = json!(tag);
+    if !takes_gzip(&headers) {
+        return Json(state).into_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CONTENT_ENCODING, "gzip"),
+            (header::VARY, "Accept-Encoding"),
+        ],
+        gzipped(state.to_string().as_bytes(), 4),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct StateQuery {
+    lang: Option<String>,
+    since: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -7853,6 +7938,103 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(state.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    /// 0.3.13: compressed for who takes it, and the state is not sent again
+    /// while nothing changed.
+    #[tokio::test]
+    async fn answers_are_compressed_and_an_unchanged_state_is_not_sent_again() {
+        use http_body_util::BodyExt;
+        use std::io::Read;
+        for (accepts, taken) in [
+            ("gzip, deflate, br", true),
+            ("br;q=1.0, gzip;q=0.5", true),
+            ("gzip;q=0", false),
+            ("gzip; q=0.0, br", false),
+            ("br", false),
+            ("", false),
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(accepts));
+            assert_eq!(takes_gzip(&h), taken, "{accepts}");
+        }
+        assert!(!takes_gzip(&HeaderMap::new()));
+
+        let app = router(Monitor::open(&temp_dir("gzip"), None).unwrap());
+        let zipped = |path: &str| {
+            let mut request = local("GET", path, None);
+            request
+                .headers_mut()
+                .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+            request
+        };
+        let open = |bytes: &[u8]| {
+            let mut text = String::new();
+            flate2::read::GzDecoder::new(bytes)
+                .read_to_string(&mut text)
+                .unwrap();
+            text
+        };
+        let plain = app
+            .clone()
+            .oneshot(local("GET", "/app.js", None))
+            .await
+            .unwrap();
+        assert!(!plain.headers().contains_key(header::CONTENT_ENCODING));
+        let packed = app.clone().oneshot(zipped("/app.js")).await.unwrap();
+        assert_eq!(packed.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(packed.headers()[header::VARY], "Accept-Encoding");
+        assert_ne!(
+            packed.headers()[header::ETAG],
+            plain.headers()[header::ETAG]
+        );
+        let tag = packed.headers()[header::ETAG].to_str().unwrap().to_string();
+        let body = packed.into_body().collect().await.unwrap().to_bytes();
+        let source = include_str!("monitor/app.js");
+        assert!(body.len() * 3 < source.len(), "{}", body.len());
+        assert_eq!(open(&body), source);
+        // As a proxy that compresses says it.
+        let mut again = zipped("/app.js");
+        again.headers_mut().insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_str(&format!("W/{tag}")).unwrap(),
+        );
+        let again = app.clone().oneshot(again).await.unwrap();
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+
+        let whole = app
+            .clone()
+            .oneshot(zipped("/api/state?lang=en"))
+            .await
+            .unwrap();
+        assert_eq!(whole.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(whole.headers()[header::CACHE_CONTROL], "no-store");
+        let body = whole.into_body().collect().await.unwrap().to_bytes();
+        let whole: Value = serde_json::from_str(&open(&body)).unwrap();
+        let (_, plain) = answer(&app, local("GET", "/api/state?lang=en", None)).await;
+        assert_eq!(whole["tag"], plain["tag"]);
+        assert!(plain["now"].is_i64() && plain["servers"].is_array());
+        assert!(plain["operations"]["now"].is_i64());
+        // A second later nothing but the clocks changed.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let since = format!(
+            "/api/state?lang=en&since={}",
+            plain["tag"].as_str().unwrap()
+        );
+        let (_, same) = answer(&app, local("GET", &since, None)).await;
+        assert_eq!(same["same"], true);
+        assert!(same["now"].is_i64());
+        assert_eq!(same.as_object().unwrap().len(), 3, "{same}");
+        // Anything else, and it comes whole again.
+        let (_, kept) = answer(
+            &app,
+            local("POST", "/api/kv", Some(json!({"name": "A", "value": "b"}))),
+        )
+        .await;
+        assert_eq!(kept["ok"], true, "{kept}");
+        let (_, whole) = answer(&app, local("GET", &since, None)).await;
+        assert_ne!(whole["tag"], plain["tag"]);
+        assert!(whole["servers"].is_array());
     }
 
     #[test]

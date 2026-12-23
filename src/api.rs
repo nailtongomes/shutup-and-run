@@ -4543,6 +4543,7 @@ pub(crate) mod tests {
         assert_eq!(status, StatusCode::OK);
         let machine = &health["machine"];
         assert_eq!(machine["profile"], "server");
+        assert_eq!(machine["os"], "linux");
         assert_eq!(machine["disk_free_bytes"], 100 * GIB);
         assert_eq!(machine["min_free_disk_bytes"], 20 * GIB);
         assert_eq!(machine["memory_total_bytes"], 16 * GIB);
