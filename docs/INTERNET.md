@@ -1,5 +1,9 @@
 # Internet sharing: lend only the PC's connection
 
+[All docs](README.md) · [Everyday commands](COMMANDS.md)
+
+**Contents:** [The choice](#the-choice) · [The operator: the relay](#the-operator-the-relay) · [TLS and certificates](#tls-and-certificates) · [The client's PC](#the-clients-pc) · [Android: a phone in Termux](#android-a-phone-in-termux) · [What it respects](#what-it-respects) · [Bytes](#bytes) · [Reconnection and what keeps it working](#reconnection-and-what-keeps-it-working) · [How many at once](#how-many-at-once) · [A task that goes out through a client's connection](#a-task-that-goes-out-through-a-clients-connection) · [Examples: curl, requests, Selenium, Playwright, Puppeteer, Node, n8n](#examples-curl-requests-selenium-playwright-puppeteer-node-n8n) · [A test from another network](#a-test-from-another-network) · [Risks and what is left out](#risks-and-what-is-left-out) · [Next, for security](#next-for-security)
+
 A PC that cannot run containers (no WSL, too little memory, a weak machine) can still lend its **internet connection**. The operator's containers run in a datacenter; their requests and their Chrome leave through the client's home connection, so a court's or a site's system sees the client's residential IP, not the datacenter's.
 
 ```

@@ -1,0 +1,62 @@
+# VM Windows: scripts e área de trabalho
+
+[Runbooks](README.md)
+
+**Quando:** o trabalho precisa do Windows (um programa de desktop, Excel, um certificado) ou você quer entrar na máquina pelo painel web, sem AnyDesk nem TeamViewer. Serve para uma VM **sua**, no Proxmox por exemplo.
+
+**Precisa de:** um relay seu no monitor. Para ver a tela, o [painel web](painel-web.md) com o segundo endereço (`MONITOR_SCREEN_URL`).
+
+> **`SHUTUP_AND_RUN_DESKTOP` sozinho não instala.** Numa VM nova, só essa variável com a linha de instalação para com um erro que pede `SHUTUP_AND_RUN_PROFILE=server`. A linha completa vem do monitor, no passo 2.
+
+## Passos
+
+1. Na VM, deixe o logon automático ligado para o usuário que vai rodar os scripts. O servidor roda na sessão dele.
+2. No painel ou no monitor, no cartão do relay, clique em **+ Novo servidor**:
+   - informe um nome (`vm-windows-1`);
+   - marque **É uma máquina Windows**;
+   - marque **Abrir a área de trabalho dela pelo painel web**, se quiser a tela;
+   - em endereços dos scripts, informe a pasta deles (`https://scripts.example.com/rpa/`). Deixe vazio se a VM é só para a tela.
+3. Clique em **Gerar a linha** e copie na hora: ela aparece uma vez e leva segredos.
+4. Na VM, abra o **PowerShell** normal, com esse usuário, e cole a linha. O Windows pede um administrador uma vez, para instalar o TightVNC.
+
+## Confira
+
+- A instalação termina com `desktop: ready`.
+- `shutup-and-run doctor` não tem linha com falha.
+- No painel, a página do servidor tem **Ver tela** e **Controlar tela**.
+
+## Se já é um servidor e falta a tela
+
+```powershell
+$env:SHUTUP_AND_RUN_DESKTOP = "1"
+irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
+```
+
+A mesma linha conserta uma instalação da tela que ficou pela metade.
+
+## Rodar um script
+
+Envie uma tarefa com o endereço do script no lugar da imagem:
+
+```json
+{"image": "https://scripts.example.com/rpa/importar-notas.py",
+ "command": ["--dia", "2026-01-31"], "timeout_secs": 1800}
+```
+
+O endereço precisa estar na lista permitida. `.py` pede o Python instalado; `.ps1`, `.cmd`, `.bat` e `.exe` não. Quando o script termina, tudo o que ele abriu é encerrado. Para repetir ou agendar: [publicar e repetir](robo.md).
+
+## Se falhar
+
+| O que aparece | Faça |
+| --- | --- |
+| `goes with SHUTUP_AND_RUN_PROFILE=server` | A máquina ainda não é um servidor: use a linha de **+ Novo servidor**. |
+| `this PC runs the WSL worker` | Esse PC já é um worker de cliente. Um servidor Windows precisa ser outra máquina. |
+| `DESKTOP_NOT_AVAILABLE` | O TightVNC está parado ou sumiu. Rode a linha da tela de novo. |
+| `DESKTOP_NO_SESSION` | Não há ninguém logado. Entre pelo console do Proxmox e ligue o logon automático. |
+| A tela parou depois de fechar o RDP | Feche e abra a tela de novo no painel. |
+| `PYTHON_NOT_FOUND` | Instale o Python, ou aponte: `shutup-and-run config set python C:\venv\Scripts\python.exe --apply`. |
+| Sem botões de tela no painel | O painel está sem `MONITOR_SCREEN_URL`: [painel web](painel-web.md). |
+
+Quem controla a tela controla a máquina inteira. Por isso só o administrador do painel a abre, nunca um link de cliente.
+
+Detalhes: [SERVER.md, servidor Windows](../SERVER.md#a-windows-server-scripts-no-wsl-0251) e [a área de trabalho](../SERVER.md#its-desktop-on-the-web-panel-0312).

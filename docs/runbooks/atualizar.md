@@ -1,0 +1,62 @@
+# Atualizar tudo
+
+[Runbooks](README.md)
+
+**Quando:** saiu uma versão nova ([releases](https://github.com/nailtongomes/shutup-and-run/releases)). O monitor diz o que está desatualizado.
+
+**A ordem:** relay, painel e monitor, servidores, PCs de clientes.
+
+## 1. Relay
+
+Na pasta do relay, troque a versão na linha `image:` do `compose.yml` e rode:
+
+```bash
+sudo docker compose up -d
+sudo docker compose logs relay | head -3     # a primeira linha diz a versão
+```
+
+Os PCs reconectam sozinhos em segundos. Sem Docker: `sudo shutup-and-run upgrade`.
+
+## 2. Painel web e monitor
+
+Painel: na pasta dele, troque a versão em `image:` e rode `docker compose up -d`. Os dados ficam no volume.
+
+Monitor no seu PC Windows: rode a linha de instalação de novo.
+
+```powershell
+irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
+```
+
+## 3. Servidores Linux
+
+No monitor, um de cada vez:
+
+1. **Pausar servidor** e espere esvaziar.
+2. **Atualizar**. Ele volta a responder em cerca de um minuto.
+3. Confira a versão no cartão e clique em **Retomar servidor**.
+
+Ou na máquina: `sudo shutup-and-run upgrade`. Se a versão nova não responde, a anterior volta sozinha.
+
+## 4. Servidores Windows
+
+A atualização encerra os scripts em andamento, então **pause e espere esvaziar**. O botão **Atualizar** dá a linha: rode-a na VM, no PowerShell, com o usuário que fica logado. A configuração e o token ficam.
+
+Depois, clique em **Retomar servidor**, se ele ainda estiver pausado.
+
+## 5. PCs de clientes
+
+O cliente roda a linha de instalação que já recebeu, quando puder. Ela mantém a configuração. Num PC que só empresta a internet é igual.
+
+## Confira
+
+Todos os cartões mostram a mesma versão, e o `doctor` de cada máquina não tem linha com falha.
+
+## Se falhar
+
+| O que aparece | Faça |
+| --- | --- |
+| `JOBS_RUNNING` | Ainda há tarefa rodando. Pause e espere. |
+| `UPGRADE_UNKNOWN` | O servidor não alcança o github.com. Confira a rede dele. |
+| `UPGRADE_UNAVAILABLE` | Atualize na própria máquina: `sudo shutup-and-run upgrade`. |
+| A atualização não terminou | `journalctl -u shutup-and-run-upgrade` no servidor. |
+| `VERSION_MISMATCH` num PC com WSL | `shutup-and-run wsl update` |

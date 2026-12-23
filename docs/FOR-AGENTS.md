@@ -579,7 +579,7 @@ route gives a server's token (only **Secrets**, by name, when a person asks).
   with `{run}` in it (a new value per push), sending again starts new jobs. After
   a lost answer, send again only with the same `job_key`.
 - **Fix a repeat** (`POST /api/repeats/environment/save`, the **Fix** dialog,
-  [contract](INTEGRATION-CONTRACT.md#edit-an-existing-repeats-environment-0.3.3)):
+  [contract](INTEGRATION-CONTRACT.md#edit-an-existing-repeats-environment-033)):
   `POST /api/repeats/environment` has `environment.env` (0.3.11): each variable's
   value, a stored one as `{{kv.NAME}}`; send only what changes. After a lost
   answer, read it again and compare the

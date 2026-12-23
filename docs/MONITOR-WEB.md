@@ -1,4 +1,8 @@
-# The monitor as a web panel (0.2.56; screens and permissions 0.2.57; links bound to their server and the analysis link 0.2.58; observation 0.2.59; repeats and Reuse 0.2.60; the host and Secrets 0.2.61; signs of life 0.2.65; next runs on a client's link 0.2.68; AI agents 0.3.10; a Windows server's desktop 0.3.12)
+# The monitor as a web panel
+
+[All docs](README.md) · [The monitor](MONITOR.md)
+
+**Contents:** [Start it](#start-it) · [A link for a client](#a-link-for-a-client) · [Security](#security) · [How big](#how-big) · [Commands](#commands) · [Editing recurring environment variables](#editing-recurring-environment-variables-033) · [Automations](#automations-033)
 
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 

@@ -379,7 +379,7 @@ if ($Profile_ -and $Profile_ -ne "server") { throw "SHUTUP_AND_RUN_PROFILE must 
 # A server's config already here makes this run its update.
 $Server = ($Profile_ -eq "server") -or (Test-Path $ServerConfig)
 if ($env:SHUTUP_AND_RUN_DESKTOP -eq "1" -and -not $Server) {
-    throw "SHUTUP_AND_RUN_DESKTOP goes with SHUTUP_AND_RUN_PROFILE=server"
+    throw "SHUTUP_AND_RUN_DESKTOP goes with SHUTUP_AND_RUN_PROFILE=server: this machine is not a server yet. In the monitor, on the relay's card, press + New server, tick Windows and its desktop, and paste here the whole line it gives. Nothing was installed."
 }
 if (($env:SHUTUP_AND_RUN_REACH -or $env:SHUTUP_AND_RUN_API_TOKEN) -and -not $Server) {
     throw "SHUTUP_AND_RUN_REACH and SHUTUP_AND_RUN_API_TOKEN go with SHUTUP_AND_RUN_PROFILE=server"

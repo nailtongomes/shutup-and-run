@@ -1,0 +1,54 @@
+# O monitor: seus servidores e relays numa página
+
+[English](MONITOR.md) · [Toda a documentação](README.pt-BR.md)
+
+`shutup-and-run monitor` é uma página no seu próprio PC (`http://127.0.0.1:8789`) que lê seus servidores com os tokens deles e seus relays com o do operador. Nada é aberto num servidor por causa dela. A mesma página num servidor seu, atrás do seu proxy reverso, é o [painel web](MONITOR-WEB.md).
+
+```
+shutup-and-run monitor        # em primeiro plano; Ctrl+C para
+shutup-and-run monitor on     # Windows: agora e a cada logon, com um atalho
+shutup-and-run monitor off
+```
+
+![O monitor: os números da frota, o trabalho de cada servidor no seu cartão, o selecionado com as tarefas rodando agora e as repetições; as encerradas recolhidas numa linha](screenshots/pt-monitor.png)
+
+## O que se faz nele
+
+| Para | Use |
+| --- | --- |
+| Ver todos os servidores de uma vez | Nenhum servidor escolhido: o que roda em todos e o que falhou na última hora. Um número no topo filtra os servidores. |
+| Enviar uma tarefa, ou muitas | **Empurrar tarefa** no cartão do servidor. Um modelo guarda o pedido para a próxima vez; **Reaproveitar** traz de volta o de uma tarefa já enviada. |
+| Fazer uma tarefa voltar sozinha | **+ Repetir** (depois de cada execução) ou **+ Agendar (cron)** (em horários marcados), no formulário de envio. |
+| Mudar uma repetição | **Corrigir**: imagem, comando, limites ou ambiente, na próxima execução ou agora, sem pará-la. |
+| Ler o que uma tarefa imprimiu | **Log**, ao vivo enquanto ela roda, com **Copiar para IA**. |
+| Passar um captcha, um segundo fator ou uma janela | **Assumir controle** da tela da tarefa. A imagem serve noVNC: `rpa-worker-selenium` com `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1` no env. |
+| Pôr uma máquina sem porta aberta | **+ Novo servidor** no cartão de um relay dá a linha de instalação, Linux ou Windows. |
+| Atualizar um servidor | **Atualizar** no cartão, sem tarefa rodando. Um servidor Windows recebe a linha para rodar na máquina. |
+| Deixar segredos fora dos pedidos | **Valores**: o pedido diz `{{kv.NOME}}`. |
+| Mudar de PC | **Salvar snapshot**, com senha, e **Restaurar snapshot** no outro. |
+| Dar ao cliente um monitor dele | **Compartilhar com o cliente**: um arquivo com aquele servidor, o token e os modelos dele, selado com senha. |
+
+Dê um nome a cada robô com `COMPUTERNAME` no env: é assim que o monitor e o link do cliente o mostram.
+
+O que cada parte lê e escreve, e a segurança: [SERVER.md](SERVER.md#watching-from-your-pc-shutup-and-run-monitor). Os códigos e o próximo passo de cada um: [FOR-AGENTS.md](FOR-AGENTS.md#codes-and-hints).
+
+## Relays de internet
+
+A página também lista os PCs que emprestam a conexão: de onde cada um conecta, quantos contêineres o usam, qual está em espera e qual está fora, com a instalação de um PC novo em uma linha ([SERVIDOR.pt-BR.md](SERVIDOR.pt-BR.md)).
+
+![Relays de internet no monitor: quatro PCs, três conectados com endereço, conexões, contêineres e bytes, um fora há 26 horas](screenshots/pt-monitor-relays.png)
+
+## O painel web
+
+O monitor num servidor seu, para abrir de qualquer lugar ([montagem](runbooks/painel-web.md), [todos os detalhes](MONITOR-WEB.md)). Você entra com uma credencial de administrador, e cada acesso fica registrado por 30 dias. Ele acrescenta:
+
+- **Um link para o cliente**: as tarefas em execução de um servidor, com o que você marcar: próximas execuções, antecipar uma repetição, o log, ver ou controlar a tela, cancelar. Sem instalar nada e sem token na mão dele.
+- **A área de trabalho de um servidor Windows**: ver ou controlar, só para o administrador.
+- **Agentes de IA**: um servidor MCP só de leitura em `/mcp`, para o Claude, o Claude Code ou o n8n responder "o que falhou hoje e por quê?".
+- **Sinais de vida**: scripts em máquinas que você não controla avisam que rodaram com uma linha.
+- **Um link para acompanhar uma execução**: `{watch}` no env de um envio vira um link só daquela tarefa.
+- **Um link de análise**: um novo por dia, com contagens e pseudônimos, para uma ferramenta ou uma IA.
+
+Nos dois, **Observação** avisa cedo o que um servidor que ainda responde pode esconder (processador que nenhuma tarefa explica, disco acabando, imagem nunca vista), e **Segredos** mostra e copia, a pedido, cada Valor e o token de cada servidor.
+
+As imagens vêm de uma cena inventada, `scripts/monitor-screenshots.sh`.

@@ -1,5 +1,9 @@
 # Seu servidor: o relay para emprestar a internet dos clientes
 
+[Toda a documentação](README.pt-BR.md) · [Comandos do dia a dia](COMMANDS.pt-BR.md)
+
+**Conteúdo:** [Por que um servidor](#por-que-um-servidor) · [Produção numa VPS, do zero](#produção-numa-vps-do-zero-docker-cloudflare-caddy) · [O tamanho do servidor](#o-tamanho-do-servidor) · [Montar, passo a passo](#montar-passo-a-passo) · [A URL de poll diz onde está o relay](#a-url-de-poll-diz-onde-está-o-relay) · [O teste de dois minutos](#o-teste-de-dois-minutos) · [Abuso: observar, suspender, liberar](#abuso-observar-suspender-liberar) · [Atualizar, trocar senhas e remover](#atualizar-trocar-senhas-e-remover) · [O monitor no mesmo servidor, como painel web](#o-monitor-no-mesmo-servidor-como-painel-web-0256-telas-e-permissões-0257) · [Tarefas em outro servidor](#tarefas-em-outro-servidor) · [Quando algo não funciona](#quando-algo-não-funciona) · [Segurança, em uma linha](#segurança-em-uma-linha) · [Automações no monitor](#automações-no-monitor-033)
+
 Este guia é para você, operador: o servidor que recebe as conexões dos PCs dos clientes e por onde suas tarefas saem com o IP da casa de cada cliente. Os detalhes técnicos, as escolhas e os riscos estão em [INTERNET.md](INTERNET.md).
 
 ## Por que um servidor

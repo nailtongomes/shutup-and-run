@@ -1,6 +1,6 @@
 # Handoff
 
-Notes for someone reading this repository for the first time, including another model asked to review it. The product decisions are in [DECISIONS.md](DECISIONS.md). The operator agreement is in [CONVENTIONS.md](CONVENTIONS.md). Behavior for callers is in [README.md](../README.md) and [SECURITY.md](../SECURITY.md).
+Notes for someone reading this repository for the first time, including another model asked to review it. The product decisions are in [DECISIONS.md](DECISIONS.md). The operator agreement is in [CONVENTIONS.md](CONVENTIONS.md). Behavior for callers is in [API.md](API.md), [CONFIGURATION.md](CONFIGURATION.md) and [SECURITY.md](../SECURITY.md).
 
 ## What this is
 
@@ -149,7 +149,7 @@ Each heading in [DECISIONS.md](DECISIONS.md) is the context, the choice, and the
 - [Push, no queue](DECISIONS.md#push-no-queue). `429` and `503` are the failover signals.
 - [Slots come from Docker labels](DECISIONS.md#slots-come-from-docker-labels). One process mutex. Two processes can overshoot.
 - [Idempotency is `job_key`, on one machine](DECISIONS.md#idempotency-is-job_key-on-one-machine). A failed pull or start keeps the key.
-- [202 before the pull](DECISIONS.md#202-before-the-pull) and [No cancel call](DECISIONS.md#no-cancel-call).
+- [202 before the pull](DECISIONS.md#202-before-the-pull) and [No cancel call](DECISIONS.md#no-cancel-call-until-0234).
 - [A machine someone else lends](DECISIONS.md#a-machine-someone-else-lends).
 - [Every route requires the bearer token](DECISIONS.md#every-route-requires-the-bearer-token) and [Three failures, then 48 hours](DECISIONS.md#three-failures-then-48-hours).
 - [Public IP and TLS in the binary](DECISIONS.md#public-ip-and-tls-in-the-binary). Plain HTTP is opt-in.

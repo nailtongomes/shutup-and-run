@@ -7,6 +7,7 @@
 # - every variable compose.yml names is in .env.example, set or commented;
 # - every picture a Markdown or HTML file names by a relative path is there,
 #   and the project's page (site/, scripts/build-site.sh) builds whole;
+# - every link between Markdown files leads to a file and a heading that exist;
 # - every file of rules in docs/agents/ is named in AGENTS.md;
 # - a release is not published before its commit's CI passed.
 # The workflows are read by actionlint, in the same CI job.
@@ -57,6 +58,47 @@ for doc in pathlib.Path(".").rglob("*"):
 sys.exit(bad)
 PY
 
+# Every link a Markdown file makes to a file or heading of the repository
+# leads somewhere: the headings are GitHub's anchors.
+python3 -I - <<'PY' || fail "a link leads nowhere"
+import functools, pathlib, re, subprocess, sys, unicodedata, urllib.parse
+
+def slug(heading):
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", heading).strip().lower()
+    return "".join(c for c in text if c in " -_" or c.isalnum() or unicodedata.category(c) == "Mn").replace(" ", "-")
+
+def prose(path):
+    return re.sub(r"^( *)```.*?^\1```", "", path.read_text(encoding="utf-8"), flags=re.M | re.S)
+
+@functools.cache
+def anchors(path):
+    seen, out = {}, set()
+    for heading in re.findall(r"^#{1,6} +(.+?) *$", prose(path), re.M):
+        name = slug(heading)
+        n = seen.get(name, 0)
+        seen[name] = n + 1
+        out.add(f"{name}-{n}" if n else name)
+    return out
+
+bad = 0
+for name in subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "*.md"], text=True).split("\n"):
+    doc = pathlib.Path(name)
+    if not name or not doc.is_file():
+        continue
+    for ref in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"`[^`\n]*`", "", prose(doc))):
+        if re.match(r"[a-z]+:", ref):
+            continue
+        path, _, anchor = urllib.parse.unquote(ref).partition("#")
+        target = doc.parent / path if path else doc
+        if not target.exists():
+            print(f"lint-config: {doc} links {ref}, which is not there", file=sys.stderr)
+            bad = 1
+        elif anchor and target.suffix == ".md" and anchor not in anchors(target.resolve()):
+            print(f"lint-config: {doc} links {ref}: no such heading", file=sys.stderr)
+            bad = 1
+sys.exit(bad)
+PY
+
 # AGENTS.md is the index of the rules by area: one it does not name is not read.
 for file in docs/agents/*.md; do
   grep -qF "($file)" AGENTS.md || fail "AGENTS.md does not name $file"
@@ -86,4 +128,4 @@ fi
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi
-echo "lint-config: JSON, compose files, .env.example and pictures agree"
+echo "lint-config: JSON, compose files, .env.example, pictures and links agree"
