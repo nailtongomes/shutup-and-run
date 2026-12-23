@@ -176,8 +176,8 @@ fn answer_to(mut challenge: [u8; 16], password: &str) -> [u8; 16] {
         *to = from.reverse_bits();
     }
     let cipher = des::Des::new(&key.into());
-    for block in challenge.chunks_exact_mut(8) {
-        cipher.encrypt_block(block.try_into().expect("8 bytes"));
+    for block in challenge.as_chunks_mut::<8>().0 {
+        cipher.encrypt_block(block.into());
     }
     challenge
 }
