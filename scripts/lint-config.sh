@@ -6,7 +6,8 @@
 #   example does not give is found here, not on the operator's server;
 # - every variable compose.yml names is in .env.example, set or commented;
 # - every picture a Markdown or HTML file names by a relative path is there,
-#   and the project's page (site/, scripts/build-site.sh) builds whole.
+#   and the project's page (site/, scripts/build-site.sh) builds whole;
+# - a release is not published before its commit's CI passed.
 # The workflows are read by actionlint, in the same CI job.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -54,6 +55,13 @@ for doc in pathlib.Path(".").rglob("*"):
             bad = 1
 sys.exit(bad)
 PY
+
+# A release is built while main's CI runs; only this `needs` holds its publishing.
+release=.github/workflows/release.yml
+if ! grep -A1 -E '^  publish:$' "$release" | grep -qE 'needs: \[.*\bci\b.*\]' \
+  || ! grep -A20 -E '^  ci:$' "$release" | grep -q 'scripts/wait-ci.sh'; then
+  fail "$release: publish does not wait for this commit's CI"
+fi
 
 site=$(mktemp -d)
 bash scripts/build-site.sh "$site/out" >/dev/null || fail "the project's page names a file it lacks"
