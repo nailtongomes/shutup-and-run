@@ -1,0 +1,27 @@
+<header class="top">
+  <h1><span id="name"></span> <span class="muted" data-t="desktop"></span></h1>
+  <nav>
+    <span id="state" class="small muted" role="status"></span>
+    <button id="text" type="button" class="small" data-t="text" hidden></button>
+    <button id="cad" type="button" class="small" hidden>Ctrl+Alt+Del</button>
+    <button id="full" type="button" class="small" data-t="full"></button>
+    <button id="end" type="button" class="small danger" data-t="end"></button>
+  </nav>
+</header>
+<main class="desktop">
+  <div id="desk"></div>
+  <div id="over" class="card narrow" hidden>
+    <p id="why"></p>
+    <p class="small muted" data-t="again_note"></p>
+    <button id="again" type="button" class="primary" data-t="again"></button>
+  </div>
+</main>
+<dialog id="text-dialog">
+  <h2 data-t="text_title"></h2>
+  <p class="small muted" data-t="text_note"></p>
+  <textarea id="text-value" rows="6" spellcheck="false" autocomplete="off"></textarea>
+  <div class="actions">
+    <button id="text-put" type="button" data-t="text_put"></button>
+    <button id="text-type" type="button" class="primary" data-t="text_type"></button>
+  </div>
+</dialog>

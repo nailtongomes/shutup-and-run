@@ -192,3 +192,14 @@ Na sessão 0 (a tarefa no boot, como SYSTEM) e numa sessão de Área de Trabalho
 - [ ] **VM já instalada.** Como administrador, `shutup-and-run internet on --lend-on-presenting --wait 60`: conecta com o mesmo id e a mesma senha (o monitor não pede nova aprovação) e a espera some; `shutup-and-run internet on --wait 60` sozinho volta a esperar numa tela cheia.
 - [ ] **PC de pessoa.** Num PC com a linha comum, uma apresentação do PowerPoint (F5) ainda põe o PC em espera com `USER_PRESENTING`.
 - [ ] **Worker.** `shutup-and-run config set lend_on_presenting true --apply` (ou a caixa **Emprestar também em apresentação ou tela cheia** na página): com um vídeo em tela cheia, os polls continuam.
+
+## 0.3.12: a área de trabalho de um servidor Windows no painel web
+
+O CI instala o TightVNC pela linha no runner do Windows e confere `GET /v1/desktop`. O que só uma VM de verdade mostra ([SERVER.md](SERVER.md#its-desktop-on-the-web-panel-0312)):
+
+- [ ] **Instalação.** Com a linha de **+ Novo servidor** (Windows e área de trabalho marcados), num PowerShell sem administrador: o Windows pede o administrador uma vez, a linha termina com `health: ok`, e `shutup-and-run doctor` não reclama da área de trabalho.
+- [ ] **Só a própria máquina.** De outro computador da rede, a porta 5900 da VM não responde.
+- [ ] **Assistir e controlar.** No painel, **Ver tela** mostra o robô com o navegador aberto e não aceita o mouse; **Controlar tela** aceita mouse, teclado, acentos, **Texto** e Ctrl+Alt+Del.
+- [ ] **Bloqueio e UAC.** Com a tela bloqueada, a tela de login aparece e aceita a senha; um pedido de administrador aparece e pode ser respondido.
+- [ ] **Reinício.** Com logon automático, depois de reiniciar a VM a tela volta a abrir sem ninguém tocar nela.
+- [ ] **RDP.** Com uma sessão RDP aberta, a tela mostra o login; fechada a sessão e com o usuário de volta ao console, mostra a área de trabalho.

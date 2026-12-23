@@ -70,6 +70,11 @@
 # logon task shutup-and-run-server, and checks /health. Run it again to
 # update or to restart on a changed config: it ends the server, and the
 # scripts running then are reported `interrupted`.
+# To open this machine's desktop from the owner's web panel (0.3.12), add
+# $env:SHUTUP_AND_RUN_DESKTOP = "1": it installs TightVNC as a service that
+# only this machine itself reaches (127.0.0.1:5900), with a password of its
+# own kept in config.json, and turns `desktop_view` on. Windows asks for an
+# administrator. A VNC server already here is left as it is.
 #
 # Or let the poll URL say where the relay is (docs/INTEGRATION-CONTRACT.md,
 # "Internet discovery"): the person's yes, and the URL, nothing else:
@@ -149,6 +154,70 @@ function New-Secret([int]$Bytes) {
     return -join ($B | ForEach-Object { $_.ToString("x2") })
 }
 
+# TightVNC, for `desktop_view`: this release, checked, and no other.
+$VncUrl = "https://www.tightvnc.com/download/2.8.91/tightvnc-2.8.91-gpl-setup-64bit.msi"
+$VncSha = "1e62d0c6a61ea0cbe8427c1ed4a926e84c53b0da85bf97056bd2261a88ac8bf8"
+
+# The desktop of a Windows server (SHUTUP_AND_RUN_DESKTOP=1), before the
+# server starts on the config it changes. TightVNC runs as a service, so it
+# shows the sign-in and the lock screen and an administrator's prompt too; it
+# listens on loopback only, with no firewall exception and no web page.
+function Install-Desktop {
+    $Cfg = Get-Content -Raw $ServerConfig | ConvertFrom-Json
+    if ($Cfg.desktop_view) {
+        Write-Host "desktop: already on in $ServerConfig"
+        return
+    }
+    $Busy = @(Get-NetTCPConnection -State Listen -LocalPort 5900 -ErrorAction SilentlyContinue).Count -gt 0
+    if ($Busy -or (Get-Service tvnserver -ErrorAction SilentlyContinue)) {
+        Write-Host "desktop: a VNC server is here already (TightVNC's service, or port 5900), and was left as it is. To use it:"
+        Write-Host "  let it take connections from this machine (loopback only), then"
+        Write-Host "  shutup-and-run config set desktop_password ITS_PASSWORD"
+        Write-Host "  shutup-and-run config set desktop_view true"
+        Write-Host "  and run this install line again."
+        return
+    }
+    $Msi = Join-Path ([IO.Path]::GetTempPath()) ("tightvnc-" + [Guid]::NewGuid().ToString("N") + ".msi")
+    try {
+        Write-Host "downloading $VncUrl"
+        Invoke-WebRequest -Uri $VncUrl -OutFile $Msi -UseBasicParsing
+        $Actual = (Get-FileHash -Algorithm SHA256 $Msi).Hash.ToLower()
+        if ($Actual -ne $VncSha) { throw "checksum mismatch for TightVNC (expected $VncSha, got $Actual): it was not installed" }
+        # Eight characters, the most VNC takes: letters and digits.
+        $B = New-Object byte[] 6
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($B)
+        $Password = [Convert]::ToBase64String($B).Replace("+", "x").Replace("/", "y")
+        $Options = @("/i", "`"$Msi`"", "/quiet", "/norestart", "ADDLOCAL=Server",
+            "SERVER_REGISTER_AS_SERVICE=1", "SERVER_ADD_FIREWALL_EXCEPTION=0", "SERVER_ALLOW_SAS=1",
+            "SET_USEVNCAUTHENTICATION=1", "VALUE_OF_USEVNCAUTHENTICATION=1",
+            "SET_PASSWORD=1", "VALUE_OF_PASSWORD=$Password",
+            "SET_ALLOWLOOPBACK=1", "VALUE_OF_ALLOWLOOPBACK=1",
+            "SET_LOOPBACKONLY=1", "VALUE_OF_LOOPBACKONLY=1",
+            "SET_ACCEPTHTTPCONNECTIONS=1", "VALUE_OF_ACCEPTHTTPCONNECTIONS=0",
+            "SET_REMOVEWALLPAPER=1", "VALUE_OF_REMOVEWALLPAPER=0")
+        $Admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        $How = @{ FilePath = (Join-Path $env:WINDIR "System32\msiexec.exe"); ArgumentList = $Options; Wait = $true; PassThru = $true }
+        if (-not $Admin) {
+            Write-Host "desktop: Windows asks for an administrator, to install TightVNC"
+            $How.Verb = "RunAs"
+        }
+        $Code = (Start-Process @How).ExitCode
+        # 3010: installed, and a restart is due some time.
+        if ($Code -ne 0 -and $Code -ne 3010) { throw "TightVNC's installer exited $Code" }
+        & $Exe config set desktop_password $Password | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "shutup-and-run config set desktop_password exited $LASTEXITCODE" }
+        & $Exe config set desktop_view true | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "shutup-and-run config set desktop_view exited $LASTEXITCODE" }
+        Write-Host "desktop: TightVNC installed, on this machine's loopback only; the web panel opens it"
+    } catch {
+        # The server is worth more than its desktop: said, and the install goes on.
+        Write-Host "WARNING: the desktop was not turned on: $_"
+        Write-Host "  run this install line again, with `$env:SHUTUP_AND_RUN_DESKTOP = `"1`"."
+    } finally {
+        Remove-Item -Force -ErrorAction SilentlyContinue $Msi
+    }
+}
+
 # A Windows server: its config.json once, its logon task, /health. The .exe
 # checks every value (`config validate`, `config set`) and prints no secret.
 function Install-Server {
@@ -199,6 +268,8 @@ function Install-Server {
         if ($LASTEXITCODE -ne 0) { throw "SHUTUP_AND_RUN_REACH was refused: shutup-and-run config set reach exited $LASTEXITCODE" }
     }
 
+    if ($env:SHUTUP_AND_RUN_DESKTOP -eq "1") { Install-Desktop }
+
     # At the logon of this user, under a console host with no window, as the
     # WSL worker's task: `schtasks /SC ONLOGON` would need an administrator.
     $User = $env:USERDOMAIN + "\" + $env:USERNAME
@@ -248,7 +319,8 @@ function Install-Server {
     if ($Placeholder) {
         Write-Host ""
         Write-Host "WARNING: SHUTUP_AND_RUN_ALLOWLIST was not set. The allowlist is the placeholder"
-        Write-Host "  https://scripts.example.com/rpa/, which is not yours. No job of yours will start."
+        Write-Host "  https://scripts.example.com/rpa/, which is not yours. No job of yours will start"
+        Write-Host "  (fine for a machine that is here only for its desktop)."
         Write-Host "  shutup-and-run config set allowlist https://your-scripts.example/rpa/, then run this install line again."
     }
 }
@@ -257,6 +329,9 @@ $Profile_ = "$env:SHUTUP_AND_RUN_PROFILE"
 if ($Profile_ -and $Profile_ -ne "server") { throw "SHUTUP_AND_RUN_PROFILE must be server, or unset" }
 # A server's config already here makes this run its update.
 $Server = ($Profile_ -eq "server") -or (Test-Path $ServerConfig)
+if ($env:SHUTUP_AND_RUN_DESKTOP -eq "1" -and -not $Server) {
+    throw "SHUTUP_AND_RUN_DESKTOP goes with SHUTUP_AND_RUN_PROFILE=server"
+}
 if (($env:SHUTUP_AND_RUN_REACH -or $env:SHUTUP_AND_RUN_API_TOKEN) -and -not $Server) {
     throw "SHUTUP_AND_RUN_REACH and SHUTUP_AND_RUN_API_TOKEN go with SHUTUP_AND_RUN_PROFILE=server"
 }

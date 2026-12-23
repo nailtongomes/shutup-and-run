@@ -629,7 +629,7 @@ Some work needs Windows itself: a desktop program, Office, a certificate in a to
 - **The script is kept** in `scripts_dir`, in a folder named after its address (`scripts\scripts.example.com\rpa\import-invoices.py`), and runs from that folder: what it downloads or writes next to itself stays there for the next run. Each job asks the address whether it changed (`If-None-Match`, `If-Modified-Since`, the server's default `pull_policy` `always`) and fetches it only if so. If the address does not answer, or answers `5xx`, the copy kept here runs (a warning in the log); a `404` or `403` is an answer, and the job fails. `#sha256=` and 64 hex characters at the end of the address pin the content: a copy that matches runs without asking anyone, and a fetch that does not match is refused and never kept. `missing` runs the copy here without asking; `never` runs only what `POST /v1/images/pull` with the address prepared. Up to 64 MiB a script.
 - **A Job Object per job.** The script runs as the logged-on user, with that user's environment (its `PATH`, profile and `TEMP`) less every `SHUTUP_AND_RUN_*` variable (the token among them), plus the job's `env`. Its `memory` limit is the Job Object's, for everything it starts together: an allocation past it is refused (the script sees an out-of-memory error; `oom_killed` when the peak came within 32 MiB of the limit). `cpu` is a hard cap on the share of the machine. **When the script ends, times out or is cancelled (`DELETE /v1/jobs/{id}`), every process it started ends with it**: the browser, its driver, Excel. No orphan is left to hold a file or a port for the next run.
 - **What it printed** is kept as on Linux (`jobs logs`, `?logs=true`, the monitor's dialog), from a file the script writes while it runs.
-- **Not here:** `shm` (no `/dev/shm`), a job's screen (`screen_view` is off: RDP or the hypervisor's console show the session), mounts. A restart of the server, or its update, ends the scripts running then, and each is reported once as `interrupted`: a Job Object ends with the process that holds it, so no script ever runs without a server watching it.
+- **Not here:** `shm` (no `/dev/shm`), a job's own screen (`screen_view` is off; the machine's whole desktop opens on the web panel, [below](#its-desktop-on-the-web-panel-0312)), mounts. A restart of the server, or its update, ends the scripts running then, and each is reported once as `interrupted`: a Job Object ends with the process that holds it, so no script ever runs without a server watching it.
 
 **The session.** The server runs in the session of the logged-on user, so a script that opens windows (a visible browser, Excel, a program driven by its interface) has the desktop. A locked screen keeps it running; what clicks on the screen by coordinates (pyautogui) needs it unlocked. Keep the VM logged on (automatic logon), and start the server at logon.
 
@@ -662,6 +662,27 @@ It puts the `.exe` in `%ProgramData%\shutup-and-run` (checked against `SHA256SUM
 The API answers on loopback, in plain HTTP: `reach` is how it is reached from elsewhere, with nothing open on the VM. Without `SHUTUP_AND_RUN_REACH` it answers on the VM only; run the line again with it. A key of your own (`python`, `scripts_dir`, a certificate) is `shutup-and-run config set KEY VALUE`; `--apply` does not restart a Windows server yet, the install line does. The same line with no variables is the update: it keeps the config and the token, ends the server (the scripts running then are reported `interrupted`), swaps the `.exe`, starts it and checks `/health`, and puts the previous `.exe` back if the new one does not answer. To remove it: `schtasks /Delete /TN shutup-and-run-server /F`, end `shutup-and-run.exe`, and delete `%LOCALAPPDATA%\shutup-and-run\server`.
 
 `shutup-and-run doctor` checks the config and that `python` answers (`PYTHON_NOT_FOUND` otherwise; scripts of `.ps1`, `.cmd` and `.exe` need none). In the monitor it is a server like the others: its URL, its token, the relay's pin.
+
+### Its desktop on the web panel (0.3.12)
+
+The [web panel](MONITOR-WEB.md) can show this machine's desktop and take its mouse and keyboard, for the times a person has to look: a login the robot cannot pass, a browser stuck on a dialog, a script to fix. It goes through the relay like everything else, so the VM still has no port open. It is off until you turn it on at the machine:
+
+```powershell
+$env:SHUTUP_AND_RUN_DESKTOP = "1"
+```
+
+before the install line above (the monitor's **+ New server** writes it when you tick Windows and the desktop). On a server that is already installed, that and `irm ... | iex` are enough. Windows asks for an administrator once. The line installs [TightVNC](https://www.tightvnc.com/) 2.8.91 (GPL, downloaded from its site and checked by SHA-256, not part of this project) as a service that takes connections from the machine itself only (`127.0.0.1:5900`), with no firewall rule and no web page of its own, makes a random password, and writes `desktop_password` and `desktop_view` to config.json. A VNC server that is already there is not touched: the line says which two `config set` to run.
+
+Then open the server on the web panel: **Watch screen** (the panel drops your mouse, keyboard and clipboard) or **Control screen** (asks first). It needs the panel's second name, `MONITOR_SCREEN_URL`, as a job's screen does. The page has Ctrl+Alt+Del, full screen, and a box to send text, to the clipboard or typed key by key.
+
+- **It is the whole machine**, with everything the signed-in user has open, not one job. Whoever controls it controls the machine. So it is for the administrator of the panel only: no client's link and no watch link opens it, and no job, API call or poll answer turns it on. The PC's own monitor (`127.0.0.1:8789`) does not have the button.
+- **Your mouse is the robot's.** Selenium does not care, but a script that clicks by coordinates shares the pointer with you.
+- **The console session.** VNC shows the console, what the hypervisor's screen shows. With somebody in by Remote Desktop, the user's windows are in the RDP session and the console shows the sign-in screen. Use automatic logon and leave RDP closed; `tscon` sends an RDP session back to the console.
+- **The server starts at logon**, so before a logon (a reboot with no automatic logon) there is no desktop to open. The hypervisor's console is the way in then.
+- **No sound and no file transfer.** To update a script, change it at its address, or paste it.
+- **The password** never leaves the machine: the server signs in to VNC itself and gives the panel a connection with none. While the install runs, a few seconds, the password is on the command lines of TightVNC's installer and of `config set`, which that user and an administrator of that machine can read.
+
+`shutup-and-run doctor` tries the VNC server and says what is wrong (`DESKTOP_NOT_AVAILABLE`, `DESKTOP_PASSWORD_REFUSED`). To turn it off: `shutup-and-run config set desktop_view false`, run the install line, and uninstall TightVNC in Windows' own list of programs.
 
 ## What is not in the binary, and why
 

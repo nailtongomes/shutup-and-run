@@ -265,7 +265,9 @@
     <h2 id="ns-title"></h2>
     <div id="ns-ask">
       <label><span data-t="ns_id"></span><input name="id" required maxlength="40" placeholder="vm-3" autocomplete="off" spellcheck="false"></label>
-      <label><span data-t="ns_allow"></span><input name="allowlist" maxlength="2000" placeholder="ghcr.io/you/worker" autocomplete="off" spellcheck="false"></label>
+      <label class="choice"><input type="checkbox" name="windows"> <span data-t="ns_windows"></span></label>
+      <label class="choice" id="ns-desktop" hidden><input type="checkbox" name="desktop"> <span data-t="ns_desktop"></span></label>
+      <label><span id="ns-allow"></span><input name="allowlist" maxlength="2000" placeholder="ghcr.io/you/worker" autocomplete="off" spellcheck="false"></label>
     </div>
     <div id="ns-out" hidden>
       <p class="warn small" data-t="ns_once"></p>

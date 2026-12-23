@@ -206,6 +206,14 @@ pub struct Settings {
     /// machine, except on a server, where it is on unless set off: no
     /// request, poll answer or API call turns it on.
     pub screen_view: bool,
+    /// A Windows server's own desktop, through the API with the token
+    /// (`src/desktop.rs`): a VNC server on this machine's loopback. Off
+    /// unless set on this machine.
+    pub desktop_view: bool,
+    /// What the VNC server asks for. Empty: it asks for none.
+    pub desktop_password: String,
+    /// `desktop::PORT`; another only in a test.
+    pub desktop_port: u16,
     /// Where the imported certificate and its password are kept, mode 600.
     pub certificate_dir: PathBuf,
     /// Where each job's own read-only copies live while it runs.
@@ -291,6 +299,8 @@ struct FileConfig {
     certificate_consent: Option<bool>,
     certificate_name: Option<String>,
     screen_view: Option<bool>,
+    desktop_view: Option<bool>,
+    desktop_password: Option<String>,
     // config.json only. config.toml refuses these.
     poll_token: Option<String>,
     reach: Option<String>,
@@ -860,6 +870,20 @@ impl Settings {
                 "python names the program that runs a .py script".into(),
             ));
         }
+        let desktop_view = file.desktop_view.unwrap_or(false);
+        let desktop_password = file.desktop_password.unwrap_or_default();
+        if !scripts && (desktop_view || !desktop_password.is_empty()) {
+            return Err(ConfigError(
+                "desktop_view and desktop_password are for a Windows server: resource_profile server on the Windows .exe".into(),
+            ));
+        }
+        if desktop_password.len() > crate::desktop::PASSWORD_MAX
+            || !desktop_password.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(ConfigError(
+                "desktop_password is the VNC server's: at most 8 letters, digits or signs, the most VNC takes".into(),
+            ));
+        }
         Ok(Settings {
             listen,
             max_slots,
@@ -918,6 +942,9 @@ impl Settings {
             // A server is the owner's: its jobs' screens are his to take.
             // A script has no screen of ours to show.
             screen_view: file.screen_view.unwrap_or(server && !scripts),
+            desktop_view,
+            desktop_password,
+            desktop_port: crate::desktop::PORT,
             certificate_dir: PathBuf::from(CERTIFICATE_DIR),
             secrets_dir: default_secrets_dir(&history_dir),
             config_json: None,
@@ -1071,6 +1098,12 @@ pub const KEYS: &[Key] = &[
     key("certificate_consent", Kind::Bool, OnPage::No),
     key("certificate_name", Kind::Text, OnPage::No),
     key("screen_view", Kind::Bool, OnPage::Locked),
+    // The whole machine's: at a terminal only, never on a page.
+    key("desktop_view", Kind::Bool, OnPage::No),
+    Key {
+        page: OnPage::No,
+        ..secret("desktop_password")
+    },
     key("history_path", Kind::Text, OnPage::No),
     key("history_days", Kind::Int, OnPage::No),
     key("docker_config", Kind::Text, OnPage::No),

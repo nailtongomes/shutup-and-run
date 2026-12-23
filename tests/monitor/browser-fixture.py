@@ -56,6 +56,34 @@ with tempfile.TemporaryDirectory(prefix='sar-browser-') as tmp:
                     time.sleep(0.1)
             subprocess.run(['node', str(root / 'tests/monitor/agents.cjs')],
                            env={**os.environ, 'URL': 'http://127.0.0.1:18897', 'CREDENTIAL': credential, 'TOKEN': token}, check=True)
+            # A Windows server's desktop, on a panel with a screens' name (0.3.12).
+            desktops = folder / 'desktops'
+            desktops.mkdir(mode=0o700)
+            (desktops / 'monitor.json').write_text(json.dumps({'servers': [
+                {'name': 'win-box', 'url': 'http://127.0.0.1:18908', 'token': token}]}))
+            credential = subprocess.run([binary, 'monitor', 'web-credential', '--dir', str(desktops)],
+                                        stdout=subprocess.PIPE, check=True, text=True).stdout.split()
+            credential = next(word for word in credential if word.startswith('sarw_'))
+            running.append(subprocess.Popen([sys.executable, str(root / 'tests/monitor/fake-desktop.py'), '18908', '18905', token], stdout=log, stderr=log))
+            # Listening before the panel's first reading of it.
+            for _ in range(300):
+                try:
+                    with opener.open('http://127.0.0.1:18908/sent', timeout=2):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            panel = subprocess.Popen([binary, 'monitor', 'web', '--listen', '127.0.0.1:18898', '--dir', str(desktops),
+                                      '--screen-url', 'http://127.0.0.1:18899', '--screen-listen', '127.0.0.1:18899'], stdout=log, stderr=log)
+            running.append(panel)
+            for _ in range(300):
+                assert panel.poll() is None, 'the panel of desktops stopped before readiness'
+                try:
+                    with opener.open('http://127.0.0.1:18898/login', timeout=2):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            subprocess.run(['node', str(root / 'tests/monitor/desktop.cjs')],
+                           env={**os.environ, 'URL': 'http://127.0.0.1:18898', 'CREDENTIAL': credential, 'SENT': 'http://127.0.0.1:18908/sent'}, check=True)
         finally:
             for process in running:
                 process.terminate()

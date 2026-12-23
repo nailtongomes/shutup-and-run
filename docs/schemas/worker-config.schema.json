@@ -231,6 +231,16 @@
       "default": false,
       "description": "A running job's screen, when its image serves noVNC on port 6080 of its container: the local page links to it on a listener of its own on 127.0.0.1, to watch or to control, and the API serves it with the token (GET /v1/jobs/{id}/screen/..., 0.2.49) for the owner's monitor. Off by default, on by default with resource_profile server. Set on this machine only (the page's admin login, or `shutup-and-run config set screen_view true`); no job, poll answer or API call can set it. Whoever sees it sees what the job shows. noVNC usually has no password, and another container on the same Docker bridge reaches that port too."
     },
+    "desktop_view": {
+      "type": "boolean",
+      "default": false,
+      "description": "Windows server only (0.3.12): this machine's desktop through the API with the token (GET /v1/desktop), for the owner's web panel: a VNC server on 127.0.0.1:5900 of this machine, which install.ps1 installs with SHUTUP_AND_RUN_DESKTOP=1. The whole machine, with every program the signed-in user has open, not one job. Set on this machine only; no job or API call can set it."
+    },
+    "desktop_password": {
+      "type": "string",
+      "maxLength": 8,
+      "description": "Windows server only (0.3.12): the password of that VNC server, at most 8 characters, the most VNC takes. Used on this machine only: it never goes to the panel, the relay or a browser."
+    },
     "history_path": {
       "type": "string",
       "description": "SQLite job history. status.json is written beside it.",
