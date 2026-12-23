@@ -488,6 +488,24 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 again with the desktop exited $LASTEXITCODE" }
             if ((Get-Content -Raw $config | ConvertFrom-Json).desktop_password -ne $password) { throw "the install changed the desktop's password" }
             if ((Desktop) -notmatch '"ready"') { throw "the desktop did not survive the update: $(Desktop)" }
+
+            # The line again repairs it (0.3.13): TightVNC gone with the key on,
+            # then its service stopped with the key off, an install cut short.
+            Uninstall-Package -Name "TightVNC" -Force | Out-Null
+            if (Get-Service tvnserver -ErrorAction SilentlyContinue) { throw "TightVNC is still here" }
+            foreach ($turn in "gone", "stopped") {
+              if ($turn -eq "stopped") {
+                Stop-Service tvnserver -Force
+                & $installed config set desktop_view false | Out-Null
+              }
+              $said = (powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 *>&1 | Out-String)
+              $said
+              if ($LASTEXITCODE -ne 0) { throw "install.ps1 with TightVNC $turn exited $LASTEXITCODE" }
+              if ($said -notmatch "desktop: +ready") { throw "with TightVNC $turn the install did not say the desktop is ready" }
+              $now = Get-Content -Raw $config | ConvertFrom-Json
+              if ($now.desktop_password -ne $password -or -not $now.desktop_view) { throw "with TightVNC $turn the install left the desktop off, or on another password" }
+              if ((Desktop) -notmatch '"ready"') { throw "with TightVNC $turn the install did not repair it: $(Desktop)" }
+            }
           } finally {
             Stop-Process -Id $files.Id -Force -ErrorAction SilentlyContinue
             cmd.exe /c "schtasks.exe /End /TN shutup-and-run-server >nul 2>&1"

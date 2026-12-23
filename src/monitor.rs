@@ -1001,6 +1001,8 @@ pub struct Monitor {
     pub(crate) web: std::sync::atomic::AtomicBool,
     /// The web panel has a name for screens (`--screen-url`, 0.2.57).
     pub(crate) web_screen: std::sync::atomic::AtomicBool,
+    /// The desktops of Windows servers open on the panel now (0.3.13).
+    pub(crate) desktops: Mutex<Vec<OpenDesktop>>,
     /// The web panel's links of a server (0.2.58).
     pub(crate) links: std::sync::OnceLock<LinksOf>,
     /// Where this page itself listens: a server at that address would be
@@ -1053,6 +1055,7 @@ impl Monitor {
             screen_port: std::sync::OnceLock::new(),
             web: std::sync::atomic::AtomicBool::new(false),
             web_screen: std::sync::atomic::AtomicBool::new(false),
+            desktops: Mutex::new(Vec::new()),
             links: std::sync::OnceLock::new(),
             own: std::sync::OnceLock::new(),
             observe: Mutex::new(crate::observe::Observer::open(dir)),
@@ -1294,6 +1297,9 @@ impl Monitor {
                     "stale": s.ok_at.is_none_or(|at| crate::status::now_unix() - at > STALE_SECS),
                     "failing_since": s.failing_since,
                     "health": s.health,
+                    "desktop_hint": s.health.as_ref()
+                        .and_then(|h| desktop_code(&h["desktop_state"]))
+                        .map(|code| crate::hints::hint_in(code, lang)),
                     "jobs": s.jobs,
                     "metrics": s.metrics,
                     "ended": s.ended,
@@ -1352,6 +1358,7 @@ impl Monitor {
             "screen": self.screen.lock().expect("screen").as_ref().map(|(name, id)| json!({"name": name, "id": id})),
             "web": self.is_web(),
             "web_screen": self.web_screen.load(std::sync::atomic::Ordering::Relaxed),
+            "desktops": *self.desktops.lock().expect("desktops"),
         })
     }
 

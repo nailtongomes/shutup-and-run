@@ -202,4 +202,6 @@ O CI instala o TightVNC pela linha no runner do Windows e confere `GET /v1/deskt
 - [ ] **Assistir e controlar.** No painel, **Ver tela** mostra o robô com o navegador aberto e não aceita o mouse; **Controlar tela** aceita mouse, teclado, acentos, **Texto** e Ctrl+Alt+Del.
 - [ ] **Bloqueio e UAC.** Com a tela bloqueada, a tela de login aparece e aceita a senha; um pedido de administrador aparece e pode ser respondido.
 - [ ] **Reinício.** Com logon automático, depois de reiniciar a VM a tela volta a abrir sem ninguém tocar nela.
-- [ ] **RDP.** Com uma sessão RDP aberta, a tela mostra o login; fechada a sessão e com o usuário de volta ao console, mostra a área de trabalho.
+- [ ] **RDP (0.3.13).** Numa VM instalada pela 0.3.13, com uma sessão RDP aberta, a tela mostra essa sessão; fechada a janela do RDP, abrir a tela de novo mostra o console, ou o painel diz que não há sessão. Nunca uma aba que fica conectando.
+- [ ] **Conserto (0.3.13).** Com o serviço `tvnserver` parado, a mesma linha de instalação, num PowerShell sem administrador, pede o administrador uma vez, inicia o serviço e termina com `desktop: ready`.
+- [ ] **Sandbox (0.3.13).** No Windows 11 24H2, `tests\windows-sandbox\run.ps1` termina sem deixar o `vmmemWindowsSandbox`, e uma segunda execução logo depois abre.

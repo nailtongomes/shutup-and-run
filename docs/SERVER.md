@@ -671,18 +671,20 @@ The [web panel](MONITOR-WEB.md) can show this machine's desktop and take its mou
 $env:SHUTUP_AND_RUN_DESKTOP = "1"
 ```
 
-before the install line above (the monitor's **+ New server** writes it when you tick Windows and the desktop). On a server that is already installed, that and `irm ... | iex` are enough. Windows asks for an administrator once. The line installs [TightVNC](https://www.tightvnc.com/) 2.8.91 (GPL, downloaded from its site and checked by SHA-256, not part of this project) as a service that takes connections from the machine itself only (`127.0.0.1:5900`), with no firewall rule and no web page of its own, makes a random password, and writes `desktop_password` and `desktop_view` to config.json. A VNC server that is already there is not touched: the line says which two `config set` to run.
+before the install line above (the monitor's **+ New server** writes it when you tick Windows and the desktop). On a server that is already installed, that and `irm ... | iex` are enough. Windows asks for an administrator once. The line installs [TightVNC](https://www.tightvnc.com/) 2.8.91 (GPL, downloaded from its site and checked by SHA-256, not part of this project) as a service that takes connections from the machine itself only (`127.0.0.1:5900`), with no firewall rule and no web page of its own, makes a random password, and writes `desktop_password` and `desktop_view` to config.json. A VNC server that is already there is not touched: the line says how to use it.
+
+Run again, the same line repairs it (0.3.13): it starts TightVNC's service when it is stopped, installs it again when it is gone, and finishes an install that was cut short, with the password config.json already has. It ends with `desktop: ready`, or with why not and what to do.
 
 Then open the server on the web panel: **Watch screen** (the panel drops your mouse, keyboard and clipboard) or **Control screen** (asks first). It needs the panel's second name, `MONITOR_SCREEN_URL`, as a job's screen does. The page has Ctrl+Alt+Del, full screen, and a box to send text, to the clipboard or typed key by key.
 
 - **It is the whole machine**, with everything the signed-in user has open, not one job. Whoever controls it controls the machine. So it is for the administrator of the panel only: no client's link and no watch link opens it, and no job, API call or poll answer turns it on. The PC's own monitor (`127.0.0.1:8789`) does not have the button.
 - **Your mouse is the robot's.** Selenium does not care, but a script that clicks by coordinates shares the pointer with you.
-- **The console session.** VNC shows the console, what the hypervisor's screen shows. With somebody in by Remote Desktop, the user's windows are in the RDP session and the console shows the sign-in screen. Use automatic logon and leave RDP closed; `tscon` sends an RDP session back to the console.
+- **The session it shows.** The console's, what the hypervisor's screen shows. While somebody is in by Remote Desktop, an install since 0.3.13 shows that session instead (TightVNC's **Connect to RDP session**; tick it by hand on an older install). When the RDP window closes, the picture stops: open the screen again. With no session to show it does not open, and says so (`DESKTOP_NO_SESSION`). Automatic logon keeps one there; `tscon` sends an RDP session back to the console.
 - **The server starts at logon**, so before a logon (a reboot with no automatic logon) there is no desktop to open. The hypervisor's console is the way in then.
 - **No sound and no file transfer.** To update a script, change it at its address, or paste it.
 - **The password** never leaves the machine: the server signs in to VNC itself and gives the panel a connection with none. While the install runs, a few seconds, the password is on the command lines of TightVNC's installer and of `config set`, which that user and an administrator of that machine can read.
 
-`shutup-and-run doctor` tries the VNC server and says what is wrong (`DESKTOP_NOT_AVAILABLE`, `DESKTOP_PASSWORD_REFUSED`). To turn it off: `shutup-and-run config set desktop_view false`, run the install line, and uninstall TightVNC in Windows' own list of programs.
+`shutup-and-run doctor` tries the VNC server and says what is wrong (`DESKTOP_NOT_AVAILABLE`, `DESKTOP_PASSWORD_REFUSED`, `DESKTOP_NO_SESSION`); the web panel's page and an agent's `server_status` say it too (0.3.13). To turn it off: `shutup-and-run config set desktop_view false`, run the install line, and uninstall TightVNC in Windows' own list of programs.
 
 ## What is not in the binary, and why
 

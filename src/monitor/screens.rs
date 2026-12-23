@@ -20,6 +20,28 @@ impl Shown {
     }
 }
 
+/// A desktop's WebSocket open now, for the page to list and to close.
+#[derive(Clone, Serialize)]
+pub(crate) struct OpenDesktop {
+    /// Its number, in memory only: never the screen's own id.
+    pub id: u64,
+    pub server: String,
+    pub control: bool,
+    pub since: i64,
+}
+
+/// Why a desktop does not open, of `/health`'s `desktop_state`: one of the
+/// codes this knows, never another text of a server's.
+pub(crate) fn desktop_code(state: &Value) -> Option<&'static str> {
+    [
+        crate::desktop::NOT_AVAILABLE,
+        crate::desktop::PASSWORD_REFUSED,
+        crate::desktop::NO_SESSION,
+    ]
+    .into_iter()
+    .find(|code| state.as_str() == Some(code))
+}
+
 impl Monitor {
     /// Whether the job's screen answers now (`GET /v1/jobs/{id}/screen`,
     /// 0.2.49), or the desktop (`GET /v1/desktop`), or the answer for the
@@ -83,6 +105,7 @@ impl Monitor {
                     Shown::Desktop => &[
                         crate::desktop::VIEW_OFF,
                         crate::desktop::PASSWORD_REFUSED,
+                        crate::desktop::NO_SESSION,
                         crate::desktop::NOT_AVAILABLE,
                     ],
                 };

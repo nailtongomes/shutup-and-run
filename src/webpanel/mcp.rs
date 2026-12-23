@@ -950,6 +950,23 @@ fn head(s: &Value) -> Value {
     }))
 }
 
+/// A Windows server's desktop, when it has one: whether it opens, and why
+/// not. A code this knows, never another text of the server's.
+fn desktop(h: &Value) -> Option<Value> {
+    (h["desktop"] == true).then(|| {
+        let code = monitor::desktop_code(&h["desktop_state"]);
+        without_nulls(json!({
+            "ready": match (code, h["desktop_state"].as_str()) {
+                (Some(_), _) => Some(false),
+                (None, Some("ready")) => Some(true),
+                _ => None,
+            },
+            "code": code,
+            "hint": code.map(|c| crate::hints::hint_in(c, crate::hints::Lang::En)),
+        }))
+    })
+}
+
 fn running(j: &Value, now: i64) -> Value {
     let since = j["started_at"].as_i64();
     json!({
@@ -1118,6 +1135,9 @@ fn one_server(state: &Value, s: &Value, now: i64) -> Value {
         "short_free_mib": mib(&short["free_bytes"]),
         "short_needed_mib": mib(&short["needed_bytes"]),
     }));
+    if let Some(desktop) = desktop(&s["health"]) {
+        out["desktop"] = desktop;
+    }
     out["attention"] = attention;
     out["running"] = jobs;
     out["repeats"] = repeats;

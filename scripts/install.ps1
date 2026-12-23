@@ -162,19 +162,30 @@ $VncSha = "1e62d0c6a61ea0cbe8427c1ed4a926e84c53b0da85bf97056bd2261a88ac8bf8"
 # server starts on the config it changes. TightVNC runs as a service, so it
 # shows the sign-in and the lock screen and an administrator's prompt too; it
 # listens on loopback only, with no firewall exception and no web page.
+# Run again, it finishes or repairs: a service stopped is started, one that is
+# gone is installed again, with the password config.json has.
 function Install-Desktop {
     $Cfg = Get-Content -Raw $ServerConfig | ConvertFrom-Json
-    if ($Cfg.desktop_view) {
-        Write-Host "desktop: already on in $ServerConfig"
-        return
-    }
+    $Service = Get-Service tvnserver -ErrorAction SilentlyContinue
     $Busy = @(Get-NetTCPConnection -State Listen -LocalPort 5900 -ErrorAction SilentlyContinue).Count -gt 0
-    if ($Busy -or (Get-Service tvnserver -ErrorAction SilentlyContinue)) {
-        Write-Host "desktop: a VNC server is here already (TightVNC's service, or port 5900), and was left as it is. To use it:"
-        Write-Host "  let it take connections from this machine (loopback only), then"
-        Write-Host "  shutup-and-run config set desktop_password ITS_PASSWORD"
-        Write-Host "  shutup-and-run config set desktop_view true"
-        Write-Host "  and run this install line again."
+    if ($Service -or $Busy) {
+        if (-not $Cfg.desktop_view -and -not $Cfg.desktop_password) {
+            # Not of an install of this: that writes the password first.
+            Write-Host "desktop: a VNC server is here already (TightVNC's service, or port 5900), and was left as it is. To use it:"
+            Write-Host "  let it take connections from this machine (loopback only), then"
+            Write-Host "  shutup-and-run config set desktop_password ITS_PASSWORD"
+            Write-Host "  and run this install line again."
+            return
+        }
+        try {
+            if ($Service -and -not $Busy -and "$($Service.Status)" -ne "Running") {
+                Write-Host "desktop: TightVNC's service is $($Service.Status): starting it"
+                Start-AsAdmin (Join-Path $env:WINDIR "System32\sc.exe") @("start", "tvnserver") "start TightVNC" | Out-Null
+            }
+            Enable-Desktop
+        } catch {
+            Write-Host "WARNING: the desktop was not repaired: $_"
+        }
         return
     }
     $Msi = Join-Path ([IO.Path]::GetTempPath()) ("tightvnc-" + [Guid]::NewGuid().ToString("N") + ".msi")
@@ -183,10 +194,17 @@ function Install-Desktop {
         Invoke-WebRequest -Uri $VncUrl -OutFile $Msi -UseBasicParsing
         $Actual = (Get-FileHash -Algorithm SHA256 $Msi).Hash.ToLower()
         if ($Actual -ne $VncSha) { throw "checksum mismatch for TightVNC (expected $VncSha, got $Actual): it was not installed" }
-        # Eight characters, the most VNC takes: letters and digits.
-        $B = New-Object byte[] 6
-        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($B)
-        $Password = [Convert]::ToBase64String($B).Replace("+", "x").Replace("/", "y")
+        # Eight characters, the most VNC takes: letters and digits. In
+        # config.json before TightVNC has it, so an install cut short is
+        # finished by the next one.
+        $Password = "$($Cfg.desktop_password)"
+        if ($Password -notmatch "^[A-Za-z0-9]{8}$") {
+            $B = New-Object byte[] 6
+            [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($B)
+            $Password = [Convert]::ToBase64String($B).Replace("+", "x").Replace("/", "y")
+            & $Exe config set desktop_password $Password | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "shutup-and-run config set desktop_password exited $LASTEXITCODE" }
+        }
         $Options = @("/i", "`"$Msi`"", "/quiet", "/norestart", "ADDLOCAL=Server",
             "SERVER_REGISTER_AS_SERVICE=1", "SERVER_ADD_FIREWALL_EXCEPTION=0", "SERVER_ALLOW_SAS=1",
             "SET_USEVNCAUTHENTICATION=1", "VALUE_OF_USEVNCAUTHENTICATION=1",
@@ -194,20 +212,15 @@ function Install-Desktop {
             "SET_ALLOWLOOPBACK=1", "VALUE_OF_ALLOWLOOPBACK=1",
             "SET_LOOPBACKONLY=1", "VALUE_OF_LOOPBACKONLY=1",
             "SET_ACCEPTHTTPCONNECTIONS=1", "VALUE_OF_ACCEPTHTTPCONNECTIONS=0",
+            # Somebody in by Remote Desktop: their session, not the sign-in.
+            "SET_CONNECTRDP=1", "VALUE_OF_CONNECTRDP=1",
             "SET_REMOVEWALLPAPER=1", "VALUE_OF_REMOVEWALLPAPER=0")
-        $Admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-        $How = @{ FilePath = (Join-Path $env:WINDIR "System32\msiexec.exe"); ArgumentList = $Options; Wait = $true; PassThru = $true }
-        if (-not $Admin) {
-            Write-Host "desktop: Windows asks for an administrator, to install TightVNC"
-            $How.Verb = "RunAs"
-        }
-        $Code = (Start-Process @How).ExitCode
+        $Code = Start-AsAdmin (Join-Path $env:WINDIR "System32\msiexec.exe") $Options "install TightVNC"
         # 3010: installed, and a restart is due some time.
-        if ($Code -ne 0 -and $Code -ne 3010) { throw "TightVNC's installer exited $Code" }
-        & $Exe config set desktop_password $Password | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "shutup-and-run config set desktop_password exited $LASTEXITCODE" }
-        & $Exe config set desktop_view true | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "shutup-and-run config set desktop_view exited $LASTEXITCODE" }
+        if ($null -ne $Code -and $Code -ne 0 -and $Code -ne 3010) { throw "TightVNC's installer exited $Code" }
+        # Whatever it said, and it may say nothing to a user it was elevated for.
+        if (-not (Get-Service tvnserver -ErrorAction SilentlyContinue)) { throw "TightVNC's installer ended and left no service" }
+        Enable-Desktop
         Write-Host "desktop: TightVNC installed, on this machine's loopback only; the web panel opens it"
     } catch {
         # The server is worth more than its desktop: said, and the install goes on.
@@ -216,6 +229,41 @@ function Install-Desktop {
     } finally {
         Remove-Item -Force -ErrorAction SilentlyContinue $Msi
     }
+}
+
+function Enable-Desktop {
+    & $Exe config set desktop_view true | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "shutup-and-run config set desktop_view exited $LASTEXITCODE" }
+}
+
+# Runs a program as an administrator, asking Windows for one when this is not,
+# and gives its exit code: $null when Windows does not tell.
+function Start-AsAdmin([string]$File, [string[]]$Arguments, [string]$What) {
+    $Admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $How = @{ FilePath = $File; ArgumentList = $Arguments; Wait = $true; PassThru = $true; WindowStyle = "Hidden" }
+    if (-not $Admin) {
+        Write-Host "desktop: Windows asks for an administrator, to $What"
+        $How.Verb = "RunAs"
+    }
+    return (Start-Process @How).ExitCode
+}
+
+# What the desktop says once the server is up: the doctor's own check, tried
+# while TightVNC's service starts, less a password refused, which it counts.
+function Show-Desktop {
+    for ($i = 0; $i -lt 10; $i++) {
+        $Check = $null
+        try {
+            $Doctor = ((& $Exe doctor --json) -join "`n") | ConvertFrom-Json
+            $Check = $Doctor.checks | Where-Object { $_.name -eq "desktop" } | Select-Object -First 1
+        } catch { }
+        if (-not $Check -or $Check.status -eq "ok" -or $Check.code -eq "DESKTOP_PASSWORD_REFUSED") { break }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $Check) { Write-Host "  desktop:       off"; return }
+    if ($Check.status -eq "ok") { Write-Host "  desktop:       ready"; return }
+    Write-Host "  desktop:       NOT READY, $($Check.code): $($Check.detail)"
+    Write-Host "                 $($Check.hint)"
 }
 
 # A Windows server: its config.json once, its logon task, /health. The .exe
@@ -311,6 +359,7 @@ function Install-Server {
     Write-Host "  allowlist:     $($Cfg.allowlist -join ' ')"
     Write-Host "  health:        $Health"
     Write-Host "  status page:   $Local/  (admin / shutup-and-run config get admin_password --reveal)"
+    if ($env:SHUTUP_AND_RUN_DESKTOP -eq "1") { Show-Desktop }
     Write-Host "  check it:      shutup-and-run doctor"
     Write-Host "It runs while $User is logged on (task $ServerTask): keep the VM logged on."
     if (-not $Cfg.reach) {

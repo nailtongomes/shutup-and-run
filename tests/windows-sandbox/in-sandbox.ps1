@@ -48,3 +48,7 @@ try {
 } catch {
     Finish @("FAIL  harness  $($_.Exception.Message)")
 }
+
+# The host reads the results, then this VM turns itself off: one killed from
+# the host leaves its folders locked for minutes (Windows 11 24H2).
+shutdown.exe /s /f /t 10 | Out-Null

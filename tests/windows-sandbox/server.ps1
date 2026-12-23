@@ -193,6 +193,17 @@ try {
     Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     & $Installed internet off --forget | Out-Null
     Stop-Process -Id $relay.Id -Force -ErrorAction SilentlyContinue
+
+    # 9. The desktop (0.3.12): TightVNC with a screen to show, in this session
+    # which is one of Remote Desktop, then repaired by the same line (0.3.13).
+    $env:SHUTUP_AND_RUN_DESKTOP = "1"
+    foreach ($turn in "desktop-install", "desktop-repair") {
+        $code = Run $turn "powershell.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\sar-repo\scripts\install.ps1")
+        $said = "$(@(Select-String -Path (Join-Path $Out "$turn.stdout.log") -Pattern "^  desktop:").Line)"
+        $r = Api GET "/v1/desktop" $null
+        Check ($code -eq 0 -and $r.Json.desktop -eq "ready") $turn "exit $code, said '$said', /v1/desktop $($r.Status) $($r.Json.code)"
+        Stop-Service tvnserver -Force -ErrorAction SilentlyContinue
+    }
 } catch {
     Item "FAIL" "harness" (Clean $_.Exception.Message)
 }
@@ -208,3 +219,7 @@ $Lines += ""
 $Lines += "server suite: $Failed item(s) failed"
 Set-Content -Encoding utf8 -Path (Join-Path $Results "summary.txt") -Value $Lines
 Set-Content -Encoding ascii -Path (Join-Path $Results "done.txt") -Value "done"
+
+# The host reads the results, then this VM turns itself off: one killed from
+# the host leaves its folders locked for minutes (Windows 11 24H2).
+shutdown.exe /s /f /t 10 | Out-Null
