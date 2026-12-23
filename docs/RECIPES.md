@@ -1,5 +1,9 @@
 # Recipes
 
+[All docs](README.md) · [Everyday commands](COMMANDS.md)
+
+**Contents:** [Only let the orchestrator in](#only-let-the-orchestrator-in) · [Call it with the certificate pinned](#call-it-with-the-certificate-pinned) · [Try a list of machines from a shell](#try-a-list-of-machines-from-a-shell) · [Cap what a job can use](#cap-what-a-job-can-use) · [A machine behind NAT](#a-machine-behind-nat) · [Take a machine out for maintenance](#take-a-machine-out-for-maintenance) · [Stop it now](#stop-it-now) · [A client lends you a machine](#a-client-lends-you-a-machine) · [Private images](#private-images) · [Change the allowlist or the slot count](#change-the-allowlist-or-the-slot-count) · [Rotate the token](#rotate-the-token) · [Renew the certificate](#renew-the-certificate) · [Monitor it](#monitor-it) · [Keep the disk from filling](#keep-the-disk-from-filling) · [Check a machine after any change](#check-a-machine-after-any-change)
+
 Short answers for common cases. Each block is one command you can copy. `203.0.113.10` is the worker machine, `198.51.100.7` is your orchestrator, and `ghcr.io/you/worker` is an image you own.
 
 ## Only let the orchestrator in

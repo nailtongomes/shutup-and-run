@@ -16,7 +16,7 @@
 # install.sh downloads the musl asset of `uname -m` from releases/latest and checks
 # SHA256SUMS. install.ps1 does the same for the .exe, and the .exe then
 # fetches the musl asset of its own version for the WSL distribution. A later
-# job runs the README one-liner on a fresh runner and smokes the service it
+# job runs the one-line install on a fresh runner and smokes the service it
 # installed. The one-liners fetch install.sh and install.ps1 from main.
 # Three images are built from the release's own musl binaries: the relay's,
 # ghcr.io/nailtongomes/shutup-and-run-relay as <version> and latest, the web
@@ -330,7 +330,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: the README one-liner
+      - name: the one-line install
         run: curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh | sudo bash
       - name: installed binary is this release's asset
         env:

@@ -2,7 +2,7 @@
 
 [Português](FAQ.pt-BR.md)
 
-What to expect from a worker on a customer's PC, in short answers. Each one says where to check. The details are in [README.md](../README.md), [WINDOWS.md](WINDOWS.md) and, for an agent, [FOR-AGENTS.md](FOR-AGENTS.md).
+What to expect from a worker on a customer's PC, in short answers. Each one says where to check. The details are in [CLIENT-PC.md](CLIENT-PC.md), [WINDOWS.md](WINDOWS.md) and, for an agent, [FOR-AGENTS.md](FOR-AGENTS.md).
 
 **Contents**
 
@@ -183,4 +183,4 @@ Run the install line again (`irm .../install.ps1 | iex` on Windows). It stops th
 
 ### How do I uninstall?
 
-`shutup-and-run wsl uninstall` removes the scheduled task and the WSL2 distribution with its containers and history; `--purge` also removes `C:\ProgramData\shutup-and-run`. The `%UserProfile%\.wslconfig` the install wrote goes too, when nobody changed it since and no other WSL distribution is left; any other is kept. On Linux, the uninstall of [the installer](../README.md#installers).
+`shutup-and-run wsl uninstall` removes the scheduled task and the WSL2 distribution with its containers and history; `--purge` also removes `C:\ProgramData\shutup-and-run`. The `%UserProfile%\.wslconfig` the install wrote goes too, when nobody changed it since and no other WSL distribution is left; any other is kept. On Linux, the uninstall of [the installer](CONFIGURATION.md#installers).

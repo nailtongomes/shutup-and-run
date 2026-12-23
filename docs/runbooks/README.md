@@ -1,0 +1,21 @@
+# Runbooks: um roteiro para cada caso
+
+[Toda a documentação](../README.pt-BR.md) · [Comandos do dia a dia](../COMMANDS.pt-BR.md)
+
+Cada página tem a mesma forma: quando usar, os passos, como conferir e o que fazer se falhar. Os nomes e endereços são fictícios.
+
+| Quero | Runbook |
+| --- | --- |
+| Pôr um servidor Linux novo para rodar meus robôs | [Servidor Linux novo](servidor-linux.md) |
+| Usar uma VM Windows, com scripts Python e a tela no painel | [VM Windows](vm-windows.md) |
+| Publicar um robô, repetir, agendar ou corrigir | [Publicar e repetir um robô](robo.md) |
+| Entender por que um robô falhou ou travou | [Um robô falhou](robo-falhou.md) |
+| Resolver um servidor que não responde ou recusa tarefas | [Servidor com problema](servidor-com-problema.md) |
+| Atualizar servidores, relay, painel e PCs | [Atualizar tudo](atualizar.md) |
+| Abrir o monitor de qualquer lugar e dar um link ao cliente | [Painel web e link do cliente](painel-web.md) |
+| Sair com o IP da casa do cliente | [Internet de um cliente](internet-do-cliente.md) |
+| Rodar tarefas no PC que um cliente usa | [PC de um cliente](pc-do-cliente.md) |
+| Guardar uma cópia, trocar de máquina ou trocar um token | [Cópia e troca de segredos](copia-e-segredos.md) |
+| Montar uma VM na máquina de um cliente, com a internet dele | [Receita da VM do cliente](../RECEITA-VM-CLIENTE.pt-BR.md) |
+
+**Dois jeitos de usar.** Quase tudo se faz pelo monitor (no seu PC ou no painel web). Os comandos na máquina servem para quando o monitor não a alcança.

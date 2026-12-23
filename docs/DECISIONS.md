@@ -1724,3 +1724,27 @@ or terminal answered only that they do not work there.
   renewal without a terminal. The test turns that sleep off, and only the test.
 
 The cost: one dependency, and `/health` has one more field (`machine.os`).
+
+## A short README, everyday commands and a runbook per use case
+
+The README had 11,000 words in each language. It was the first page and the whole
+reference at once, each release added a sentence to the same paragraph, and the
+operator could not find the command of the day in it.
+
+- **The README leads, it does not explain.** What the project is for, a table from
+  "I want to" to a page, four installs, eight commands, the essentials of
+  security. The reference moved to `docs/CLIENT-PC.md`, `CONFIGURATION.md`,
+  `MONITOR.md` and `API.md`, nearly word for word.
+- **`docs/COMMANDS.md` is by machine**, because the first question of a person with
+  a problem is where they are, not which feature it is.
+- **A runbook is one case:** when, the steps, how to check, what to do when it
+  fails. It repeats commands on purpose, so nobody follows five links to update a
+  server.
+- **The runbooks are in Portuguese only.** They are the operator's, who reads
+  Portuguese; the English pages they come from exist. Two copies of steps that
+  name buttons would drift.
+- **`lint-config.sh` checks every link and heading.** The move changed dozens of
+  them, and it found some that were already broken.
+
+The cost: links from elsewhere to a section of the old README land at its top, and
+a step that changes in the page now changes in its runbook too.

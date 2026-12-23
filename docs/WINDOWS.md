@@ -1,5 +1,9 @@
 # Windows 11
 
+[All docs](README.md) · [Everyday commands](COMMANDS.md)
+
+**Contents:** [What is on the machine](#what-is-on-the-machine) · [Install](#install) · [Sharing the PC](#sharing-the-pc) · [Certificate passthrough](#certificate-passthrough) · [Check it](#check-it) · [Day to day](#day-to-day) · [Update and repair](#update-and-repair) · [What the poll URL gets](#what-the-poll-url-gets) · [For the person at the PC](#for-the-person-at-the-pc) · [Shutdown, restart, sign-out](#shutdown-restart-sign-out) · [The machine is not yours](#the-machine-is-not-yours) · [When the .exe cannot run](#when-the-exe-cannot-run) · [Limits](#limits)
+
 The Windows worker is the same product in pull mode. A Windows 11 machine, usually one a client lends, asks your orchestrator for work and runs it as a container inside WSL2. Nothing is pushed to it, and no port is opened on it.
 
 Tested target: Windows 11 Pro 25H2 with WSL2. Windows 10 is not a target.

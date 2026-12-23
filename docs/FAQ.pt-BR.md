@@ -2,7 +2,7 @@
 
 [English](FAQ.md)
 
-O que esperar de um worker no PC de um cliente, em respostas curtas. Cada uma diz onde conferir. Os detalhes estão no [README](../README.pt-BR.md), no [WINDOWS.md](WINDOWS.md) e, para um agente, no [FOR-AGENTS.md](FOR-AGENTS.md).
+O que esperar de um worker no PC de um cliente, em respostas curtas. Cada uma diz onde conferir. Os detalhes estão em [CLIENT-PC.pt-BR.md](CLIENT-PC.pt-BR.md), no [WINDOWS.md](WINDOWS.md) e, para um agente, no [FOR-AGENTS.md](FOR-AGENTS.md).
 
 **Conteúdo**
 
@@ -183,4 +183,4 @@ Rode a linha de instalação de novo (`irm .../install.ps1 | iex` no Windows). E
 
 ### Como desinstalo?
 
-`shutup-and-run wsl uninstall` remove a tarefa agendada e a distribuição WSL2 com os containers e o histórico; `--purge` também remove `C:\ProgramData\shutup-and-run`. O `%UserProfile%\.wslconfig` que a instalação escreveu também sai, quando ninguém o mudou desde então e não sobrou outra distribuição WSL; qualquer outro fica. No Linux, a desinstalação do [instalador](../README.pt-BR.md#instaladores).
+`shutup-and-run wsl uninstall` remove a tarefa agendada e a distribuição WSL2 com os containers e o histórico; `--purge` também remove `C:\ProgramData\shutup-and-run`. O `%UserProfile%\.wslconfig` que a instalação escreveu também sai, quando ninguém o mudou desde então e não sobrou outra distribuição WSL; qualquer outro fica. No Linux, a desinstalação do [instalador](CONFIGURATION.pt-BR.md#instaladores).

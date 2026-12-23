@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The monitor's pictures, for the README and the project's page:
+# The monitor's pictures, for the README, docs/MONITOR.md and the project's page:
 # docs/screenshots/{en,pt}-monitor.png and {en,pt}-monitor-relays.png.
 #
 #   bash scripts/monitor-screenshots.sh [BIN]

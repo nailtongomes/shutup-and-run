@@ -1,0 +1,54 @@
+# The monitor: your servers and relays on one page
+
+[Português](MONITOR.pt-BR.md) · [All docs](README.md)
+
+`shutup-and-run monitor` is a page on your own PC (`http://127.0.0.1:8789`) that reads your servers with their tokens and your relays with the operator's. Nothing is opened on a server for it. The same page on a server of yours, behind your reverse proxy, is the [web panel](MONITOR-WEB.md).
+
+```
+shutup-and-run monitor        # in the foreground; Ctrl+C stops it
+shutup-and-run monitor on     # Windows: now and at every logon, with a shortcut
+shutup-and-run monitor off
+```
+
+![The monitor: the fleet's figures, each server's work on its card, the selected one with the jobs running now and its repeats; the ended jobs folded in one line](screenshots/en-monitor.png)
+
+## What you do on it
+
+| To | Use |
+| --- | --- |
+| See every server at once | No server chosen: what runs on all of them, and what failed in the last hour. A figure at the top filters the servers. |
+| Send a job, or many | **Push job** on a server's card. A template keeps a request for next time; **Reuse** brings back the one a job was pushed with. |
+| Keep a job coming back | **+ Repeat** (after each run) or **+ Schedule (cron)** (at set times) in the push form. |
+| Change a repeat | **Fix**: image, command, limits or environment, at its next run or now, without stopping it. |
+| Read what a job printed | **Log**, live while it runs, with **Copy for AI**. |
+| Pass a captcha, a second factor or a dialog | **Take control** of the job's screen. The image serves noVNC: `rpa-worker-selenium` with `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1` in its env. |
+| Add a machine with no open port | **+ New server** on a relay's card gives the install line, Linux or Windows. |
+| Update a server | **Update** on its card, with no job running. A Windows server gets the line to run at the machine. |
+| Keep secrets out of requests | **Values**: a request says `{{kv.NAME}}`. |
+| Move to another PC | **Save snapshot**, with a password, and **Restore snapshot** there. |
+| Give a client their own monitor | **Share with its client**: one file with that server, its token and its templates, sealed with a password. |
+
+Give each robot a name with `COMPUTERNAME` in its env: it is how the monitor and a client's link show it.
+
+What each part reads and writes, and its security: [SERVER.md](SERVER.md#watching-from-your-pc-shutup-and-run-monitor). Its codes and next steps: [FOR-AGENTS.md](FOR-AGENTS.md#codes-and-hints).
+
+## Internet relays
+
+The page also lists the PCs that lend their connection: where each connects from, how many containers use it, which waits and which is down, with a one-line install for a new PC ([INTERNET.md](INTERNET.md#the-monitor-relays-new-pcs-and-the-env)).
+
+![Internet relays in the monitor: four PCs, three connected with their address, connections, containers and bytes, one down for 26 hours](screenshots/en-monitor-relays.png)
+
+## The web panel
+
+The monitor on a server of yours, to open from anywhere ([MONITOR-WEB.md](MONITOR-WEB.md)). You sign in with one administrator's credential, and every visit is kept 30 days. It adds:
+
+- **A link for a client**: the running jobs of one server, with what you tick for it: next runs, starting one early, the log, watching or controlling the screen, cancelling. No install and no token in their hands.
+- **A Windows server's desktop**: watch it or control it, for the administrator only.
+- **AI agents**: a read-only MCP server at `/mcp`, so Claude, Claude Code or n8n answers "what failed today and why?".
+- **Signs of life**: scripts on machines you do not run say they are alive with one line.
+- **A link to watch one run**: `{watch}` in a push's env becomes a link of that job alone.
+- **An analysis link**: a new one each day, with counts and pseudonyms, for a tool or an AI.
+
+On both, **Observation** says early what a server that still answers may hide (CPU no job explains, a disk running out, an image never seen), and **Secrets** shows and copies each Value and each server's token on demand.
+
+The pictures come from a made-up scene, `scripts/monitor-screenshots.sh`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The pictures of the local page in the README: docs/screenshots/{en,pt}-*.png.
+# The pictures of the local page in docs/CLIENT-PC.md: docs/screenshots/{en,pt}-*.png.
 #
 #   bash scripts/screenshots.sh [BIN]
 #
