@@ -1672,6 +1672,31 @@ password is on the installer's command line for seconds. A session open by RDP
 is not the console, so VNC shows the sign-in screen then. Before a logon there is
 no server, so no desktop: the hypervisor's console stays the way in.
 
+## A desktop is ready when it has a screen (0.3.13)
+
+Issue #146: tested on a real Windows 11, `GET /v1/desktop` said `ready` in a
+session of Remote Desktop, where TightVNC took the password and then sent no
+screen, and the browser waited on nothing.
+
+- **The check goes up to `ServerInit`.** The server sends `ClientInit` itself,
+  sharing, and replays what comes back to the browser. A screen that will not
+  come fails before the browser is told yes, as `DESKTOP_NO_SESSION`.
+- **A session of Remote Desktop is shown.** TightVNC has it off because it may
+  show somebody else's session instead of the console. On these VMs the one who
+  is in by RDP is the same owner, and the console then shows a sign-in screen.
+- **`/health` has the last answer, not a new one at each reading.** TightVNC locks
+  an address out for up to an hour after wrong passwords, and here every address
+  is 127.0.0.1. A right password clears its count (read in its source), so only
+  a refused one stops the asking.
+- **The page lists what is open, and closes it.** By a number that is not the
+  screen's id, for the administrator only. No limit of screens open at once: they
+  are all the administrator's.
+- **No link for an agent.** An agent's key reads text about the servers. A
+  picture of the whole machine is another thing to give, and nobody needs it yet.
+
+The cost: opening a screen may take up to 9 seconds to say no. After the RDP
+window closes, TightVNC stays on that session until the screen is opened again.
+
 ## Less to send, and what a Windows server's card says (0.3.13)
 
 The panel sent the whole fleet's state every 5 seconds, 137 KB with 20 servers,

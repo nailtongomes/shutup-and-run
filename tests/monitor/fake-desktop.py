@@ -5,7 +5,8 @@ answers of a server of scripts/monitor-scene.py, and a VNC server behind
 
     fake-desktop.py PORT SCENE_PORT TOKEN
 
-GET /sent (no token) lists the keys, clicks and clipboard texts received."""
+GET /sent (no token) lists the keys, clicks and clipboard texts received; GET
+/say/WORD makes /health say that of the desktop."""
 import base64
 import hashlib
 import http.server
@@ -17,6 +18,7 @@ import urllib.request
 PORT, SCENE, TOKEN = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 WIDTH, HEIGHT = 400, 300
 SENT = []
+STATE = ["ready"]
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
@@ -107,6 +109,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/sent":
             return self.answer(json.dumps(SENT).encode())
+        if self.path.startswith("/say/"):
+            STATE[0] = self.path[5:]
+            return self.answer(b"{}")
         if self.headers.get("Authorization") != f"Bearer {TOKEN}":
             return self.send_error(401)
         if self.path == "/v1/desktop":
@@ -128,7 +133,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except urllib.error.HTTPError as e:
             return self.send_error(e.code)
         if self.path == "/health":
-            data = json.dumps({**json.loads(data), "desktop": True}).encode()
+            data = json.dumps({**json.loads(data), "desktop": True, "desktop_state": STATE[0]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))

@@ -60,11 +60,14 @@ Get-Content $Summary | ForEach-Object { Write-Host $_ }
 Write-Host ""
 Write-Host "logs: $ResultsDir"
 
-# Close the Sandbox. Its process name changed between Windows builds.
-Get-Process -Name "WindowsSandbox*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-# Its VM ends a while later, and the mapped folders stay locked until then.
+# The Sandbox turns itself off from inside. The mapped folders stay locked
+# until its VM is gone, and killing its window first leaves the VM behind.
 $Vm = (Get-Date).AddMinutes(2)
-while ((Get-Process -Name "vmmemWindowsSandbox" -ErrorAction SilentlyContinue) -and (Get-Date) -lt $Vm) { Start-Sleep -Seconds 5 }
+Start-Sleep -Seconds 10
+while ((Get-Process -Name "vmmemWindowsSandbox" -ErrorAction SilentlyContinue) -and (Get-Date) -lt $Vm) { Start-Sleep -Seconds 2 }
+# What is left is the window that says the VM ended. Its process name changed
+# between Windows builds.
+Get-Process -Name "WindowsSandbox*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 if (Get-Process -Name "vmmemWindowsSandbox" -ErrorAction SilentlyContinue) {
     Write-Host "the Sandbox's VM is still ending; $ResultsDir and the repository stay locked until it does"
 }

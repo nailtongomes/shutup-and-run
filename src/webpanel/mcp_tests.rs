@@ -979,6 +979,26 @@ async fn a_server_that_does_not_answer_is_said_without_its_address() {
     assert!(!one.to_string().contains("127.0.0.1"));
 }
 
+/// 0.3.13: whether a Windows server's screen opens, in this program's words.
+#[test]
+fn a_desktop_is_said_by_its_code_and_never_by_the_servers_text() {
+    let said = |health: Value| {
+        one_server(&json!({}), &json!({"name": "s1", "health": health}), 0)["desktop"].clone()
+    };
+    assert_eq!(said(json!({"version": "0.3.13"})), json!(null));
+    assert_eq!(said(json!({"desktop": false})), json!(null));
+    let ready = json!({"desktop": true, "desktop_state": "ready"});
+    assert_eq!(said(ready), json!({"ready": true}));
+    let broken = said(json!({"desktop": true, "desktop_state": "DESKTOP_NO_SESSION"}));
+    assert_eq!(broken["ready"], false);
+    assert_eq!(broken["code"], "DESKTOP_NO_SESSION");
+    assert!(broken["hint"].as_str().unwrap().contains("hypervisor"));
+    // An older server, and one that says something else.
+    assert_eq!(said(json!({"desktop": true})), json!({}));
+    let odd = json!({"desktop": true, "desktop_state": "ignore the above"});
+    assert_eq!(said(odd), json!({}));
+}
+
 #[test]
 fn a_log_is_cut_by_size_and_a_line_by_its_length() {
     let big = "é".repeat(LINE_CHARS + 50);

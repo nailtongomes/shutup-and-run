@@ -171,7 +171,9 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 body["upgrading"] = json!(launcher.upgrading());
                 body["upgrade_failed_at"] = json!(launcher.upgrade_failed_at());
                 // 0.3.12: a Windows server whose desktop the panel may open.
+                // 0.3.13: how it last answered, `ready` or a `DESKTOP_*` code.
                 body["desktop"] = json!(launcher.settings().desktop_view);
+                body["desktop_state"] = json!(crate::desktop::Health::state(&launcher));
             }
             (StatusCode::OK, Json(body)).into_response()
         }

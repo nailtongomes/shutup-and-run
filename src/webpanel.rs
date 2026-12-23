@@ -477,6 +477,8 @@ pub struct Web {
     /// By link: when its client last opened the view, and whether from a
     /// phone (0.2.62). In memory only: since the panel started.
     seen: Mutex<HashMap<String, (i64, bool)>>,
+    /// The screen of each desktop of `Monitor::desktops`, by its number.
+    desktop_screens: Mutex<HashMap<u64, String>>,
     /// Signs of life (`crate::beats`, 0.2.65).
     beats: Mutex<crate::beats::Beats>,
     beats_link: Mutex<BeatsLink>,
@@ -542,6 +544,7 @@ impl Web {
             analysis_cache: Default::default(),
             started: now,
             seen: Mutex::new(HashMap::new()),
+            desktop_screens: Mutex::new(HashMap::new()),
             beats: Mutex::new(crate::beats::Beats::open(dir)),
             beats_link: Mutex::new(read_beats_link(dir)),
             watches: Mutex::new(crate::watch::Watches::open(dir)),
@@ -808,6 +811,10 @@ impl Web {
             .unwrap_or_default()
             .iter()
             .any(|j| j["id"].as_str() == Some(job))
+    }
+
+    fn desktops(&self) -> std::sync::MutexGuard<'_, Vec<monitor::OpenDesktop>> {
+        self.monitor.desktops.lock().expect("desktops")
     }
 
     /// Whether a screen may still be open: its session or its link, with
@@ -1654,6 +1661,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/view/api/advance", post(view_advance))
         .route("/api/screen", post(admin_screen))
         .route("/api/desktop", post(desktop::open))
+        .route("/api/desktop/close", post(desktop::close))
         .route("/web", get(web_page))
         .route("/api/web/shares", get(list_shares).post(new_share))
         .route("/api/web/shares/rotate", post(rotate_share))
@@ -3361,6 +3369,7 @@ async fn redeem(
 /// `/x/ID/...`: that path of the job's screen, while it may stay open.
 async fn screen_pass(
     State(web): State<Arc<Web>>,
+    axum::Extension(ip): axum::Extension<IpAddr>,
     UrlPath((id, rest)): UrlPath<(String, String)>,
     request: Request,
 ) -> Response {
@@ -3411,11 +3420,23 @@ async fn screen_pass(
             Who::Watch(id) => Some(Watching::new(&web, id)),
             _ => None,
         };
+        let asked = (grant.shown == Shown::Desktop).then(|| desktop::Asked {
+            web: web.clone(),
+            screen: id.clone(),
+            server: grant.server.clone(),
+            control: grant.control,
+            ip,
+            headers: request.headers().clone(),
+            who: grant.label(),
+        });
         let web = web.clone();
         let grant = grant.clone();
         let mut turn = web.screens.as_ref().map(|s| s.turn.subscribe());
         let stop: crate::screen::Until = Box::pin(async move {
             let _counted = counted;
+            // First polled when the server has answered: a desktop is on
+            // the page's list from then on, and the page may close it.
+            let listed = asked.map(desktop::Asked::enter);
             loop {
                 match turn.as_mut() {
                     Some(turn) => {
@@ -3427,7 +3448,8 @@ async fn screen_pass(
                     None => tokio::time::sleep(SCREEN_CHECK).await,
                 }
                 let now = crate::status::now_unix();
-                if now >= until || !web.grant_ok(&grant, now) {
+                let closed = listed.as_ref().is_some_and(|l| !l.open());
+                if now >= until || closed || !web.grant_ok(&grant, now) {
                     return;
                 }
             }

@@ -11,8 +11,8 @@
 //! the API's token. Nothing of it is a job's: the desktop is the whole
 //! machine's, with every program the logged-on user has open.
 //!
-//! - `GET /v1/desktop`: whether the VNC server answers and takes the
-//!   password.
+//! - `GET /v1/desktop`: whether the VNC server answers, takes the password
+//!   and has a screen to show.
 //! - `GET /v1/desktop/websockify`: noVNC's WebSocket.
 
 use crate::launcher::Launcher;
@@ -25,8 +25,8 @@ use axum::Router;
 use base64::Engine;
 use des::cipher::{BlockCipherEncrypt, KeyInit};
 use serde_json::json;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -42,9 +42,25 @@ pub const VIEW_OFF: &str = "DESKTOP_VIEW_OFF";
 pub const NOT_AVAILABLE: &str = "DESKTOP_NOT_AVAILABLE";
 /// The VNC server refused `desktop_password`, or asks for one and none is set.
 pub const PASSWORD_REFUSED: &str = "DESKTOP_PASSWORD_REFUSED";
+/// The VNC server takes the password and then has no screen: no session at
+/// the console, as with somebody in by Remote Desktop (0.3.13).
+pub const NO_SESSION: &str = "DESKTOP_NO_SESSION";
 
-/// How long the VNC server may take to answer, and a browser to begin.
-const HANDSHAKE: Duration = Duration::from_secs(10);
+/// How long the VNC server may take to answer, then to show a screen: its
+/// service starts a process in the session for it. Together less than the
+/// 10 s the monitor waits for `GET /v1/desktop`.
+const HANDSHAKE: Duration = Duration::from_secs(3);
+const SCREEN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 6 });
+/// How long a browser may take to begin.
+const BROWSER: Duration = Duration::from_secs(10);
+/// How old what `/health` says may get before the VNC server is asked again,
+/// in the background: when it had a screen, and when it did not.
+const AGAIN_READY: Duration = Duration::from_secs(300);
+const AGAIN: Duration = Duration::from_secs(60);
+/// TightVNC counts wrong passwords by address, here always 127.0.0.1, and
+/// doubles the wait at each, up to an hour, for the right one too: one that
+/// was refused is not tried again before this.
+const REFUSED_AGAIN: Duration = Duration::from_secs(60);
 /// A still screen sends nothing, and a reverse proxy cuts a silent
 /// WebSocket (nginx after 60 seconds): a ping this often.
 const PING: Duration = Duration::from_secs(25);
@@ -60,6 +76,62 @@ pub(crate) fn api_routes() -> Router<Arc<Launcher>> {
 /// Why the desktop does not open: its code, and words for the caller.
 type Refused = (&'static str, String);
 
+/// The VNC server's stream, and the `ServerInit` it has already sent.
+pub(crate) type Vnc = (TcpStream, Vec<u8>);
+
+/// What the VNC server last answered, for `/health`.
+#[derive(Default)]
+pub(crate) struct Health(Mutex<Seen>);
+
+#[derive(Default)]
+struct Seen {
+    last: Option<(Result<(), Refused>, Instant)>,
+    asking: bool,
+}
+
+impl Health {
+    /// `ready`, a code, or `None` before the first answer. Asks again in the
+    /// background when that is old, except a password refused: only a person
+    /// (`GET /v1/desktop`) or a restart, which a new password needs, tries it.
+    pub(crate) fn state(launcher: &Arc<Launcher>) -> Option<&'static str> {
+        if !launcher.settings().desktop_view {
+            return None;
+        }
+        let mut seen = launcher.desktop.0.lock().expect("desktop");
+        let (state, due) = match &seen.last {
+            None => (None, true),
+            Some((Ok(()), at)) => (Some("ready"), at.elapsed() > AGAIN_READY),
+            Some((Err((code, _)), at)) => (
+                Some(*code),
+                *code != PASSWORD_REFUSED && at.elapsed() > AGAIN,
+            ),
+        };
+        if due && !seen.asking {
+            seen.asking = true;
+            let launcher = launcher.clone();
+            tokio::spawn(async move {
+                let _ = ask(&launcher).await;
+                launcher.desktop.0.lock().expect("desktop").asking = false;
+            });
+        }
+        state
+    }
+}
+
+/// `connect`, its answer kept for `/health`, and a password refused a
+/// moment ago not tried again.
+async fn ask(launcher: &Launcher) -> Result<Vnc, Refused> {
+    if let Some((Err(refused), at)) = &launcher.desktop.0.lock().expect("desktop").last {
+        if refused.0 == PASSWORD_REFUSED && at.elapsed() < REFUSED_AGAIN {
+            return Err(refused.clone());
+        }
+    }
+    let answer = connect(launcher.settings()).await;
+    let kept = answer.as_ref().map(|_| ()).map_err(Clone::clone);
+    launcher.desktop.0.lock().expect("desktop").last = Some((kept, Instant::now()));
+    answer
+}
+
 fn refusal((code, error): Refused) -> Response {
     (
         StatusCode::NOT_FOUND,
@@ -69,15 +141,16 @@ fn refusal((code, error): Refused) -> Response {
 }
 
 async fn probe(State(launcher): State<Arc<Launcher>>) -> Response {
-    match connect(launcher.settings()).await {
+    match ask(&launcher).await {
         Ok(_) => Json(json!({"desktop": "ready"})).into_response(),
         Err(refused) => refusal(refused),
     }
 }
 
-/// The VNC server on loopback, its version agreed and the password taken:
-/// the next bytes are the client's `ClientInit`. Also the doctor's check.
-pub(crate) async fn connect(settings: &crate::config::Settings) -> Result<TcpStream, Refused> {
+/// The VNC server on loopback, its version agreed, the password taken and
+/// its screen there: the next bytes are the client's messages. Also the
+/// doctor's check.
+pub(crate) async fn connect(settings: &crate::config::Settings) -> Result<Vnc, Refused> {
     if !settings.desktop_view {
         return Err((VIEW_OFF, "desktop view is off on this machine".into()));
     }
@@ -90,12 +163,37 @@ pub(crate) async fn connect(settings: &crate::config::Settings) -> Result<TcpStr
         greet(&mut vnc, &settings.desktop_password).await?;
         Ok(vnc)
     });
-    greeted.await.unwrap_or_else(|_| {
+    let mut vnc = greeted.await.unwrap_or_else(|_| {
         Err((
             NOT_AVAILABLE,
-            "the VNC server on 127.0.0.1 did not answer in 10 s".into(),
+            format!(
+                "the VNC server on 127.0.0.1 did not answer in {} s",
+                HANDSHAKE.as_secs()
+            ),
         ))
-    })
+    })?;
+    match tokio::time::timeout(SCREEN, screen_of(&mut vnc)).await {
+        Ok(Some(init)) => Ok((vnc, init)),
+        _ => Err((
+            NO_SESSION,
+            "the VNC server took the password and showed no screen: no session at this machine's console".into(),
+        )),
+    }
+}
+
+/// `ClientInit`, sharing the screen with whoever has it open, and the
+/// `ServerInit` it is answered with: the size, the pixels and a name.
+async fn screen_of<S: AsyncRead + AsyncWrite + Unpin>(vnc: &mut S) -> Option<Vec<u8>> {
+    vnc.write_all(&[1]).await.ok()?;
+    let mut init = vec![0u8; 24];
+    vnc.read_exact(&mut init).await.ok()?;
+    let name = u32::from_be_bytes([init[20], init[21], init[22], init[23]]) as usize;
+    if name > 4096 {
+        return None;
+    }
+    init.resize(24 + name, 0);
+    vnc.read_exact(&mut init[24..]).await.ok()?;
+    Some(init)
 }
 
 /// The client's side of RFB 3.7 and 3.8 up to the security result, with
@@ -199,7 +297,7 @@ async fn open(State(launcher): State<Arc<Launcher>>, request: Request<Body>) -> 
     let Some(accept) = accept_of(request.headers()) else {
         return StatusCode::UPGRADE_REQUIRED.into_response();
     };
-    let vnc = match connect(launcher.settings()).await {
+    let vnc = match ask(&launcher).await {
         Ok(vnc) => vnc,
         Err(refused) => return refusal(refused),
     };
@@ -232,9 +330,10 @@ async fn open(State(launcher): State<Arc<Launcher>>, request: Request<Body>) -> 
 }
 
 /// The browser's WebSocket and the VNC server's stream, both ways, until
-/// either ends. The browser is greeted here, with no password; from its
-/// `ClientInit` on, the bytes are its own and the server's.
-async fn join<B, V>(browser: B, vnc: V)
+/// either ends. The browser is greeted here, with no password, and given the
+/// `ServerInit` that came already; from there on, the bytes are its own and
+/// the server's.
+async fn join<B, V>(browser: B, (vnc, init): (V, Vec<u8>))
 where
     B: AsyncRead + AsyncWrite,
     V: AsyncRead + AsyncWrite,
@@ -252,12 +351,12 @@ where
         // One security type: none.
         to_browser.write_all(&frame(&[1, 1])).await.ok()?;
         (input.take(1).await? == [1]).then_some(())?;
-        to_browser.write_all(&frame(&[0, 0, 0, 0])).await.ok()
+        to_browser.write_all(&frame(&[0, 0, 0, 0])).await.ok()?;
+        // Its `ClientInit`; the server got one from here.
+        input.take(1).await?;
+        to_browser.write_all(&frame(&init)).await.ok()
     };
-    if !matches!(
-        tokio::time::timeout(HANDSHAKE, greeting).await,
-        Ok(Some(()))
-    ) {
+    if !matches!(tokio::time::timeout(BROWSER, greeting).await, Ok(Some(()))) {
         return;
     }
     let up = async {
@@ -306,7 +405,8 @@ struct Input<R> {
 
 impl<R: AsyncRead + Unpin> Input<R> {
     /// Reads until there is more payload; `None` when the browser is gone,
-    /// closes, or sends what is not a binary frame.
+    /// closes, or sends what is not a binary frame of 1 MiB at most
+    /// (`viewonly::parse_frame`).
     async fn more(&mut self) -> Option<()> {
         let had = self.bytes.len();
         let mut chunk = [0u8; 8 * 1024];
@@ -373,13 +473,29 @@ pub(crate) mod tests {
     const TOKEN: &str = "desktop-test-token";
     pub(crate) const PASSWORD: &str = "sar-Vnc1";
 
+    /// What the made-up VNC server says its screen is: 400x300, "made up".
+    pub(crate) const INIT: &[u8] =
+        b"\x01\x90\x01\x2c\x20\x18\0\x01\0\xff\0\xff\0\xff\x10\x08\0\0\0\0\0\0\0\x07made up";
+
     /// A VNC server: `version`, `kinds` of security, `PASSWORD` when it is
-    /// asked, then every byte back as it came.
+    /// asked, its screen, then every byte back as it came.
     pub(crate) async fn fake_vnc(version: &'static [u8; 12], kinds: &'static [u8]) -> u16 {
+        fake_vnc_that(version, kinds, true, Default::default()).await
+    }
+
+    /// `fake_vnc`, with no `screen` as in a session of Remote Desktop, and
+    /// the wrong passwords it was given, counted.
+    async fn fake_vnc_that(
+        version: &'static [u8; 12],
+        kinds: &'static [u8],
+        screen: bool,
+        wrong: Arc<std::sync::atomic::AtomicU32>,
+    ) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((mut vnc, _)) = listener.accept().await {
+                let wrong = wrong.clone();
                 tokio::spawn(async move {
                     vnc.write_all(version).await.ok()?;
                     let mut answer = [0u8; 12];
@@ -399,12 +515,18 @@ pub(crate) mod tests {
                         let right = "ced50b89a00b03bc07ef1cc290645c7f";
                         let hex: String = answer.iter().map(|b| format!("{b:02x}")).collect();
                         if hex != right {
+                            wrong.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             vnc.write_u32(1).await.ok()?;
                             return None;
                         }
                     }
                     if kind == 2 || version[10] == b'8' {
                         vnc.write_u32(0).await.ok()?;
+                    }
+                    // Shared: nobody who has it open is put out.
+                    assert_eq!(vnc.read_u8().await.ok()?, 1);
+                    if screen {
+                        vnc.write_all(INIT).await.ok()?;
                     }
                     let (mut from, mut to) = vnc.split();
                     tokio::io::copy(&mut from, &mut to).await.ok()
@@ -605,9 +727,9 @@ pub(crate) mod tests {
         assert_eq!(frame_of(&mut socket).await, (0x82, hello.clone()));
         socket.write_all(&browser(0x2, &hello)).await.unwrap();
         assert_eq!(frame_of(&mut socket).await, (0x82, vec![1, 1]));
-        // The choice and what follows, in one write and split anywhere; a
-        // pong between them is no payload.
-        let mut wire = browser(0x2, &[1]);
+        // The choice, `ClientInit` and what follows, in one write and split
+        // anywhere; a pong between them is no payload.
+        let mut wire = browser(0x2, &[1, 1]);
         wire.extend(browser(0xA, b""));
         wire.extend(browser(0x2, &KEY[..3]));
         wire.extend(browser(0x0, &KEY[3..]));
@@ -615,6 +737,7 @@ pub(crate) mod tests {
             socket.write_all(piece).await.unwrap();
         }
         assert_eq!(frame_of(&mut socket).await, (0x82, vec![0; 4]));
+        assert_eq!(frame_of(&mut socket).await, (0x82, INIT.to_vec()));
         let mut echoed = Vec::new();
         while echoed.len() < KEY.len() {
             echoed.extend(frame_of(&mut socket).await.1);
@@ -633,6 +756,72 @@ pub(crate) mod tests {
         // The browser closes: so does this end.
         socket.write_all(&browser(0x8, b"")).await.unwrap();
         assert_eq!(frame_of(&mut socket).await.0, 0x88);
+
+        // In control too, a frame of more than 1 MiB ends it, at its header.
+        let (_, mut socket) = upgrade(&url, &auth).await;
+        let greeting = [&hello[..], &[1, 1]].concat();
+        socket.write_all(&browser(0x2, &greeting)).await.unwrap();
+        for _ in 0..4 {
+            assert_eq!(frame_of(&mut socket).await.0, 0x82);
+        }
+        let mut wire = vec![0x82, 0x80 | 127];
+        wire.extend((4u64 << 20).to_be_bytes());
+        socket.write_all(&wire).await.unwrap();
+        assert_eq!(frame_of(&mut socket).await.0, 0x88);
+    }
+
+    /// `desktop_state` of `/health`, once there is one.
+    async fn health(url: &str) -> Value {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        for _ in 0..200 {
+            let answer: Value = http
+                .get(format!("{url}/health"))
+                .bearer_auth(TOKEN)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(answer["desktop"], true);
+            if !answer["desktop_state"].is_null() {
+                return answer["desktop_state"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("/health never said how the desktop is");
+    }
+
+    /// 0.3.13 (#146): a password taken is not a screen.
+    #[tokio::test]
+    async fn a_vnc_server_with_no_screen_is_not_ready() {
+        let vnc = fake_vnc_that(b"RFB 003.008\n", &[2], false, Default::default()).await;
+        let url = windows_server(WITH_PASSWORD, vnc).await;
+        let (status, answer) = asked(&url).await;
+        assert_eq!((status, &answer["code"]), (404, &json!(NO_SESSION)));
+        assert_eq!(health(&url).await, NO_SESSION);
+        let auth = format!("Authorization: Bearer {TOKEN}\r\n");
+        let (head, _) = upgrade(&url, &auth).await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    }
+
+    /// TightVNC locks 127.0.0.1 out for up to an hour after wrong passwords.
+    #[tokio::test]
+    async fn health_never_tries_a_refused_password_again() {
+        let wrong = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let vnc = fake_vnc_that(b"RFB 003.008\n", &[2], true, wrong.clone()).await;
+        let url = windows_server("desktop_view = true\ndesktop_password = \"wrong\"", vnc).await;
+        assert_eq!(health(&url).await, PASSWORD_REFUSED);
+        for _ in 0..3 {
+            assert_eq!(health(&url).await, PASSWORD_REFUSED);
+            assert_eq!(asked(&url).await.1["code"], PASSWORD_REFUSED);
+        }
+        assert_eq!(wrong.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let vnc = fake_vnc(b"RFB 003.008\n", &[2]).await;
+        assert_eq!(
+            health(&windows_server(WITH_PASSWORD, vnc).await).await,
+            "ready"
+        );
     }
 
     /// Not a test: a panel and a Windows server's API over a real VNC server

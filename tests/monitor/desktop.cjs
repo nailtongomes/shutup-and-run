@@ -114,8 +114,29 @@ async function check(browser, lang, width) {
   await tab.locator('#again').click();
   await tab.locator('#cad').waitFor();
   assert.equal(await tab.locator('#over').isVisible(), false);
+
+  // On the server's page while it is open; closed there, its page stays shut (0.3.13).
+  const open_ = page.locator('.desktop-open');
+  await until('the open screen on the page', async () => await open_.count() === 1);
+  const words = M.desktop_controlling.split('{}')[0].trim();
+  assert((await open_.textContent()).includes(words));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `the open screen fits at ${width}`);
+  if (SHOTS) await page.screenshot({path:`${SHOTS}/open-${lang}-${width}.png`});
+  assert.equal(await page.locator('#desktop-problem').count(), 0);
+  await page.locator('[data-desktop-end]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  await tab.locator('#over').waitFor();
+  await until('no open screen on the page', async () => await open_.count() === 0);
   await tab.close();
-  assert.deepEqual(errors, []);
+  assert.deepEqual(errors.filter(e => !/404|websockify/.test(e)), []);
+
+  // Why it does not open now, in the person's language.
+  await fetch(SENT.replace('/sent', '/say/DESKTOP_NO_SESSION'));
+  await page.locator('#desktop-problem').waitFor({timeout:30000});
+  assert.match(await page.locator('#desktop-problem').textContent(), lang === 'pt' ? /Nenhuma sessão/ : /No session/);
+  if (SHOTS) await page.screenshot({path:`${SHOTS}/problem-${lang}-${width}.png`});
+  await fetch(SENT.replace('/sent', '/say/ready'));
+  await page.locator('#desktop-problem').waitFor({state:'detached', timeout:30000});
 
   // + New server: a Windows one is asked for addresses of scripts.
   await page.evaluate(() => document.getElementById('ns-dialog').showModal());

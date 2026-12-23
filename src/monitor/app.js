@@ -571,6 +571,9 @@ function detail(s) {
     <button type="button" class="danger" data-remove="${id}">${esc(T.remove)}</button>
   </div>
   ${state.web && !state.web_screen && h?.desktop ? `<p class="small muted" id="desktop-no-url">${esc(T.desktop_no_url)}</p>` : ""}
+  ${state.web && h?.desktop && s.desktop_hint ? `<p class="small warn" id="desktop-problem">${esc(fmt(T.desktop_problem, s.desktop_hint))}</p>` : ""}
+  ${(state.desktops || []).filter((o) => o.server === s.name).map((o) => `<p class="small desktop-open">${esc(fmt(o.control ? T.desktop_controlling : T.desktop_watching, clock(o.since)))}
+    <button type="button" data-desktop-end="${o.id}">${esc(T.desktop_end)}</button></p>`).join("")}
   <div class="small muted">${esc(T.read_ages)} · ${esc([[T.age_health,s.ok_at],[T.age_repeat,s.repeats_at],[T.age_ended,s.ended_at],[T.age_diag,s.diagnostics_at]]
     .filter(([,at]) => at).map(([label,at]) => label+" "+age(at)).join(" · ") || T.pending_read)}</div>
   ${partialReadings(s).length ? `<div class="small warn">${esc(partialReadings(s).join(" · "))}</div>` : ""}
@@ -1225,6 +1228,12 @@ document.addEventListener("click", async (event) => {
     const control = d.desktop === "control";
     if (control && !(await ask({ text: fmt(T.confirm_desktop, shownName(selected)), ok: T.desktop_control }))) return;
     takeScreen(selected, null, el, { control });
+  } else if (d.desktopEnd) {
+    if (!(await ask({ text: T.confirm_desktop_end, ok: T.desktop_end }))) return;
+    const r = await call("/api/desktop/close", { id: Number(d.desktopEnd) });
+    // Closed meanwhile is closed too.
+    if (r.ok || r.status === 404) flash(T.desktop_ended); else flash(r.data.error, "bad");
+    refresh();
   } else if (d.screenOpen && state && state.screen) {
     takeScreen(state.screen.name, state.screen.id, el);
   } else if (d.screenClose) {

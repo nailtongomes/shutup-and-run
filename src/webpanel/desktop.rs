@@ -51,6 +51,108 @@ pub(super) async fn open(
     }
 }
 
+/// A desktop's WebSocket that the server has not answered: who asks, for
+/// what.
+pub(super) struct Asked {
+    pub(super) web: Arc<Web>,
+    /// The id of its screen, which the page never sees.
+    pub(super) screen: String,
+    pub(super) server: String,
+    pub(super) control: bool,
+    pub(super) ip: IpAddr,
+    pub(super) headers: HeaderMap,
+    pub(super) who: String,
+}
+
+impl Asked {
+    /// Open: on the page's list, by a number of its own.
+    pub(super) fn enter(self) -> Listed {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.web
+            .desktop_screens
+            .lock()
+            .expect("desktop screens")
+            .insert(number, self.screen.clone());
+        self.web.desktops().push(monitor::OpenDesktop {
+            id: number,
+            server: self.server.clone(),
+            control: self.control,
+            since: crate::status::now_unix(),
+        });
+        Listed { of: self, number }
+    }
+}
+
+/// One desktop's WebSocket that is open: on the page's list while it lives,
+/// and in the access log when it ends.
+pub(super) struct Listed {
+    of: Asked,
+    number: u64,
+}
+
+impl Listed {
+    /// Whether the person has not closed it on the page.
+    pub(super) fn open(&self) -> bool {
+        self.of.web.desktops().iter().any(|d| d.id == self.number)
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        let of = &self.of;
+        of.web.desktops().retain(|d| d.id != self.number);
+        of.web
+            .desktop_screens
+            .lock()
+            .expect("desktop screens")
+            .remove(&self.number);
+        let how = if of.control { "control" } else { "watch" };
+        let what = format!("screen_closed:{}/desktop:{how}", of.server);
+        of.web.note(of.ip, &of.headers, &of.who, &what);
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CloseForm {
+    id: u64,
+}
+
+/// `POST /api/desktop/close`: ends a desktop open on the panel, by its
+/// number on the list; its page cannot open it again.
+pub(super) async fn close(
+    State(web): State<Arc<Web>>,
+    axum::Extension(visitor): axum::Extension<Visitor>,
+    Json(form): Json<CloseForm>,
+) -> Response {
+    let Visitor::Admin(_) = visitor else {
+        return refused(StatusCode::UNAUTHORIZED, "the administrator only");
+    };
+    let screen = web
+        .desktop_screens
+        .lock()
+        .expect("desktop screens")
+        .get(&form.id)
+        .cloned();
+    let (Some(screen), Some(screens)) = (screen, &web.screens) else {
+        return refused(StatusCode::NOT_FOUND, "that desktop is closed already");
+    };
+    screens.sessions.lock().expect("screens").remove(&screen);
+    // Every WebSocket of that screen, a second tab's too.
+    let same: Vec<u64> = web
+        .desktop_screens
+        .lock()
+        .expect("desktop screens")
+        .iter()
+        .filter(|(_, s)| **s == screen)
+        .map(|(number, _)| *number)
+        .collect();
+    web.desktops().retain(|d| !same.contains(&d.id));
+    web.screens_moved();
+    Json(json!({"ok": true})).into_response()
+}
+
 /// The page of screen `id`; to watch, it says so itself, and the proxy
 /// drops what would drive (`crate::viewonly`).
 pub(super) fn viewer(id: &str, server: &str, control: bool) -> String {
@@ -254,7 +356,12 @@ mod tests {
             out.extend(browser(0x2, &parts.concat()));
             out
         };
-        let greeting = [from_server(&[1, 1]), from_server(&[0; 4])].concat();
+        let greeting = [
+            from_server(&[1, 1]),
+            from_server(&[0; 4]),
+            from_server(crate::desktop::tests::INIT),
+        ]
+        .concat();
         // `ClientInit`, a key, a request for pictures.
         let parts: [&[u8]; 3] = [&[1], &KEY, &UPDATE];
         let got_back = |mut socket: tokio::net::TcpStream, want: Vec<u8>| {
@@ -278,7 +385,33 @@ mod tests {
         let (head, mut socket) = raw(&shost, &upgrade(&id, &cookie)).await;
         assert!(head.starts_with("HTTP/1.1 101"), "{head}");
         socket.write_all(&sent(&parts)).await.unwrap();
-        got_back(socket, [&[1][..], &UPDATE].concat()).await;
+        let mut socket = got_back(socket, UPDATE.to_vec()).await;
+        // On the page's list while it is open; closed there, it ends and its
+        // page is gone. The administrator's only.
+        let (_, _, state, _) = call(&web, Call::get("/api/state").cookie(&session)).await;
+        let listed = &state["desktops"][0];
+        assert_eq!(listed["server"], "win 1");
+        assert_eq!(listed["control"], false);
+        assert!(!state["desktops"].to_string().contains(&id));
+        let form = json!({"id": listed["id"]});
+        for (cookie, want) in [
+            (&view, StatusCode::UNAUTHORIZED),
+            (&session, StatusCode::OK),
+            (&session, StatusCode::NOT_FOUND),
+        ] {
+            let close = Call::post("/api/desktop/close", form.clone()).cookie(cookie);
+            assert_eq!(call(&web, close).await.0, want);
+            if want == StatusCode::OK {
+                let mut end = Vec::new();
+                tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut end))
+                    .await
+                    .unwrap()
+                    .ok();
+            }
+        }
+        assert!(get(page, cookie).await.starts_with("HTTP/1.1 404"));
+        let (_, _, state, _) = call(&web, Call::get("/api/state").cookie(&session)).await;
+        assert_eq!(state["desktops"], json!([]));
 
         // In control, it does.
         let (page, cookie) = open(true).await;
@@ -287,7 +420,7 @@ mod tests {
         let (head, mut socket) = raw(&shost, &upgrade(&id, &cookie)).await;
         assert!(head.starts_with("HTTP/1.1 101"), "{head}");
         socket.write_all(&sent(&parts)).await.unwrap();
-        let mut socket = got_back(socket, parts.concat()).await;
+        let mut socket = got_back(socket, parts[1..].concat()).await;
 
         // Signed out, it closes, and its page is gone.
         let (status, ..) = call(
@@ -306,6 +439,8 @@ mod tests {
         let log = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
         assert!(log.contains("screen_opened:win 1/desktop:watch"), "{log}");
         assert!(log.contains("screen_opened:win 1/desktop:control"), "{log}");
+        assert!(log.contains("screen_closed:win 1/desktop:watch"), "{log}");
+        assert!(log.contains("screen_closed:win 1/desktop:control"), "{log}");
         assert!(!log.contains(PASSWORD) && !log.contains(token()));
     }
 

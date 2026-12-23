@@ -1634,7 +1634,11 @@ pub async fn base_checks() -> (Found, Option<Settings>) {
         checks.push(python_check(settings));
         if settings.desktop_view {
             checks.push(match crate::desktop::connect(settings).await {
-                Ok(_) => check("desktop", true, "the VNC server answers on 127.0.0.1"),
+                Ok(_) => check(
+                    "desktop",
+                    true,
+                    "the VNC server on 127.0.0.1 answers and has a screen",
+                ),
                 Err((code, detail)) => soft("desktop", false, detail).coded(code),
             });
         }

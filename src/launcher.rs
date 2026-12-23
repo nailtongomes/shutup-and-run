@@ -372,6 +372,8 @@ pub struct Launcher {
     /// When the last remote update ended without ending this process (it
     /// failed, or changed nothing): 0 for none. Memory only.
     upgrade_failed_at: std::sync::atomic::AtomicI64,
+    /// How the desktop of a Windows server last answered (0.3.13).
+    pub(crate) desktop: crate::desktop::Health,
     /// Jobs answered with 202 whose image is still being pulled. They hold a
     /// slot. This set is memory only: after a restart such a row has no
     /// container and reconcile closes it.
@@ -515,6 +517,7 @@ impl Launcher {
             started_at: std::sync::atomic::AtomicI64::new(started_at),
             upgrading_until: std::sync::atomic::AtomicI64::new(0),
             upgrade_failed_at: std::sync::atomic::AtomicI64::new(0),
+            desktop: Default::default(),
             starting: Mutex::new(HashSet::new()),
             poll_error: std::sync::Mutex::new(None),
             last_poll: std::sync::Mutex::new(None),
