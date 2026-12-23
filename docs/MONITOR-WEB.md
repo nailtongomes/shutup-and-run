@@ -51,7 +51,9 @@ echo 'MONITOR_SCREEN_URL=https://screen.example.com' > .env
 docker compose up -d
 ```
 
-Without `MONITOR_SCREEN_URL` the panel has no screen: watching and controlling can be ticked on a link, but do not open until it has one.
+Without `MONITOR_SCREEN_URL` the panel has no screen: watching and controlling can be ticked on a link, but do not open until it has one. On the panel, a Windows server's card says so in place of its two buttons.
+
+The panel compresses its own files and the state its page reads (gzip), and while nothing changed it answers the page with the time only, so your reverse proxy needs no compression of its own.
 
 Open `https://monitor.example.com/`, sign in, and choose **Restore snapshot** with the snapshot saved on your PC's monitor (**Save snapshot**, sealed with a password). Your servers, relays, values and templates come with it.
 
@@ -196,7 +198,7 @@ What starts by itself and the OOM count are kept per server in `observe.json`. I
 
 A server's jobs pushed with `repeat` come back by themselves after each run ([SERVER.md](SERVER.md#jobs-that-come-back-by-themselves-repeat-0260)). The monitor reads `GET /v1/repeats` of a server whose `/health` says it has some, and shows them under its running jobs: the wait (and the night's), the state, the next start, the runs and the last end. **Stop repeating**, after a confirmation, is `DELETE /v1/repeats/ID`: its run ends and it does not come back. **+ Repeat** in the push form adds a `repeat` to the request, and the checks before a push say whether that server repeats and how many it has.
 
-**Update** (0.2.68), on a server's card (the server's own, `resource_profile` `server`): after a confirmation, `POST /v1/upgrade` on that server, which updates itself to the newest release as `sudo shutup-and-run upgrade` would, only while no job runs: pause it first and wait for it to empty. The button is blue when the server runs an older release than the monitor. The card says when an update did not complete; `journalctl -u shutup-and-run-upgrade` on the server says why. A server before 0.2.68 is updated once at the machine ([SERVER.md](SERVER.md#updating-without-losing-a-job)).
+**Update** (0.2.68; on a Windows server, the line to run at the machine, 0.3.13), on a server's card (the server's own, `resource_profile` `server`): after a confirmation, `POST /v1/upgrade` on that server, which updates itself to the newest release as `sudo shutup-and-run upgrade` would, only while no job runs: pause it first and wait for it to empty. The button is blue when the server runs an older release than the monitor. The card says when an update did not complete; `journalctl -u shutup-and-run-upgrade` on the server says why. A server before 0.2.68 is updated once at the machine ([SERVER.md](SERVER.md#updating-without-losing-a-job)).
 
 **Reuse**, on a running or ended job and on a repeat, puts back in the push form the request it was pushed with from this monitor, as written: `{{kv.NAME}}`, `{i}` and `{run}` unfilled. The last 100 bursts are kept in `pushed.json`, next to `monitor.json` (mode 600, out of the snapshot; a value of the store stays its name, but what was typed in the form as it is, a password included, is kept as typed: put a secret in Values); a server removed takes its bursts with it. For a job pushed by another caller it fills what the server's lists show (image, `concurrency_key`, `repeat`) and says that env and command are yours to write. The **Runs** column counts today's runs (0.3.0, `runs_today`), back to 0 at midnight on the server's clock. Neither goes in the analysis link, which only counts the repeats (`repeats`, `repeats_waiting` in a server's health).
 

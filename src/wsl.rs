@@ -2455,6 +2455,36 @@ pub(crate) fn end_processes(pattern: &str, unreadable: bool) -> usize {
     .unwrap_or(0)
 }
 
+/// The logon task `install.ps1` makes for a Windows server.
+#[cfg(not(unix))]
+const SERVER_TASK: &str = "shutup-and-run-server";
+/// Its process, by its command line: not the monitor, nor internet sharing.
+#[cfg(not(unix))]
+const SERVER_PROCESS: &str = r"\.exe[^ ]? +serve *$";
+
+/// Ends a Windows server's process and runs its task again. The task ends
+/// with the process it runs, and Windows ignores a second start of one that
+/// has not ended yet: hence the second `/Run`.
+#[cfg(not(unix))]
+pub(crate) fn restart_server_task() -> Result<(), String> {
+    let task = |verb: &str| run("schtasks.exe", &[verb, "/TN", SERVER_TASK], None, SHORT);
+    if !task("/Query").is_ok_and(|out| out.ok()) {
+        return Err(format!("there is no logon task {SERVER_TASK} to start"));
+    }
+    let _ = task("/End");
+    if end_processes(SERVER_PROCESS, false) == 0 {
+        // `/End` may have been enough.
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let first = task("/Run").is_ok_and(|out| out.ok());
+    std::thread::sleep(Duration::from_secs(3));
+    let second = task("/Run").is_ok_and(|out| out.ok());
+    match first || second {
+        true => Ok(()),
+        false => Err(format!("schtasks could not run {SERVER_TASK}")),
+    }
+}
+
 /// A supervisor started by hand in a terminal, or one the ended task left
 /// behind. Not the owner's monitor, nor internet sharing: they run the same
 /// .exe and are not the worker's to end.

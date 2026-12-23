@@ -7,6 +7,7 @@
 # - every variable compose.yml names is in .env.example, set or commented;
 # - every picture a Markdown or HTML file names by a relative path is there,
 #   and the project's page (site/, scripts/build-site.sh) builds whole;
+# - every file of rules in docs/agents/ is named in AGENTS.md;
 # - a release is not published before its commit's CI passed.
 # The workflows are read by actionlint, in the same CI job.
 set -euo pipefail
@@ -55,6 +56,11 @@ for doc in pathlib.Path(".").rglob("*"):
             bad = 1
 sys.exit(bad)
 PY
+
+# AGENTS.md is the index of the rules by area: one it does not name is not read.
+for file in docs/agents/*.md; do
+  grep -qF "($file)" AGENTS.md || fail "AGENTS.md does not name $file"
+done
 
 # A release is built while main's CI runs; only this `needs` holds its publishing.
 release=.github/workflows/release.yml

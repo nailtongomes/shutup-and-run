@@ -9,6 +9,8 @@ try { axe = require.resolve('axe-core/axe.min.js'); } catch (error) {
 }
 
 
+const wholeUrl = route => route.request().url().replace(/&since=\w+/, '');
+
 async function openPush(page, name) {
   await page.locator(`#servers [data-select="${name}"]`).click();
   await page.locator('#detail [data-push-server]').click();
@@ -35,7 +37,8 @@ async function checkFleet(browser, lang, width) {
   const targets = [];
   let holdReply = false;
   await page.route('**/api/state?*', async route => {
-    const response = await route.fetch();
+    // Whole each time: the page's `since` would answer `same`.
+    const response = await route.fetch({url: wholeUrl(route)});
     const snapshot = await response.json();
     const [first, second] = snapshot.servers;
     first.display_name = 'Operações';
@@ -367,7 +370,7 @@ async function checkFleet(browser, lang, width) {
       assert.deepEqual(critical, []);
     }
     assert.deepEqual(errors, []);
-  } finally { await context.close(); }
+  } finally { await page.unrouteAll({behavior:'ignoreErrors'}); await context.close(); }
 }
 
 (async () => {
@@ -394,7 +397,7 @@ async function checkFleet(browser, lang, width) {
         else await route.fulfill({json:{ok:true,state:'complete',variables:[{name:'API_KEY',state:'equal'}]}});
       });
       await page.route('**/api/state?*', async route => {
-        const response = await route.fetch();
+        const response = await route.fetch({url: wholeUrl(route)});
         const snapshot = await response.json();
         const server = snapshot.servers.find(entry => entry.name === 'rpa-server');
         if (server?.health) server.health.capacity_admin = true;
@@ -666,6 +669,7 @@ async function checkFleet(browser, lang, width) {
       await page.waitForFunction(()=>/API_KEY: (identical|idêntico)/.test(document.getElementById('env-check-result').textContent));
       assert.equal(probes,1);
       assert.equal(errors.length,0,errors.join('\n'));
+      await page.unrouteAll({behavior:'ignoreErrors'});
       await context.close();
       for (const width of [1440, 390]) await checkFleet(browser, lang, width);
       console.log(`PASS: ${lang} UI: favicon, filtering, exact env edits, 502 reconciliation and conflicts; cancellation and diagnostics; no JS errors`);

@@ -197,8 +197,10 @@ PY
 fi
 
 echo "== a renewal by certbot: read without a restart"
+# With no terminal certbot first sleeps up to 8 minutes, to spread the
+# renewals of the world over Let's Encrypt: here there is only Pebble.
 since=$("$bin" internet status --json | sed -n 's/.*"connected_since":"\([^"]*\)".*/\1/p')
-"${compose[@]}" exec -T certbot certbot renew --force-renewal --no-verify-ssl >/dev/null 2>&1 || fail "certbot renew"
+"${compose[@]}" exec -T certbot certbot renew --force-renewal --no-verify-ssl --no-random-sleep-on-renew >/dev/null 2>&1 || fail "certbot renew"
 "${compose[@]}" exec -T certbot sh -c "readlink /etc/letsencrypt/live/$domain/fullchain.pem" | grep -q 'fullchain2.pem' ||
   fail "certbot did not move its link"
 "${compose[@]}" kill -s HUP relay >/dev/null

@@ -466,6 +466,9 @@ pub fn apply(path: &Path) -> Result<Out, String> {
         .filter(|s| !is_stopped(s))
         .and_then(|s| s["pid"].as_u64())
         .filter(|pid| is_our_process(*pid));
+    if running.is_some() {
+        may_restart(before.as_ref(), cfg!(windows))?;
+    }
     let Some(pid) = running else {
         return Ok(Out::ok(
             json!({"restarted": false}),
@@ -515,6 +518,25 @@ fn is_stopped(status: &Value) -> bool {
         )
 }
 
+/// On Linux a job outlives the service. A Windows server's scripts end with
+/// it (their Job Objects are its own), so there a restart waits for none.
+fn may_restart(status: Option<&Value>, windows: bool) -> Result<(), String> {
+    let running = status.and_then(|s| s["slots_used"].as_u64()).unwrap_or(0);
+    if windows && running > 0 {
+        return Err(format!(
+            "{running} script(s) running, and a restart would end them: the config file is as you left it, but the server still runs on the one before. Run `shutup-and-run config apply` when none is running."
+        ));
+    }
+    Ok(())
+}
+
+/// The heartbeat of the status file, read before this, says it is alive.
+#[cfg(windows)]
+fn is_our_process(_pid: u64) -> bool {
+    true
+}
+
+#[cfg(not(windows))]
 fn is_our_process(pid: u64) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/comm"))
         .map(|name| name.trim() == "shutup-and-run")
@@ -535,9 +557,13 @@ fn hang_up(pid: u64) -> Result<(), String> {
     }
 }
 
+/// A Windows server (`crate::native`) has no signal to take: its process is
+/// ended and its logon task run again, as `install.ps1` does.
 #[cfg(not(unix))]
 fn hang_up(_pid: u64) -> Result<(), String> {
-    Err("apply runs inside the distribution".into())
+    crate::wsl::restart_server_task().map_err(|e| {
+        format!("{e}. Run the install line again: it restarts the server on the config.")
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2650,6 +2676,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("config.json")
+    }
+
+    /// 0.3.13: `--apply` restarts a Windows server only while no script runs.
+    #[test]
+    fn a_restart_never_ends_the_scripts_of_a_windows_server() {
+        let busy = json!({"state": "active", "slots_used": 2});
+        let idle = json!({"state": "idle", "slots_used": 0});
+        let told = may_restart(Some(&busy), true).unwrap_err();
+        assert!(told.starts_with("2 script(s) running"), "{told}");
+        assert!(may_restart(Some(&idle), true).is_ok());
+        assert!(may_restart(None, true).is_ok());
+        assert!(may_restart(Some(&busy), false).is_ok(), "Linux keeps them");
     }
 
     #[test]

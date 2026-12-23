@@ -1028,7 +1028,7 @@ Context: a Windows server (0.2.51) was set up by hand: a config.json in the user
 
 Decision: `install.ps1` with `SHUTUP_AND_RUN_PROFILE=server`, the same variable as `install.sh`, and the same ones for the monitor's line (`SHUTUP_AND_RUN_REACH`, `SHUTUP_AND_RUN_API_TOKEN`). It writes config.json once, as `install.sh` does (the `.exe` then validates it, and an invalid one is removed), with `listen` on loopback in plain HTTP; `reach` is the way in from elsewhere. It registers `shutup-and-run-server` as the WSL worker's task is registered (`Register-ScheduledTask`, a logon trigger for this user, no elevation, restarted on failure), and checks `/health`. A config already there makes the plain line the server's update. It refuses a PC with the WSL worker's task, and a poll URL.
 
-Cost: no certificate is made: PowerShell 5.1 cannot write a PEM key without a library, and a server on the network in plain HTTP would carry its token in the clear. A server reached directly, not through the relay, gets its certificate and `listen` by hand. `config set ... --apply` does not restart a Windows server (it signals a Linux process); the install line does. Memory for Windows itself is 4 to 8 GiB, where Linux keeps 2 to 8.
+Cost: no certificate is made: PowerShell 5.1 cannot write a PEM key without a library, and a server on the network in plain HTTP would carry its token in the clear. A server reached directly, not through the relay, gets its certificate and `listen` by hand. `config set ... --apply` did not restart a Windows server until 0.3.13 (it signals a Linux process); the install line does. Memory for Windows itself is 4 to 8 GiB, where Linux keeps 2 to 8.
 
 ## A server shared with its client's monitor (0.2.52)
 
@@ -1671,3 +1671,31 @@ The cost: a second program on the VM, with its own updates to follow. Its
 password is on the installer's command line for seconds. A session open by RDP
 is not the console, so VNC shows the sign-in screen then. Before a logon there is
 no server, so no desktop: the hypervisor's console stays the way in.
+
+## Less to send, and what a Windows server's card says (0.3.13)
+
+The panel sent the whole fleet's state every 5 seconds, 137 KB with 20 servers,
+although each server is read every 15. Three things on a Windows server's card
+or terminal answered only that they do not work there.
+
+- **The state has a tag.** The page sends back the one it holds (`since`) and
+  gets `same` and the time when nothing else changed. It is a hash of the answer
+  without `now`, not a version number: nothing has to remember to raise it.
+- **gzip in the binary (`flate2`), for our files and the state only.** Asking
+  every owner to set it up in a reverse proxy leaves the PC's monitor and most
+  panels without it. An answer that can hold a secret is not compressed, so its
+  size says nothing about it; nor is a screen, which is compressed already.
+- **`--apply` on a Windows server waits for no script.** A restart there ends the
+  scripts (their Job Objects are the server's), so with one running the key is
+  saved and the restart is refused. Ending a robot halfway to change a number is
+  not what the person asked for. `install.ps1` still ends them, as an update does.
+- **Update on a Windows server gives the line to run there.** The rule that only
+  a Linux server updates itself when asked stays.
+- **`AGENTS.md` is an index and the rules of every area.** It was 64 KB, read
+  whole by each agent at each session. The rules of one area moved, word for
+  word, to `docs/agents/`. The cost: an agent that does not open the file of the
+  area it changes misses its rules, so the table is the first thing it reads.
+- **CI's relay test was slow because certbot sleeps up to 8 minutes** before a
+  renewal without a terminal. The test turns that sleep off, and only the test.
+
+The cost: one dependency, and `/health` has one more field (`machine.os`).

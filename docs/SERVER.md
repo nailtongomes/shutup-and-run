@@ -244,7 +244,7 @@ For a program, the same is in the API. `GET /v1/jobs?state=running` lists each r
 
 ```json
 {"status":"ok","draining":false,"mode":"jobs","slots_total":75,"slots_used":12,"slots_free":63,
- "machine":{"profile":"server","cpus":48,"load1":6.2,
+ "machine":{"profile":"server","os":"linux","cpus":48,"load1":6.2,
             "memory_total_bytes":135089553408,"memory_available_bytes":98784247808,"min_free_memory_bytes":8589934592,
             "disk_free_bytes":512110190592,"min_free_disk_bytes":10737418240,
             "shortage":null,"last_cleanup":{"at":1700000000,"images":2,"freed_bytes":3221225472}}}
@@ -576,7 +576,7 @@ sudo shutup-and-run upgrade   # 0.2.62; before it, the install line with SHUTUP_
 curl -s --cacert sar-cert.pem -X POST -H "Authorization: Bearer $SAR_TOKEN" -d '{"draining":false}' https://SERVER_IP:8787/v1/drain
 ```
 
-**From the monitor, without logging in to the server (0.2.68):** **Pause**, wait for it to empty, **Update** on the server's card, then **Resume** once its version is the new one. **Update** is `POST /v1/upgrade` with the token:
+**From the monitor, without logging in to the server (0.2.68; a Windows server has no remote update: since 0.3.13 its button gives the line to run at the machine):** **Pause**, wait for it to empty, **Update** on the server's card, then **Resume** once its version is the new one. **Update** is `POST /v1/upgrade` with the token:
 
 ```bash
 curl -s --cacert sar-cert.pem -X POST -H "Authorization: Bearer $SAR_TOKEN" https://SERVER_IP:8787/v1/upgrade
@@ -659,7 +659,7 @@ It puts the `.exe` in `%ProgramData%\shutup-and-run` (checked against `SHA256SUM
 }
 ```
 
-The API answers on loopback, in plain HTTP: `reach` is how it is reached from elsewhere, with nothing open on the VM. Without `SHUTUP_AND_RUN_REACH` it answers on the VM only; run the line again with it. A key of your own (`python`, `scripts_dir`, a certificate) is `shutup-and-run config set KEY VALUE`; `--apply` does not restart a Windows server yet, the install line does. The same line with no variables is the update: it keeps the config and the token, ends the server (the scripts running then are reported `interrupted`), swaps the `.exe`, starts it and checks `/health`, and puts the previous `.exe` back if the new one does not answer. To remove it: `schtasks /Delete /TN shutup-and-run-server /F`, end `shutup-and-run.exe`, and delete `%LOCALAPPDATA%\shutup-and-run\server`.
+The API answers on loopback, in plain HTTP: `reach` is how it is reached from elsewhere, with nothing open on the VM. Without `SHUTUP_AND_RUN_REACH` it answers on the VM only; run the line again with it. A key of your own (`python`, `scripts_dir`, a certificate) is `shutup-and-run config set KEY VALUE --apply`: it ends the server and runs its logon task again (0.3.13), and while a script runs it saves the key, restarts nothing and says so, since the scripts end with the server; `config apply` later. Before 0.3.13 the install line restarts it. The same line with no variables is the update: it keeps the config and the token, ends the server (the scripts running then are reported `interrupted`), swaps the `.exe`, starts it and checks `/health`, and puts the previous `.exe` back if the new one does not answer. To remove it: `schtasks /Delete /TN shutup-and-run-server /F`, end `shutup-and-run.exe`, and delete `%LOCALAPPDATA%\shutup-and-run\server`.
 
 `shutup-and-run doctor` checks the config and that `python` answers (`PYTHON_NOT_FOUND` otherwise; scripts of `.ps1`, `.cmd` and `.exe` need none). In the monitor it is a server like the others: its URL, its token, the relay's pin.
 
