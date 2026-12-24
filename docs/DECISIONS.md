@@ -130,7 +130,7 @@ Windows and macOS get the same Rust binary and the same contract: accept a pushe
 
 On macOS a job is a container, as on Linux.
 
-On Windows a job is a container too, inside WSL2. The 2026-11-11 idea of a script mode, where the binary downloads a script and runs it with no container around it, is deferred: it needs an integrity answer (sha256 or a signature) that nobody has given, and the owner chose WSL on 2026-11-12. [ROADMAP-windows-macos.md](ROADMAP-windows-macos.md) keeps the idea and its open questions.
+On Windows a job is a container too, inside WSL2. The 2026-11-11 idea of a script mode, where the binary downloads a script and runs it with no container around it, is deferred: it needs an integrity answer (sha256 or a signature) that nobody has given, and the owner chose WSL on 2026-11-12. [ROADMAP-windows-macos.md](history/ROADMAP-windows-macos.md) keeps the idea and its open questions.
 
 ## Windows is the Linux service inside WSL2
 
@@ -168,7 +168,7 @@ The cost is that the person at the machine sees nothing on screen, and a job cut
 
 Decided 2026-11-12. Some client PCs have no virtualization, so WSL2 cannot start and `shutup-and-run.exe` cannot run. [`scripts/windows/sar-launcher.bat`](../scripts/windows/sar-launcher.bat) is that case: `cmd` downloads a Python script and helpers from a URL the operator sets, caches them, takes a lock file, and runs the script.
 
-It is not the script mode deferred above. The binary still does not download or run a script. This file does not speak the HTTP API, does not use the allowlist, and does not check a checksum. The integrity requirement in [ROADMAP-windows-macos.md](ROADMAP-windows-macos.md) still stands before any of that behavior moves into the binary. Use HTTPS and a host you control.
+It is not the script mode deferred above. The binary still does not download or run a script. This file does not speak the HTTP API, does not use the allowlist, and does not check a checksum. The integrity requirement in [ROADMAP-windows-macos.md](history/ROADMAP-windows-macos.md) still stands before any of that behavior moves into the binary. Use HTTPS and a host you control.
 
 A lock younger than `LOCK_TTL` minutes counts as held (exit 2) and is not deleted. An older lock is stale and is replaced. The file does not record a PID, so a crashed run is abandoned only when the lock ages out. Every exit after the lock was taken deletes it. CI cannot run `cmd.exe`. [`scripts/windows/check-sar-launcher.py`](../scripts/windows/check-sar-launcher.py) checks that the file stayed ASCII, CRLF, and in that shape.
 
@@ -1628,6 +1628,10 @@ other, and `windows` or `musl` followed by `windows-update`.
   request only.
 - **Build once, test side by side.** The `build-*` jobs upload the binary and the
   tests take it. No test was dropped or shortened. More machines, less compiling.
+- **The longest jobs split again (0.3.15).** On 0.3.14 a commit took 17 minutes:
+  `build-windows`, then `windows`, whose Windows server install was 5 of its 8.
+  That install is now `windows-server`, and the browser tests `accept-browser`,
+  each beside the job it was in. The same steps, moved whole.
 - **The gate of a release is before `publish`, not before the build** (it was
   before the build since 0.2.47). What must never happen is publishing what did
   not pass; a build nobody can download costs only its minutes.
@@ -1791,3 +1795,12 @@ of 0.2.68 left Windows out; the owner asked for it.
 
 The cost: a server before 0.3.14 is updated once by hand. If neither release
 starts, somebody enters by the hypervisor, as with the line.
+
+## Old documents go to `docs/history/`, whole (0.3.15)
+
+The first handoff, the security review of November 2026 and the plan for Windows
+and macOS were listed beside the living pages, and said things no longer true.
+They hold reasons nobody wrote elsewhere, so they moved with a line on top that
+says so, instead of being cut or deleted. Nobody updates them. The list of what
+to test on a real Windows is now by kind of machine, the server first; no item
+was dropped, since none was reported as passed.

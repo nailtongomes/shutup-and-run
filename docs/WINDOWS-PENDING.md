@@ -2,9 +2,55 @@
 
 [TESTING.pt-BR.md](TESTING.pt-BR.md) tem o roteiro completo. Esta lista é só o que o CI não alcança: o runner do Windows instala, atualiza e faz rollback, mas não tem bateria, não tem tela, não tem programas de usuário abertos e não roda uma tarefa de verdade dentro do WSL2. Cada item diz o que conferir e onde. Ao terminar, anote o resultado (ok, falhou, com a saída) em [TESTING.pt-BR.md](TESTING.pt-BR.md) e apague daqui o que passou.
 
-Antes de tudo, rode `.\tests\windows-round\check.ps1` (ou `check.ps1 -JobName NOME` com um container gerenciado `once`, para medir uma tarefa): ele confere sozinho o que não precisa de uma pessoa e escreve `rodada-AAAAMMDD-HHMM.md` com ok/falhou/ver por item. Junte esse arquivo ao relatório.
+Três listas, por tipo de máquina. Teste só a que você usa; o número no título é a versão em que o item apareceu, e ele vale na versão atual.
 
-Um PC Windows 11 com WSL2, instalado ou atualizado para a 0.2.22 com `irm .../install.ps1 | iex` (`shutup-and-run version` diz 0.2.22), a página em `http://127.0.0.1:8787/` e o mock de poll do roteiro ([TESTING.pt-BR.md, seção 2](TESTING.pt-BR.md#2-uma-url-de-poll-para-testar)) servindo jobs curtos. Sem URL de poll, o modo gerenciado serve: um container `once` (`managed apply`, `managed mode on`) e `managed start NOME` para cada tarefa que um item pedir. Um container desabilitado não começa nem com `start`: `enable`, `start`, `disable`.
+- [Servidor Windows](#servidor-windows): VM que roda scripts, sem WSL. **Comece por aqui.**
+- [PC de cliente com WSL](#pc-de-cliente-com-wsl): bateria, memória, página local.
+- [Compartilhar a internet](#compartilhar-a-internet): relay e PCs em casa.
+
+# Servidor Windows
+
+## 0.3.12: a área de trabalho de um servidor Windows no painel web
+
+O CI instala o TightVNC pela linha no runner do Windows e confere `GET /v1/desktop`. O que só uma VM de verdade mostra ([SERVER.md](SERVER.md#its-desktop-on-the-web-panel-0312)):
+
+- [ ] **Instalação.** Com a linha de **+ Novo servidor** (Windows e área de trabalho marcados), num PowerShell sem administrador: o Windows pede o administrador uma vez, a linha termina com `health: ok`, e `shutup-and-run doctor` não reclama da área de trabalho.
+- [ ] **Só a própria máquina.** De outro computador da rede, a porta 5900 da VM não responde.
+- [ ] **Assistir e controlar.** No painel, **Ver tela** mostra o robô com o navegador aberto e não aceita o mouse; **Controlar tela** aceita mouse, teclado, acentos, **Texto** e Ctrl+Alt+Del.
+- [ ] **Bloqueio e UAC.** Com a tela bloqueada, a tela de login aparece e aceita a senha; um pedido de administrador aparece e pode ser respondido.
+- [ ] **Reinício.** Com logon automático, depois de reiniciar a VM a tela volta a abrir sem ninguém tocar nela.
+- [ ] **RDP (0.3.13).** Numa VM instalada pela 0.3.13, com uma sessão RDP aberta, a tela mostra essa sessão; fechada a janela do RDP, abrir a tela de novo mostra o console, ou o painel diz que não há sessão. Nunca uma aba que fica conectando.
+- [ ] **Conserto (0.3.13).** Com o serviço `tvnserver` parado, a mesma linha de instalação, num PowerShell sem administrador, pede o administrador uma vez, inicia o serviço e termina com `desktop: ready`.
+- [ ] **RDP numa instalação antiga (0.3.14).** Numa VM instalada pela 0.3.12, a linha da tela de novo, num PowerShell sem administrador, pede o administrador uma vez e a tela passa a mostrar a sessão de RDP. Recusado o pedido, a linha diz como fazer à mão e termina.
+- [ ] **Atualizar de longe.** Da 0.3.14 para a versão seguinte, numa VM vazia: **Atualizar** no cartão, sem entrar na máquina; ela volta na versão nova em cerca de um minuto, e a tela abre de novo.
+- [ ] **Limpeza (0.3.14).** Numa VM com gigabytes em `AppData\Local\Temp`, **Limpar agora** com o Chrome e o AnyDesk abertos: o cartão mostra quanto foi liberado, e os dois seguem funcionando.
+- [ ] **Sandbox (0.3.13).** No Windows 11 24H2, `tests\windows-sandbox\run.ps1` termina sem deixar o `vmmemWindowsSandbox`, e uma segunda execução logo depois abre.
+
+## 0.2.52: instalar o servidor Windows pela linha
+
+O roteiro para um agente de IA testar no Windows Sandbox, e o relatório a devolver: [RUNBOOK-SANDBOX.pt-BR.md](RUNBOOK-SANDBOX.pt-BR.md).
+
+O CI roda `install.ps1` com `SHUTUP_AND_RUN_PROFILE=server` no runner do Windows (a tarefa no logon, `/health` com o token dado, a allowlist, e a atualização que mantém o token e reinicia o processo). Numa VM de verdade:
+
+- [ ] **Instalação.** Com a linha de **+ Novo servidor** do monitor (`SHUTUP_AND_RUN_REACH`, `SHUTUP_AND_RUN_API_TOKEN`) e `SHUTUP_AND_RUN_PROFILE=server`, num PowerShell sem administrador: termina com `health: ok`, e o monitor vê o servidor pelo relay.
+- [ ] **Logon.** Depois de reiniciar a VM com logon automático, o servidor responde sem ninguém rodar nada.
+- [ ] **Atualização.** A mesma linha sem variáveis, com uma tarefa rodando: a tarefa aparece uma vez como `interrupted`, o token é o mesmo e o monitor continua vendo o servidor.
+
+## 0.2.51: servidor Windows sem WSL, scripts em Job Objects
+
+O CI roda `tests/windows-server/serve.ps1` no runner do Windows (um script `.py` servido localmente, saída e código de saída de volta, cancelamento que encerra o processo filho, `doctor` local). O que só uma VM de verdade mostra, com `%LOCALAPPDATA%\shutup-and-run\server\config.json` e a tarefa no logon de [SERVER.md](SERVER.md#a-windows-server-scripts-no-wsl-0251):
+
+- [ ] Com a tela bloqueada, um script que abre o Chrome visível (Selenium) termina normalmente, e o `chrome.exe` e o `chromedriver.exe` somem do Gerenciador de Tarefas quando a tarefa acaba, também num cancelamento pelo monitor.
+- [ ] Um `.ps1` e um `.bat` rodam com os argumentos de `command`; um `.exe` em uso não é trocado enquanto roda (a tarefa que pediu a versão nova falha com a mensagem `could not replace`).
+- [ ] `memory` de `1g` num script que cresce além disso: a tarefa termina com erro de memória do próprio script, e `jobs` mostra `oom`.
+- [ ] Pelo relay (`reach` na config), o monitor de outro PC vê a VM, empurra um lote e cancela uma tarefa.
+- [ ] Reiniciar o `serve` com uma tarefa rodando: o script some, e a tarefa aparece uma vez como `interrupted`.
+
+# PC de cliente com WSL
+
+Um PC Windows 11 com WSL2, na versão mais nova (`irm .../install.ps1 | iex`; `shutup-and-run version` diz qual), a página em `http://127.0.0.1:8787/` e o mock de poll do roteiro ([TESTING.pt-BR.md, seção 2](TESTING.pt-BR.md#2-uma-url-de-poll-para-testar)) servindo jobs curtos. Sem URL de poll, o modo gerenciado serve: um container `once` (`managed apply`, `managed mode on`) e `managed start NOME` para cada tarefa que um item pedir. Um container desabilitado não começa nem com `start`: `enable`, `start`, `disable`.
+
+Antes de tudo, rode `.\tests\windows-round\check.ps1` (ou `check.ps1 -JobName NOME` com um container gerenciado `once`, para medir uma tarefa): ele confere sozinho o que não precisa de uma pessoa e escreve `rodada-AAAAMMDD-HHMM.md` com ok/falhou/ver por item. Junte esse arquivo ao relatório.
 
 Para um agente que lê a página com um script: um POST para `/local/*` vindo de fora da própria página recebe 403 de propósito (só a página, no navegador, muda algo). Para pausar, autorizar ou mudar config por script, use a CLI (`shutup-and-run pause`, `safety authorize`, `config set`).
 
@@ -80,7 +126,6 @@ O `check.ps1` mostra o custo da rede pelo Windows ao lado do `metered_network` d
 - [ ] **Rede por tarefa.** Depois de uma tarefa que baixa algo (um `curl` de um arquivo conhecido), `shutup-and-run jobs` tem `network ...` na linha `used:` com um tamanho próximo, e a coluna **CPU / memória / rede** da página o mesmo.
 - [ ] **Saída ao vivo na página.** Com uma tarefa rodando, a página **Tarefas e logs** tem o link **até agora**; ele abre o que a tarefa imprimiu até aquele momento.
 
-
 ## 0.2.24: prazo do download, log limitado, disco por tarefa, digest, volta às, SIGTERM, processos, volumes, journal
 
 O `check.ps1` com `-JobName` mostra também o disco gravado pela tarefa. O que ele não faz:
@@ -100,6 +145,23 @@ O `check.ps1` com `-JobName` mostra também o disco gravado pela tarefa. O que e
 - [ ] **Progresso do download.** Uma tarefa de uma imagem grande ainda não baixada: enquanto baixa, `shutup-and-run jobs` mostra `downloading the image: X of Y` no lugar de `used:`, a página mostra `baixando a imagem: X de Y` na coluna de uso, e `shutup-and-run status` uma linha `downloading the image of ID`. Quando o container começa, a linha volta a ser `used:`.
 - [ ] **Versão nova.** Com o `.exe` de uma versão anterior à última release, `shutup-and-run doctor` tem a linha `update` com `UPDATE_AVAILABLE` e a dica da linha de instalação; na última versão, `<versão> is the newest release`. Sem internet, a linha não aparece e o doctor não demora mais que 5 segundos por isso.
 - [ ] **.wslconfig no uninstall.** Num PC sem `%UserProfile%\.wslconfig` e sem outra distribuição, `wsl install` escreve o arquivo e `%ProgramData%\shutup-and-run\wslconfig.sha256`; `wsl uninstall` diz `removed ... which the install wrote` e o arquivo some. Repita mudando uma linha do arquivo antes do uninstall: ele diz `kept ...: it changed` e o arquivo fica. Com outra distribuição (um Ubuntu): `kept ...: other WSL distributions are under it`.
+
+## 0.2.29: ver a tela de uma tarefa pela página local
+
+Confirmado à mão no Linux com Docker (`tests/screen/linux.sh`): o link **Ver tela** nas listas, o noVNC pela página, o WebSocket e o fim da rota quando o container termina. No Windows falta ver o mesmo pelo encaminhamento do WSL2.
+
+- [ ] **Tela.** Com `shutup-and-run config set screen_view true --apply`, uma tarefa (ou gerenciado) de `ghcr.io/nailtongomes/rpa-worker-selenium` com `USE_XVFB=1`, `USE_OPENBOX=1`, `USE_VNC=1`, `USE_NOVNC=1`: em `http://127.0.0.1:8787/` aparecem **Ver tela** e **Controlar** enquanto ela roda, para `http://127.0.0.1:PORTA/` (uma porta própria, encaminhada pelo WSL2 como a 8787); o link abre o noVNC conectado e mostra os navegadores abrindo, e **Controlar** aceita mouse e teclado; quando a tarefa termina, o link some e a rota responde 404.
+
+## 0.2.51: VM por Área de Trabalho Remota, sem "em espera: apresentando"
+
+Na sessão 0 (a tarefa no boot, como SYSTEM) e numa sessão de Área de Trabalho Remota desconectada, o Windows não é mais perguntado sobre apresentação; e `--lend-on-presenting` / `lend_on_presenting` aceitam a tela cheia numa máquina sem ninguém à frente. Só uma VM de verdade mostra:
+
+- [ ] **VM com a linha do monitor.** A linha de **+ Novo PC** para VM Windows (PowerShell como administrador): o PC fica conectado no monitor, sem "em espera", conectado por RDP, com a janela do RDP fechada e depois do reboot sem ninguém logado.
+- [ ] **VM já instalada.** Como administrador, `shutup-and-run internet on --lend-on-presenting --wait 60`: conecta com o mesmo id e a mesma senha (o monitor não pede nova aprovação) e a espera some; `shutup-and-run internet on --wait 60` sozinho volta a esperar numa tela cheia.
+- [ ] **PC de pessoa.** Num PC com a linha comum, uma apresentação do PowerPoint (F5) ainda põe o PC em espera com `USER_PRESENTING`.
+- [ ] **Worker.** `shutup-and-run config set lend_on_presenting true --apply` (ou a caixa **Emprestar também em apresentação ou tela cheia** na página): com um vídeo em tela cheia, os polls continuam.
+
+# Compartilhar a internet
 
 ## 0.2.26: compartilhar só a internet (alpha)
 
@@ -157,54 +219,3 @@ O CI agora roda no runner Windows a linha de instalação com o relay, um `curl.
 - [ ] **Lista.** No servidor, `curl -s -H "Authorization: Bearer TOKEN" http://172.17.0.1:8080/pcs` mostra o PC com `"connected":true`; com o PC desligado, `false` e `seen_secs_ago` subindo. Sem o token, `401`.
 - [ ] **10 de uma vez.** Do servidor, 10 navegadores pelo mesmo PC de casa (`node tests/internet/load.mjs http://ID:SENHA@172.17.0.1:8080`): anote páginas, falhas, mediana e o pico de conexões, e o upload da casa (speedtest). O PC continua usável enquanto isso.
 - [ ] **n8n.** Com o fluxo `worker-orchestrator` no servidor: a linha de instalação com `SHUTUP_AND_RUN_POLL_URL` do n8n e `SHUTUP_AND_RUN_LEND_INTERNET=1` conecta sem ninguém digitar o relay; `list` mostra o PC em `internet`; uma tarefa `via_internet` imprime o IP da casa.
-
-## 0.2.29: ver a tela de uma tarefa pela página local
-
-Confirmado à mão no Linux com Docker (`tests/screen/linux.sh`): o link **Ver tela** nas listas, o noVNC pela página, o WebSocket e o fim da rota quando o container termina. No Windows falta ver o mesmo pelo encaminhamento do WSL2.
-
-- [ ] **Tela.** Com `shutup-and-run config set screen_view true --apply`, uma tarefa (ou gerenciado) de `ghcr.io/nailtongomes/rpa-worker-selenium` com `USE_XVFB=1`, `USE_OPENBOX=1`, `USE_VNC=1`, `USE_NOVNC=1`: em `http://127.0.0.1:8787/` aparecem **Ver tela** e **Controlar** enquanto ela roda, para `http://127.0.0.1:PORTA/` (uma porta própria, encaminhada pelo WSL2 como a 8787); o link abre o noVNC conectado e mostra os navegadores abrindo, e **Controlar** aceita mouse e teclado; quando a tarefa termina, o link some e a rota responde 404.
-
-## 0.2.51: servidor Windows sem WSL, scripts em Job Objects
-
-O CI roda `tests/windows-server/serve.ps1` no runner do Windows (um script `.py` servido localmente, saída e código de saída de volta, cancelamento que encerra o processo filho, `doctor` local). O que só uma VM de verdade mostra, com `%LOCALAPPDATA%\shutup-and-run\server\config.json` e a tarefa no logon de [SERVER.md](SERVER.md#a-windows-server-scripts-no-wsl-0251):
-
-- [ ] Com a tela bloqueada, um script que abre o Chrome visível (Selenium) termina normalmente, e o `chrome.exe` e o `chromedriver.exe` somem do Gerenciador de Tarefas quando a tarefa acaba, também num cancelamento pelo monitor.
-- [ ] Um `.ps1` e um `.bat` rodam com os argumentos de `command`; um `.exe` em uso não é trocado enquanto roda (a tarefa que pediu a versão nova falha com a mensagem `could not replace`).
-- [ ] `memory` de `1g` num script que cresce além disso: a tarefa termina com erro de memória do próprio script, e `jobs` mostra `oom`.
-- [ ] Pelo relay (`reach` na config), o monitor de outro PC vê a VM, empurra um lote e cancela uma tarefa.
-- [ ] Reiniciar o `serve` com uma tarefa rodando: o script some, e a tarefa aparece uma vez como `interrupted`.
-
-## 0.2.52: instalar o servidor Windows pela linha
-
-O roteiro para um agente de IA testar no Windows Sandbox, e o relatório a devolver: [RUNBOOK-SANDBOX.pt-BR.md](RUNBOOK-SANDBOX.pt-BR.md).
-
-O CI roda `install.ps1` com `SHUTUP_AND_RUN_PROFILE=server` no runner do Windows (a tarefa no logon, `/health` com o token dado, a allowlist, e a atualização que mantém o token e reinicia o processo). Numa VM de verdade:
-
-- [ ] **Instalação.** Com a linha de **+ Novo servidor** do monitor (`SHUTUP_AND_RUN_REACH`, `SHUTUP_AND_RUN_API_TOKEN`) e `SHUTUP_AND_RUN_PROFILE=server`, num PowerShell sem administrador: termina com `health: ok`, e o monitor vê o servidor pelo relay.
-- [ ] **Logon.** Depois de reiniciar a VM com logon automático, o servidor responde sem ninguém rodar nada.
-- [ ] **Atualização.** A mesma linha sem variáveis, com uma tarefa rodando: a tarefa aparece uma vez como `interrupted`, o token é o mesmo e o monitor continua vendo o servidor.
-
-## 0.2.51: VM por Área de Trabalho Remota, sem "em espera: apresentando"
-
-Na sessão 0 (a tarefa no boot, como SYSTEM) e numa sessão de Área de Trabalho Remota desconectada, o Windows não é mais perguntado sobre apresentação; e `--lend-on-presenting` / `lend_on_presenting` aceitam a tela cheia numa máquina sem ninguém à frente. Só uma VM de verdade mostra:
-
-- [ ] **VM com a linha do monitor.** A linha de **+ Novo PC** para VM Windows (PowerShell como administrador): o PC fica conectado no monitor, sem "em espera", conectado por RDP, com a janela do RDP fechada e depois do reboot sem ninguém logado.
-- [ ] **VM já instalada.** Como administrador, `shutup-and-run internet on --lend-on-presenting --wait 60`: conecta com o mesmo id e a mesma senha (o monitor não pede nova aprovação) e a espera some; `shutup-and-run internet on --wait 60` sozinho volta a esperar numa tela cheia.
-- [ ] **PC de pessoa.** Num PC com a linha comum, uma apresentação do PowerPoint (F5) ainda põe o PC em espera com `USER_PRESENTING`.
-- [ ] **Worker.** `shutup-and-run config set lend_on_presenting true --apply` (ou a caixa **Emprestar também em apresentação ou tela cheia** na página): com um vídeo em tela cheia, os polls continuam.
-
-## 0.3.12: a área de trabalho de um servidor Windows no painel web
-
-O CI instala o TightVNC pela linha no runner do Windows e confere `GET /v1/desktop`. O que só uma VM de verdade mostra ([SERVER.md](SERVER.md#its-desktop-on-the-web-panel-0312)):
-
-- [ ] **Instalação.** Com a linha de **+ Novo servidor** (Windows e área de trabalho marcados), num PowerShell sem administrador: o Windows pede o administrador uma vez, a linha termina com `health: ok`, e `shutup-and-run doctor` não reclama da área de trabalho.
-- [ ] **Só a própria máquina.** De outro computador da rede, a porta 5900 da VM não responde.
-- [ ] **Assistir e controlar.** No painel, **Ver tela** mostra o robô com o navegador aberto e não aceita o mouse; **Controlar tela** aceita mouse, teclado, acentos, **Texto** e Ctrl+Alt+Del.
-- [ ] **Bloqueio e UAC.** Com a tela bloqueada, a tela de login aparece e aceita a senha; um pedido de administrador aparece e pode ser respondido.
-- [ ] **Reinício.** Com logon automático, depois de reiniciar a VM a tela volta a abrir sem ninguém tocar nela.
-- [ ] **RDP (0.3.13).** Numa VM instalada pela 0.3.13, com uma sessão RDP aberta, a tela mostra essa sessão; fechada a janela do RDP, abrir a tela de novo mostra o console, ou o painel diz que não há sessão. Nunca uma aba que fica conectando.
-- [ ] **Conserto (0.3.13).** Com o serviço `tvnserver` parado, a mesma linha de instalação, num PowerShell sem administrador, pede o administrador uma vez, inicia o serviço e termina com `desktop: ready`.
-- [ ] **RDP numa instalação antiga (0.3.14).** Numa VM instalada pela 0.3.12, a linha da tela de novo, num PowerShell sem administrador, pede o administrador uma vez e a tela passa a mostrar a sessão de RDP. Recusado o pedido, a linha diz como fazer à mão e termina.
-- [ ] **Atualizar de longe.** Da 0.3.14 para a versão seguinte, numa VM vazia: **Atualizar** no cartão, sem entrar na máquina; ela volta na versão nova em cerca de um minuto, e a tela abre de novo.
-- [ ] **Limpeza (0.3.14).** Numa VM com gigabytes em `AppData\Local\Temp`, **Limpar agora** com o Chrome e o AnyDesk abertos: o cartão mostra quanto foi liberado, e os dois seguem funcionando.
-- [ ] **Sandbox (0.3.13).** No Windows 11 24H2, `tests\windows-sandbox\run.ps1` termina sem deixar o `vmmemWindowsSandbox`, e uma segunda execução logo depois abre.
