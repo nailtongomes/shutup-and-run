@@ -397,12 +397,22 @@ jobs:
             Get-Content (Join-Path $env:LOCALAPPDATA "shutup-and-run\monitor.log") -ErrorAction SilentlyContinue | Select-Object -Last 20
           }
           exit 0
+
+  windows-server:
+    runs-on: windows-latest
+    needs: build-windows
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: shutup-and-run-windows-exe
+          path: target/release
       # A Windows server set up by the install line (0.2.52): config.json in
       # the user's profile, the logon task shutup-and-run-server, /health
       # with the token it was given, its allowlist; then the same line with
       # no variables is its update: the token kept, a new process; then its
       # desktop (0.3.12), with the real TightVNC, on loopback only. The token
-      # is made up for this run. Last in this job: once the server's config
+      # is made up for this run. A job of its own: once the server's config
       # is there the .exe's commands are the server's.
       - name: install.ps1 as a Windows server, then its update
         shell: powershell
@@ -765,20 +775,32 @@ jobs:
       - name: one task from the poll to its callback
         timeout-minutes: 8
         run: sudo bash tests/poll-mock/cycle.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run" one
-      - name: monitor browser regressions (desktop and mobile, EN/PT)
-        timeout-minutes: 5
-        run: |
-          npm install --prefix "$RUNNER_TEMP/monitor-browser" --no-audit --no-fund playwright@1.62.1
-          export NODE_PATH="$RUNNER_TEMP/monitor-browser/node_modules"
-          CHROMIUM="$(command -v google-chrome)"
-          export CHROMIUM
-          python3 tests/monitor/browser-fixture.py target/release/shutup-and-run
       # The monitor of servers against a worker over TLS: the fingerprint
       # read and pinned, a wrong one refused, a running job listed and
       # cancelled, a wrong token stopping the polling before the ban.
       - name: the monitor of servers
         timeout-minutes: 5
         run: sudo bash tests/server/monitor.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
+
+  accept-browser:
+    runs-on: ubuntu-latest
+    needs: build-linux
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: shutup-and-run-linux
+          path: target/release
+      # An artifact loses its mode.
+      - run: chmod +x "target/release/shutup-and-run"
+      - name: monitor browser regressions (desktop and mobile, EN/PT)
+        timeout-minutes: 8
+        run: |
+          npm install --prefix "$RUNNER_TEMP/monitor-browser" --no-audit --no-fund playwright@1.62.1
+          export NODE_PATH="$RUNNER_TEMP/monitor-browser/node_modules"
+          CHROMIUM="$(command -v google-chrome)"
+          export CHROMIUM
+          python3 tests/monitor/browser-fixture.py target/release/shutup-and-run
 
   accept-screen:
     runs-on: ubuntu-latest

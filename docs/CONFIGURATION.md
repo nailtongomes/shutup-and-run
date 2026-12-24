@@ -192,4 +192,4 @@ No Docker Desktop and no administrator, apart from enabling WSL2 once. The worke
 - Managed definitions, their secrets and the mode are in the job history file. On Windows `shutup-and-run wsl reset` rebuilds the distribution and that file with it: keep the definition files (`managed show NAME` prints one) and apply them again.
 - In pull mode the server is never told that a task was refused or dropped; the worker's own log is. See [the contract's limits](INTEGRATION-CONTRACT.md#9-limits-of-the-current-contract).
 - Resource protection is admission control and container limits, not a guarantee. See [Protecting the PC](CLIENT-PC.md#protecting-the-pc).
-- Windows runs the Linux service inside WSL2, pull mode only, while the installing user is logged on. Stopping it, signing out or shutting down ends the containers. macOS is planned: [docs/ROADMAP-windows-macos.md](ROADMAP-windows-macos.md).
+- Windows runs the Linux service inside WSL2, pull mode only, while the installing user is logged on. Stopping it, signing out or shutting down ends the containers. macOS is planned: [docs/ROADMAP-windows-macos.md](history/ROADMAP-windows-macos.md).

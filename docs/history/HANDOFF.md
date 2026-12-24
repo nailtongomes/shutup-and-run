@@ -1,6 +1,8 @@
 # Handoff
 
-Notes for someone reading this repository for the first time, including another model asked to review it. The product decisions are in [DECISIONS.md](DECISIONS.md). The operator agreement is in [CONVENTIONS.md](CONVENTIONS.md). Behavior for callers is in [API.md](API.md), [CONFIGURATION.md](CONFIGURATION.md) and [SECURITY.md](../SECURITY.md).
+> Kept as history (written in November 2026), not updated: the file map, the pending items and some behaviour have changed since. Today's rules are in [AGENTS.md](../../AGENTS.md), the choices in [DECISIONS.md](../DECISIONS.md).
+
+Notes for someone reading this repository for the first time, including another model asked to review it. The product decisions are in [DECISIONS.md](../DECISIONS.md). The operator agreement is in [CONVENTIONS.md](../CONVENTIONS.md). Behavior for callers is in [API.md](../API.md), [CONFIGURATION.md](../CONFIGURATION.md) and [SECURITY.md](../../SECURITY.md).
 
 ## What this is
 
@@ -13,9 +15,9 @@ When `poll_url` is set, the same process also asks that URL for one task on an i
 ## What this is not
 
 - Not a queue, a scheduler, or a multi-host control plane. A full machine is `429`. A draining machine is `503`.
-- Not a sandbox. It does not drop capabilities, set a user namespace, or verify image signatures. See [CONVENTIONS.md](CONVENTIONS.md).
+- Not a sandbox. It does not drop capabilities, set a user namespace, or verify image signatures. See [CONVENTIONS.md](../CONVENTIONS.md).
 - Not multi-tenant. One bearer token is the whole ACL.
-- Not a native Windows service. On Windows the `.exe` is a supervisor that runs this same Linux binary inside a WSL2 distribution ([WINDOWS.md](WINDOWS.md)). macOS is only [ROADMAP-windows-macos.md](ROADMAP-windows-macos.md).
+- Not a native Windows service. On Windows the `.exe` is a supervisor that runs this same Linux binary inside a WSL2 distribution ([WINDOWS.md](../WINDOWS.md)). macOS is only [ROADMAP-windows-macos.md](ROADMAP-windows-macos.md).
 - Not a place to put client names, real hostnames, or tokens. Examples use placeholders.
 
 ## Architecture
@@ -144,21 +146,21 @@ The workflows do not set `id-token` or a cloud deploy role. They use `GITHUB_TOK
 
 ## Decisions
 
-Each heading in [DECISIONS.md](DECISIONS.md) is the context, the choice, and the cost. The ones that bound a review:
+Each heading in [DECISIONS.md](../DECISIONS.md) is the context, the choice, and the cost. The ones that bound a review:
 
-- [Push, no queue](DECISIONS.md#push-no-queue). `429` and `503` are the failover signals.
-- [Slots come from Docker labels](DECISIONS.md#slots-come-from-docker-labels). One process mutex. Two processes can overshoot.
-- [Idempotency is `job_key`, on one machine](DECISIONS.md#idempotency-is-job_key-on-one-machine). A failed pull or start keeps the key.
-- [202 before the pull](DECISIONS.md#202-before-the-pull) and [No cancel call](DECISIONS.md#no-cancel-call-until-0234).
-- [A machine someone else lends](DECISIONS.md#a-machine-someone-else-lends).
-- [Every route requires the bearer token](DECISIONS.md#every-route-requires-the-bearer-token) and [Three failures, then 48 hours](DECISIONS.md#three-failures-then-48-hours).
-- [Public IP and TLS in the binary](DECISIONS.md#public-ip-and-tls-in-the-binary). Plain HTTP is opt-in.
-- [No volumes, published ports, or privileged](DECISIONS.md#no-volumes-published-ports-or-privileged).
-- [Pull, optional](DECISIONS.md#pull-optional). Unset means the old behavior.
-- [Security is a convention](DECISIONS.md#security-is-a-convention). Do not add a sandbox in a drive-by review.
-- [Windows and macOS: the same product](DECISIONS.md#windows-and-macos-the-same-product). Windows is built; macOS is not.
-- [Windows is the Linux service inside WSL2](DECISIONS.md#windows-is-the-linux-service-inside-wsl2). The `.exe` is a supervisor, not a Docker client.
-- [The poll body names the worker](DECISIONS.md#the-poll-body-names-the-worker), [A poll answer may be a manifest URL](DECISIONS.md#a-poll-answer-may-be-a-manifest-url), and [`poll_any_image`](DECISIONS.md#poll_any_image-no-allowlist-on-a-machine-with-one-source-of-work).
+- [Push, no queue](../DECISIONS.md#push-no-queue). `429` and `503` are the failover signals.
+- [Slots come from Docker labels](../DECISIONS.md#slots-come-from-docker-labels). One process mutex. Two processes can overshoot.
+- [Idempotency is `job_key`, on one machine](../DECISIONS.md#idempotency-is-job_key-on-one-machine). A failed pull or start keeps the key.
+- [202 before the pull](../DECISIONS.md#202-before-the-pull) and [No cancel call](../DECISIONS.md#no-cancel-call-until-0234).
+- [A machine someone else lends](../DECISIONS.md#a-machine-someone-else-lends).
+- [Every route requires the bearer token](../DECISIONS.md#every-route-requires-the-bearer-token) and [Three failures, then 48 hours](../DECISIONS.md#three-failures-then-48-hours).
+- [Public IP and TLS in the binary](../DECISIONS.md#public-ip-and-tls-in-the-binary). Plain HTTP is opt-in.
+- [No volumes, published ports, or privileged](../DECISIONS.md#no-volumes-published-ports-or-privileged).
+- [Pull, optional](../DECISIONS.md#pull-optional). Unset means the old behavior.
+- [Security is a convention](../DECISIONS.md#security-is-a-convention). Do not add a sandbox in a drive-by review.
+- [Windows and macOS: the same product](../DECISIONS.md#windows-and-macos-the-same-product). Windows is built; macOS is not.
+- [Windows is the Linux service inside WSL2](../DECISIONS.md#windows-is-the-linux-service-inside-wsl2). The `.exe` is a supervisor, not a Docker client.
+- [The poll body names the worker](../DECISIONS.md#the-poll-body-names-the-worker), [A poll answer may be a manifest URL](../DECISIONS.md#a-poll-answer-may-be-a-manifest-url), and [`poll_any_image`](../DECISIONS.md#poll_any_image-no-allowlist-on-a-machine-with-one-source-of-work).
 
 ## Known risks
 
@@ -183,7 +185,7 @@ These are accepted, not a bug list. A review should confirm they are still true 
 - Log lines kept in SQLite can contain secrets the container printed.
 - Two shutup-and-run processes on one daemon can exceed `max_slots`.
 - Stopping the service does not kill containers. A timeout is SIGTERM, then SIGKILL 10 seconds later. While the service is stopped nothing enforces a timeout.
-- A client that keeps reconnecting can still hold connections on the TLS listener. It sends no token, so it is not banned. The defense is a firewall rule ([RECIPES.md](RECIPES.md)).
+- A client that keeps reconnecting can still hold connections on the TLS listener. It sends no token, so it is not banned. The defense is a firewall rule ([RECIPES.md](../RECIPES.md)).
 - Four medium and six low findings in [REVIEW-2026-11-11.md](REVIEW-2026-11-11.md) are open. The allowlist ones are fixed.
 - `DELETE /v1/jobs/{id}` cancels a job (0.2.34; before, by decision, there was no cancel call).
 - A server (0.2.35) runs only images prepared on it (`pull_policy` `never`) and takes no poll. A prepared image's state is in memory; after a restart it is read from Docker.
@@ -213,7 +215,7 @@ These are accepted, not a bug list. A review should confirm they are still true 
 4. The smoke image is pushed to GHCR by `image.yml` on `main`. The first push may create a private package. Make `shutup-and-run-smoke` public, or machines without a login will only run it from a local build.
 5. The four medium findings still open in the review (connection cap, log buffer, event reconnect, CI token). Fix them next?
 
-Do not add a queue, a web UI, a second database, cross-machine coordination, or automatic restarts of failed containers. [CONTRIBUTING.md](../CONTRIBUTING.md) says so.
+Do not add a queue, a web UI, a second database, cross-machine coordination, or automatic restarts of failed containers. [CONTRIBUTING.md](../../CONTRIBUTING.md) says so.
 
 ## Review prompt
 
