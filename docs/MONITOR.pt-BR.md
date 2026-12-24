@@ -39,6 +39,7 @@ No servidor Windows que tem uma pasta de scripts definida ([passo a passo](runbo
 - **Executar…** pede os argumentos, o tempo máximo e os servidores. Marque vários para rodar o mesmo script em cada um; cada servidor mostra o próprio resultado e o log.
 - **Salvar comando** guarda o script, os argumentos, os servidores e uma nota com um nome, neste monitor. Da próxima vez ele aparece em **Comandos salvos**.
 - **Mais opções** leva o pedido para **Empurrar tarefa**, para repetir em horários, usar variáveis ou limites.
+- **Baixar um script para a pasta** recebe um endereço que está na lista de permitidos do servidor e grava o script na pasta de cada servidor marcado. **Desfazer**, na lista, volta para a versão anterior.
 
 O script começa na hora, com o usuário logado na máquina. Cancelar, histórico e log são os de qualquer tarefa. Links de cliente e agentes de IA não têm acesso.
 

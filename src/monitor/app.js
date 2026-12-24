@@ -1314,6 +1314,16 @@ document.addEventListener("click", async (event) => {
     openScripts(d.scripts);
   } else if (d.scriptRun !== undefined) {
     scriptForm(scripts.list[Number(d.scriptRun)]?.image);
+  } else if (d.scriptUndo !== undefined) {
+    const { server, list, visit } = scripts;
+    const script = list[Number(d.scriptUndo)];
+    if (!script || !(await ask({ text: fmt(T.confirm_script_undo, script.name, shownName(server)), ok: T.scripts_undo }))) return;
+    el.disabled = true;
+    const r = await call("/api/scripts/undo", { name: server, image: script.image });
+    if (r.ok && r.data.ok) flash(fmt(T.scripts_undone, script.name));
+    else flash([r.data.error, r.data.hint].filter(Boolean).join(" — "), "bad");
+    el.disabled = false;
+    if (visit === scripts.visit) readScripts(visit);
   } else if (d.scriptSaved) {
     const saved = state.templates.find((t) => t.name === d.scriptSaved);
     if (saved) scriptForm(saved.request.image, saved);
@@ -1984,8 +1994,15 @@ async function openScripts(server) {
   $("scripts-results").replaceChildren();
   showScriptForm(false);
   paintSaved();
+  $("scripts-fetch").open = false;
+  $("scripts-fetch-form").reset();
+  serverBoxes("scripts-fetch-servers", [server]);
+  note("scripts-fetch-msg", "");
   openDialog($("scripts-dialog"));
-  const r = await call("/api/scripts", { name: server });
+  await readScripts(visit);
+}
+async function readScripts(visit) {
+  const r = await call("/api/scripts", { name: scripts.server });
   if (visit !== scripts.visit) return;
   const answer = r.data.answer || {};
   if (!r.ok || !r.data.ok) {
@@ -1999,11 +2016,23 @@ async function openScripts(server) {
     answer.skipped ? fmt(T.scripts_skipped, answer.skipped) : "", answer.truncated ? T.scripts_more : ""].filter(Boolean).join(" ");
   paintScripts();
 }
+// One box per server that runs its own scripts, the ones of `on` ticked.
+function serverBoxes(id, on) {
+  $(id).querySelectorAll("label").forEach((el) => el.remove());
+  $(id).insertAdjacentHTML("beforeend", scriptServers().map((s) => `<label class="choice"><input type="checkbox" name="server" value="${esc(s.name)}"${on.includes(s.name) ? " checked" : ""}><span>${esc(serverName(s))}</span></label>`).join(""));
+}
+const boxesOn = (id) => [...$(id).querySelectorAll("input:checked")].map((el) => el.value);
+// A line per server under the dialog's lists: `say(i, text, class)` changes one.
+function serverLines(servers) {
+  $("scripts-results").innerHTML = `<table class="scripts"><tbody>${servers.map((name, i) => `<tr data-row="${i}"><td>${esc(shownName(name))}</td><td class="state">${esc(T.scripts_sending)}</td><td class="act"></td></tr>`).join("")}</tbody></table>`;
+  const rows = [...$("scripts-results").querySelectorAll("tr")];
+  return { rows, say: (i, text, cls) => { const cell = rows[i].querySelector(".state"); cell.className = "state " + (cls || ""); cell.textContent = text; } };
+}
 function paintScripts() {
   const q = $("scripts-search").value.trim().toLowerCase();
   const rows = scripts.list.map((s, i) => ({ ...s, i })).filter((s) => s.name.toLowerCase().includes(q));
   $("scripts-list").innerHTML = rows.length ? `<table class="scripts"><tbody>${rows.map((s) => `<tr><td><span class="mono">${esc(s.name)}</span><br><span class="small muted">${esc(when(s.modified_at))} · ${esc(bytes(s.bytes))}</span></td>
-      <td><button type="button" class="small" data-script-run="${s.i}" aria-label="${esc(T.scripts_go)} ${esc(s.name)}">${esc(T.scripts_run)}</button></td></tr>`).join("")}</tbody></table>`
+      <td>${s.previous ? `<button type="button" class="small" data-script-undo="${s.i}" aria-label="${esc(T.scripts_undo)} ${esc(s.name)}">${esc(T.scripts_undo)}</button> ` : ""}<button type="button" class="small" data-script-run="${s.i}" aria-label="${esc(T.scripts_go)} ${esc(s.name)}">${esc(T.scripts_run)}</button></td></tr>`).join("")}</tbody></table>`
     : `<p class="muted small">${esc(T.scripts_none)}</p>`;
 }
 function paintSaved() {
@@ -2029,8 +2058,7 @@ function scriptForm(image, saved) {
   form.name.value = saved?.name || "";
   form.note.value = saved?.note || "";
   const on = saved?.servers?.length ? saved.servers : [saved?.server || scripts.server];
-  $("scripts-servers").querySelectorAll("label").forEach((el) => el.remove());
-  $("scripts-servers").insertAdjacentHTML("beforeend", scriptServers().map((s) => `<label class="choice"><input type="checkbox" name="server" value="${esc(s.name)}"${on.includes(s.name) ? " checked" : ""}><span>${esc(serverName(s))}</span></label>`).join(""));
+  serverBoxes("scripts-servers", on);
   $("scripts-results").replaceChildren();
   note("scripts-msg", "");
   showScriptForm(true);
@@ -2040,7 +2068,7 @@ function scriptForm(image, saved) {
 function scriptAsked() {
   const form = $("scripts-form").elements;
   const command = splitArgs(form.args.value);
-  const servers = [...$("scripts-servers").querySelectorAll("input:checked")].map((el) => el.value);
+  const servers = boxesOn("scripts-servers");
   const problem = !command ? T.scripts_quotes : !servers.length ? T.scripts_pick : "";
   note("scripts-msg", problem, "bad");
   if (problem || !$("scripts-form").reportValidity()) return null;
@@ -2061,10 +2089,8 @@ $("scripts-form").addEventListener("submit", async (event) => {
   if (!(await ask({ text: fmt(T.scripts_confirm, line, servers.map(shownName).join(", ")), ok: T.scripts_go }))) return;
   const send = $("scripts-form").querySelector("[type=submit]");
   send.disabled = true;
-  $("scripts-results").innerHTML = `<table class="scripts"><tbody>${servers.map((name, i) => `<tr data-row="${i}"><td>${esc(shownName(name))}</td><td class="state">${esc(T.scripts_sending)}</td><td class="act"></td></tr>`).join("")}</tbody></table>`;
-  const rows = [...$("scripts-results").querySelectorAll("tr")];
+  const { rows, say } = serverLines(servers);
   const shown = () => scripts.visit === visit && $("scripts-dialog").open && rows[0].isConnected;
-  const say = (i, text, cls) => { const cell = rows[i].querySelector(".state"); cell.className = "state " + (cls || ""); cell.textContent = text; };
   const following = await Promise.all(servers.map(async (name, i) => {
     const r = await call("/api/push", { name, request, count: 1, required_env: scripts.saved?.required_env || {} });
     const job = r.ok && (r.data.jobs || [])[0];
@@ -2126,6 +2152,27 @@ $("scripts-full").addEventListener("click", () => {
   $("push-count").value = 1;
   repeatButton();
   openPush();
+});
+$("scripts-fetch-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const url = form.elements.url.value.trim(), as = form.elements.as.value.trim().replaceAll("\\", "/");
+  const servers = boxesOn("scripts-fetch-servers");
+  note("scripts-fetch-msg", servers.length ? "" : T.scripts_pick, "bad");
+  if (!servers.length) return;
+  const { visit } = scripts;
+  if (!(await ask({ text: fmt(T.confirm_script_fetch, url, servers.map(shownName).join(", ")), ok: T.scripts_fetch_go }))) return;
+  const send = form.querySelector("[type=submit]");
+  send.disabled = true;
+  const { say } = serverLines(servers);
+  await Promise.all(servers.map(async (name, i) => {
+    const r = await call("/api/scripts/fetch", { name, url, ...(as ? { image: "local:" + as } : {}) });
+    const done = r.ok && r.data.ok && r.data.answer;
+    if (done) say(i, fmt(done.changed ? T.scripts_fetched : T.scripts_same, done.image.slice(6)), "ok");
+    else say(i, fmt(T.scripts_not_fetched, [r.data.error, r.data.hint].filter(Boolean).join(" — ") || r.status), "bad");
+  }));
+  send.disabled = false;
+  if (visit === scripts.visit) readScripts(visit);
 });
 $("scripts-back").addEventListener("click", () => { $("scripts-results").replaceChildren(); showScriptForm(false); });
 $("scripts-search").addEventListener("input", paintScripts);

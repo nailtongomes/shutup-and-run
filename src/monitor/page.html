@@ -303,6 +303,16 @@
     <h3 data-t="scripts_file"></h3>
     <input id="scripts-search" type="search" autocomplete="off" spellcheck="false">
     <div id="scripts-list"></div>
+    <details id="scripts-fetch">
+      <summary data-t="scripts_fetch"></summary>
+      <form id="scripts-fetch-form">
+        <p class="muted small" data-t="scripts_fetch_note"></p>
+        <label><span data-t="scripts_url"></span><input name="url" type="url" class="mono" maxlength="512" autocomplete="off" spellcheck="false" placeholder="https://scripts.example.com/rpa/report.py" required></label>
+        <label><span data-t="scripts_as"></span><input name="as" class="mono" maxlength="400" autocomplete="off" spellcheck="false" placeholder="reports/report.py"></label>
+        <fieldset id="scripts-fetch-servers"><legend data-t="scripts_fetch_on"></legend></fieldset>
+        <div class="row"><button type="submit" data-t="scripts_fetch_go"></button> <span id="scripts-fetch-msg" class="small" role="status"></span></div>
+      </form>
+    </details>
   </div>
   <form id="scripts-form" hidden>
     <p><strong id="scripts-chosen" class="mono"></strong></p>

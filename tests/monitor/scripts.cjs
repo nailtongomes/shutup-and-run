@@ -19,7 +19,7 @@ async function check(browser, lang, width) {
     await route.fulfill({ response, json: snapshot });
   });
   const list = [['close month.py', 812], ['rpa/<img src=x>.bat', 40], ['update.bat', 2048]].map(([name, bytes]) =>
-    ({ image: 'local:' + name, name, bytes, modified_at: 1700000000 }));
+    ({ image: 'local:' + name, name, bytes, modified_at: 1700000000, previous: name === 'update.bat' }));
   await page.route('**/api/scripts', route => route.fulfill({ json: { ok: true, status: 200,
     answer: { folder: 'C:\\robos\\scripts', scripts: list, skipped: 1, truncated: false } } }));
   const pushes = [];
@@ -42,19 +42,43 @@ async function check(browser, lang, width) {
   assert.equal(await dialog.locator('[data-script-run]').count(), 3);
   assert.equal(await dialog.locator('img').count(), 0, 'a name is text');
   assert.match(await dialog.locator('#scripts-folder').textContent(), /C:\\robos\\scripts.*1 /);
+  // A download to two servers, one line each; then Undo, where one is kept.
+  const asked = [];
+  await page.route('**/api/scripts/*', route => {
+    const body = route.request().postDataJSON();
+    asked.push([route.request().url().split('/').pop(), body]);
+    route.fulfill({ json: body.name === 'office-box' ? { ok: false, status: 409, error: 'a job is running it', hint: 'wait' }
+      : { ok: true, status: 200, answer: { image: body.image, changed: true } } });
+  });
+  await dialog.locator('#scripts-fetch summary').click();
+  await dialog.locator('[name=url]').fill('https://scripts.example.com/rpa/new.py');
+  await dialog.locator('[name=as]').fill('rpa\\new.py');
+  await dialog.locator('#scripts-fetch-servers [value="office-box"]').check();
+  await dialog.locator('#scripts-fetch-form [type=submit]').click();
+  assert.match(await page.locator('dialog.ask').textContent(), /scripts\.example\.com/);
+  assert.equal(asked.length, 0);
+  await page.locator('dialog.ask button[type=submit]').click();
+  await dialog.locator('#scripts-results .ok').filter({ hasText: 'rpa/new.py' }).waitFor();
+  await dialog.locator('#scripts-results .bad').filter({ hasText: 'a job is running it' }).waitFor();
+  assert.deepEqual(asked.map(([, body]) => body.name).sort(), ['office-box', 'rpa-server']);
+  assert.deepEqual(asked[0][1], { name: asked[0][1].name, url: 'https://scripts.example.com/rpa/new.py', image: 'local:rpa/new.py' });
+  assert.equal(await dialog.locator('[data-script-undo]').count(), 1);
+  await dialog.locator('[data-script-undo]').click();
+  const [undo] = await Promise.all([page.waitForRequest('**/api/scripts/undo'), page.locator('dialog.ask button[type=submit]').click()]);
+  assert.deepEqual(undo.postDataJSON(), { name: 'rpa-server', image: 'local:update.bat' });
   await dialog.locator('#scripts-search').fill('close');
   assert.equal(await dialog.locator('[data-script-run]').count(), 1);
   await dialog.locator('[data-script-run]').click();
 
   // Arguments as typed at a terminal; an open quote sends nothing.
   await dialog.locator('[name=args]').fill('--day "two words');
-  await dialog.locator('[type=submit]').click();
+  await dialog.locator('#scripts-form [type=submit]').click();
   assert.match(await dialog.locator('#scripts-msg').textContent(), /quote|aspas/);
   await dialog.locator('[name=args]').fill(`--day "two words" 'say "hi"' C:\\a`);
   await dialog.locator('[name=minutes]').fill('5');
-  assert.equal(await dialog.locator('[name=server]:checked').count(), 1, 'only the server it was opened on');
-  await dialog.locator('[name=server][value="office-box"]').check();
-  await dialog.locator('[type=submit]').click();
+  assert.equal(await dialog.locator('#scripts-servers :checked').count(), 1, 'only the server it was opened on');
+  await dialog.locator('#scripts-servers [value="office-box"]').check();
+  await dialog.locator('#scripts-form [type=submit]').click();
   const ask = page.locator('dialog.ask');
   assert.match(await ask.textContent(), /close month\.py/);
   assert.equal(pushes.length, 0, 'nothing before the confirmation');
@@ -85,7 +109,7 @@ async function check(browser, lang, width) {
   await saved.locator('[data-script-saved]').click();
   assert.equal(await dialog.locator('[name=args]').inputValue(), `--day "two words" "say "'"'"hi"'"' C:\\a`);
   assert.equal(await dialog.locator('[name=minutes]').inputValue(), '5');
-  assert.equal(await dialog.locator('[name=server]:checked').count(), 2);
+  assert.equal(await dialog.locator('#scripts-servers :checked').count(), 2);
   // More options: the whole request, in the push form.
   await dialog.locator('#scripts-full').click();
   assert.equal(await dialog.evaluate(el => el.open), false);

@@ -660,6 +660,26 @@ impl Launcher {
         Ok(UpgradeHold::Held)
     }
 
+    /// Runs `change` on a script of the machine's own folder, only while no
+    /// job of it runs or starts: `None` otherwise. In the slot lock, so none
+    /// starts in the middle. Windows does not tell `A.py` from `a.py`.
+    pub async fn while_script_rests<T: Send + 'static>(
+        &self,
+        image: &str,
+        change: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Option<T>, LaunchError> {
+        let _guard = self.slots.lock().await;
+        let image = image.to_lowercase();
+        let running = self.store.running_images().map_err(store_err)?;
+        if running.iter().any(|other| other.to_lowercase() == image) {
+            return Ok(None);
+        }
+        tokio::task::spawn_blocking(change)
+            .await
+            .map(Some)
+            .map_err(|err| LaunchError::Unavailable(err.to_string()))
+    }
+
     /// The update ended without ending this process (it failed, or changed
     /// nothing): jobs start again, and `/health` says when and `why`.
     pub fn release_upgrade(&self, why: &str) {

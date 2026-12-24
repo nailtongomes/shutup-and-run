@@ -1700,6 +1700,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/rollout/stop", post(rollout::stop))
         .route("/api/server-admin", post(server_admin))
         .route("/api/scripts", post(scripts))
+        .route("/api/scripts/fetch", post(script_fetch))
+        .route("/api/scripts/undo", post(script_undo))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
         .route("/api/relays", post(save_relay))
@@ -3074,6 +3076,45 @@ async fn job_log(State(monitor): State<Arc<Monitor>>, Json(form): Json<JobForm>)
     }
     let path = format!("/v1/jobs/{}?logs=true", form.id);
     relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptFetchForm {
+    name: String,
+    url: String,
+    image: Option<String>,
+}
+
+/// `POST /v1/scripts/fetch`: a script put in the server's folder from an
+/// address of the server's own allowlist, asked once by the person.
+async fn script_fetch(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<ScriptFetchForm>,
+) -> Response {
+    let mut ask = json!({"url": form.url});
+    if let Some(image) = form.image {
+        ask["image"] = image.into();
+    }
+    let path = "/v1/scripts/fetch";
+    relay(&monitor, &form.name, reqwest::Method::POST, path, Some(ask)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptUndoForm {
+    name: String,
+    image: String,
+}
+
+/// `POST /v1/scripts/undo`: the version before the last download.
+async fn script_undo(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<ScriptUndoForm>,
+) -> Response {
+    let ask = json!({"image": form.image});
+    let path = "/v1/scripts/undo";
+    relay(&monitor, &form.name, reqwest::Method::POST, path, Some(ask)).await
 }
 
 /// `GET /v1/scripts` (0.3.16): the scripts a Windows server's own folder has,

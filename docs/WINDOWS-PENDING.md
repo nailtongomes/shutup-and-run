@@ -16,6 +16,8 @@ Três listas, por tipo de máquina. Teste só a que você usa; o número no tít
 - [ ] Um `.py`, um `.bat` com espaço no nome e um `.ps1` rodam na pasta deles, com argumentos e acentos.
 - [ ] O mesmo comando salvo, em duas VMs: um resultado para cada uma.
 - [ ] Um script que abre um programa com janela aparece na área de trabalho da VM, e cancelar fecha os dois.
+- [ ] **Baixar um script para a pasta** em duas VMs, com um script que já existe, e **Desfazer** em uma delas.
+- [ ] O mesmo download com o script rodando: recusado, e o script continua.
 
 ## 0.3.12: a área de trabalho de um servidor Windows no painel web
 

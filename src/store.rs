@@ -831,6 +831,20 @@ impl Store {
         })
     }
 
+    /// The images of the jobs that have not ended, each once.
+    pub fn running_images(&self) -> Result<Vec<String>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT image FROM jobs WHERE ended_at IS NULL")
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(sql)?;
+        Ok(rows)
+    }
+
     pub fn running_ids(&self) -> Result<Vec<String>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn

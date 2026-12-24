@@ -630,6 +630,17 @@ async fn a_windows_server_runs_a_script_of_the_folder_it_named() {
     let (status, answer) = call(&off.app, "GET", "/v1/scripts", Some(TOKEN), vec![]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(answer["code"], "LOCAL_SCRIPTS_OFF");
+    let ask = json!({"url": "https://scripts.example.com/rpa/x.py"}).to_string();
+    let (status, answer) = call(
+        &off.app,
+        "POST",
+        "/v1/scripts/fetch",
+        Some(TOKEN),
+        ask.into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(answer["code"], "LOCAL_SCRIPTS_OFF");
     let (_, health) = call(&off.app, "GET", "/health", Some(TOKEN), vec![]).await;
     assert_eq!(health["local_scripts"], false);
 
@@ -665,6 +676,140 @@ async fn a_windows_server_runs_a_script_of_the_folder_it_named() {
     let (status, gone) = call(&m.app, "GET", "/v1/scripts", Some(TOKEN), vec![]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(gone["code"], "LOCAL_SCRIPTS_MISSING");
+}
+
+// 1d. A script put in that folder from an address of the allowlist, and put
+// back (0.3.16): never from elsewhere, never under a job that runs it.
+#[tokio::test]
+async fn a_script_is_fetched_to_the_folder_and_undone() {
+    let version = Arc::new(AtomicU64::new(1));
+    let served = version.clone();
+    let files = Router::new()
+        .route(
+            "/rpa/report.py",
+            axum::routing::get(move || {
+                let n = served.load(Ordering::Relaxed);
+                async move { format!("print({n})") }
+            }),
+        )
+        .route(
+            "/other/report.py",
+            axum::routing::get(|| async { "print(0)" }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let from = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, files).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("sar-fetched-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("day")).unwrap();
+    let (folder, allowed) = (dir.display().to_string(), format!("{from}/rpa/"));
+    let env = [
+        ("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server"),
+        ("SHUTUP_AND_RUN_WORKER_OS", "windows"),
+        ("SHUTUP_AND_RUN_ALLOWLIST", allowed.as_str()),
+        ("SHUTUP_AND_RUN_MIN_FREE_MEMORY", "0"),
+        ("SHUTUP_AND_RUN_MIN_FREE_DISK", "0"),
+        ("SHUTUP_AND_RUN_LOCAL_SCRIPTS", folder.as_str()),
+        (crate::config::TEST_WINDOWS_EXE, ""),
+    ];
+    let m = machine(2, "", &env);
+    let ask = |path: &'static str, body: Value| {
+        let app = m.app.clone();
+        async move {
+            let body = body.to_string().into_bytes();
+            call(&app, "POST", path, Some(TOKEN), body).await
+        }
+    };
+    const FETCH: &str = "/v1/scripts/fetch";
+    const UNDO: &str = "/v1/scripts/undo";
+    let image = "local:day/report.py";
+    let url = format!("{from}/rpa/report.py");
+    let read = || std::fs::read_to_string(dir.join("day/report.py")).unwrap();
+
+    let (status, done) = ask(FETCH, json!({"url": url, "image": image})).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(
+        (&done["image"], &done["changed"]),
+        (&json!(image), &json!(true))
+    );
+    assert_eq!(done["sha256"].as_str().unwrap().len(), 64);
+    let (status, none) = ask(UNDO, json!({"image": image})).await;
+    assert_eq!(
+        (status, &none["code"]),
+        (StatusCode::NOT_FOUND, &json!("SCRIPT_NO_PREVIOUS"))
+    );
+    version.store(2, Ordering::Relaxed);
+    ask(FETCH, json!({"url": url, "image": image})).await;
+    assert_eq!(read(), "print(2)");
+    let (_, same) = ask(FETCH, json!({"url": url, "image": image})).await;
+    assert_eq!(same["changed"], false);
+    let (status, _) = ask(UNDO, json!({"image": image})).await;
+    assert_eq!((status, read().as_str()), (StatusCode::OK, "print(1)"));
+    // Without a name, the address's own.
+    let (_, named) = ask(FETCH, json!({"url": url})).await;
+    assert_eq!(named["image"], "local:report.py");
+
+    // Refused, with nothing written.
+    let pinned = format!("{url}#sha256={}", "0".repeat(64));
+    for (body, status, code) in [
+        (
+            json!({"url": format!("{from}/other/report.py")}),
+            403,
+            "SCRIPT_NOT_ALLOWED",
+        ),
+        (
+            json!({"url": format!("{from}/rpa/gone.py")}),
+            502,
+            "SCRIPT_FETCH_FAILED",
+        ),
+        (
+            json!({"url": pinned, "image": image}),
+            502,
+            "SCRIPT_FETCH_FAILED",
+        ),
+        (
+            json!({"url": url, "image": "local:none/report.py"}),
+            409,
+            "SCRIPT_NOT_WRITTEN",
+        ),
+    ] {
+        let (got, refused) = ask(FETCH, body).await;
+        assert_eq!(got.as_u16(), status, "{refused}");
+        assert_eq!(refused["code"], code);
+    }
+    for body in [
+        json!({"url": url, "image": "local:../report.py"}),
+        json!({"url": url, "image": "local:day/report.bat"}),
+        json!({"url": url, "image": "day/report.py"}),
+        json!({"url": "https://a.example/x?token=1"}),
+        json!({"url": url, "folder": "C:/"}),
+        json!({}),
+    ] {
+        assert_eq!(
+            ask(FETCH, body.clone()).await.0,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+    assert_eq!(read(), "print(1)");
+
+    // A job runs it: neither replaced nor put back until it ends.
+    m.mock.pull(image, &|_, _| {}).await.unwrap();
+    let (status, job) = push(&m.app, &json!({"image": image}).to_string()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    m.launcher.settled().await;
+    for (path, body) in [
+        (FETCH, json!({"url": url, "image": "local:day/REPORT.py"})),
+        (UNDO, json!({"image": image})),
+    ] {
+        let (status, busy) = ask(path, body).await;
+        assert_eq!(
+            (status, &busy["code"]),
+            (StatusCode::CONFLICT, &json!("SCRIPT_IN_USE"))
+        );
+    }
+    assert_eq!(read(), "print(1)");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // 2. Invalid payloads are rejected, with the documented body.
