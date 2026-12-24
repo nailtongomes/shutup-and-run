@@ -2,7 +2,7 @@
 
 [Runbooks](README.md)
 
-**Quando:** saiu uma versão nova ([releases](https://github.com/nailtongomes/shutup-and-run/releases)). O monitor diz o que está desatualizado.
+**Quando:** saiu uma versão nova ([releases](https://github.com/nailtongomes/shutup-and-run/releases)). O monitor avisa no topo da página e diz quais servidores estão atrasados.
 
 **A ordem:** relay, painel e monitor, servidores, PCs de clientes.
 
@@ -56,5 +56,5 @@ Todos os cartões mostram a mesma versão, e o `doctor` de cada máquina não te
 | `JOBS_RUNNING` | Ainda há tarefa rodando. Pause e espere. |
 | `UPGRADE_UNKNOWN` | O servidor não alcança o github.com. Confira a rede dele. |
 | `UPGRADE_UNAVAILABLE` | Atualize na própria máquina: `sudo shutup-and-run upgrade`, ou a linha de instalação no Windows. |
-| A atualização não terminou | No servidor: `journalctl -u shutup-and-run-upgrade`. No Windows: o arquivo `upgrade.log` em `%LOCALAPPDATA%\shutup-and-run\server\upgrade`. |
+| A atualização não terminou | O cartão do servidor diz o motivo, em **Detalhes da máquina**. O texto inteiro fica no servidor: `journalctl -u shutup-and-run-upgrade`. No Windows: o arquivo `upgrade.log` em `%LOCALAPPDATA%\shutup-and-run\server\upgrade`. |
 | `VERSION_MISMATCH` num PC com WSL | `shutup-and-run wsl update` |

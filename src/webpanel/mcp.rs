@@ -1138,6 +1138,14 @@ fn one_server(state: &Value, s: &Value, now: i64) -> Value {
     if let Some(desktop) = desktop(&s["health"]) {
         out["desktop"] = desktop;
     }
+    // 0.3.15: why its last update asked from the monitor failed, in the
+    // last lines of the project's own install script.
+    if let Some(at) = s["health"]["upgrade_failed_at"].as_i64() {
+        out["update_failed"] = without_nulls(json!({
+            "at": time(&json!(at)),
+            "why": s["health"]["upgrade_failed_why"].as_str().map(|w| plain(w, 300)),
+        }));
+    }
     out["attention"] = attention;
     out["running"] = jobs;
     out["repeats"] = repeats;

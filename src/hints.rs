@@ -255,6 +255,27 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
     ("HOST_OOM_KILLS", "The kernel killed processes for memory: on the server run `sudo journalctl -k --since -1h | grep -i oom` to see which, then lower `max_slots` or `max_job_memory`.", "O kernel matou processos por falta de memória: no servidor rode `sudo journalctl -k --since -1h | grep -i oom` para ver quais, depois reduza `max_slots` ou `max_job_memory`."),
 ];
 
+/// The same codes on a Windows server (0.3.15), where the catalogue's step
+/// is a Linux command.
+pub const ON_WINDOWS: &[(&str, &str, &str)] = &[
+    ("OBSERVE_DISK_RUNNING_OUT", "Clean now on the server's card deletes its old temporary files; then, on the server, Settings, System, Storage says what is left.", "Limpar agora no cartão do servidor apaga os temporários antigos; depois, no servidor, Configurações, Sistema, Armazenamento diz o que sobrou."),
+    ("DISK_NEAR_MINIMUM", "Clean now on the server's card, with no job running, deletes its old temporary files; then, on the server, Settings, System, Storage says what is left.", "Limpar agora no cartão do servidor, sem tarefa rodando, apaga os temporários antigos; depois, no servidor, Configurações, Sistema, Armazenamento diz o que sobrou."),
+    ("LOW_DISK", "Free disk space on the server: Clean now on its card, or Settings, System, Storage. To ask for less: `shutup-and-run config set min_free_disk 2g --apply`.", "Libere espaço em disco no servidor: Limpar agora no cartão dele, ou Configurações, Sistema, Armazenamento. Para exigir menos: `shutup-and-run config set min_free_disk 2g --apply`."),
+    ("OBSERVE_SERVER_RESTARTED", "If you did not restart or update it, on the server see Windows Update's history and `shutup-and-run doctor` in PowerShell.", "Se você não reiniciou nem atualizou, no servidor veja o histórico do Windows Update e rode `shutup-and-run doctor` no PowerShell."),
+    ("OBSERVE_VERSION_CHANGED", "If you did not update it, check who signs in to the server and changed C:\\ProgramData\\shutup-and-run\\shutup-and-run.exe.", "Se você não atualizou, confira quem entra no servidor e trocou o C:\\ProgramData\\shutup-and-run\\shutup-and-run.exe."),
+    ("OBSERVE_HOST_BUSY_WITHOUT_JOBS", "Something outside shutup-and-run is using the CPU: on the server open Task Manager, sort by CPU, and close what you do not recognize.", "Algo fora do shutup-and-run está usando a CPU: no servidor abra o Gerenciador de Tarefas, ordene por CPU e feche o que não reconhecer."),
+    ("OBSERVE_HOST_LOAD_ABOVE_JOBS", "The jobs explain only part of the load: on the server open Task Manager, sort by CPU, and look at what is not a job.", "Os jobs explicam só parte da carga: no servidor abra o Gerenciador de Tarefas, ordene por CPU e olhe o que não é job."),
+];
+
+/// The hint of a code about a server: `ON_WINDOWS` for a Windows one.
+pub fn hint_on(windows: bool, code: &str, lang: Lang) -> &'static str {
+    match ON_WINDOWS.iter().find(|(known, _, _)| *known == code) {
+        Some((_, en, _)) if windows && lang == Lang::En => en,
+        Some((_, _, pt)) if windows => pt,
+        _ => hint_in(code, lang),
+    }
+}
+
 pub fn hint_in(code: &str, lang: Lang) -> &'static str {
     let (en, pt) = CATALOG
         .iter()
@@ -269,7 +290,7 @@ pub fn hint_in(code: &str, lang: Lang) -> &'static str {
 
 /// The hint of a code in the configured language. Never empty.
 pub fn hint(code: &str) -> &'static str {
-    hint_in(code, lang())
+    hint_on(crate::native::here(), code, lang())
 }
 
 /// The last step before a JSON answer is printed: a failure gets a `code`
@@ -388,6 +409,26 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_servers_hint_names_no_linux_command() {
+        for (code, en, pt) in ON_WINDOWS {
+            assert!(CATALOG.iter().any(|(known, _, _)| known == code), "{code}");
+            assert!(en.len() < 260 && en != pt, "{code}");
+            for text in [en, pt] {
+                for linux in ["sudo", "journalctl", "docker", "/usr/", "top -o"] {
+                    assert!(!text.contains(linux), "{code}: {text}");
+                }
+            }
+            assert_eq!(hint_on(true, code, Lang::En), *en);
+            assert_eq!(hint_on(true, code, Lang::Pt), *pt);
+            assert_eq!(hint_on(false, code, Lang::En), hint_in(code, Lang::En));
+        }
+        assert_eq!(
+            hint_on(true, "WORKER_PAUSED", Lang::Pt),
+            hint_in("WORKER_PAUSED", Lang::Pt)
+        );
+    }
+
+    #[test]
     fn a_failure_gets_a_code_and_a_hint_and_a_success_gets_neither() {
         let mut usage = serde_json::json!({"ok": false, "error": "unknown option --x"});
         attach(&mut usage, crate::cli::EXIT_USAGE);
@@ -413,6 +454,9 @@ mod tests {
                 guide.contains(&format!("`{code}`")),
                 "{code} is not in docs/FOR-AGENTS.md"
             );
+        }
+        for (_, en, pt) in ON_WINDOWS {
+            assert!(guide.contains(en) && guide.contains(pt), "{en}");
         }
     }
 }

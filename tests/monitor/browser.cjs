@@ -396,7 +396,7 @@ async function checkFleet(browser, lang, width) {
         if (reads === 1) await route.fulfill({status:502,contentType:'text/html',body:'<html>temporary proxy failure</html>'});
         else await route.fulfill({json:{ok:true,state:'complete',variables:[{name:'API_KEY',state:'equal'}]}});
       });
-      let windowsTemp = false;
+      let windowsTemp = false, troubled = false;
       await page.route('**/api/state?*', async route => {
         const response = await route.fetch({url: wholeUrl(route)});
         const snapshot = await response.json();
@@ -404,6 +404,12 @@ async function checkFleet(browser, lang, width) {
         if (server?.health) server.health.capacity_admin = true;
         if (windowsTemp && server?.health) server.health.machine.maintenance = {temp_days:3, last_attempt:{at:1700000000, status:'success',
           temp:{status:'success', removed:1340, freed_bytes:8.2 * 2 ** 30, in_use:12}}};
+        if (troubled && server?.health) {
+          snapshot.latest = '99.1.0';
+          Object.assign(server.health, {upgrade_failed_at:1700000000, upgrade_failed_why:'SHA256SUMS <b>does not</b> match'});
+          server.health.machine.profile = 'server';
+          snapshot.observe.findings = [{key:'s:disk', code:'OBSERVE_DISK_RUNNING_OUT', severity:'warning', server:'rpa-server', since:1700000000, evidence:{}, hint:'x', acknowledged:false}];
+        }
         await route.fulfill({response, json:snapshot});
       });
       await page.goto(URL);
@@ -486,6 +492,17 @@ async function checkFleet(browser, lang, width) {
       assert.equal(cleanups, 2);
       if (process.env.SHOT) await page.locator('#server-admin-card').screenshot({path:process.env.SHOT});
       windowsTemp = false;
+      // 0.3.15: a newer release, why an update failed, and the cleanup from the disk's line.
+      assert(await page.locator('#monitor-update').isHidden());
+      troubled = true;
+      await page.locator('#monitor-update').getByText(/99\.1\.0/).waitFor();
+      assert.match(await page.locator('[data-upgrade]').innerText(), /99\.1\.0/);
+      assert.equal(await page.locator('#upgrade-why').innerText(), 'SHA256SUMS <b>does not</b> match');
+      await page.locator('#attention [data-cleanup="rpa-server"]').click();
+      await Promise.all([page.waitForResponse('**/api/server-admin'), page.locator('dialog.ask button[type=submit]').click()]);
+      assert.equal(cleanups, 3);
+      troubled = false;
+      await page.locator('#monitor-update').waitFor({state:'hidden'});
       await page.locator('#fleet-filter').fill('queue-x');
       assert.equal(await page.locator('#fleet-list tbody tr').count(),1);
       const definition={schema_version:1,image:'alpine',repeat:{after_secs:300},required_env:['API_KEY'],job_key:'queue-x'};

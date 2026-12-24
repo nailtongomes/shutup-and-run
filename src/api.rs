@@ -170,6 +170,8 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 // last one ended without ending this process.
                 body["upgrading"] = json!(launcher.upgrading());
                 body["upgrade_failed_at"] = json!(launcher.upgrade_failed_at());
+                // 0.3.15: the last lines of the install script.
+                body["upgrade_failed_why"] = json!(launcher.upgrade_failed_why());
                 // 0.3.12: a Windows server whose desktop the panel may open.
                 // 0.3.13: how it last answered, `ready` or a `DESKTOP_*` code.
                 body["desktop"] = json!(launcher.settings().desktop_view);
@@ -961,7 +963,7 @@ async fn upgrade(State(launcher): State<Arc<Launcher>>) -> Response {
     let running = match crate::upgrade::Running::start() {
         Ok(running) => running,
         Err(e) => {
-            launcher.release_upgrade(true);
+            launcher.release_upgrade(&e);
             return error_body(StatusCode::INTERNAL_SERVER_ERROR, &e, None);
         }
     };
@@ -977,7 +979,7 @@ async fn upgrade(State(launcher): State<Arc<Launcher>>) -> Response {
             unit = crate::upgrade::REMOTE_UNIT,
             "remote update ended and this release still runs: {ended}"
         );
-        held.release_upgrade(true);
+        held.release_upgrade(&ended);
     });
     (
         StatusCode::ACCEPTED,
@@ -4792,15 +4794,17 @@ pub(crate) mod tests {
             (&json!(true), &json!(true))
         );
         assert_eq!(health["upgrade_failed_at"], Value::Null);
+        assert_eq!(health["upgrade_failed_why"], Value::Null);
         // Nothing kept: the pause in the history is not touched.
         assert!(!h.launcher.store().draining_at(1_700_000_000).unwrap());
 
         // It ended and this release still runs: jobs start again, and
         // /health says when it failed.
-        h.launcher.release_upgrade(true);
+        h.launcher.release_upgrade("SHA256SUMS does not match");
         let (_, health) = send(&h.app, "GET", "/health", None).await;
         assert_eq!(health["upgrading"], false);
         assert_eq!(health["upgrade_failed_at"], 1_700_000_000);
+        assert_eq!(health["upgrade_failed_why"], "SHA256SUMS does not match");
         let (status, _) = send(&h.app, "POST", "/v1/jobs", Some(ALPINE)).await;
         assert_eq!(status, StatusCode::ACCEPTED);
 

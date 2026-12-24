@@ -372,6 +372,8 @@ pub struct Launcher {
     /// When the last remote update ended without ending this process (it
     /// failed, or changed nothing): 0 for none. Memory only.
     upgrade_failed_at: std::sync::atomic::AtomicI64,
+    /// Why, in the install script's own last lines (0.3.15).
+    upgrade_failed_why: std::sync::Mutex<Option<String>>,
     /// How the desktop of a Windows server last answered (0.3.13).
     pub(crate) desktop: crate::desktop::Health,
     /// Jobs answered with 202 whose image is still being pulled. They hold a
@@ -521,6 +523,7 @@ impl Launcher {
             started_at: std::sync::atomic::AtomicI64::new(started_at),
             upgrading_until: std::sync::atomic::AtomicI64::new(0),
             upgrade_failed_at: std::sync::atomic::AtomicI64::new(0),
+            upgrade_failed_why: std::sync::Mutex::new(None),
             desktop: Default::default(),
             starting: Mutex::new(HashSet::new()),
             poll_error: std::sync::Mutex::new(None),
@@ -654,14 +657,22 @@ impl Launcher {
     }
 
     /// The update ended without ending this process (it failed, or changed
-    /// nothing): jobs start again, and `/health` says when.
-    pub fn release_upgrade(&self, failed: bool) {
+    /// nothing): jobs start again, and `/health` says when and `why`.
+    pub fn release_upgrade(&self, why: &str) {
         self.upgrading_until
             .store(0, std::sync::atomic::Ordering::Relaxed);
-        if failed {
-            self.upgrade_failed_at
-                .store(self.now(), std::sync::atomic::Ordering::Relaxed);
-        }
+        let token = why
+            .split_whitespace()
+            .any(|w| self.settings.token.matches(w));
+        *self.upgrade_failed_why.lock().expect("upgrade") =
+            (!why.is_empty() && !token).then(|| why.to_string());
+        self.upgrade_failed_at
+            .store(self.now(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Why the last remote update failed, when its script said.
+    pub fn upgrade_failed_why(&self) -> Option<String> {
+        self.upgrade_failed_why.lock().expect("upgrade").clone()
     }
 
     /// When the last remote update ended without ending this process.

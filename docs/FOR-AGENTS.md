@@ -269,6 +269,18 @@ The JSON also carries `fix`. It is the same sentence under the name 0.2.8 used; 
 | `HOST_OOM_KILLS` | The kernel killed processes for memory: on the server run `sudo journalctl -k --since -1h \| grep -i oom` to see which, then lower `max_slots` or `max_job_memory`. | O kernel matou processos por falta de memória: no servidor rode `sudo journalctl -k --since -1h \| grep -i oom` para ver quais, depois reduza `max_slots` ou `max_job_memory`. |
 | any other | Run `shutup-and-run doctor --report` and open the issue link it prints. | Rode `shutup-and-run doctor --report` e abra o link de issue que ele imprime. |
 
+On a Windows server these have another next step (0.3.15), since the one above is a Linux command:
+
+| Code | English | Português |
+| --- | --- | --- |
+| `OBSERVE_DISK_RUNNING_OUT` | Clean now on the server's card deletes its old temporary files; then, on the server, Settings, System, Storage says what is left. | Limpar agora no cartão do servidor apaga os temporários antigos; depois, no servidor, Configurações, Sistema, Armazenamento diz o que sobrou. |
+| `DISK_NEAR_MINIMUM` | Clean now on the server's card, with no job running, deletes its old temporary files; then, on the server, Settings, System, Storage says what is left. | Limpar agora no cartão do servidor, sem tarefa rodando, apaga os temporários antigos; depois, no servidor, Configurações, Sistema, Armazenamento diz o que sobrou. |
+| `LOW_DISK` | Free disk space on the server: Clean now on its card, or Settings, System, Storage. To ask for less: `shutup-and-run config set min_free_disk 2g --apply`. | Libere espaço em disco no servidor: Limpar agora no cartão dele, ou Configurações, Sistema, Armazenamento. Para exigir menos: `shutup-and-run config set min_free_disk 2g --apply`. |
+| `OBSERVE_SERVER_RESTARTED` | If you did not restart or update it, on the server see Windows Update's history and `shutup-and-run doctor` in PowerShell. | Se você não reiniciou nem atualizou, no servidor veja o histórico do Windows Update e rode `shutup-and-run doctor` no PowerShell. |
+| `OBSERVE_VERSION_CHANGED` | If you did not update it, check who signs in to the server and changed C:\ProgramData\shutup-and-run\shutup-and-run.exe. | Se você não atualizou, confira quem entra no servidor e trocou o C:\ProgramData\shutup-and-run\shutup-and-run.exe. |
+| `OBSERVE_HOST_BUSY_WITHOUT_JOBS` | Something outside shutup-and-run is using the CPU: on the server open Task Manager, sort by CPU, and close what you do not recognize. | Algo fora do shutup-and-run está usando a CPU: no servidor abra o Gerenciador de Tarefas, ordene por CPU e feche o que não reconhecer. |
+| `OBSERVE_HOST_LOAD_ABOVE_JOBS` | The jobs explain only part of the load: on the server open Task Manager, sort by CPU, and look at what is not a job. | Os jobs explicam só parte da carga: no servidor abra o Gerenciador de Tarefas, ordene por CPU e olhe o que não é job. |
+
 ## A task from the operator: run it here, lend the internet, or both
 
 A person asks you, their agent, to take part in the operator's work: run containers on this PC, lend its internet connection, or both. The two live side by side; neither needs the other.

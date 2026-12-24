@@ -513,6 +513,7 @@ jobs:
               Start-Sleep -Seconds 1
             }
             if (-not $health.upgrade_failed_at) { throw "the server that came back does not say the update failed" }
+            if ($health.upgrade_failed_why -notmatch "made to fail") { throw "it does not say why: $($health.upgrade_failed_why)" }
 
             # The cleanup takes the user's old temporary files (0.3.14): an old
             # folder goes, one with something new or something open stays.
