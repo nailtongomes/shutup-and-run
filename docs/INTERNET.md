@@ -345,7 +345,7 @@ The PC counts what crosses the site's side of each stream: `bytes_received` (fro
 - In between, the relay may still hold connections that are dead. It tries first the one heard from in the last 15 s, and a claimed connection must answer `A` within 3 s; one that does not is skipped for the next, up to 3, so a request right after a wake costs a few seconds, not a `502`.
 - A stream with no byte either way for 10 minutes is closed on both sides: after a sleep its other end is gone, and it would hold one of the PC's 512 places for good.
 - An id keeps its password on the relay for 10 minutes after its last connection is gone: a PC that slept gets its id back, not whoever connected first. A relay restart forgets it; the token is what keeps others out then.
-- The process itself: the logon task (Windows), which also starts it again a minute after it ends with an error, up to 999 times; `Restart=on-failure` (systemd). The process exits cleanly only when it is turned off, so the page's stop is not undone.
+- The process itself: the logon task (Windows), which is also set to start it again a minute after a failure, up to 999 times (whether Windows takes a killed process for one was not checked); `Restart=on-failure` (systemd). The process exits cleanly only when it is turned off, so the page's stop is not undone.
 
 `cargo test relay::` runs these against a real relay in the process: one that restarts on the same port, one that greets and then goes silent, a dead connection skipped for a live one, an id kept while its PC is away, and a wait that closes and reopens.
 

@@ -689,6 +689,21 @@ Browsers, drivers and packed Python programs leave gigabytes in the user's `Temp
 
 It leaves `C:\Windows\Temp` and Windows Update alone (they need an administrator, and the server is not one): use Windows' Storage Sense. It also leaves the recycle bin, downloads and browser profiles. A client's PC is never cleaned this way.
 
+### Cleanup scripts of your own
+
+A script that ends processes on the VM may end the server too, and with it the relay connection and the desktop on the web panel. What each does:
+
+| It ends | What happens |
+|---|---|
+| `python.exe`, `cmd.exe`, `powershell.exe` | The server stays. Every job running on that program ends, and so does the cleanup if it is one. |
+| `chromedriver.exe`, `chrome.exe` | The server stays. A script using that browser fails. |
+| `conhost.exe` | Do not. The server runs under one with no window, and is expected to go down with it. |
+| `shutup-and-run.exe`, every process of the user, or the session | The server goes down. The scripts it was running end, are reported `interrupted` when it is back, and are not started again. |
+
+Do not count on Windows to start a killed server again: the logon task asks for it a minute after a failure, and whether a killed process is one to it was not checked here. To bring it back, sign in at the hypervisor's console and run `schtasks /Run /TN shutup-and-run-server`.
+
+**Scripts the server runs need no cleanup:** when one ends, every process it started ends with it. For what other schedulers leave, [`examples/windows/clean-leftovers.ps1`](../examples/windows/clean-leftovers.ps1) ends the drivers whose script is gone, with their browsers, and, only with `-PythonHours N`, a Python running for longer than that. It never touches the server, a script the server is running or another user's session. `-DryRun` says what it would end.
+
 ### The session and the install
 
 **The session.** The server runs in the session of the logged-on user, so a script that opens windows (a visible browser, Excel, a program driven by its interface) has the desktop. A locked screen keeps it running; what clicks on the screen by coordinates (pyautogui) needs it unlocked. Keep the VM logged on (automatic logon), and start the server at logon.
@@ -703,7 +718,7 @@ $env:SHUTUP_AND_RUN_API_TOKEN = "REPLACE_WITH_THE_TOKEN_THE_MONITOR_KEEPS"
 irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
 ```
 
-It puts the `.exe` in `%ProgramData%\shutup-and-run` (checked against `SHA256SUMS`, as every install), writes `%LOCALAPPDATA%\shutup-and-run\server\config.json` once, registers the logon task `shutup-and-run-server` (this user, no elevation, started again a minute after it fails), starts it and checks `/health` with the token. Its presence makes the `.exe`'s `config`, `jobs`, `doctor`, `pause` and `bans` this server's, not WSL's, so a PC with the WSL worker is refused. Also: `SHUTUP_AND_RUN_PYTHON` (a virtual environment's `python.exe`), `SHUTUP_AND_RUN_MAX_SLOTS` (otherwise 1 CPU and 1.5 GiB per job, as on Linux, less 4 to 8 GiB for Windows) and `SHUTUP_AND_RUN_PORT` (8787). The file it writes:
+It puts the `.exe` in `%ProgramData%\shutup-and-run` (checked against `SHA256SUMS`, as every install), writes `%LOCALAPPDATA%\shutup-and-run\server\config.json` once, registers the logon task `shutup-and-run-server` (this user, no elevation, started again a minute after it fails, by Windows' own count of a failure: [a server that something killed](#cleanup-scripts-of-your-own) may stay down until the next logon), starts it and checks `/health` with the token. Its presence makes the `.exe`'s `config`, `jobs`, `doctor`, `pause` and `bans` this server's, not WSL's, so a PC with the WSL worker is refused. Also: `SHUTUP_AND_RUN_PYTHON` (a virtual environment's `python.exe`), `SHUTUP_AND_RUN_MAX_SLOTS` (otherwise 1 CPU and 1.5 GiB per job, as on Linux, less 4 to 8 GiB for Windows) and `SHUTUP_AND_RUN_PORT` (8787). The file it writes:
 
 ```json
 {

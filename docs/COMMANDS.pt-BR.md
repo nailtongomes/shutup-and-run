@@ -49,6 +49,7 @@ No PowerShell, com o usuário que fica logado. Sem `sudo`.
 | Rodar pelo monitor os scripts que já estão na VM | `shutup-and-run config set local_scripts C:\robos\scripts --apply` |
 | Baixar pelo monitor os arquivos que os scripts geram | `shutup-and-run config set local_outputs C:\robos\saida --apply` |
 | Reiniciar a VM pelo monitor, quando ela esvaziar | `shutup-and-run config set remote_restart true --apply` |
+| Encerrar drivers e Python que outros scripts deixaram | [`clean-leftovers.ps1`](../examples/windows/clean-leftovers.ps1), antes com `-DryRun`: [limpar processos presos](runbooks/vm-windows.md#limpar-processos-presos) |
 | Mudar os scripts permitidos | `shutup-and-run config set allowlist https://scripts.example.com/rpa/ --apply` |
 | Atualizar | **Atualizar** no monitor, ou `shutup-and-run upgrade`, com o servidor vazio: encerra os scripts que rodam |
 | Atualizar um anterior à 0.3.14 | a linha abaixo, uma vez |

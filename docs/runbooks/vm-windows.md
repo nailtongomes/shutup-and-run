@@ -108,6 +108,36 @@ O Windows junta gigabytes em `AppData\Local\Temp`. Com nenhuma tarefa rodando, e
 
 `C:\Windows\Temp` e as sobras do Windows Update pedem administrador: ligue o Sensor de Armazenamento do Windows.
 
+## Limpar processos presos
+
+Python travado, `chromedriver` sem dono, navegador aberto por um robô que já morreu. **O que roda pelo monitor não precisa disso:** quando o script termina, tudo o que ele abriu é encerrado. A limpeza é para o que ainda roda pelo Agendador do Windows.
+
+1. No monitor, em **Scripts**, abra **Baixar um script para a pasta** e cole:
+
+   ```text
+   https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/examples/windows/clean-leftovers.ps1
+   ```
+
+2. Clique em **Executar…** com o argumento `-DryRun`. O log mostra o que seria encerrado, e nada é.
+3. Se a lista estiver certa, execute sem argumentos, ou com `-PythonHours 6` para incluir os Python que rodam há mais de 6 horas.
+4. Dê um nome e clique em **Salvar comando**.
+
+| Argumento | O que faz |
+| --- | --- |
+| nenhum | Encerra o `chromedriver`, o `geckodriver` e o `msedgedriver` cujo script já terminou, com o navegador deles, se abertos há mais de 10 minutos. |
+| `-Minutes 30` | Muda esses 10 minutos. |
+| `-PythonHours 6` | Encerra também todo Python aberto há mais de 6 horas. Se um programa seu em Python fica sempre aberto, não use. |
+| `-DryRun` | Só mostra. |
+
+Ele nunca encerra o serviço, um script que o serviço esteja rodando, o navegador que uma pessoa abriu nem a sessão de outro usuário. Não use se um robô seu deixa o navegador aberto de propósito depois de terminar.
+
+### Se você usa um script seu
+
+- **Pode:** encerrar `python.exe`, `cmd.exe`, `powershell.exe`, `chromedriver.exe`. O serviço continua, mas as tarefas que usam esses programas caem.
+- **Nunca:** `conhost.exe`, `shutup-and-run.exe`, "todos os processos do usuário" ou encerrar a sessão. O serviço cai, e com ele o acesso pelo relay e a tela no painel.
+
+Se o serviço caiu, não espere que ele volte sozinho. Entre pelo console do Proxmox e rode `schtasks /Run /TN shutup-and-run-server`, ou reinicie a VM.
+
 ## Se falhar
 
 | O que aparece | Faça |
@@ -122,6 +152,7 @@ O Windows junta gigabytes em `AppData\Local\Temp`. Com nenhuma tarefa rodando, e
 | `WINDOWS_SLEEPS` | A VM suspende sozinha. Nela, rode `powercfg /change standby-timeout-ac 0`. |
 | `WINDOWS_REBOOT_PENDING` | O Windows Update espera um reinício. Pause a VM no monitor, espere esvaziar e reinicie na hora que você escolher. |
 | `RESTART_REFUSED` | O Windows não deixou o usuário reiniciar. Na VM, como administrador, em `secpol.msc`, inclua o usuário em **Desligar o sistema**. |
+| A VM sumiu do monitor depois de uma limpeza | O script encerrou o serviço: [limpar processos presos](#limpar-processos-presos). |
 | `OBSERVE_JOB_SILENT` | Um script parou de escrever há 15 minutos ou mais. Veja o log e a tela da VM; se travou, cancele a tarefa. |
 | `PYTHON_NOT_FOUND` | Instale o Python, ou aponte: `shutup-and-run config set python C:\venv\Scripts\python.exe --apply`. |
 | Sem botões de tela no painel | O painel está sem `MONITOR_SCREEN_URL`: [painel web](painel-web.md). |

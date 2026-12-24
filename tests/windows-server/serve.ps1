@@ -188,6 +188,37 @@ try {
   $up = (Api GET "/health" $null).Json.uptime_secs
   if ($up -gt 0) { Pass "it says how long the machine is up" } else { Bad "uptime_secs: '$up'" }
 
+  # examples/windows/clean-leftovers.ps1, run as an owner would: from the
+  # folder, by Windows PowerShell. A stand-in chromedriver.exe that only waits.
+  Copy-Item (Join-Path $PSScriptRoot "..\..\examples\windows\clean-leftovers.ps1") (Join-Path $own "clean.ps1")
+  Set-Content -Encoding ascii -Path (Join-Path $own "stays.py") -Value "import time; print('here', flush=True); time.sleep(600)"
+  $driver = Join-Path $work "chromedriver.exe"
+  powershell.exe -NoProfile -Command "Add-Type -OutputType ConsoleApplication -OutputAssembly '$driver' -TypeDefinition 'class P { static void Main() { System.Threading.Thread.Sleep(600000); } }'"
+  function Alive($id) { [bool](Get-Process -Id $id -ErrorAction SilentlyContinue) }
+  $used = Start-Process -PassThru -WindowStyle Hidden $driver
+  Start-Process -WindowStyle Hidden cmd.exe -ArgumentList "/d /c start `"`" /b `"$driver`""
+  $orphan = $null
+  for ($i = 0; $i -lt 40 -and -not $orphan; $i++) {
+    Start-Sleep -Milliseconds 500
+    $orphan = Get-Process chromedriver -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $used.Id } | Select-Object -First 1
+  }
+  $stuck = Start-Process -PassThru -WindowStyle Hidden python -ArgumentList @("-c", "`"import time; time.sleep(600)`"")
+  $stays = Api POST "/v1/jobs" @{ image = "local:stays.py" }
+  $live = ""
+  for ($i = 0; $i -lt 60 -and -not $live; $i++) { Start-Sleep -Milliseconds 500; $live = (Api GET "/v1/jobs/$($stays.Json.id)?logs=true" $null).Json.logs }
+  function Clean($arguments) { Ended (Api POST "/v1/jobs" @{ image = "local:clean.ps1"; command = $arguments }).Json.id }
+  $done = Clean @("-Minutes", "0", "-PythonHours", "0.0001", "-DryRun")
+  if ($done.exit_code -eq 0 -and $done.logs -match "would end chromedriver.exe $($orphan.Id)," -and $done.logs -match "would end python.exe $($stuck.Id)," -and (Alive $orphan.Id) -and (Alive $stuck.Id)) { Pass "the cleanup's dry run says what it would end, and ends nothing" } else { Bad "the dry run: $($done | ConvertTo-Json -Compress)" }
+  $done = Clean @()
+  if ($done.exit_code -eq 0 -and $done.logs -match "0 ended, 0 could not" -and (Alive $orphan.Id) -and (Alive $stuck.Id)) { Pass "a new driver and any Python stay unless asked" } else { Bad "the plain cleanup: $($done | ConvertTo-Json -Compress)" }
+  $done = Clean @("-Minutes", "0")
+  if ($done.exit_code -eq 0 -and -not (Alive $orphan.Id) -and (Alive $used.Id) -and (Alive $stuck.Id)) { Pass "a driver left behind ends, one in use stays" } else { Bad "the drivers: $($done | ConvertTo-Json -Compress); in use alive: $(Alive $used.Id)" }
+  $done = Clean @("-PythonHours", "0.0001")
+  $job = (Api GET "/v1/jobs/$($stays.Json.id)" $null).Json
+  if ($done.exit_code -eq 0 -and -not (Alive $stuck.Id) -and $live -match "here" -and $null -eq $job.ended_at -and (Api GET "/health" $null).Status -eq 200) { Pass "a stuck Python ends; the server and the script it runs stay" } else { Bad "the Pythons: $($done | ConvertTo-Json -Compress); the server's script: $($job | ConvertTo-Json -Compress)" }
+  Api DELETE "/v1/jobs/$($stays.Json.id)" $null | Out-Null
+  Ended $stays.Json.id | Out-Null
+
   $doctor = (& $Exe doctor --json) -join "`n"
   # What the runner is does not matter: the two must say the same.
   $said = (Api GET "/health" $null).Json.windows_attention
@@ -200,7 +231,7 @@ try {
   }
 }
 finally {
-  foreach ($p in $server, $files) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
+  foreach ($p in $server, $files, $used, $orphan, $stuck) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
   Start-Sleep -Seconds 1
   if ($failed -ne 0) { Get-Content (Join-Path $work "err.log") -Tail 30 -ErrorAction SilentlyContinue }
   cmd /c rmdir "$own\out" 2>$null
