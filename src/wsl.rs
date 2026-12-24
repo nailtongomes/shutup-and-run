@@ -3664,7 +3664,7 @@ pub(crate) fn presenting_of(state: i32) -> bool {
 /// Processor time of the whole PC since boot, in 100 ns units: idle, and
 /// everything (kernel, which includes idle, plus user).
 #[cfg(windows)]
-fn host_cpu_times() -> Option<(u64, u64)> {
+pub(crate) fn host_cpu_times() -> Option<(u64, u64)> {
     #[repr(C)]
     #[derive(Default)]
     struct FileTime {

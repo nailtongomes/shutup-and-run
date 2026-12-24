@@ -289,6 +289,13 @@ fn page_bytes() -> u64 {
     4096
 }
 
+/// This process: its CPU seconds so far, and the memory it holds.
+#[cfg(target_os = "linux")]
+pub(crate) fn own_process() -> Option<(f64, u64)> {
+    let (_, ticks, pages) = parse_stat(&std::fs::read_to_string("/proc/self/stat").ok()?)?;
+    Some((ticks as f64 / clock_ticks(), pages * page_bytes()))
+}
+
 struct Usage {
     top: Vec<Value>,
     /// Shares of one CPU, summed, by where they run.

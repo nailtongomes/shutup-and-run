@@ -663,7 +663,8 @@ impl Launcher {
             self.store.committed_memory(),
             machine.memory_available,
             machine.disk_free,
-            machine.load1,
+            // A Windows server has no load: the processors in use, in cores.
+            machine.load1.or_else(|| self.usage.busy_cores()),
             machine.cpus,
         ) else {
             return;

@@ -175,6 +175,8 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 body["upgrade_failed_at"] = json!(launcher.upgrade_failed_at());
                 // 0.3.15: the last lines of the install script.
                 body["upgrade_failed_why"] = json!(launcher.upgrade_failed_why());
+                // 0.4.2: what this service itself takes from the machine.
+                body["own_use"] = launcher.usage.health();
                 // 0.3.12: a Windows server whose desktop the panel may open.
                 // 0.3.13: how it last answered, `ready` or a `DESKTOP_*` code.
                 // 0.3.16: a Windows server that runs scripts of its own folder.

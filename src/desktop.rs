@@ -323,7 +323,9 @@ async fn open(State(launcher): State<Arc<Launcher>>, request: Request<Body>) -> 
             return;
         };
         tracing::info!("this machine's desktop was opened through the API");
-        join(hyper_util::rt::TokioIo::new(upgraded), vnc).await;
+        let sent = std::sync::atomic::AtomicU64::new(0);
+        let shown = join(hyper_util::rt::TokioIo::new(upgraded), vnc, &sent);
+        crate::usage::while_open(&launcher, &sent, shown).await;
         tracing::info!("this machine's desktop was closed");
     });
     response
@@ -332,8 +334,8 @@ async fn open(State(launcher): State<Arc<Launcher>>, request: Request<Body>) -> 
 /// The browser's WebSocket and the VNC server's stream, both ways, until
 /// either ends. The browser is greeted here, with no password, and given the
 /// `ServerInit` that came already; from there on, the bytes are its own and
-/// the server's.
-async fn join<B, V>(browser: B, (vnc, init): (V, Vec<u8>))
+/// the server's. `sent` counts the screen's own.
+async fn join<B, V>(browser: B, (vnc, init): (V, Vec<u8>), sent: &std::sync::atomic::AtomicU64)
 where
     B: AsyncRead + AsyncWrite,
     V: AsyncRead + AsyncWrite,
@@ -373,13 +375,16 @@ where
     let down = async {
         let mut chunk = vec![0u8; 32 * 1024];
         loop {
-            let sent = match tokio::time::timeout(PING, from_vnc.read(&mut chunk)).await {
+            let done = match tokio::time::timeout(PING, from_vnc.read(&mut chunk)).await {
                 // An empty ping; the browser answers it by itself.
                 Err(_) => to_browser.write_all(&[0x89, 0]).await,
-                Ok(Ok(read)) if read > 0 => to_browser.write_all(&frame(&chunk[..read])).await,
+                Ok(Ok(read)) if read > 0 => {
+                    sent.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
+                    to_browser.write_all(&frame(&chunk[..read])).await
+                }
                 Ok(_) => return,
             };
-            if sent.is_err() {
+            if done.is_err() {
                 return;
             }
         }

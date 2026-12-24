@@ -309,7 +309,7 @@ function Install-Server {
     $Placeholder = $false
     if (-not (Test-Path $ServerConfig)) {
         New-Item -ItemType Directory -Force -Path (Split-Path $ServerConfig) | Out-Null
-        # As install.sh's server: 1 CPU and 1.5 GiB per job, the memory less
+        # As install.sh's server: slots of 1 CPU and 1.5 GiB, the memory less
         # what Windows keeps (a sixteenth, 4 to 8 GiB), the CPUs half again.
         $Cpus = [Environment]::ProcessorCount
         $MemGb = [int][math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
@@ -317,7 +317,7 @@ function Install-Server {
         $Slots = [math]::Min([int][math]::Floor(($MemGb - $Reserve) * 2 / 3), [int][math]::Floor($Cpus * 3 / 2))
         $Slots = [math]::Max(1, [math]::Min(256, $Slots))
         if ($env:SHUTUP_AND_RUN_MAX_SLOTS) { $Slots = [int]$env:SHUTUP_AND_RUN_MAX_SLOTS }
-        Write-Host "server profile: max_slots=$Slots ($Cpus CPUs, $MemGb GiB RAM; 1 CPU and 1.5 GiB per job)"
+        Write-Host "server profile: max_slots=$Slots ($Cpus CPUs, $MemGb GiB RAM, shared by the scripts: at least 1 CPU and 1.5 GiB each)"
         $Allow = @(("$env:SHUTUP_AND_RUN_ALLOWLIST" -split ",") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $Placeholder = $Allow.Count -eq 0
         if ($Placeholder) { $Allow = @("https://scripts.example.com/rpa/") }
