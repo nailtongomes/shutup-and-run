@@ -1,0 +1,6 @@
+{
+  "image": "local:finance/close month.py",
+  "command": ["--month", "2026-01"],
+  "timeout_secs": 3600,
+  "concurrency_key": "close-month"
+}

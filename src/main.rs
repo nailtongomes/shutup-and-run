@@ -304,7 +304,7 @@ async fn serve() -> ExitCode {
             .join("runs");
         match ProcessRuntime::new(settings.scripts_dir.clone(), runs, settings.python.clone()) {
             Ok(runtime) => {
-                let runtime = Arc::new(runtime);
+                let runtime = Arc::new(runtime.with_local(settings.local_scripts.clone()));
                 (runtime.clone() as Arc<dyn Runtime>, None, Some(runtime))
             }
             Err(err) => {

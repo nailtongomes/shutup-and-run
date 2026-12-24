@@ -318,6 +318,8 @@ struct Run {
 
 pub struct ProcessRuntime {
     scripts: PathBuf,
+    /// `local_scripts`: the machine's own.
+    local: Option<PathBuf>,
     python: String,
     client: reqwest::Client,
     jobs: Mutex<HashMap<String, Run>>,
@@ -348,12 +350,30 @@ impl ProcessRuntime {
         let (exits, receiver) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
             scripts,
+            local: None,
             python,
             client,
             jobs: Mutex::new(HashMap::new()),
             exits,
             receiver: Mutex::new(Some(receiver)),
         })
+    }
+
+    /// The folder of the machine's own scripts, if it named one.
+    pub fn with_local(mut self, folder: Option<PathBuf>) -> Self {
+        self.local = folder;
+        self
+    }
+
+    /// The file of `local:NAME`.
+    fn own_script(&self, image: &str) -> Result<(String, PathBuf), RuntimeError> {
+        let script = crate::local::parse(image).map_err(RuntimeError::new)?;
+        let folder = self
+            .local
+            .as_deref()
+            .ok_or_else(|| RuntimeError::new("local_scripts is not set"))?;
+        let path = crate::local::resolve(folder, &script).map_err(RuntimeError::new)?;
+        Ok((script.extension, path))
     }
 
     fn script(&self, image: &str) -> Result<(ScriptUrl, PathBuf), RuntimeError> {
@@ -561,11 +581,17 @@ fn forget_old_runs(runs: &Path) {
 #[async_trait]
 impl Runtime for ProcessRuntime {
     async fn pull(&self, image: &str, progress: &Progress<'_>) -> Result<(), RuntimeError> {
+        if crate::local::is(image) {
+            return self.own_script(image).map(|_| ());
+        }
         let (script, local) = self.script(image)?;
         self.fetch(&script, &local, progress).await
     }
 
     async fn has_image(&self, image: &str) -> bool {
+        if crate::local::is(image) {
+            return self.own_script(image).is_ok();
+        }
         self.script(image)
             .map(|(script, local)| present(&local, &script))
             .unwrap_or(false)
@@ -584,18 +610,23 @@ impl Runtime for ProcessRuntime {
         if !spec.binds.is_empty() {
             return Err(RuntimeError::new("a Windows server mounts nothing"));
         }
-        let (script, local) = self.script(&spec.image)?;
-        if !present(&local, &script) {
-            return Err(RuntimeError::new(format!(
-                "the script is not here: {}",
-                local.display()
-            )));
-        }
+        let (extension, local) = if crate::local::is(&spec.image) {
+            self.own_script(&spec.image)?
+        } else {
+            let (script, local) = self.script(&spec.image)?;
+            if !present(&local, &script) {
+                return Err(RuntimeError::new(format!(
+                    "the script is not here: {}",
+                    local.display()
+                )));
+            }
+            (script.extension, local)
+        };
         let pipe = |err: std::io::Error| RuntimeError::new(format!("a pipe: {err}"));
         let (printed, stdout) = std::io::pipe().map_err(pipe)?;
         let stderr = stdout.try_clone().map_err(pipe)?;
         let args = spec.command.clone().unwrap_or_default();
-        let (program, argv) = command_for(&local, &script.extension, &self.python, &args);
+        let (program, argv) = command_for(&local, &extension, &self.python, &args);
         let mut command = std::process::Command::new(&program);
         command
             .args(&argv)
@@ -750,6 +781,10 @@ impl Runtime for ProcessRuntime {
     }
 
     async fn image_in_use(&self, image: &str) -> Result<bool, RuntimeError> {
+        // The person's own file is never the cleanup's.
+        if crate::local::is(image) {
+            return Ok(true);
+        }
         let jobs = self.jobs.lock().expect("jobs");
         Ok(jobs
             .values()
@@ -757,6 +792,9 @@ impl Runtime for ProcessRuntime {
     }
 
     async fn remove_image(&self, image: &str) -> Result<(), RuntimeError> {
+        if crate::local::is(image) {
+            return Err(RuntimeError::new("a script of the machine's own stays"));
+        }
         let (_, local) = self.script(image)?;
         let _ = std::fs::remove_file(meta_path(&local));
         match std::fs::remove_file(&local) {
@@ -1395,6 +1433,41 @@ mod tests {
             .await
             .expect("the script ended in time")
             .expect("an exit")
+    }
+
+    /// 0.3.16: a script of the machine's own folder runs where it is, and is
+    /// never fetched, cleaned or looked for outside the folder.
+    #[tokio::test]
+    async fn a_script_of_the_machines_folder_runs_where_it_is() {
+        let dir = temp_dir("own");
+        let folder = dir.join("robots");
+        std::fs::create_dir_all(folder.join("day 1")).unwrap();
+        std::fs::write(
+            folder.join("day 1/say.py"),
+            "import os, sys\nprint(os.path.basename(os.getcwd()), *sys.argv[1:])\nsys.exit(4)\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("outside.py"), "print(1)").unwrap();
+        let new = || ProcessRuntime::new(dir.join("scripts"), dir.join("runs"), python()).unwrap();
+        let image = "local:day 1/say.py";
+        assert!(!new().has_image(image).await, "no folder named");
+        let runtime = new().with_local(Some(folder.clone()));
+        let mut exits = runtime.take_exits().unwrap();
+        assert!(runtime.has_image(image).await);
+        assert!(!runtime.has_image("local:gone.py").await);
+        assert!(!runtime.has_image("local:../outside.py").await);
+        runtime.pull(image, &|_, _| {}).await.unwrap();
+        runtime
+            .start("job-own", &spec(image, &[], &["a", "b c"]))
+            .await
+            .unwrap();
+        assert_eq!(ended(&mut exits).await.1, 4);
+        let logs = runtime.tail_logs("job-own", 10).await.unwrap();
+        assert!(logs.contains("day 1 a b c"), "{logs}");
+        assert!(runtime.image_in_use(image).await.unwrap());
+        assert!(runtime.remove_image(image).await.is_err());
+        assert!(folder.join("day 1/say.py").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

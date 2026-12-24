@@ -1,0 +1,109 @@
+// The Scripts dialog of a Windows server (0.3.16), against the fixture's
+// monitor: the servers' answers are made here, the saved command is really
+// written by the monitor.
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const URL = process.env.URL || 'http://127.0.0.1:18795/';
+
+async function check(browser, lang, width) {
+  const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
+  await context.addInitScript(lang => localStorage.setItem('monitor.lang', lang), lang);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  await page.route('**/api/state?*', async route => {
+    const response = await route.fetch({ url: route.request().url().replace(/&since=\w+/, '') });
+    const snapshot = await response.json();
+    for (const server of snapshot.servers) server.health.local_scripts = true;
+    await route.fulfill({ response, json: snapshot });
+  });
+  const list = [['close month.py', 812], ['rpa/<img src=x>.bat', 40], ['update.bat', 2048]].map(([name, bytes]) =>
+    ({ image: 'local:' + name, name, bytes, modified_at: 1700000000 }));
+  await page.route('**/api/scripts', route => route.fulfill({ json: { ok: true, status: 200,
+    answer: { folder: 'C:\\robos\\scripts', scripts: list, skipped: 1, truncated: false } } }));
+  const pushes = [];
+  await page.route('**/api/push', route => {
+    const body = route.request().postDataJSON();
+    pushes.push(body);
+    route.fulfill({ json: body.name === 'office-box'
+      ? { ok: true, sent: 1, asked: 1, accepted: 0, jobs: [], first_problem: { status: 409, reason: 'image_not_present', error: 'image not present' } }
+      : { ok: true, sent: 1, asked: 1, accepted: 1, jobs: [{ id: 'job-1', job_key: 'k' }] } });
+  });
+  let reads = 0;
+  await page.route('**/api/log', route => route.fulfill({ json: { ok: true, status: 200, answer: ++reads < 2 ? { id: 'job-1', status: 'running' }
+    : { id: 'job-1', status: 'exited', reason: 'exited', exit_code: 3, logs: 'one\nlast <b>line</b>\n' } } }));
+
+  await page.goto(URL);
+  await page.locator('#servers [data-select="rpa-server"]').click();
+  await page.locator('[data-scripts]').click();
+  const dialog = page.locator('#scripts-dialog');
+  await dialog.locator('[data-script-run]').first().waitFor();
+  assert.equal(await dialog.locator('[data-script-run]').count(), 3);
+  assert.equal(await dialog.locator('img').count(), 0, 'a name is text');
+  assert.match(await dialog.locator('#scripts-folder').textContent(), /C:\\robos\\scripts.*1 /);
+  await dialog.locator('#scripts-search').fill('close');
+  assert.equal(await dialog.locator('[data-script-run]').count(), 1);
+  await dialog.locator('[data-script-run]').click();
+
+  // Arguments as typed at a terminal; an open quote sends nothing.
+  await dialog.locator('[name=args]').fill('--day "two words');
+  await dialog.locator('[type=submit]').click();
+  assert.match(await dialog.locator('#scripts-msg').textContent(), /quote|aspas/);
+  await dialog.locator('[name=args]').fill(`--day "two words" 'say "hi"' C:\\a`);
+  await dialog.locator('[name=minutes]').fill('5');
+  assert.equal(await dialog.locator('[name=server]:checked').count(), 1, 'only the server it was opened on');
+  await dialog.locator('[name=server][value="office-box"]').check();
+  await dialog.locator('[type=submit]').click();
+  const ask = page.locator('dialog.ask');
+  assert.match(await ask.textContent(), /close month\.py/);
+  assert.equal(pushes.length, 0, 'nothing before the confirmation');
+  await ask.locator('button[type=submit]').click();
+  const row = dialog.locator('#scripts-results tr');
+  await row.nth(0).filter({ hasText: 'last <b>line</b>' }).waitFor();
+  assert.match(await row.nth(0).textContent(), /3 — last/);
+  const texts = (await row.allTextContents()).join(' ');
+  assert.match(texts, /not in that server|não está na pasta/);
+  assert.deepEqual(pushes.map(p => p.name).sort(), ['office-box', 'rpa-server']);
+  for (const push of pushes) {
+    assert.equal(push.count, 1);
+    assert.deepEqual(push.request, { image: 'local:close month.py', timeout_secs: 300,
+      command: ['--day', 'two words', 'say "hi"', 'C:\\a'], job_key: 'close_month.py-{run}' });
+  }
+
+  // Saved by name, with its note and servers, and read back the same.
+  await dialog.locator('#scripts-save').click();
+  assert.match(await dialog.locator('#scripts-msg').textContent(), /name|nome/);
+  await dialog.locator('[name=name]').fill('Close the month ' + lang);
+  await dialog.locator('[name=note]').fill('by the 5th');
+  await dialog.locator('#scripts-save').click();
+  await dialog.locator('#scripts-msg.ok').waitFor();
+  await dialog.locator('#scripts-back').click();
+  const saved = dialog.locator('#scripts-saved tr').filter({ hasText: 'Close the month ' + lang });
+  assert.match(await saved.textContent(), /by the 5th/);
+  assert(await page.evaluate(() => document.querySelector('#scripts-dialog').scrollWidth <= innerWidth), 'no sideways scroll');
+  await saved.locator('[data-script-saved]').click();
+  assert.equal(await dialog.locator('[name=args]').inputValue(), `--day "two words" "say "'"'"hi"'"' C:\\a`);
+  assert.equal(await dialog.locator('[name=minutes]').inputValue(), '5');
+  assert.equal(await dialog.locator('[name=server]:checked').count(), 2);
+  // More options: the whole request, in the push form.
+  await dialog.locator('#scripts-full').click();
+  assert.equal(await dialog.evaluate(el => el.open), false);
+  assert.deepEqual(JSON.parse(await page.locator('#push-request').inputValue()).command, ['--day', 'two words', 'say "hi"', 'C:\\a']);
+
+  await page.locator('[data-scripts]').click();
+  await saved.locator('[data-script-delete]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  await saved.waitFor({ state: 'detached' });
+  await dialog.locator('#scripts-close').click();
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    await Promise.all([check(browser, 'en', 1440), check(browser, 'pt', 390)]);
+    console.log('scripts: ok');
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exit(1); });

@@ -32,6 +32,16 @@ Give each robot a name with `COMPUTERNAME` in its env: it is how the monitor and
 
 What each part reads and writes, and its security: [SERVER.md](SERVER.md#watching-from-your-pc-shutup-and-run-monitor). Its codes and next steps: [FOR-AGENTS.md](FOR-AGENTS.md#codes-and-hints).
 
+## Scripts of a Windows server
+
+On a Windows server that named a folder of its own scripts ([SERVER.md](SERVER.md#the-machines-own-scripts-0316)), **Scripts** on its card lists them with date and size (0.3.16).
+
+- **Run…** asks for the arguments, a time limit and the servers. Tick several to run the same script on each; every one shows its own result and its log.
+- **Save command** keeps the script, arguments, servers and a note under a name, in this monitor. It is under **Saved commands** the next time, on any of those servers.
+- **More options** takes it to **Push job**, for a schedule, env or limits.
+
+A script starts at once, as the user signed in on the machine. Cancel, history and log are those of any task. Client links and AI agents do not have it.
+
 ## Internet relays
 
 The page also lists the PCs that lend their connection: where each connects from, how many containers use it, which waits and which is down, with a one-line install for a new PC ([INTERNET.md](INTERNET.md#the-monitor-relays-new-pcs-and-the-env)).

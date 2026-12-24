@@ -237,6 +237,8 @@ async fn a_server_shared_with_its_client_carries_that_server_alone_sealed() {
                     request: json!({"image": "alpine"}),
                     count: 1,
                     server: Some(on.into()),
+                    servers: vec![],
+                    note: None,
                 });
             }
             Ok(())
@@ -330,6 +332,8 @@ async fn a_snapshot_sealed_with_a_password_restores_the_whole_monitor_elsewhere(
                 request: json!({"image": "alpine", "job_key": "n-{i}"}),
                 count: 2,
                 server: Some("s1".into()),
+                servers: vec![],
+                note: None,
             });
             Ok(())
         })
@@ -2280,6 +2284,16 @@ async fn it_lists_the_jobs_that_ended_and_shows_a_jobs_log() {
             .contains("fictitious output"),
         "{after}"
     );
+    // A server without a folder of scripts says the next step (0.3.16).
+    let (_, scripts) = answer(
+        &app,
+        local("POST", "/api/scripts", Some(json!({"name": "s1"}))),
+    )
+    .await;
+    assert_eq!(scripts["ok"], false, "{scripts}");
+    assert_eq!(scripts["answer"]["code"], "LOCAL_SCRIPTS_OFF");
+    let hint = scripts["hint"].as_str().unwrap();
+    assert!(hint.contains("config set local_scripts"), "{hint}");
     let bad = json!({"name": "s1", "id": "../metrics"});
     assert_eq!(
         answer(&app, local("POST", "/api/log", Some(bad))).await.0,
@@ -3039,4 +3053,23 @@ async fn automation_proxy_checks_binding_validates_portable_files_and_never_laun
         crate::repeat::NOT_DUE
     );
     assert_eq!(mock.start_count().await, 0);
+}
+
+#[test]
+fn a_saved_command_keeps_its_note_and_servers_and_an_old_template_reads_as_before() {
+    let read = |v: Value| serde_json::from_value::<Template>(v).unwrap().checked();
+    let old = json!({"name": "nightly", "request": {"image": "alpine"}, "server": "s1"});
+    let old = serde_json::to_value(read(old).unwrap()).unwrap();
+    assert!(old.get("note").is_none() && old.get("servers").is_none());
+    let command = |servers: Value, note: &str| {
+        read(
+            json!({"name": "Close the month", "note": note, "servers": servers,
+            "request": {"image": "local:finance/close.py", "command": ["--month", "01"]}}),
+        )
+    };
+    let kept = command(json!(["vm-1", "vm-2"]), " by the 5th ").unwrap();
+    assert_eq!(kept.note.as_deref(), Some("by the 5th"));
+    assert_eq!(kept.servers, ["vm-1", "vm-2"]);
+    assert!(command(json!(["../x\n"]), "").is_err());
+    assert!(command(json!([]), &"x".repeat(301)).is_err());
 }

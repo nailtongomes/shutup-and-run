@@ -293,6 +293,37 @@
   </form>
 </dialog>
 
+<dialog id="scripts-dialog" class="wide">
+  <h2 id="scripts-title"></h2>
+  <p id="scripts-folder" class="muted small"></p>
+  <p id="scripts-error" class="bad" role="alert" hidden></p>
+  <div id="scripts-lists">
+    <h3 data-t="scripts_saved"></h3>
+    <div id="scripts-saved"></div>
+    <h3 data-t="scripts_file"></h3>
+    <input id="scripts-search" type="search" autocomplete="off" spellcheck="false">
+    <div id="scripts-list"></div>
+  </div>
+  <form id="scripts-form" hidden>
+    <p><strong id="scripts-chosen" class="mono"></strong></p>
+    <label><span data-t="scripts_args"></span><input name="args" class="mono" maxlength="4000" autocomplete="off" spellcheck="false"></label>
+    <p class="muted small" data-t="scripts_args_note"></p>
+    <label><span data-t="scripts_minutes"></span><input name="minutes" type="number" min="1" max="1440" value="60" required></label>
+    <fieldset id="scripts-servers"><legend data-t="scripts_on"></legend></fieldset>
+    <label><span data-t="scripts_name"></span><input name="name" maxlength="60" autocomplete="off"></label>
+    <label><span data-t="scripts_note"></span><input name="note" maxlength="300" autocomplete="off"></label>
+    <div class="row">
+      <button type="submit" class="primary" data-t="scripts_go"></button>
+      <button type="button" id="scripts-save" data-t="scripts_save"></button>
+      <button type="button" id="scripts-full" data-t="scripts_form"></button>
+      <button type="button" id="scripts-back" data-t="scripts_back"></button>
+      <span id="scripts-msg" class="small" role="status"></span>
+    </div>
+  </form>
+  <div id="scripts-results"></div>
+  <div class="row"><button type="button" id="scripts-close" data-close></button></div>
+</dialog>
+
 <dialog id="log-dialog" class="wide">
   <h2 id="log-title" class="mono"></h2>
   <p id="log-meta" class="muted small"></p>

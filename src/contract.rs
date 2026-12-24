@@ -91,6 +91,7 @@ const JOB_EXAMPLES: &[(&str, &str)] = &[
 ];
 /// A job of a Windows server (0.2.51): its image is a script's address.
 const SCRIPT_EXAMPLE: (&str, &str) = example!("job-request.script.json");
+const LOCAL_EXAMPLE: (&str, &str) = example!("job-request.local-script.json");
 /// A job a server starts again by itself (0.2.60).
 const REPEAT_EXAMPLE: (&str, &str) = example!("job-request.repeat.json");
 /// A job a server starts at set times (0.3.1).
@@ -598,6 +599,72 @@ async fn a_windows_server_takes_a_scripts_address_as_the_image() {
     assert_eq!(push(&m.app, elsewhere).await.0, StatusCode::FORBIDDEN);
     let linux = machine(2, "", &[]);
     assert_eq!(push(&linux.app, text).await.0, StatusCode::BAD_REQUEST);
+}
+
+// 1c. A Windows server that named a folder of its own takes `local:NAME` too
+// (0.3.16); without the key, or on any other machine, nothing does.
+#[tokio::test]
+async fn a_windows_server_runs_a_script_of_the_folder_it_named() {
+    let request = schema("job-request.schema.json");
+    let (name, text) = LOCAL_EXAMPLE;
+    let body = parse(text, name);
+    assert_valid(&request, &body, name);
+    let dir = std::env::temp_dir().join(format!("sar-own-scripts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("finance")).unwrap();
+    std::fs::write(dir.join("finance/close month.py"), "print(1)").unwrap();
+    let env = [
+        ("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server"),
+        ("SHUTUP_AND_RUN_WORKER_OS", "windows"),
+        (
+            "SHUTUP_AND_RUN_ALLOWLIST",
+            "https://scripts.example.com/rpa/",
+        ),
+        ("SHUTUP_AND_RUN_MIN_FREE_MEMORY", "0"),
+        ("SHUTUP_AND_RUN_MIN_FREE_DISK", "0"),
+        (crate::config::TEST_WINDOWS_EXE, ""),
+    ];
+    let off = machine(2, "", &env);
+    let (status, refused) = push(&off.app, text).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, answer) = call(&off.app, "GET", "/v1/scripts", Some(TOKEN), vec![]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(answer["code"], "LOCAL_SCRIPTS_OFF");
+    let (_, health) = call(&off.app, "GET", "/health", Some(TOKEN), vec![]).await;
+    assert_eq!(health["local_scripts"], false);
+
+    let folder = dir.display().to_string();
+    let mut with = env.to_vec();
+    with.push(("SHUTUP_AND_RUN_LOCAL_SCRIPTS", &folder));
+    let m = machine(2, "", &with);
+    let (_, health) = call(&m.app, "GET", "/health", Some(TOKEN), vec![]).await;
+    assert_eq!(health["local_scripts"], true);
+    let (status, _) = call(&m.app, "GET", "/v1/scripts", None, vec![]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, list) = call(&m.app, "GET", "/v1/scripts", Some(TOKEN), vec![]).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["scripts"][0]["image"], body["image"]);
+    assert_eq!(list["scripts"][0]["bytes"], 8);
+    assert_eq!(list["truncated"], false);
+
+    // Its presence is asked at admission, whatever the pull policy.
+    let (status, refused) = push(&m.app, text).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "IMAGE_NOT_PRESENT");
+    for bad in ["local:../secret.py", "local:C:/x.py", "local:x.txt"] {
+        let text = json!({"image": bad}).to_string();
+        assert_eq!(
+            push(&m.app, &text).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let linux = machine(2, "", &[]);
+    assert_eq!(push(&linux.app, text).await.0, StatusCode::BAD_REQUEST);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (status, gone) = call(&m.app, "GET", "/v1/scripts", Some(TOKEN), vec![]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(gone["code"], "LOCAL_SCRIPTS_MISSING");
 }
 
 // 2. Invalid payloads are rejected, with the documented body.

@@ -46,6 +46,7 @@ In PowerShell, as the user who stays signed in. No `sudo`.
 | See jobs and logs | `shutup-and-run jobs` · `shutup-and-run jobs logs --last` |
 | Pause and resume | `shutup-and-run pause --for 2h` · `shutup-and-run resume` |
 | Change the slots | `shutup-and-run config set max_slots 2 --apply` |
+| Run the VM's own scripts from the monitor | `shutup-and-run config set local_scripts C:\robos\scripts --apply` |
 | Change the allowed scripts | `shutup-and-run config set allowlist https://scripts.example.com/rpa/ --apply` |
 | Update | **Update** in the monitor, or `shutup-and-run upgrade`, with the server empty: it ends the scripts running |
 | Update one older than 0.3.14 | the line below, once |

@@ -4030,6 +4030,7 @@ mod tests {
         }
         for path in [
             "/api/automations",
+            "/api/scripts",
             "/app.js",
             "/web.js",
             "/docs",

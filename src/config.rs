@@ -177,6 +177,9 @@ pub struct Settings {
     /// Where a Windows server keeps the scripts it fetched, in folders named
     /// after their addresses. Default: `scripts` beside the history.
     pub scripts_dir: PathBuf,
+    /// The folder of a Windows server's own scripts that a job may run by
+    /// name, `local:NAME` (`src/local.rs`). None: no job does.
+    pub local_scripts: Option<PathBuf>,
     /// The program that runs a `.py` script. Default: `python`, on the PATH.
     pub python: String,
     /// Server only: when the cleanup of what no job uses runs by itself,
@@ -290,6 +293,7 @@ struct FileConfig {
     pull_policy: Option<String>,
     cleanup_hours: Option<String>,
     scripts_dir: Option<String>,
+    local_scripts: Option<String>,
     python: Option<String>,
     min_idle_secs: Option<u64>,
     lend_hours: Option<String>,
@@ -857,9 +861,10 @@ impl Settings {
             .unwrap_or_default();
         let scripts_dir = take_string(env, "SHUTUP_AND_RUN_SCRIPTS_DIR", file.scripts_dir);
         let python = take_string(env, "SHUTUP_AND_RUN_PYTHON", file.python);
-        if !scripts && (scripts_dir.is_some() || python.is_some()) {
+        let local_scripts = take_string(env, "SHUTUP_AND_RUN_LOCAL_SCRIPTS", file.local_scripts);
+        if !scripts && (scripts_dir.is_some() || python.is_some() || local_scripts.is_some()) {
             return Err(ConfigError(
-                "scripts_dir and python are for a Windows server: resource_profile server on the Windows .exe".into(),
+                "scripts_dir, local_scripts and python are for a Windows server: resource_profile server on the Windows .exe".into(),
             ));
         }
         if python
@@ -870,6 +875,10 @@ impl Settings {
                 "python names the program that runs a .py script".into(),
             ));
         }
+        let local_scripts = local_scripts
+            .map(|text| crate::local::folder(&text))
+            .transpose()
+            .map_err(ConfigError)?;
         let desktop_view = file.desktop_view.unwrap_or(false);
         let desktop_password = file.desktop_password.unwrap_or_default();
         if !scripts && (desktop_view || !desktop_password.is_empty()) {
@@ -929,6 +938,7 @@ impl Settings {
             pull_policy,
             cleanup_hours,
             scripts,
+            local_scripts,
             scripts_dir: scripts_dir
                 .map(PathBuf::from)
                 .unwrap_or_else(|| history_dir.join("scripts")),
@@ -1089,6 +1099,8 @@ pub const KEYS: &[Key] = &[
     key("pull_policy", Kind::Text, OnPage::Locked),
     key("cleanup_hours", Kind::Text, OnPage::Locked),
     key("scripts_dir", Kind::Text, OnPage::No),
+    // What a job may run of this machine's own: at a terminal only.
+    key("local_scripts", Kind::Text, OnPage::No),
     key("python", Kind::Text, OnPage::No),
     key("min_idle_secs", Kind::Int, OnPage::Open),
     key("lend_hours", Kind::Text, OnPage::Open),
@@ -2211,6 +2223,19 @@ mod tests {
         .unwrap();
         assert_eq!(named.python, "C:/venv/python.exe");
         assert_eq!(named.scripts_dir, Path::new("D:/rpa"));
+        assert_eq!(named.local_scripts, None);
+        let list = "allowlist = [\"https://scripts.example.com/rpa/\"]";
+        let own = Settings::from_toml_and_env(
+            &format!("{base}{list}\nlocal_scripts = 'C:/robos/scripts'"),
+            &env(&[]),
+        )
+        .unwrap();
+        assert!(own.local_scripts.is_some());
+        assert!(Settings::from_toml_and_env(
+            &format!("{base}{list}\nlocal_scripts = 'C:/'"),
+            &env(&[])
+        )
+        .is_err());
         // An image is not an address, and a folder must say it is one.
         for list in ["[\"alpine\"]", "[\"https://scripts.example.com/rpa\"]"] {
             let err = Settings::from_toml_and_env(&format!("{base}allowlist = {list}"), &env(&[]))
