@@ -36,6 +36,13 @@ const NEAR_LIMIT: u64 = 32 * 1024 * 1024;
 /// How long one fetch of a script may take. The launcher's own pull limit
 /// is longer.
 const FETCH_SECS: u64 = 120;
+/// How much of what a job prints is kept while it runs: its end, in memory.
+/// A script that prints in a loop costs this and no disk.
+const KEEP_OUTPUT: usize = 1024 * 1024;
+/// How long the end of the output is waited for once every process of the
+/// job is gone. It is there at once; this only keeps a pipe that something
+/// else holds from holding the job.
+const DRAIN: Duration = Duration::from_secs(2);
 /// Variables of the server that a script never sees: the token is one.
 const OWN_ENV_PREFIX: &str = "SHUTUP_AND_RUN_";
 
@@ -201,9 +208,11 @@ fn meta_path(local: &Path) -> PathBuf {
 }
 
 /// The program and its arguments for a script: Python for `.py` (the
-/// machine's `python` setting), Windows PowerShell for `.ps1`, `cmd.exe`
-/// for `.cmd` and `.bat`, the file itself for `.exe`. The job's `command`
-/// follows, as the script's arguments.
+/// machine's `python` setting), Windows PowerShell for `.ps1`, the file
+/// itself for `.exe`, `.cmd` and `.bat`: the standard library runs a batch
+/// file with `cmd.exe /d /c` and quotes its arguments for `cmd`, so a `&`
+/// in one is text and never a second command. The job's `command` follows,
+/// as the script's arguments.
 pub fn command_for(
     local: &Path,
     extension: &str,
@@ -228,10 +237,6 @@ pub fn command_for(
             .chain([script])
             .collect(),
         ),
-        "cmd" | "bat" => (
-            "cmd.exe".to_string(),
-            vec!["/d".to_string(), "/c".to_string(), script],
-        ),
         _ => (script, Vec::new()),
     };
     argv.extend(args.iter().cloned());
@@ -240,8 +245,8 @@ pub fn command_for(
 
 /// The environment of a script: the logged-on user's (its `PATH`, `TEMP`,
 /// profile), less every variable of the server's own (`SHUTUP_AND_RUN_*`,
-/// the token among them, in any case: Windows' names ignore it), then the
-/// job's `env` on top.
+/// the token among them, in any case: Windows' names ignore it), then
+/// [`PYTHON_ENV`] where the user set none, then the job's `env` on top.
 pub fn job_env(
     inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     job: &[String],
@@ -255,6 +260,14 @@ pub fn job_env(
                 .starts_with(OWN_ENV_PREFIX)
         })
         .collect();
+    for (name, value) in PYTHON_ENV {
+        if !env
+            .iter()
+            .any(|(set, _)| set.to_string_lossy().eq_ignore_ascii_case(name))
+        {
+            env.push((name.into(), value.into()));
+        }
+    }
     for pair in job {
         if let Some((name, value)) = pair.split_once('=') {
             env.push((name.into(), value.into()));
@@ -262,6 +275,11 @@ pub fn job_env(
     }
     env
 }
+
+/// What a Python script prints reaches the log as it prints it, not when it
+/// ends, and in UTF-8, not in the Windows code page. Files it opens are read
+/// and written as before.
+const PYTHON_ENV: [(&str, &str); 2] = [("PYTHONUNBUFFERED", "1"), ("PYTHONIOENCODING", "utf-8")];
 
 fn sha256_of(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
@@ -293,14 +311,13 @@ struct Run {
     tree: Arc<tree::Tree>,
     deadline_unix: u64,
     exit: Arc<Mutex<Option<i64>>>,
-    output: PathBuf,
+    output: Arc<Output>,
     applied: Applied,
     memory_limit: Option<u64>,
 }
 
 pub struct ProcessRuntime {
     scripts: PathBuf,
-    runs: PathBuf,
     python: String,
     client: reqwest::Client,
     jobs: Mutex<HashMap<String, Run>>,
@@ -309,13 +326,13 @@ pub struct ProcessRuntime {
 }
 
 impl ProcessRuntime {
-    /// `scripts` keeps the scripts, `runs` what each job prints while it runs.
+    /// `scripts` keeps the scripts. `runs` is where a server before 0.3.16
+    /// wrote what a job printed: what a crash left there goes.
     pub fn new(scripts: PathBuf, runs: PathBuf, python: String) -> Result<Self, RuntimeError> {
-        for dir in [&scripts, &runs] {
-            std::fs::create_dir_all(dir).map_err(|err| {
-                RuntimeError::new(format!("could not create {}: {err}", dir.display()))
-            })?;
-        }
+        std::fs::create_dir_all(&scripts).map_err(|err| {
+            RuntimeError::new(format!("could not create {}: {err}", scripts.display()))
+        })?;
+        forget_old_runs(&runs);
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(FETCH_SECS))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -331,7 +348,6 @@ impl ProcessRuntime {
         let (exits, receiver) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
             scripts,
-            runs,
             python,
             client,
             jobs: Mutex::new(HashMap::new()),
@@ -496,18 +512,50 @@ pub fn spawn_exit_watcher(runtime: Arc<ProcessRuntime>, launcher: Arc<crate::lau
     });
 }
 
-fn read_tail(path: &Path, max_bytes: usize) -> Vec<u8> {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = len.saturating_sub(max_bytes as u64);
-    let mut out = Vec::new();
-    if file.seek(SeekFrom::Start(start)).is_ok() {
-        let _ = file.take(max_bytes as u64).read_to_end(&mut out);
+/// The end of what a job printed, at most [`KEEP_OUTPUT`] bytes.
+#[derive(Default)]
+struct Output(Mutex<std::collections::VecDeque<u8>>);
+
+impl Output {
+    fn push(&self, bytes: &[u8]) {
+        let mut kept = self.0.lock().expect("output");
+        kept.extend(bytes);
+        let over = kept.len().saturating_sub(KEEP_OUTPUT);
+        kept.drain(..over);
     }
-    out
+
+    fn tail(&self, max_bytes: usize) -> Vec<u8> {
+        let kept = self.0.lock().expect("output");
+        let start = kept.len().saturating_sub(max_bytes);
+        kept.range(start..).copied().collect()
+    }
+
+    /// Reads until every process that holds the other end is gone.
+    fn fill(&self, mut from: impl std::io::Read) {
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            match from.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => self.push(&buffer[..n]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+/// Deletes the `*.out` files of a server before 0.3.16, and the folder once
+/// it is empty. Nothing else in it is touched.
+fn forget_old_runs(runs: &Path) {
+    let Ok(entries) = std::fs::read_dir(runs) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().is_some_and(|ext| ext == "out") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    let _ = std::fs::remove_dir(runs);
 }
 
 #[async_trait]
@@ -543,13 +591,9 @@ impl Runtime for ProcessRuntime {
                 local.display()
             )));
         }
-        let output = self.runs.join(format!("{id}.out"));
-        let file = std::fs::File::create(&output).map_err(|err| {
-            RuntimeError::new(format!("could not create {}: {err}", output.display()))
-        })?;
-        let stderr = file
-            .try_clone()
-            .map_err(|err| RuntimeError::new(err.to_string()))?;
+        let pipe = |err: std::io::Error| RuntimeError::new(format!("a pipe: {err}"));
+        let (printed, stdout) = std::io::pipe().map_err(pipe)?;
+        let stderr = stdout.try_clone().map_err(pipe)?;
         let args = spec.command.clone().unwrap_or_default();
         let (program, argv) = command_for(&local, &script.extension, &self.python, &args);
         let mut command = std::process::Command::new(&program);
@@ -557,7 +601,7 @@ impl Runtime for ProcessRuntime {
             .args(&argv)
             .current_dir(local.parent().unwrap_or(Path::new(".")))
             .stdin(std::process::Stdio::null())
-            .stdout(file)
+            .stdout(stdout)
             .stderr(stderr);
         command
             .env_clear()
@@ -571,6 +615,15 @@ impl Runtime for ProcessRuntime {
             .map_err(|err| RuntimeError::new(format!("could not start {program}: {err}")))?;
         let tree = Arc::new(tree);
         let exit = Arc::new(Mutex::new(None));
+        // `spawn` took the command, and with it this side's writing end: the
+        // reader ends when the last process of the job does.
+        let output = Arc::new(Output::default());
+        let (drained, all_read) = std::sync::mpsc::channel();
+        let filling = output.clone();
+        std::thread::spawn(move || {
+            filling.fill(printed);
+            let _ = drained.send(());
+        });
         let applied = Applied {
             nano_cpus: spec.nano_cpus.unwrap_or(0),
             memory_bytes: spec.memory_bytes.unwrap_or(0),
@@ -598,6 +651,7 @@ impl Runtime for ProcessRuntime {
             // What the script left running (a browser, its driver, Excel)
             // ends with it.
             tree.kill();
+            let _ = all_read.recv_timeout(DRAIN);
             *exit.lock().expect("exit") = Some(code);
             let _ = exits.send((id, code));
         });
@@ -654,7 +708,7 @@ impl Runtime for ProcessRuntime {
     }
 
     async fn tail_logs(&self, id: &str, lines: usize) -> Result<String, RuntimeError> {
-        let Some(path) = self
+        let Some(output) = self
             .jobs
             .lock()
             .expect("jobs")
@@ -663,7 +717,7 @@ impl Runtime for ProcessRuntime {
         else {
             return Ok(String::new());
         };
-        let text = String::from_utf8_lossy(&read_tail(&path, 1024 * 1024)).into_owned();
+        let text = String::from_utf8_lossy(&output.tail(KEEP_OUTPUT)).into_owned();
         let all: Vec<&str> = text.lines().collect();
         Ok(all[all.len().saturating_sub(lines)..].join("\n"))
     }
@@ -674,7 +728,7 @@ impl Runtime for ProcessRuntime {
             .lock()
             .expect("jobs")
             .get(id)
-            .map(|run| read_tail(&run.output, max_bytes))
+            .map(|run| run.output.tail(max_bytes))
             .unwrap_or_default())
     }
 
@@ -682,9 +736,7 @@ impl Runtime for ProcessRuntime {
         if self.running(id) == Some(true) {
             return Err(RuntimeError::new(format!("job {id} is still running")));
         }
-        if let Some(run) = self.jobs.lock().expect("jobs").remove(id) {
-            let _ = std::fs::remove_file(&run.output);
-        }
+        self.jobs.lock().expect("jobs").remove(id);
         Ok(())
     }
 
@@ -1124,8 +1176,8 @@ mod tests {
         assert_eq!(argv.last().unwrap(), "s.ps1");
         assert!(argv.contains(&"Bypass".to_string()));
         let (program, argv) = command_for(Path::new("s.bat"), "bat", "python", &args);
-        assert_eq!(program, "cmd.exe");
-        assert_eq!(argv[..3], ["/d", "/c", "s.bat"]);
+        // By itself: the standard library adds cmd.exe and the quoting.
+        assert_eq!((program.as_str(), argv), ("s.bat", args.clone()));
         let (program, argv) = command_for(Path::new("s.exe"), "exe", "python", &args);
         assert_eq!((program.as_str(), argv), ("s.exe", args));
     }
@@ -1146,8 +1198,115 @@ mod tests {
             .iter()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, ["PATH", "TEMP", "GREETING", "PATH"]);
+        assert_eq!(
+            names,
+            [
+                "PATH",
+                "TEMP",
+                "PYTHONUNBUFFERED",
+                "PYTHONIOENCODING",
+                "GREETING",
+                "PATH"
+            ]
+        );
+        // What the user of the machine set stays.
+        let env = job_env(vec![("PythonIOEncoding".into(), "cp1252".into())], &[]);
+        assert_eq!(env[0].1, "cp1252");
+        assert_eq!(env.len(), 2);
         assert!(env.iter().all(|(_, value)| value != "do-not-pass"));
+    }
+
+    #[test]
+    fn a_job_keeps_the_end_of_what_it_printed_and_a_crash_leaves_no_file() {
+        let output = Output::default();
+        output.fill(&vec![b'x'; 3 * KEEP_OUTPUT][..]);
+        output.fill(&b"the end"[..]);
+        assert_eq!(output.0.lock().unwrap().len(), KEEP_OUTPUT);
+        assert_eq!(output.tail(7), b"the end");
+        assert_eq!(output.tail(usize::MAX).len(), KEEP_OUTPUT);
+
+        let dir = temp_dir("runs");
+        let runs = dir.join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::write(runs.join("abc.out"), "left").unwrap();
+        std::fs::write(runs.join("note.txt"), "a person's").unwrap();
+        forget_old_runs(&runs);
+        assert!(!runs.join("abc.out").exists());
+        assert!(runs.join("note.txt").exists());
+        std::fs::remove_file(runs.join("note.txt")).unwrap();
+        forget_old_runs(&runs);
+        assert!(!runs.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `print` without a flush is in the log while the script runs, accents
+    /// included, and a flood neither blocks it nor loses its end.
+    #[tokio::test]
+    async fn what_a_script_prints_is_read_while_it_runs() {
+        if !has_python() {
+            eprintln!("no python here: skipped");
+            return;
+        }
+        let server = scripts().await;
+        server.bodies.lock().unwrap().insert(
+            "talks.py".into(),
+            "import os, sys, time\nprint('ação €')\nwhile not os.path.exists('go'): time.sleep(0.05)\nfor _ in range(5000): print('x' * 1023)\nprint('the end')\n".into(),
+        );
+        let dir = temp_dir("talks");
+        let runtime = ProcessRuntime::new(dir.join("scripts"), dir.join("runs"), python()).unwrap();
+        let mut exits = runtime.take_exits().unwrap();
+        let url = format!("{}talks.py", server.base);
+        runtime.pull(&url, &|_, _| {}).await.unwrap();
+        runtime.start("job-t", &spec(&url, &[], &[])).await.unwrap();
+        let mut seen = String::new();
+        for _ in 0..300 {
+            seen = runtime.tail_logs("job-t", 10).await.unwrap();
+            if !seen.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(seen, "ação €");
+        std::fs::write(
+            local_path(&dir.join("scripts"), &parse(&url).unwrap()).with_file_name("go"),
+            "",
+        )
+        .unwrap();
+        assert_eq!(ended(&mut exits).await.1, 0);
+        assert_eq!(runtime.tail_logs("job-t", 1).await.unwrap(), "the end");
+        assert_eq!(
+            runtime.output("job-t", usize::MAX).await.unwrap().len(),
+            KEEP_OUTPUT
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An argument of a batch file is text: what follows a `&` in it is
+    /// never a command of its own.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_argument_of_a_batch_file_never_becomes_a_command() {
+        let server = scripts().await;
+        server.bodies.lock().unwrap().insert(
+            "args.bat".into(),
+            "@echo off\r\necho first %1\r\necho second %2\r\nexit /b 5\r\n".into(),
+        );
+        let dir = temp_dir("bat");
+        let runtime = ProcessRuntime::new(dir.join("scripts"), dir.join("runs"), python()).unwrap();
+        let mut exits = runtime.take_exits().unwrap();
+        let url = format!("{}args.bat", server.base);
+        runtime.pull(&url, &|_, _| {}).await.unwrap();
+        let escaped = dir.join("escaped.txt");
+        let hostile = format!("a&echo x>{}", escaped.display());
+        runtime
+            .start("job-bat", &spec(&url, &[], &[&hostile, "two words"]))
+            .await
+            .unwrap();
+        assert_eq!(ended(&mut exits).await.1, 5);
+        let logs = runtime.tail_logs("job-bat", 10).await.unwrap();
+        assert!(logs.contains("second \"two words\""), "{logs}");
+        assert!(!escaped.exists(), "{logs}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn temp_dir(tag: &str) -> PathBuf {

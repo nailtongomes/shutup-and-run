@@ -156,7 +156,7 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 256,
-      "description": "Jobs starting at the same time: from acceptance to 20 seconds after the container started. Further jobs are accepted and wait their turn before their pull, holding their slot; their timeout counts from their own start. 0: no limit. Default: 5 under the server profile, otherwise no limit."
+      "description": "Jobs starting at the same time: from acceptance to 20 seconds after the container started, or to the job's end if sooner. Further jobs are accepted and wait their turn before their pull, holding their slot; their timeout counts from their own start. 0: no limit. Default: 5 under the server profile, otherwise no limit."
     },
     "max_jobs_per_key": {
       "type": "integer",

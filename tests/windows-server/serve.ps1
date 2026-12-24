@@ -4,7 +4,9 @@
 # Job Object. Checks: a job runs with its env and arguments and its exit code
 # and output come back; a script outside the allowlist is 403 and a container
 # image 400; a cancel ends the script and the process it started; the token
-# never reaches the script; the doctor runs here, not in WSL. Runs in CI on
+# never reaches the script; what a script prints shows while it runs, accents
+# included; an argument of a batch file is never a command (0.3.16); the doctor
+# runs here, not in WSL. Runs in CI on
 # windows-latest (pwsh):
 #
 #   pwsh tests/windows-server/serve.ps1 target\release\shutup-and-run.exe
@@ -39,6 +41,13 @@ open("child.pid", "w").write(str(child.pid))
 print("started", flush=True)
 time.sleep(600)
 '@
+
+Set-Content -Encoding ascii -Path (Join-Path $scripts "talks.py") -Value @'
+import time
+print("a\u00e7\u00e3o \u20ac")
+time.sleep(600)
+'@
+Set-Content -Encoding ascii -Path (Join-Path $scripts "args.bat") -Value "@echo off`r`necho first %1`r`necho second %~2`r`nexit /b 5"
 
 $files = Start-Process -PassThru -WindowStyle Hidden python -ArgumentList @("-m", "http.server", "$filesPort", "--bind", "127.0.0.1", "--directory", (Join-Path $work "published"))
 $config = Join-Path $work "server\config.json"
@@ -109,6 +118,18 @@ try {
   Start-Sleep -Seconds 1
   if ($cancel.Status -lt 300 -and $null -ne $ended -and -not (Get-Process -Id $child -ErrorAction SilentlyContinue)) { Pass "a cancel ends the script and the process it started" }
   else { Bad "after the cancel ($($cancel.Status)): $($ended | ConvertTo-Json -Compress); child alive: $([bool](Get-Process -Id $child -ErrorAction SilentlyContinue))" }
+
+  $talks = Api POST "/v1/jobs" @{ image = "http://127.0.0.1:$filesPort/rpa/talks.py" }
+  $live = ""
+  for ($i = 0; $i -lt 60 -and -not $live; $i++) { Start-Sleep -Milliseconds 500; $live = (Api GET "/v1/jobs/$($talks.Json.id)?logs=true" $null).Json.logs }
+  if ($live -match "a\u00e7\u00e3o \u20ac") { Pass "what a script prints is read while it runs, accents included" } else { Bad "the live log: '$live'" }
+  Api DELETE "/v1/jobs/$($talks.Json.id)" $null | Out-Null
+
+  $escaped = Join-Path $work "escaped.txt"
+  $bat = Api POST "/v1/jobs" @{ image = "http://127.0.0.1:$filesPort/rpa/args.bat"; command = @("a&echo x>$escaped", "two words") }
+  $done = Ended $bat.Json.id
+  if ($done.exit_code -eq 5 -and $done.logs -match "second two words" -and -not (Test-Path $escaped)) { Pass "an argument of a batch file is text, never a command" }
+  else { Bad "the batch file: $($done | ConvertTo-Json -Compress); escaped: $(Test-Path $escaped)" }
 
   $doctor = (& $Exe doctor --json) -join "`n"
   if ($doctor -match '"python"' -and $doctor -notmatch '"wsl"') { Pass "the doctor runs here and checks Python" } else { Bad "doctor: $doctor" }
