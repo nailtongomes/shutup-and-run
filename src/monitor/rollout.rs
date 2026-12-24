@@ -1,6 +1,6 @@
 //! **Update when empty** (0.3.15): the servers the person chose, one at a
 //! time. A busy one is paused, waited for, updated and resumed; the first
-//! that fails ends the list. **Restart when empty** (0.3.17) is the same
+//! that fails ends the list. **Restart when empty** (0.4.1) is the same
 //! list, for the machine of a Windows server. Kept in `updates.json`, so a monitor that
 //! restarts goes on, and never leaves a server paused behind it.
 
@@ -623,9 +623,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_machine_is_restarted_once_when_it_empties_and_is_back_by_its_uptime() {
-        let (one, url) = Fake::serve("0.3.17", 1).await;
+        let (one, url) = Fake::serve("0.4.1", 1).await;
         one.set("uptime_secs", json!(900_000));
-        let (off, other) = Fake::serve("0.3.17", 0).await;
+        let (off, other) = Fake::serve("0.4.1", 0).await;
         off.set("refuses", json!("RESTART_OFF"));
         let (dir, monitor, app) = monitor_of("restart", &[("s1", &url), ("s2", &other)]).await;
         let body = json!({"names": ["s1", "s2"], "restart": true});

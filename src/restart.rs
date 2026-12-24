@@ -1,4 +1,4 @@
-//! Restarting a Windows server's machine when its owner asks (0.3.17):
+//! Restarting a Windows server's machine when its owner asks (0.4.1):
 //! `POST /v1/restart`. Off unless `remote_restart` is on, which only the
 //! machine's own config sets; only while nothing runs; and only when Windows
 //! signs in by itself afterwards, or the server would not come back.

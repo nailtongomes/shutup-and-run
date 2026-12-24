@@ -1,5 +1,5 @@
 //! The files a Windows server's scripts leave in one folder of the machine
-//! (0.3.17), for the owner to take without signing in there.
+//! (0.4.1), for the owner to take without signing in there.
 //!
 //! `local_outputs` names that folder, set at the machine only and off by
 //! default: with it, whoever holds the server's token reads every file in

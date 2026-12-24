@@ -276,7 +276,7 @@ pub struct Template {
     /// A command for several servers (0.3.16): their names, `server` unset.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<String>,
-    /// A script that may run twice at once on one server (0.3.17).
+    /// A script that may run twice at once on one server (0.4.1).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overlap: bool,
     /// What it is for, in the person's words.
@@ -3097,7 +3097,7 @@ struct ScriptFetchForm {
 }
 
 /// `POST /v1/scripts/fetch`: a script put in the server's folder from the
-/// address the person typed (any one since 0.3.17), asked once.
+/// address the person typed (any one since 0.4.1), asked once.
 async fn script_fetch(
     State(monitor): State<Arc<Monitor>>,
     Json(form): Json<ScriptFetchForm>,
@@ -3140,7 +3140,7 @@ async fn scripts(State(monitor): State<Arc<Monitor>>, Json(form): Json<NameForm>
     .await
 }
 
-/// `GET /v1/outputs` (0.3.17): the newest files of a Windows server's
+/// `GET /v1/outputs` (0.4.1): the newest files of a Windows server's
 /// folder of results, when the person opens the list.
 async fn outputs(State(monitor): State<Arc<Monitor>>, Json(form): Json<NameForm>) -> Response {
     let path = "/v1/outputs";

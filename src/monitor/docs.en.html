@@ -166,11 +166,11 @@ curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre
 <h2 id="scripts">Scripts of a Windows server (0.3.16)</h2>
 <p>A Windows server that has a folder of scripts gets a <b>Scripts</b> button on its card. The folder is any you choose: name it in <b>+ New server</b>, or in <b>Scripts</b> &gt; <b>Use another folder</b>, which makes the line to run on the machine itself. It changes only there.</p>
 <ul>
-  <li><b>Run…</b>: the arguments, a time limit and which servers. Each one shows its own result and its log. A script already running on a server is not started there again, unless you allow it (0.3.17).</li>
+  <li><b>Run…</b>: the arguments, a time limit and which servers. Each one shows its own result and its log. A script already running on a server is not started there again, unless you allow it (0.4.1).</li>
   <li>Under each script and saved command: its last run, and how it ended. Click it for the log.</li>
   <li><b>Save command</b>: keeps the script, arguments, servers and a note in this monitor.</li>
-  <li><b>Files its scripts left</b> (0.3.17): the newest files of the one folder the machine gives (<code>local_outputs</code>, set there), to download.</li>
-  <li><b>Restart machine</b>, on the card (0.3.17, <code>remote_restart</code>, set there): pauses it, waits until it is empty, restarts Windows and resumes it.</li>
+  <li><b>Files its scripts left</b> (0.4.1): the newest files of the one folder the machine gives (<code>local_outputs</code>, set there), to download.</li>
+  <li><b>Restart machine</b>, on the card (0.4.1, <code>remote_restart</code>, set there): pauses it, waits until it is empty, restarts Windows and resumes it.</li>
   <li><b>Download a script to the folder</b>: from any address the server reaches; on GitHub, the one of the Raw button. The version before is kept for <b>Undo</b>, and a running script is not replaced.</li>
 </ul>
 

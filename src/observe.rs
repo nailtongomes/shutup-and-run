@@ -28,7 +28,7 @@ pub const HOST_LOAD_ABOVE_JOBS: &str = "OBSERVE_HOST_LOAD_ABOVE_JOBS";
 pub const DISK_RUNNING_OUT: &str = "OBSERVE_DISK_RUNNING_OUT";
 pub const JOB_CPU_SUSTAINED: &str = "OBSERVE_JOB_CPU_SUSTAINED";
 pub const JOB_OVERRUNNING: &str = "OBSERVE_JOB_OVERRUNNING";
-/// 0.3.17: a script that printed, and then nothing for `SILENT_SECS`.
+/// 0.4.1: a script that printed, and then nothing for `SILENT_SECS`.
 pub const JOB_SILENT: &str = "OBSERVE_JOB_SILENT";
 pub const JOB_NETWORK_UNUSUAL: &str = "OBSERVE_JOB_NETWORK_UNUSUAL";
 pub const IMAGE_FAMILY_NEW: &str = "OBSERVE_IMAGE_FAMILY_NEW";
@@ -632,7 +632,7 @@ impl Observer {
         for job in &jobs {
             job_rules(name, job, kept, live, now, out);
         }
-        // 0.3.17: a Windows server that a restart, or sleep, would take away.
+        // 0.4.1: a Windows server that a restart, or sleep, would take away.
         let said = health["windows_attention"].as_array();
         for code in crate::ready::CODES {
             if said.is_some_and(|said| said.iter().any(|c| c == code)) {

@@ -22,7 +22,7 @@
 ## Confira
 
 - A instalação termina com `desktop: ready`.
-- `shutup-and-run doctor` não tem linha com falha. Ele confere também se a VM volta sozinha: logon automático, suspensão e reinício pendente do Windows Update (0.3.17). No monitor, os mesmos avisos aparecem em **Observação**.
+- `shutup-and-run doctor` não tem linha com falha. Ele confere também se a VM volta sozinha: logon automático, suspensão e reinício pendente do Windows Update (0.4.1). No monitor, os mesmos avisos aparecem em **Observação**.
 - No painel, a página do servidor tem **Ver tela** e **Controlar tela**.
 
 ## Se já é um servidor e falta a tela
@@ -73,7 +73,7 @@ O script roda na pasta em que está e com o usuário logado. Se você editar o a
 2. Em **Salvar como**, escreva a pasta e o nome se o arquivo não fica na raiz, como `fiscal/importar notas.py`.
 3. Clique em **Baixar** e confirme. Cada VM responde na mesma tela.
 
-Uma VM anterior à 0.3.17 só aceita endereço da lista de permitidos dela: atualize a VM.
+Uma VM anterior à 0.4.1 só aceita endereço da lista de permitidos dela: atualize a VM.
 
 Se a versão nova falhar, clique em **Desfazer** ao lado do script. Um script em execução não é trocado: espere terminar ou cancele a tarefa.
 

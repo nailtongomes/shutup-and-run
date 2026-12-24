@@ -46,7 +46,7 @@ async function check(browser, lang, width) {
   assert.equal(await dialog.locator('[data-script-run]').count(), 3);
   assert.equal(await dialog.locator('img').count(), 0, 'a name is text');
   assert.match(await dialog.locator('#scripts-folder').textContent(), /C:\\robos\\scripts.*1 /);
-  // Each one's newest run, a click from its log (0.3.17).
+  // Each one's newest run, a click from its log (0.4.1).
   assert.match(await dialog.locator('#scripts-list [data-log="job-9"].bad').textContent(), /exit 2|saída 2|código 2/);
   assert.match(await dialog.locator('#scripts-list [data-log="job-8"].warn').textContent(), /running|rodando/);
   assert.equal(await dialog.locator('#scripts-list [data-log]').count(), 2);
@@ -81,7 +81,7 @@ async function check(browser, lang, width) {
   await dialog.locator('[data-script-undo]').click();
   const [undo] = await Promise.all([page.waitForRequest('**/api/scripts/undo'), page.locator('dialog.ask button[type=submit]').click()]);
   assert.deepEqual(undo.postDataJSON(), { name: 'rpa-server', image: 'local:update.bat' });
-  // What its scripts left: listed when opened, one file at a time (0.3.17).
+  // What its scripts left: listed when opened, one file at a time (0.4.1).
   await page.route('**/api/outputs', route => route.fulfill({ json: { ok: true, status: 200,
     answer: { folder: 'C:\\robos\\out', files: [{ name: 'fiscal/<b>x</b>.csv', bytes: 9, modified_at: 1700000000 }, { name: 'gone.csv', bytes: 1, modified_at: 1 }], skipped: 0, truncated: false } } }));
   await page.route('**/api/outputs/file', route => route.request().postDataJSON().file === 'gone.csv'

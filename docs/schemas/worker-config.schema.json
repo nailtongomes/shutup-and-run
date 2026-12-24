@@ -193,12 +193,12 @@
     "local_outputs": {
       "type": "string",
       "minLength": 4,
-      "description": "Windows server only (0.3.17): a folder of this machine, by its full path (C:\\robos\\output), whose files the holder of the token may list and download, up to 100 MiB each. Read only. Set at the machine only. Not a drive's root nor a network share. Default: none, and no file of the machine is given."
+      "description": "Windows server only (0.4.1): a folder of this machine, by its full path (C:\\robos\\output), whose files the holder of the token may list and download, up to 100 MiB each. Read only. Set at the machine only. Not a drive's root nor a network share. Default: none, and no file of the machine is given."
     },
     "remote_restart": {
       "type": "boolean",
       "default": false,
-      "description": "Windows server only (0.3.17): the holder of the token may restart this machine, only while no job runs and only when Windows signs in by itself. Set at the machine only."
+      "description": "Windows server only (0.4.1): the holder of the token may restart this machine, only while no job runs and only when Windows signs in by itself. Set at the machine only."
     },
     "python": {
       "type": "string",

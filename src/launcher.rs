@@ -1527,7 +1527,7 @@ impl Launcher {
             .collect())
     }
 
-    /// When a running script last printed (a Windows server, 0.3.17).
+    /// When a running script last printed (a Windows server, 0.4.1).
     pub fn last_output_at(&self, id: &str) -> Option<i64> {
         self.runtime.last_output_at(id)
     }

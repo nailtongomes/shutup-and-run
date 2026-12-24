@@ -179,7 +179,7 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 // 0.3.13: how it last answered, `ready` or a `DESKTOP_*` code.
                 // 0.3.16: a Windows server that runs scripts of its own folder.
                 body["local_scripts"] = json!(launcher.settings().local_scripts.is_some());
-                // 0.3.17: what keeps it from coming back, or staying, by itself.
+                // 0.4.1: what keeps it from coming back, or staying, by itself.
                 if launcher.settings().scripts {
                     body["windows_attention"] = json!(crate::ready::read().codes());
                     body["local_outputs"] = json!(launcher.settings().local_outputs.is_some());

@@ -678,7 +678,7 @@ async fn a_windows_server_runs_a_script_of_the_folder_it_named() {
     assert_eq!(gone["code"], "LOCAL_SCRIPTS_MISSING");
 }
 
-// 1d. A script put in that folder from an address, any one (0.3.17), and put
+// 1d. A script put in that folder from an address, any one (0.4.1), and put
 // back: never under a job that runs it.
 #[tokio::test]
 async fn a_script_is_fetched_to_the_folder_and_undone() {
@@ -837,7 +837,7 @@ async fn a_script_is_fetched_to_the_folder_and_undone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// 1e. The files scripts leave, and the machine's restart (0.3.17): both off
+// 1e. The files scripts leave, and the machine's restart (0.4.1): both off
 // until the machine's own config says otherwise.
 #[tokio::test]
 async fn a_windows_servers_files_and_restart_are_off_until_set_there() {

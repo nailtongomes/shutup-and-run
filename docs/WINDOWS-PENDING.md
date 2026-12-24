@@ -10,7 +10,7 @@ Três listas, por tipo de máquina. Teste só a que você usa; o número no tít
 
 # Servidor Windows
 
-## 0.3.17: menos visitas à VM
+## 0.4.1: menos visitas à VM
 
 - [ ] `shutup-and-run doctor` diz a verdade sobre o logon automático (ligado e desligado) e sobre a suspensão (`powercfg /change standby-timeout-ac 30` e depois `0`).
 - [ ] Com uma atualização do Windows esperando reinício, **Observação** mostra o aviso; depois do reinício, ele some.

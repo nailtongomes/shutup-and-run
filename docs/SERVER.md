@@ -530,7 +530,7 @@ curl -s --cacert sar-cert.pem -H "Authorization: Bearer $SAR_TOKEN" 'https://SER
    "pull_done_bytes":null,"pull_total_bytes":null}]}
 ```
 
-`phase` is `starting` while the job waits its turn or pulls its image, then `running`. `cpu_ms`, `memory_peak_bytes` and `network_bytes` come from one reading every 30 seconds: `null` in a job's first seconds. `last_output_at` (0.3.17) is when a script of a Windows server last printed: `null` before its first line, and always on Linux.
+`phase` is `starting` while the job waits its turn or pulls its image, then `running`. `cpu_ms`, `memory_peak_bytes` and `network_bytes` come from one reading every 30 seconds: `null` in a job's first seconds. `last_output_at` (0.4.1) is when a script of a Windows server last printed: `null` before its first line, and always on Linux.
 
 `state=ended` lists `id`, `image`, `job_key`, `concurrency_key`, `started_at`, `ended_at`, `duration_secs`, `exit_code`, `reason`, `oom_killed`, `cpu_ms`, `memory_peak_bytes`, `network_bytes`, `disk_bytes` and `label`, at most `limit` (1 to 2000, 50 by default; 500 before 0.2.67). Like the running list, never env, command or callback. `label` (0.2.67, in both lists) is `COMPUTERNAME` of the request's env, cleaned to plain characters and 64 at most: give each robot a name there and the monitor and a client's link show it.
 
@@ -646,13 +646,13 @@ shutup-and-run config set local_scripts C:\robos\scripts --apply
 - **Off until you set it, and set only there.** Any folder of yours: the install line takes it too (`$env:SHUTUP_AND_RUN_LOCAL_SCRIPTS`, which the monitor's **+ New server** fills in, and which makes the folder), and **Scripts** > **Use another folder** in the monitor writes the line above with your path. No request changes it. It is a folder's full path: not a drive's root, not a network share. The user the server runs as must be able to read it.
 - **A job names a script in it:** `"image": "local:finance/close month.py"`, with `/` between folders, plus `command`, `env`, `timeout_secs` and the rest as always. The name takes letters, digits, spaces, `.`, `_`, `-` and parentheses. Nothing outside the folder runs, not through `..` and not through a link. Without `local_scripts` it is `403`; a script that is not there is `409` `IMAGE_NOT_PRESENT`.
 - **It runs in its own folder, as it is now.** Nothing is copied or fetched, so an edit made on the VM is what the next job runs. The cleanup never deletes these files. Everything else is as above: the Job Object, the log, the time limit, a cancel that ends what it started, the history, `repeat`.
-- **The list** is `GET /v1/scripts`: up to 500 scripts, three folders deep, with size and date, and each one's newest run (0.3.17): when, and how it ended. Links, folders that start with `.` or `_`, `node_modules` and Python virtual environments are left out.
-- **A script can be put there from an address** (**Download a script to the folder** in the monitor, or `POST /v1/scripts/fetch` with `url` and, to choose where, `image`). The server downloads it itself, from any `http` or `https` address it reaches (0.3.17; before, only one on its `allowlist`), a query included, never one with a login in it; `#sha256=` at the end pins it. An answer that is a web page is refused: on GitHub, the address is the one of the **Raw** button. The version it replaces is kept in the folder's `.previous`, one per script, and **Undo** (`POST /v1/scripts/undo`) swaps the two. A script a job is running is refused, not replaced. It never checks the address again by itself.
+- **The list** is `GET /v1/scripts`: up to 500 scripts, three folders deep, with size and date, and each one's newest run (0.4.1): when, and how it ended. Links, folders that start with `.` or `_`, `node_modules` and Python virtual environments are left out.
+- **A script can be put there from an address** (**Download a script to the folder** in the monitor, or `POST /v1/scripts/fetch` with `url` and, to choose where, `image`). The server downloads it itself, from any `http` or `https` address it reaches (0.4.1; before, only one on its `allowlist`), a query included, never one with a login in it; `#sha256=` at the end pins it. An answer that is a web page is refused: on GitHub, the address is the one of the **Raw** button. The version it replaces is kept in the folder's `.previous`, one per script, and **Undo** (`POST /v1/scripts/undo`) swaps the two. A script a job is running is refused, not replaced. It never checks the address again by itself.
 - **Who can:** whoever holds the server's token, the monitor's owner. That person can put any script there and run it, so share a token only with someone you would let use the machine. A script of this folder may do anything the signed-in user can, so keep in it only what you would run by hand. Client links and AI agents see none of this.
 
 In the monitor it is **Scripts** on the server's card ([MONITOR.md](MONITOR.md#scripts-of-a-windows-server)).
 
-### The files its scripts leave (0.3.17)
+### The files its scripts leave (0.4.1)
 
 A report or a spreadsheet a script wrote can be downloaded from the monitor, with no remote desktop. Name one folder, at the VM:
 
@@ -664,7 +664,7 @@ shutup-and-run config set local_outputs C:\robos\output --apply
 - **Read only.** `GET /v1/outputs` lists the 200 newest files, four folders deep; `GET /v1/outputs/file?name=fiscal/report.xlsx` gives one, up to 100 MiB. Nothing deletes, renames or writes there. A name that leaves the folder, a link that does, hidden files and Windows' device names are not found.
 - **Where:** **Scripts** on the server's card, **Files its scripts left**. The web panel keeps no copy. The log says a file was given and its size, never its name. Client links and AI agents see none of this.
 
-### Restarting the machine from the monitor (0.3.17)
+### Restarting the machine from the monitor (0.4.1)
 
 ```powershell
 shutup-and-run config set remote_restart true --apply
@@ -721,7 +721,7 @@ It puts the `.exe` in `%ProgramData%\shutup-and-run` (checked against `SHA256SUM
 
 The API answers on loopback, in plain HTTP: `reach` is how it is reached from elsewhere, with nothing open on the VM. Without `SHUTUP_AND_RUN_REACH` it answers on the VM only; run the line again with it. A key of your own (`python`, `scripts_dir`, a certificate) is `shutup-and-run config set KEY VALUE --apply`: it ends the server and runs its logon task again (0.3.13), and while a script runs it saves the key, restarts nothing and says so, since the scripts end with the server; `config apply` later. Before 0.3.13 the install line restarts it. The same line with no variables is the update, as are **Update** in the monitor and `shutup-and-run upgrade` there (0.3.14): it keeps the config and the token, ends the server (the scripts running then are reported `interrupted`), swaps the `.exe`, starts it and checks `/health`, and puts the previous `.exe` back if the new one does not answer. To remove it: `schtasks /Delete /TN shutup-and-run-server /F`, end `shutup-and-run.exe`, and delete `%LOCALAPPDATA%\shutup-and-run\server`.
 
-`shutup-and-run doctor` also says whether the machine comes back and stays by itself (0.3.17): automatic logon (`WINDOWS_NO_AUTOLOGON`), sleep (`WINDOWS_SLEEPS`) and a restart Windows Update waits for (`WINDOWS_REBOOT_PENDING`). `/health` gives the same codes in `windows_attention`, and the monitor lists them in **Observation**. They are read, never changed.
+`shutup-and-run doctor` also says whether the machine comes back and stays by itself (0.4.1): automatic logon (`WINDOWS_NO_AUTOLOGON`), sleep (`WINDOWS_SLEEPS`) and a restart Windows Update waits for (`WINDOWS_REBOOT_PENDING`). `/health` gives the same codes in `windows_attention`, and the monitor lists them in **Observation**. They are read, never changed.
 
 `shutup-and-run doctor` checks the config and that `python` answers (`PYTHON_NOT_FOUND` otherwise; scripts of `.ps1`, `.cmd` and `.exe` need none). In the monitor it is a server like the others: its URL, its token, the relay's pin.
 

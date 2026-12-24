@@ -2290,7 +2290,7 @@ async fn it_lists_the_jobs_that_ended_and_shows_a_jobs_log() {
         "{live}"
     );
 
-    // Asked to run alone (0.3.17): refused while one runs, and not sent.
+    // Asked to run alone (0.4.1): refused while one runs, and not sent.
     let again = |alone: bool| {
         let burst = json!({"name": "s1", "alone": alone, "count": 1,
                            "request": {"image": "Alpine".to_lowercase(), "job_key": "a-{run}"}});
@@ -3120,7 +3120,7 @@ fn a_saved_command_keeps_its_note_and_servers_and_an_old_template_reads_as_befor
     assert!(command(json!([]), &"x".repeat(301)).is_err());
 }
 
-/// 0.3.17: a file goes through whole, under its own name's encoding, and a
+/// 0.4.1: a file goes through whole, under its own name's encoding, and a
 /// refusal is the JSON of any other call, with its next step.
 #[tokio::test]
 async fn a_file_of_a_server_passes_through_and_a_refusal_says_the_next_step() {

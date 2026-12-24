@@ -165,7 +165,7 @@ pub fn parse(raw: &str) -> Result<ScriptUrl, String> {
 }
 
 /// An address a person gives for one download to the machine's own folder
-/// (0.3.17): any `http` or `https` one, a query included, and never one with
+/// (0.4.1): any `http` or `https` one, a query included, and never one with
 /// a login in it. Nothing of it becomes a path: the name is checked apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnyUrl {

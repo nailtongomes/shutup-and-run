@@ -181,10 +181,10 @@ pub struct Settings {
     /// name, `local:NAME` (`src/local.rs`). None: no job does.
     pub local_scripts: Option<PathBuf>,
     /// The one folder whose files the token's holder may list and take
-    /// (`src/outputs.rs`, 0.3.17). None: no file leaves the machine.
+    /// (`src/outputs.rs`, 0.4.1). None: no file leaves the machine.
     pub local_outputs: Option<PathBuf>,
     /// The token's holder may restart the machine when it is empty
-    /// (`src/restart.rs`, 0.3.17). Off by default.
+    /// (`src/restart.rs`, 0.4.1). Off by default.
     pub remote_restart: bool,
     /// The program that runs a `.py` script. Default: `python`, on the PATH.
     pub python: String,

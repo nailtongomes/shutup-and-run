@@ -1401,7 +1401,7 @@ document.addEventListener("click", async (event) => {
     flash(r.ok ? fmt(draining ? T.paused_ok : T.resumed_ok, server) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 800);
   } else if (d.restart) {
-    // 0.3.17: the machine, when it empties; the same list as the updates.
+    // 0.4.1: the machine, when it empties; the same list as the updates.
     const used = state.servers.find((s) => s.name === selected)?.health?.slots_used || 0;
     return rollout([selected], fmt(T.confirm_restart, shownName(selected)) + (used ? "\n\n" + fmt(T.confirm_restart_busy, used) : ""), true);
   } else if (d.upgrade) {
@@ -2055,7 +2055,7 @@ async function readScripts(visit) {
     answer.skipped ? fmt(T.scripts_skipped, answer.skipped) : "", answer.truncated ? T.scripts_more : ""].filter(Boolean).join(" ");
   paintScripts();
 }
-// The files its scripts left in the one folder the machine gives (0.3.17).
+// The files its scripts left in the one folder the machine gives (0.4.1).
 $("scripts-outputs").addEventListener("toggle", async (event) => {
   if (!event.target.open) return;
   const visit = scripts.visit, server = scripts.server;
