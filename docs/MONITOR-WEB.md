@@ -202,7 +202,15 @@ What starts by itself and the OOM count are kept per server in `observe.json`. I
 
 A server's jobs pushed with `repeat` come back by themselves after each run ([SERVER.md](SERVER.md#jobs-that-come-back-by-themselves-repeat-0260)). The monitor reads `GET /v1/repeats` of a server whose `/health` says it has some, and shows them under its running jobs: the wait (and the night's), the state, the next start, the runs and the last end. **Stop repeating**, after a confirmation, is `DELETE /v1/repeats/ID`: its run ends and it does not come back. **+ Repeat** in the push form adds a `repeat` to the request, and the checks before a push say whether that server repeats and how many it has.
 
-**Update** (0.2.68; a Windows server too, 0.3.14, and one before it gets the line to run at the machine), on a server's card (the server's own, `resource_profile` `server`): after a confirmation, `POST /v1/upgrade` on that server, which updates itself to the newest release as `sudo shutup-and-run upgrade` would, only while no job runs: pause it first and wait for it to empty. The button is blue when the server runs an older release than the monitor, or than the newest one. The card says when an update did not complete, and why (0.3.15); `journalctl -u shutup-and-run-upgrade` on the server says why (`upgrade.log` on Windows). A server before 0.2.68 is updated once at the machine ([SERVER.md](SERVER.md#updating-without-losing-a-job)).
+**Update** (0.2.68; a Windows server too, 0.3.14, and one before it gets the line to run at the machine), on a server's card (the server's own, `resource_profile` `server`): after a confirmation, `POST /v1/upgrade` on that server, which updates itself to the newest release as `sudo shutup-and-run upgrade` would, only while no job runs. The button is blue when the server runs an older release than the monitor, or than the newest one. The card says when an update did not complete, and why (0.3.15); `journalctl -u shutup-and-run-upgrade` on the server has the whole text (`upgrade.log` on Windows). A server before 0.2.68 is updated once at the machine ([SERVER.md](SERVER.md#updating-without-losing-a-job)).
+
+#### Update when empty, and Update all (0.3.15)
+
+- **On a busy server, Update offers to wait.** After the confirmation the monitor pauses it, waits for its jobs to end, updates it and resumes it. If they do not end in 6 hours, it is resumed without the update.
+- **Update all**, above the servers, shows when two or more run an older release. They go one at a time, the idle ones first. The first that fails stops the rest. One that cannot update itself is skipped; a Windows server before 0.3.14, or one that does not answer, is left out and named in the question.
+- **Follow it under Updates**, at the top of the page: each server's step, and why one failed. **Stop** resumes the server that waits and starts no other; an update that began goes to its end.
+- **The page may be closed.** The monitor does the waiting, and goes on after a restart of its own (`updates.json`, next to `monitor.json`; no token in it). A monitor on your PC waits only while the PC is on: a server it paused stays paused until it runs again.
+- **A pause of yours stays yours.** A server you had paused is updated and left paused. Resume one while it waits, and its update is given up.
 
 **A new release** (0.3.15): once a day the monitor asks github.com which release is the newest and, when it is after its own, says so at the top of the page. Nothing of yours goes in that request. `SHUTUP_AND_RUN_NO_RELEASE_CHECK=1` in the monitor's environment (`environment:` in the compose file) turns it off.
 
@@ -396,6 +404,9 @@ Cleanup blocks while jobs or image preparations are active. The confirmation
 describes the cleanup's scope on a shared Docker daemon. On a Windows server it
 also deletes old [temporary files](SERVER.md#temporary-files-0314), in the background;
 the card says how much went and what was in use.
+
+**Clean all** (0.3.15), above the servers when there are two or more, asks each one's
+cleanup in turn, after one confirmation. One with a job running is left as it is and named.
 
 To correct a machine's visible name, select **Edit** on its server card and use
 **Save display name**. The name is stored by the monitor. The same server ID is

@@ -20,6 +20,11 @@
 </header>
 <p id="screen-bar" class="flash warn" hidden></p>
 <p id="monitor-update" class="flash" hidden></p>
+<section class="card" id="updates" aria-labelledby="updates-title" hidden>
+  <h2 id="updates-title" data-t="rollout_title"></h2>
+  <ul id="updates-list"></ul>
+  <button type="button" id="updates-stop"></button>
+</section>
 <main id="monitor-main">
   <section class="fleet" aria-labelledby="fleet-title">
     <div class="fleet-heading">
@@ -30,6 +35,9 @@
         <div class="view-toggle" role="group" id="server-view"></div>
         <span class="small muted" id="server-shown" hidden></span>
         <span class="small warn" id="coverage" hidden></span>
+        <button type="button" id="update-all" hidden></button>
+        <button type="button" id="clean-all" data-t="clean_all" hidden></button>
+        <span class="small" id="clean-all-result" role="status"></span>
       </div>
       <a id="attention-link" href="#attention" hidden>
         <span aria-hidden="true">!</span> <span data-t="attention_title"></span> <strong id="attention-count"></strong>

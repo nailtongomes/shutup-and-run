@@ -28,6 +28,7 @@ mod env_check;
 mod push;
 mod relays;
 mod repeat_edit;
+mod rollout;
 mod screens;
 mod snapshot;
 
@@ -1032,6 +1033,8 @@ pub struct Monitor {
     observe: Mutex<crate::observe::Observer>,
     /// The newest release, when it is after this one (0.3.15).
     latest: Mutex<Option<String>>,
+    /// The updates asked for when each server empties (0.3.15).
+    rollout: Mutex<Vec<rollout::Step>>,
     /// The bursts this monitor sent, newest last (`SENT_FILE`).
     sent: Mutex<Vec<Sent>>,
     probes: Mutex<HashMap<String, env_check::Pending>>,
@@ -1079,6 +1082,7 @@ impl Monitor {
             web_screen: std::sync::atomic::AtomicBool::new(false),
             desktops: Mutex::new(Vec::new()),
             latest: Mutex::new(None),
+            rollout: Mutex::new(rollout::read(dir)),
             links: std::sync::OnceLock::new(),
             own: std::sync::OnceLock::new(),
             observe: Mutex::new(crate::observe::Observer::open(dir)),
@@ -1389,6 +1393,7 @@ impl Monitor {
             .collect();
         json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "updates": self.rollout_view(),
             "latest": *self.latest.lock().expect("latest"),
             "now": crate::status::now_unix(),
             "poll_secs": POLL_SECS,
@@ -1441,6 +1446,17 @@ impl Monitor {
     /// One GET to a server, with its token, its pin and the same stop on a
     /// `401` or `403` as the page's calls: the status and the JSON body.
     pub(crate) async fn get_json(&self, name: &str, path: &str) -> Result<(u16, Value), String> {
+        self.call_json(name, reqwest::Method::GET, path, None).await
+    }
+
+    /// The same for any method, with a body.
+    async fn call_json(
+        &self,
+        name: &str,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), String> {
         let server = self
             .server(name)
             .ok_or_else(|| format!("no server named {name:?}"))?;
@@ -1449,7 +1465,7 @@ impl Monitor {
         }
         let seen = Arc::new(Mutex::new(None));
         let client = client(&server.url, &server.fingerprint, seen.clone())?;
-        match send(&client, &server, reqwest::Method::GET, path, None, &seen).await {
+        match send(&client, &server, method, path, body.as_ref(), &seen).await {
             Ok((status, _, body)) => {
                 let code = match status {
                     401 => Some(TOKEN_REJECTED),
@@ -1658,6 +1674,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/images/state", post(image_state))
         .route("/api/drain", post(set_drain))
         .route("/api/upgrade", post(upgrade_server))
+        .route("/api/rollout", post(rollout::start))
+        .route("/api/rollout/stop", post(rollout::stop))
         .route("/api/server-admin", post(server_admin))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
@@ -3207,6 +3225,7 @@ pub async fn serve(dir: &Path, port: u16, background: bool) -> Result<ExitCode, 
     }
     tokio::spawn(monitor.clone().run());
     tokio::spawn(monitor.clone().watch_releases());
+    tokio::spawn(monitor.clone().run_rollout());
     axum::serve(
         listener,
         router(monitor).into_make_service_with_connect_info::<SocketAddr>(),

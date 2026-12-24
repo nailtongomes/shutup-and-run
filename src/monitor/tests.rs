@@ -94,7 +94,7 @@ use tower::ServiceExt;
 const FP: &str = "ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89";
 pub(crate) const TOKEN: &str = "test-token-value-ok";
 
-fn temp_dir(tag: &str) -> PathBuf {
+pub(crate) fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "shutup-and-run-monitor-{tag}-{}",
         std::process::id()
@@ -1337,7 +1337,7 @@ async fn proxy_errors_are_structured_and_cancellation_readback_is_independent() 
     );
 }
 
-fn local(method: &str, uri: &str, body: Option<Value>) -> axum::http::Request<Body> {
+pub(crate) fn local(method: &str, uri: &str, body: Option<Value>) -> axum::http::Request<Body> {
     let mut builder = axum::http::Request::builder()
         .method(method)
         .uri(uri)
@@ -1358,7 +1358,10 @@ fn local(method: &str, uri: &str, body: Option<Value>) -> axum::http::Request<Bo
     request
 }
 
-async fn answer(app: &Router, request: axum::http::Request<Body>) -> (StatusCode, Value) {
+pub(crate) async fn answer(
+    app: &Router,
+    request: axum::http::Request<Body>,
+) -> (StatusCode, Value) {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
