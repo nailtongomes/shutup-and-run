@@ -23,7 +23,7 @@ shutup-and-run monitor off
 | Read what a job printed | **Log**, live while it runs, with **Copy for AI**. |
 | Pass a captcha, a second factor or a dialog | **Take control** of the job's screen. The image serves noVNC: `rpa-worker-selenium` with `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1` in its env. |
 | Add a machine with no open port | **+ New server** on a relay's card gives the install line, Linux or Windows. |
-| Update a server | **Update** on its card, with no job running. A Windows server gets the line to run at the machine. |
+| Update a server | **Update** on its card, with no job running. A Windows server before 0.3.14 gets the line to run once at the machine. |
 | Keep secrets out of requests | **Values**: a request says `{{kv.NAME}}`. |
 | Move to another PC | **Save snapshot**, with a password, and **Restore snapshot** there. |
 | Give a client their own monitor | **Share with its client**: one file with that server, its token and its templates, sealed with a password. |

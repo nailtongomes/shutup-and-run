@@ -903,8 +903,9 @@ async fn cleanup(State(launcher): State<Arc<Launcher>>) -> Response {
 /// `POST /v1/upgrade` (0.2.68, server only): this machine's own update
 /// (`shutup-and-run upgrade`), asked by the token holder. On an idle
 /// machine only; it holds admission (taken as a pause) while it runs, in
-/// a systemd unit of its own, and the service comes back on the new
-/// release, or on the one before when `install.sh` rolls back.
+/// a systemd unit of its own (a scheduled task on Windows, 0.3.14), and the
+/// service comes back on the new release, or on the one before when the
+/// install script rolls back.
 async fn upgrade(State(launcher): State<Arc<Launcher>>) -> Response {
     use crate::launcher::UpgradeHold;
     use crate::upgrade::Remote;
@@ -957,22 +958,11 @@ async fn upgrade(State(launcher): State<Arc<Launcher>>) -> Response {
         }
         Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
     }
-    let args = crate::upgrade::remote_command(&crate::upgrade::this_exe());
-    let child = std::process::Command::new(&args[0])
-        .args(&args[1..])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
+    let running = match crate::upgrade::Running::start() {
+        Ok(running) => running,
         Err(e) => {
             launcher.release_upgrade(true);
-            return error_body(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("systemd-run: {e}"),
-                None,
-            );
+            return error_body(StatusCode::INTERNAL_SERVER_ERROR, &e, None);
         }
     };
     tracing::info!(from = this, to = %newest, unit = crate::upgrade::REMOTE_UNIT, "remote update started");
@@ -980,11 +970,12 @@ async fn upgrade(State(launcher): State<Arc<Launcher>>) -> Response {
     tokio::spawn(async move {
         // The update restarts this service, which ends this task: getting
         // here means it failed, or found nothing to change.
-        let status = tokio::task::spawn_blocking(move || child.wait()).await;
+        let ended = tokio::task::spawn_blocking(move || running.wait())
+            .await
+            .unwrap_or_else(|e| e.to_string());
         tracing::warn!(
-            ?status,
             unit = crate::upgrade::REMOTE_UNIT,
-            "remote update ended and this release still runs: journalctl -u shutup-and-run-upgrade says why"
+            "remote update ended and this release still runs: {ended}"
         );
         held.release_upgrade(true);
     });

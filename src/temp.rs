@@ -393,7 +393,8 @@ mod tests {
         };
         link(&root.join("elsewhere"));
         write(&root.join("old/a"), 1);
-        link(&root.join("old/inside"));
+        // `mklink` reads a slash as an option.
+        link(&root.join("old").join("inside"));
         let swept = Places::new(vec![root.clone()], &[]).sweep(in_days(4));
         assert_eq!((swept.removed, swept.freed_bytes), (1, 1), "{swept:?}");
         assert!(root.join("elsewhere").exists());

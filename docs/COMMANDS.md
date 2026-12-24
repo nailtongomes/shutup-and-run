@@ -47,7 +47,8 @@ In PowerShell, as the user who stays signed in. No `sudo`.
 | Pause and resume | `shutup-and-run pause --for 2h` · `shutup-and-run resume` |
 | Change the slots | `shutup-and-run config set max_slots 2 --apply` |
 | Change the allowed scripts | `shutup-and-run config set allowlist https://scripts.example.com/rpa/ --apply` |
-| Update | the line below, with the server empty: it ends the scripts running |
+| Update | **Update** in the monitor, or `shutup-and-run upgrade`, with the server empty: it ends the scripts running |
+| Update one older than 0.3.14 | the line below, once |
 
 ```powershell
 irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
@@ -139,7 +140,7 @@ curl -s -H "$AUTH" -X DELETE $SAR/v1/jobs/ID                    # cancel
 curl -s -H "$AUTH" $SAR/v1/repeats                              # repeats and schedules
 curl -s -H "$AUTH" -X POST $SAR/v1/repeats/ID/run               # start a repeat now
 curl -s -H "$AUTH" -X POST -d '{"draining":true}'  $SAR/v1/drain   # pause (false resumes)
-curl -s -H "$AUTH" -X POST $SAR/v1/upgrade                      # update an empty Linux server
+curl -s -H "$AUTH" -X POST $SAR/v1/upgrade                      # update an empty server
 ```
 
 Push a job:

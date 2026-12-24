@@ -563,7 +563,7 @@ function detail(s) {
     <button type="button" data-desktop="control">${esc(T.desktop_control)}</button>` : ""}
     ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
     ${h ? `<button type="button" data-drain="${h.draining ? "false" : "true"}" data-machine="${id}">${esc(h.draining ? T.resume : T.pause)}</button>` : ""}
-    ${admin ? `<button type="button" data-upgrade="1" title="${esc(onWindows(s) ? T.upgrade_windows_title : T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, state.version) : T.upgrade)}</button>` : ""}
+    ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, state.version) : T.upgrade)}</button>` : ""}
     ${panel("tools-card", T.image_pull)}
     ${admin ? panel("server-admin-card", T.server_admin) : ""}
     <button type="button" data-edit="${id}">${esc(T.edit_server)}</button>
@@ -1144,7 +1144,7 @@ function serverCard(s) {
     <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd>
     ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>
     <dt>${esc(T.state)}</dt><dd>${esc(`${fmt(T.profile, s.health.machine?.profile ?? "–")} · ${fmt(T.mode, s.health.mode ?? "–")}`)}</dd>` : ""}
-    ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(T.upgrade_failed, clock(s.health.upgrade_failed_at)))}</dd>` : ""}
+    ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(onWindows(s) ? T.upgrade_failed_windows : T.upgrade_failed, clock(s.health.upgrade_failed_at)))}</dd>` : ""}
     ${s.health ? hostLines(s.diagnostics, s.diagnostics_failed) : ""}</dl></div>`;
 }
 
@@ -1291,19 +1291,20 @@ document.addEventListener("click", async (event) => {
     flash(r.ok ? fmt(draining ? T.paused_ok : T.resumed_ok, server) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 800);
   } else if (d.upgrade) {
-    // A Windows server updates at the machine: its line, to copy (0.3.13).
-    if (onWindows(state.servers.find((s) => s.name === selected))) {
-      if (!(await ask({ text: fmt(T.upgrade_windows, shownName(selected)), details: WINDOWS_LINE, ok: T.upgrade_windows_copy }))) return;
-      try { await navigator.clipboard.writeText(WINDOWS_LINE); flash(T.upgrade_windows_copied); } catch (_) { flash(WINDOWS_LINE, "warn"); }
-      return;
-    }
     // 0.2.68: the server updates itself, on an idle machine only.
-    if (!(await ask({ text: fmt(T.confirm_upgrade, shownName(selected)), ok: T.upgrade }))) return;
+    const windows = onWindows(state.servers.find((s) => s.name === selected)), name = shownName(selected);
+    if (!(await ask({ text: fmt(T.confirm_upgrade, name), ok: T.upgrade }))) return;
     el.disabled = true;
     const r = await call("/api/upgrade", { name: selected });
     const a = r.data.answer || {};
     if (r.ok && a.started) flash(fmt(T.upgrade_started, selected, a.version, a.latest));
     else if (r.ok) flash(fmt(T.upgrade_current, selected, a.latest));
+    // A Windows server before 0.3.14 updates at the machine: its line, to copy.
+    else if (windows && (a.code === "UPGRADE_UNAVAILABLE" || r.data.status === 404)) {
+      if (await ask({ text: fmt(T.upgrade_windows, name), details: WINDOWS_LINE, ok: T.upgrade_windows_copy })) {
+        try { await navigator.clipboard.writeText(WINDOWS_LINE); flash(T.upgrade_windows_copied); } catch (_) { flash(WINDOWS_LINE, "warn"); }
+      }
+    }
     // A server before 0.2.68 has no such route.
     else if ([404, 405, 501].includes(r.data.status)) flash(fmt(T.upgrade_old, selected), "warn");
     else if (a.code === "JOBS_RUNNING") flash(fmt(T.upgrade_busy, selected, a.running), "warn");

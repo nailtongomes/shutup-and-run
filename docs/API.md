@@ -27,7 +27,7 @@ On a server (`resource_profile = "server"`) also:
 | `POST /v1/repeats/{id}/run`, `PATCH`, `DELETE /v1/repeats/{id}` | Start one now, change it in place, end it. |
 | `POST /v1/maintenance/cleanup` | Clean images, containers and logs now, with no job running; on a Windows server, old temporary files too. |
 | `GET /v1/diagnostics`, `GET /v1/admin/checks` | The host itself; the week's capacity and cleanups. |
-| `POST /v1/upgrade` | Update a Linux server to the newest release, with no job running. |
+| `POST /v1/upgrade` | Update the server to the newest release, with no job running. |
 
 ## A task
 

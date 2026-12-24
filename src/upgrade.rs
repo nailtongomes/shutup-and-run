@@ -9,7 +9,9 @@
 //! gets the new binary and its services started again. The script has the
 //! rules; this command adds none of its own.
 //!
-//! On Windows and on a phone the update is their own install line, which
+//! On a Windows server (0.3.14) it is that server's install line, run by a
+//! task of its own, since `install.ps1` ends every process of this .exe. On
+//! a client's PC and on a phone the update is their own install line, which
 //! this prints.
 
 use std::process::{Command, ExitCode, Stdio};
@@ -42,8 +44,9 @@ shutup-and-run upgrade [--check] [--force] [--script FILE] [--bin FILE]
     --force   run the update even when this is the newest release
     --script  run this install.sh instead of the one on main
     --bin     install this binary (no download, no version check)
-    On Windows and on a phone it prints their install line, which is the
-    update there."
+    On a Windows server it starts the update as a task and returns; the
+    scripts running end with it. On a client's PC and on a phone it prints
+    their install line, which is the update there."
 }
 
 /// The tag a `releases/latest` redirect names: `.../releases/tag/v0.2.62`.
@@ -74,7 +77,7 @@ fn latest() -> Result<String, String> {
             "--max-time",
             "20",
             "-o",
-            "/dev/null",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
             "-w",
             "%{redirect_url}",
         ])
@@ -135,7 +138,7 @@ pub fn cli(args: &[String]) -> ExitCode {
             }
         }
     }
-    if cfg!(windows) {
+    if cfg!(windows) && !crate::native::here() {
         println!("On Windows the update is the install line, in PowerShell (as the user who installed it):\n  {WINDOWS_LINE}");
         return ExitCode::from(2);
     }
@@ -148,7 +151,8 @@ pub fn cli(args: &[String]) -> ExitCode {
         match latest() {
             Ok(newest) if check => {
                 if newer(&newest, this) {
-                    println!("{this} here; {newest} is the newest: sudo shutup-and-run upgrade");
+                    let sudo = if cfg!(windows) { "" } else { "sudo " };
+                    println!("{this} here; {newest} is the newest: {sudo}shutup-and-run upgrade");
                 } else {
                     println!("{this} here: the newest release");
                 }
@@ -169,6 +173,22 @@ pub fn cli(args: &[String]) -> ExitCode {
     } else if check {
         eprintln!("--check asks GitHub; it does not go with --bin");
         return ExitCode::from(2);
+    }
+    if cfg!(windows) {
+        if bin.is_some() {
+            eprintln!("--bin is for Linux; here the release comes from its address");
+            return ExitCode::from(2);
+        }
+        return match windows::start(script.as_deref()).and_then(|()| windows::run()) {
+            Ok(()) => {
+                println!("the update runs in the background (task {REMOTE_UNIT}); the server answers again in about a minute. What it said: {}", windows::log().display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }
+        };
     }
     if !root() {
         eprintln!("run it as root: sudo shutup-and-run upgrade");
@@ -245,6 +265,7 @@ fn tempfile_dir() -> Result<std::path::PathBuf, String> {
 /// the same `shutup-and-run upgrade`, run by systemd in a unit of its own,
 /// so the restart of the service it causes does not end it. Never the
 /// firewall or the journal's limit: those stay as the install left them.
+/// On a Windows server the unit is a scheduled task of the same name.
 pub const REMOTE_UNIT: &str = "shutup-and-run-upgrade";
 /// How long a remote update holds admission at most: an update that hangs
 /// gives the machine back after this.
@@ -265,10 +286,79 @@ pub enum Remote {
 }
 
 /// Asked before a remote update: a Linux server that `install.sh` made a
-/// systemd service of, run as root, with `systemd-run`; then the newest
-/// release. Blocking (GitHub, up to 20 seconds).
+/// systemd service of, run as root, with `systemd-run`, or a Windows server
+/// that `install.ps1` made a logon task of; then the newest release.
+/// Blocking (GitHub, up to 20 seconds).
 pub fn remote_check() -> Remote {
-    if let Some(why) = remote_unavailable(
+    let unavailable = if cfg!(windows) {
+        windows::unavailable()
+    } else {
+        linux_unavailable()
+    };
+    if let Some(why) = unavailable {
+        return Remote::Unavailable(why);
+    }
+    match latest() {
+        Ok(newest) if newer(&newest, env!("CARGO_PKG_VERSION")) => Remote::Newer(newest),
+        Ok(newest) => Remote::Current(newest),
+        Err(e) => Remote::Unknown(e),
+    }
+}
+
+/// A remote update that has begun.
+pub struct Running(Option<std::process::Child>);
+
+impl Running {
+    pub fn start() -> Result<Self, String> {
+        if cfg!(windows) {
+            return windows::start(None).map(|()| Self(None));
+        }
+        let args = remote_command(&this_exe());
+        Command::new(&args[0])
+            .args(&args[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|child| Self(Some(child)))
+            .map_err(|e| format!("systemd-run: {e}"))
+    }
+
+    /// Waits for it, and says how it ended. One that goes well ends this
+    /// process first. Blocking, `REMOTE_HOLD_SECS` at most on Windows.
+    pub fn wait(self) -> String {
+        match self.0 {
+            Some(mut child) => match child.wait() {
+                Ok(status) => format!("{status}: journalctl -u {REMOTE_UNIT} says why"),
+                Err(e) => e.to_string(),
+            },
+            None => match windows::run().and_then(|()| windows::wait()) {
+                Ok(code) => format!("exit code {code}: {} says why", windows::log().display()),
+                Err(e) => e,
+            },
+        }
+    }
+}
+
+/// A Windows server that starts while its update has not ended: it is the
+/// new release, or the one before, put back. How it ended when it failed, so
+/// that `/health` says so without anybody at the machine. Blocking.
+pub fn failed_since() -> Option<String> {
+    if !cfg!(windows) || !windows::pending() {
+        return None;
+    }
+    match windows::wait() {
+        Ok(code) if code == "0" => None,
+        Ok(code) => Some(format!(
+            "exit code {code}: {} says why",
+            windows::log().display()
+        )),
+        Err(e) => Some(e),
+    }
+}
+
+fn linux_unavailable() -> Option<&'static str> {
+    remote_unavailable(
         cfg!(target_os = "linux") && !crate::android::PHONE,
         root(),
         std::path::Path::new(SERVICE_UNIT).exists(),
@@ -280,14 +370,7 @@ pub fn remote_check() -> Remote {
                 .status()
                 .is_ok_and(|s| s.success())
         },
-    ) {
-        return Remote::Unavailable(why);
-    }
-    match latest() {
-        Ok(newest) if newer(&newest, env!("CARGO_PKG_VERSION")) => Remote::Newer(newest),
-        Ok(newest) => Remote::Current(newest),
-        Err(e) => Remote::Unknown(e),
-    }
+    )
 }
 
 fn remote_unavailable(
@@ -298,7 +381,7 @@ fn remote_unavailable(
 ) -> Option<&'static str> {
     if !linux {
         return Some(
-            "only a Linux server installed by install.sh updates itself when asked: update this one at the machine, with its install line",
+            "only a server installed by install.sh or install.ps1 updates itself when asked: update this one at the machine, with its install line",
         );
     }
     if !unit {
@@ -331,6 +414,138 @@ pub fn remote_command(exe: &str) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect()
+}
+
+/// A Windows server's update: `install.ps1` from `main`, the line's own
+/// update with its rollback, run by a task with no trigger, as the user of
+/// the server. A child of the server would end with it.
+mod windows {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    const SCRIPT_URL: &str =
+        "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1";
+    /// The logon task `install.ps1` makes.
+    const SERVER_TASK: &str = "shutup-and-run-server";
+
+    fn dir() -> PathBuf {
+        crate::native::data_dir().join("upgrade")
+    }
+
+    /// What the last update printed. No secret: `install.ps1` prints none.
+    pub fn log() -> PathBuf {
+        dir().join("upgrade.log")
+    }
+
+    pub fn unavailable() -> Option<&'static str> {
+        let task = Command::new("schtasks.exe")
+            .args(["/Query", "/TN", SERVER_TASK])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        (!task || !crate::native::config_path().exists()).then_some(
+            "no logon task of install.ps1 here (shutup-and-run-server): update it at the machine, with its install line",
+        )
+    }
+
+    /// What the task runs. The names are its folder's own (`%~dp0`), so no
+    /// path is written in it. `SHUTUP_AND_RUN_*` of the user's environment
+    /// would change what the machine is: cleared, less where the release is.
+    pub fn batch(script: Option<&str>, release: Option<&str>) -> Result<String, String> {
+        for value in [script, release].into_iter().flatten() {
+            if value.contains(['"', '%', '\r', '\n']) {
+                return Err(format!("not a name this can use: {value}"));
+            }
+        }
+        let fetch = match script {
+            Some(path) => format!("copy /y \"{path}\" install.ps1 >upgrade.log 2>&1"),
+            None => format!("curl.exe -fsSL --retry 3 --connect-timeout 20 -o install.ps1 {SCRIPT_URL} >upgrade.log 2>&1"),
+        };
+        let release = release.map_or(String::new(), |url| {
+            format!("set \"SHUTUP_AND_RUN_EXE_URL={url}\"\n")
+        });
+        Ok(format!(
+            "@echo off\n\
+             cd /d \"%~dp0\"\n\
+             for /f \"delims==\" %%v in ('set SHUTUP_AND_RUN_ 2^>nul') do set \"%%v=\"\n\
+             {release}{fetch}\n\
+             if errorlevel 1 goto end\n\
+             powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"$ProgressPreference = 'SilentlyContinue'; & .\\install.ps1\" >>upgrade.log 2>&1 <nul\n\
+             :end\n\
+             >done echo %ERRORLEVEL%\n"
+        )
+        .replace('\n', "\r\n"))
+    }
+
+    /// Writes what the task runs. Quick: the download is the task's.
+    pub fn start(script: Option<&str>) -> Result<(), String> {
+        let script = script
+            .map(|path| std::path::absolute(path).map(|p| p.display().to_string()))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let release = std::env::var("SHUTUP_AND_RUN_EXE_URL").ok();
+        let batch = batch(script.as_deref(), release.as_deref())?;
+        let dir = dir();
+        let said = |e: std::io::Error| format!("{}: {e}", dir.display());
+        std::fs::create_dir_all(&dir).map_err(said)?;
+        let _ = std::fs::remove_file(dir.join("done"));
+        std::fs::write(dir.join("run.cmd"), batch).map_err(said)
+    }
+
+    /// Registers the task, with no trigger, and runs it.
+    pub fn run() -> Result<(), String> {
+        // The path goes in the environment: a user's name may hold a quote.
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $a = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\\conhost.exe') \
+                -Argument ('--headless cmd.exe /d /c \"\"' + $env:SAR_UPGRADE + '\"\"'); \
+             $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries \
+                -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds {REMOTE_HOLD_SECS}); \
+             Register-ScheduledTask -TaskName {REMOTE_UNIT} -Action $a -Settings $s -RunLevel Limited -Force | Out-Null; \
+             Start-ScheduledTask -TaskName {REMOTE_UNIT}"
+        );
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("SAR_UPGRADE", dir().join("run.cmd"))
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("powershell.exe: {e}"))?;
+        match out.status.success() {
+            true => Ok(()),
+            false => Err(format!(
+                "the task {REMOTE_UNIT} did not start: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+        }
+    }
+
+    /// An update began in the last `REMOTE_HOLD_SECS` and has not ended.
+    pub fn pending() -> bool {
+        let began = std::fs::metadata(dir().join("run.cmd")).and_then(|m| m.modified());
+        !dir().join("done").exists()
+            && began.is_ok_and(|at| {
+                at.elapsed()
+                    .is_ok_and(|ago| ago.as_secs() < REMOTE_HOLD_SECS as u64)
+            })
+    }
+
+    /// The exit code the task left, once it did.
+    pub fn wait() -> Result<String, String> {
+        let done = dir().join("done");
+        for _ in 0..REMOTE_HOLD_SECS / 2 {
+            if let Some(code) = std::fs::read_to_string(&done)
+                .ok()
+                .filter(|code| !code.trim().is_empty())
+            {
+                return Ok(code.trim().to_string());
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        Err("the update did not end in time".into())
+    }
 }
 
 /// This program's path, as `/proc/self/exe` names it: after an install
@@ -391,7 +606,7 @@ mod tests {
         assert_eq!(remote_unavailable(true, true, true, ok), None);
         assert!(remote_unavailable(false, true, true, ok)
             .unwrap()
-            .contains("Linux"));
+            .contains("install.ps1"));
         assert!(remote_unavailable(true, true, false, ok)
             .unwrap()
             .contains("systemd service"));
@@ -401,6 +616,26 @@ mod tests {
         assert!(remote_unavailable(true, true, true, || false)
             .unwrap()
             .contains("systemd-run"));
+    }
+
+    #[test]
+    fn a_windows_servers_update_is_its_line_with_no_setting_of_the_users() {
+        let batch = windows::batch(None, None).unwrap();
+        let lines: Vec<_> = batch.split("\r\n").collect();
+        let at = |what: &str| lines.iter().position(|l| l.contains(what)).unwrap();
+        assert!(at("do set \"%%v=\"") < at("curl.exe"));
+        assert!(at("curl.exe") < at("goto end") && at("goto end") < at("& .\\install.ps1"));
+        assert!(batch.contains("/main/scripts/install.ps1 >upgrade.log"));
+        // `echo 0>done` would be a redirection of handle 0.
+        assert!(batch.ends_with(">done echo %ERRORLEVEL%\r\n"), "{batch}");
+        assert!(!batch.contains("EXE_URL"));
+        let batch = windows::batch(Some(r"C:\a b\i.ps1"), Some("http://127.0.0.1/x")).unwrap();
+        assert!(batch.contains("copy /y \"C:\\a b\\i.ps1\" install.ps1"));
+        assert!(batch.contains("set \"SHUTUP_AND_RUN_EXE_URL=http://127.0.0.1/x\"\r\n"));
+        for bad in ["a\"b", "%PATH%", "a\nb"] {
+            assert!(windows::batch(Some(bad), None).is_err());
+            assert!(windows::batch(None, Some(bad)).is_err());
+        }
     }
 
     #[test]

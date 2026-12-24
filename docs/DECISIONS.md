@@ -1771,3 +1771,23 @@ now** removed only what was the worker's own.
 
 The cost: a folder one program touches every day keeps its old files, and what
 needs an administrator (`C:\Windows\Temp`) stays.
+
+## A Windows server updates itself when asked (0.3.14)
+
+Entering each VM to paste a line was most of the work of a release. The decision
+of 0.2.68 left Windows out; the owner asked for it.
+
+- **The same request, the same rules:** `POST /v1/upgrade` with the token, on an
+  empty server, choosing nothing. It runs `install.ps1` from `main`, the update of
+  the machine's own line, with its checksum and its rollback.
+- **In a scheduled task with no trigger.** `install.ps1` ends every process of the
+  `.exe`, the server first, and its task's children with it. A task of its own
+  stands where the systemd unit does on Linux. It needs no administrator.
+- **The user's `SHUTUP_AND_RUN_*` are cleared**, so an update never changes what
+  the machine is, nor asks for an administrator to repair a desktop.
+- **A failure is told by the release that came back.** The task leaves its exit
+  code in a file; a server that starts while an update has not ended reads it, and
+  `/health` has `upgrade_failed_at`.
+
+The cost: a server before 0.3.14 is updated once by hand. If neither release
+starts, somebody enters by the hypervisor, as with the line.

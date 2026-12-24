@@ -466,6 +466,44 @@ jobs:
             $third = @(Servers)
             if ($third.Count -ne 1 -or $third[0].ProcessId -eq $second[0].ProcessId) { throw "--apply did not restart the one server" }
 
+            # The server updates itself (0.3.14): asked by its API, the newest
+            # release or not, never "unavailable"; then the update itself, in
+            # its task, from this checkout and the local release.
+            $asked = (& curl.exe -s -X POST -H "Authorization: Bearer $token" http://127.0.0.1:18787/v1/upgrade) -join ""
+            if ($asked -notmatch '"started":false|UPGRADE_UNKNOWN') { throw "POST /v1/upgrade said: $asked" }
+            $upgrade = Join-Path (Split-Path $config) "upgrade"
+            function Updated([string]$Script) {
+              & $installed upgrade --force --script $Script | Out-Host
+              if ($LASTEXITCODE -ne 0) { throw "upgrade exited $LASTEXITCODE" }
+              for ($i = 0; -not (Test-Path "$upgrade\done"); $i++) {
+                if ($i -ge 180) { Get-Content "$upgrade\upgrade.log" -ErrorAction SilentlyContinue; throw "the update did not end" }
+                Start-Sleep -Seconds 1
+              }
+              Start-Sleep -Seconds 1
+              Get-Content "$upgrade\upgrade.log" | Out-Host
+              return "$(Get-Content "$upgrade\done")".Trim()
+            }
+            # A setting of the user's that an update must not take.
+            [Environment]::SetEnvironmentVariable("SHUTUP_AND_RUN_API_TOKEN", "not-this-token-0123456789abcdef", "User")
+            try { $code = Updated "scripts\install.ps1" } finally { [Environment]::SetEnvironmentVariable("SHUTUP_AND_RUN_API_TOKEN", $null, "User") }
+            if ($code -ne "0") { throw "the update by its task ended with $code" }
+            if ((Health) -ne "200") { throw "the update by its task did not keep the token" }
+            $fourth = @(Servers)
+            if ($fourth.Count -ne 1 -or $fourth[0].ProcessId -eq $third[0].ProcessId) { throw "the update by its task did not restart the one server" }
+            # One that fails after it ended the server: the release before it
+            # is back, and says so.
+            $broken = Join-Path $rel "broken.ps1"
+            (Get-Content -Raw scripts\install.ps1) -replace '(?m)^( +Install-Server)\s*$', '$1; throw "made to fail"' | Set-Content -Encoding ascii $broken
+            if ((Get-Content -Raw $broken) -notmatch "made to fail") { throw "the broken script is not broken" }
+            $code = Updated $broken
+            if ($code -eq "0") { throw "an update made to fail ended with 0" }
+            for ($i = 0; $i -lt 60; $i++) {
+              $health = & curl.exe -s -H "Authorization: Bearer $token" http://127.0.0.1:18787/health | ConvertFrom-Json
+              if ($health.upgrade_failed_at) { break }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $health.upgrade_failed_at) { throw "the server that came back does not say the update failed" }
+
             # The cleanup takes the user's old temporary files (0.3.14): an old
             # folder goes, one with something new or something open stays.
             $temp = Join-Path $env:LOCALAPPDATA "Temp"

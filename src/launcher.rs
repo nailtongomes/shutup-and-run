@@ -770,8 +770,8 @@ impl Launcher {
         let shortage = self.shortage_for(None, &machine);
         let mut health = json!({
             "profile": crate::status::Limits::of(&self.settings).profile,
-            // 0.3.13: `windows` for a Windows server, which updates at the
-            // machine (`UPGRADE_UNAVAILABLE`).
+            // 0.3.13: `windows` for a Windows server, which before 0.3.14
+            // updates at the machine (`UPGRADE_UNAVAILABLE`).
             "os": self.settings.worker_os,
             "cpus": inner.cpus,
             "load1": inner.load1,

@@ -47,7 +47,8 @@ No PowerShell, com o usuário que fica logado. Sem `sudo`.
 | Pausar e voltar | `shutup-and-run pause --for 2h` · `shutup-and-run resume` |
 | Mudar as vagas | `shutup-and-run config set max_slots 2 --apply` |
 | Mudar os scripts permitidos | `shutup-and-run config set allowlist https://scripts.example.com/rpa/ --apply` |
-| Atualizar | a linha abaixo, com o servidor vazio: ela encerra os scripts que rodam |
+| Atualizar | **Atualizar** no monitor, ou `shutup-and-run upgrade`, com o servidor vazio: encerra os scripts que rodam |
+| Atualizar um anterior à 0.3.14 | a linha abaixo, uma vez |
 
 ```powershell
 irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
@@ -139,7 +140,7 @@ curl -s -H "$AUTH" -X DELETE $SAR/v1/jobs/ID                    # cancela
 curl -s -H "$AUTH" $SAR/v1/repeats                              # repetições e agendas
 curl -s -H "$AUTH" -X POST $SAR/v1/repeats/ID/run               # inicia uma repetição agora
 curl -s -H "$AUTH" -X POST -d '{"draining":true}'  $SAR/v1/drain   # pausa (false retoma)
-curl -s -H "$AUTH" -X POST $SAR/v1/upgrade                      # atualiza um servidor Linux vazio
+curl -s -H "$AUTH" -X POST $SAR/v1/upgrade                      # atualiza um servidor vazio
 ```
 
 Enviar uma tarefa:
