@@ -1836,3 +1836,25 @@ was dropped, since none was reported as passed.
   **Resume** always wins.
 - **Six hours** is the default `max_timeout_secs` of a job. A server whose jobs
   may run longer is given back without the update, rather than held for days.
+
+## What a stress test of the Windows server changed (0.3.16)
+
+A script that pushes hundreds of jobs, floods the log, sends hostile arguments
+and kills the server found four things.
+
+- **An ended job is no longer starting.** Each start held one of the five
+  `max_starting` turns for 20 seconds even when the job was over in one: 4 slots
+  of one-second scripts ran 25 a minute, and 930 without the limit. The turn is
+  now given back when the job ends. A browser that stays open still counts for
+  its 20 seconds, which is what the limit is for.
+- **A batch file's arguments are quoted for `cmd`.** They were passed to `cmd.exe
+  /c` quoted as for any program, and a `&` in one began a command: a job could
+  run what is not on the allowlist. The standard library knows the rules of
+  `cmd`, so it runs the file. The cost: an argument with a space or a symbol
+  arrives in quotes, and a script that compared `%1` must use `%~1`.
+- **The output of a script is 1 MiB of memory, not a file.** The file had no
+  limit, so a loop filled the disk, and a crash left it behind. Only its end was
+  ever kept.
+- **Python prints at once and in UTF-8.** Into a pipe it held its lines until it
+  ended, so the live log was empty, and wrote accents in the Windows code page.
+  `PYTHONUTF8` was not used: it would also change how the script reads its files.

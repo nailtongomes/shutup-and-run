@@ -288,7 +288,8 @@ impl std::fmt::Display for KeyBusy {
 }
 
 /// How long a started container still counts as starting, for
-/// `max_starting`: a browser's first seconds are the heaviest. A constant.
+/// `max_starting`: a browser's first seconds are the heaviest. Less for a
+/// job that ends sooner. A constant.
 pub const STARTING_SECS: u64 = 20;
 
 /// The machine's own counters since the process started, for `/metrics`:
@@ -411,6 +412,8 @@ pub struct Launcher {
     /// One permit per job allowed to be starting (`max_starting`). None:
     /// no limit.
     starts: Option<Arc<tokio::sync::Semaphore>>,
+    /// The permits held, by job.
+    permits: std::sync::Mutex<HashMap<String, tokio::sync::OwnedSemaphorePermit>>,
     counters: std::sync::Mutex<Counters>,
     /// Images asked for with `POST /v1/images/pull` since the process
     /// started, by name: one pull each at a time.
@@ -507,6 +510,7 @@ impl Launcher {
             starts: settings
                 .max_starting
                 .map(|n| Arc::new(tokio::sync::Semaphore::new(n))),
+            permits: std::sync::Mutex::new(HashMap::new()),
             counters: std::sync::Mutex::new(Counters::default()),
             prepares: std::sync::Mutex::new(HashMap::new()),
             seen_images: tokio::sync::Mutex::new(HashMap::new()),
@@ -1990,7 +1994,8 @@ impl Launcher {
     }
 
     /// Waits for a permit of `max_starting`, or for a stop asked meanwhile.
-    /// The permit is held until `STARTING_SECS` after the container started.
+    /// The permit is held until `STARTING_SECS` after the container started,
+    /// or until the job ends, if sooner.
     async fn start_permit(&self, id: &str) -> Option<tokio::sync::OwnedSemaphorePermit> {
         let starts = self.starts.as_ref()?;
         loop {
@@ -2006,14 +2011,25 @@ impl Launcher {
         }
     }
 
+    /// The job no longer counts for `max_starting`.
+    fn release_start(&self, id: &str) {
+        self.permits.lock().expect("permits").remove(id);
+    }
+
     async fn pull_and_start(
-        &self,
+        self: &Arc<Self>,
         id: String,
         mut spec: StartSpec,
         timeout: u64,
         accepted: std::time::Instant,
     ) {
-        let permit = self.start_permit(&id).await;
+        // Kept where the job's end finds it, before anything can end.
+        if let Some(permit) = self.start_permit(&id).await {
+            self.permits
+                .lock()
+                .expect("permits")
+                .insert(id.clone(), permit);
+        }
         let stopped_early = self.stops.lock().await.contains(&id);
         // A pull that hangs would hold the slot forever. Its limit is its
         // own, not the job's: a short job of a big image on a slow line still
@@ -2117,10 +2133,14 @@ impl Launcher {
         }
         self.starting.lock().await.remove(&id);
         // A started container keeps its permit for its first seconds.
-        if let (Some(permit), None) = (permit, failure) {
+        if failure.is_some() {
+            self.release_start(&id);
+        } else if self.permits.lock().expect("permits").contains_key(&id) {
+            let launcher = self.clone();
+            let id = id.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(STARTING_SECS)).await;
-                drop(permit);
+                launcher.release_start(&id);
             });
         }
         // A stop asked between the pull and the start.
@@ -2275,6 +2295,7 @@ impl Launcher {
         crate::certificate::unstage(&self.settings, id);
         match self.store.finish(id, ended, code, reason, &logs) {
             Ok(Some(job)) => {
+                self.release_start(id);
                 if self.settings.server {
                     self.worker.ended(ended, &job);
                 }
@@ -4794,6 +4815,19 @@ mod tests {
         let third = launcher.job(&ids[2], false).await.unwrap().unwrap();
         assert_eq!(third.reason.as_deref(), Some(REASON_LAUNCHER));
         assert_eq!(mock.pulls().await.len(), 2);
+
+        // One of the two ends in its first seconds: its turn goes to the
+        // next job at once.
+        assert!(launcher.starts_full());
+        launcher.on_exit(&ids[0], 0).await;
+        assert!(!launcher.starts_full());
+        launcher.launch(job("alpine", None)).await.unwrap();
+        let m = mock.clone();
+        eventually("a third pull", move || {
+            let m = m.clone();
+            Box::pin(async move { m.pulls().await.len() == 3 })
+        })
+        .await;
 
         // Without the setting nothing waits.
         let (launcher, mock) = harness_with(5, |_| {});
