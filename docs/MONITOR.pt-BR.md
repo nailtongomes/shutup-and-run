@@ -41,8 +41,11 @@ No servidor Windows que tem uma pasta de scripts definida ([passo a passo](runbo
 - **Salvar comando** guarda o script, os argumentos, os servidores e uma nota com um nome, neste monitor. Da próxima vez ele aparece em **Comandos salvos**.
 - **Mais opções** leva o pedido para **Empurrar tarefa**, para repetir em horários, usar variáveis ou limites.
 - **Baixar um script para a pasta** recebe qualquer endereço que o servidor alcance (no GitHub, o do botão **Raw**) e grava o script na pasta de cada servidor marcado. **Desfazer**, na lista, volta para a versão anterior.
+- **Arquivos gerados pelos scripts** lista os arquivos mais novos de uma pasta que a máquina libera e baixa um de cada vez (0.3.17). Fica desligado até você informar a pasta na própria máquina ([SERVER.md](SERVER.md#the-files-its-scripts-leave-0317)).
 
 O script começa na hora, com o usuário logado na máquina. Cancelar, histórico e log são os de qualquer tarefa. Links de cliente e agentes de IA não têm acesso.
+
+**Reiniciar a máquina** (0.3.17), no cartão de um servidor Windows que ligou essa opção, reinicia a VM quando ela esvazia e a retoma quando ela volta ([SERVER.md](SERVER.md#restarting-the-machine-from-the-monitor-0317)).
 
 ## Relays de internet
 

@@ -3119,3 +3119,47 @@ fn a_saved_command_keeps_its_note_and_servers_and_an_old_template_reads_as_befor
     assert!(command(json!(["../x\n"]), "").is_err());
     assert!(command(json!([]), &"x".repeat(301)).is_err());
 }
+
+/// 0.3.17: a file goes through whole, under its own name's encoding, and a
+/// refusal is the JSON of any other call, with its next step.
+#[tokio::test]
+async fn a_file_of_a_server_passes_through_and_a_refusal_says_the_next_step() {
+    use axum::extract::Query;
+    let body: Vec<u8> = (0..300_000u32).map(|n| n as u8).collect();
+    let given = body.clone();
+    let file = move |Query(q): Query<BTreeMap<String, String>>| {
+        let given = given.clone();
+        async move {
+            if q["name"] == "a/ção & 1.csv" {
+                return given.into_response();
+            }
+            let said = json!({"error": "no such file", "code": "OUTPUT_NOT_FOUND"});
+            (StatusCode::NOT_FOUND, Json(said)).into_response()
+        }
+    };
+    let app = axum::Router::new().route("/v1/outputs/file", axum::routing::get(file));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let monitor = Monitor::open(&temp_dir("outputs"), None).unwrap();
+    let app = router(monitor);
+    let add = json!({"name": "s1", "url": url, "token": TOKEN});
+    answer(&app, local("POST", "/api/servers", Some(add))).await;
+    let ask = |file: &str| {
+        let body = json!({"name": "s1", "file": file});
+        local("POST", "/api/outputs/file", Some(body))
+    };
+    let got = app.clone().oneshot(ask("a/ção & 1.csv")).await.unwrap();
+    assert_eq!(got.headers()["content-type"], "application/octet-stream");
+    assert_eq!(got.headers()["content-disposition"], "attachment");
+    let got = axum::body::to_bytes(got.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(got == body, "{} bytes", got.len());
+    let (_, refused) = answer(&app, ask("gone.csv")).await;
+    assert_eq!(
+        (&refused["ok"], &refused["status"]),
+        (&json!(false), &json!(404))
+    );
+    assert!(refused["hint"].is_string(), "{refused}");
+}

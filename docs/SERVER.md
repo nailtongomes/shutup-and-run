@@ -652,6 +652,31 @@ shutup-and-run config set local_scripts C:\robos\scripts --apply
 
 In the monitor it is **Scripts** on the server's card ([MONITOR.md](MONITOR.md#scripts-of-a-windows-server)).
 
+### The files its scripts leave (0.3.17)
+
+A report or a spreadsheet a script wrote can be downloaded from the monitor, with no remote desktop. Name one folder, at the VM:
+
+```powershell
+shutup-and-run config set local_outputs C:\robos\output --apply
+```
+
+- **Off until you set it, and set only there.** Whoever holds the server's token then reads every file in that folder, so have the scripts write in it only what may leave the machine: these files often carry a client's data. It cannot be a drive's root, a network share, or a folder that holds the server's own config and history.
+- **Read only.** `GET /v1/outputs` lists the 200 newest files, four folders deep; `GET /v1/outputs/file?name=fiscal/report.xlsx` gives one, up to 100 MiB. Nothing deletes, renames or writes there. A name that leaves the folder, a link that does, hidden files and Windows' device names are not found.
+- **Where:** **Scripts** on the server's card, **Files its scripts left**. The web panel keeps no copy. The log says a file was given and its size, never its name. Client links and AI agents see none of this.
+
+### Restarting the machine from the monitor (0.3.17)
+
+```powershell
+shutup-and-run config set remote_restart true --apply
+```
+
+With it, the server's card has **Restart machine** (`POST /v1/restart`). It is off until you set it at the VM.
+
+- **When it empties.** The monitor pauses the server, waits for its jobs to end (6 hours at most), restarts the machine and resumes it when it answers again. The server itself refuses while a job runs (`409` `JOBS_RUNNING`).
+- **Only when it comes back by itself.** Without Windows' automatic logon it is refused (`WINDOWS_NO_AUTOLOGON`): the server starts at logon, and nobody would be there.
+- **It closes everything.** Windows closes every program open there, unsaved work included. Updates of Windows that wait for a restart may be installed on the way; the monitor waits up to 45 minutes.
+- On Windows Server, a user who is not an administrator may not restart the machine: `RESTART_REFUSED` says what to change. There is no remote shutdown.
+
 ### Temporary files (0.3.14)
 
 Browsers, drivers and packed Python programs leave gigabytes in the user's `Temp`. The cleanup of a Windows server, by itself inside `cleanup_hours` or with **Clean now**, also deletes them:

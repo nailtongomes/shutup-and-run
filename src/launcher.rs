@@ -680,6 +680,12 @@ impl Launcher {
             .map_err(|err| LaunchError::Unavailable(err.to_string()))
     }
 
+    /// What the hold was for did not begin: jobs start again now.
+    pub fn release_hold(&self) {
+        self.upgrading_until
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The update ended without ending this process (it failed, or changed
     /// nothing): jobs start again, and `/health` says when and `why`.
     pub fn release_upgrade(&self, why: &str) {

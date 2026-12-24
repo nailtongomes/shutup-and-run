@@ -180,6 +180,12 @@ pub struct Settings {
     /// The folder of a Windows server's own scripts that a job may run by
     /// name, `local:NAME` (`src/local.rs`). None: no job does.
     pub local_scripts: Option<PathBuf>,
+    /// The one folder whose files the token's holder may list and take
+    /// (`src/outputs.rs`, 0.3.17). None: no file leaves the machine.
+    pub local_outputs: Option<PathBuf>,
+    /// The token's holder may restart the machine when it is empty
+    /// (`src/restart.rs`, 0.3.17). Off by default.
+    pub remote_restart: bool,
     /// The program that runs a `.py` script. Default: `python`, on the PATH.
     pub python: String,
     /// Server only: when the cleanup of what no job uses runs by itself,
@@ -294,6 +300,8 @@ struct FileConfig {
     cleanup_hours: Option<String>,
     scripts_dir: Option<String>,
     local_scripts: Option<String>,
+    local_outputs: Option<String>,
+    remote_restart: Option<bool>,
     python: Option<String>,
     min_idle_secs: Option<u64>,
     lend_hours: Option<String>,
@@ -879,6 +887,27 @@ impl Settings {
             .map(|text| crate::local::folder(&text))
             .transpose()
             .map_err(ConfigError)?;
+        let remote_restart = file.remote_restart.unwrap_or(false);
+        if !scripts && (file.local_outputs.is_some() || remote_restart) {
+            return Err(ConfigError(
+                "local_outputs and remote_restart are for a Windows server: resource_profile server on the Windows .exe".into(),
+            ));
+        }
+        let local_outputs = file
+            .local_outputs
+            .map(|text| crate::local::folder_of("local_outputs", &text))
+            .transpose()
+            .map_err(ConfigError)?;
+        // The token and the jobs' history are never a file to download.
+        let within = |folder: &Path| {
+            let text = |path: &Path| path.to_string_lossy().replace('\\', "/").to_lowercase();
+            Path::new(&text(&history_dir)).starts_with(text(folder))
+        };
+        if local_outputs.as_deref().is_some_and(within) {
+            return Err(ConfigError(
+                "local_outputs holds the server's own files: name a folder with only what the scripts leave".into(),
+            ));
+        }
         let desktop_view = file.desktop_view.unwrap_or(false);
         let desktop_password = file.desktop_password.unwrap_or_default();
         if !scripts && (desktop_view || !desktop_password.is_empty()) {
@@ -939,6 +968,8 @@ impl Settings {
             cleanup_hours,
             scripts,
             local_scripts,
+            local_outputs,
+            remote_restart,
             scripts_dir: scripts_dir
                 .map(PathBuf::from)
                 .unwrap_or_else(|| history_dir.join("scripts")),
@@ -1101,6 +1132,8 @@ pub const KEYS: &[Key] = &[
     key("scripts_dir", Kind::Text, OnPage::No),
     // What a job may run of this machine's own: at a terminal only.
     key("local_scripts", Kind::Text, OnPage::No),
+    key("local_outputs", Kind::Text, OnPage::No),
+    key("remote_restart", Kind::Bool, OnPage::No),
     key("python", Kind::Text, OnPage::No),
     key("min_idle_secs", Kind::Int, OnPage::Open),
     key("lend_hours", Kind::Text, OnPage::Open),
@@ -2231,6 +2264,15 @@ mod tests {
         )
         .unwrap();
         assert!(own.local_scripts.is_some());
+        assert_eq!((own.local_outputs, own.remote_restart), (None, false));
+        let more = "local_outputs = 'C:/robos/saida'\nremote_restart = true";
+        let more =
+            Settings::from_toml_and_env(&format!("{base}{list}\n{more}"), &env(&[])).unwrap();
+        assert!(more.local_outputs.is_some() && more.remote_restart);
+        for bad in ["local_outputs = 'C:/'", "local_outputs = '//nas/x'"] {
+            let text = format!("{base}{list}\n{bad}");
+            assert!(Settings::from_toml_and_env(&text, &env(&[])).is_err());
+        }
         assert!(Settings::from_toml_and_env(
             &format!("{base}{list}\nlocal_scripts = 'C:/'"),
             &env(&[])

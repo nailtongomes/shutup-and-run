@@ -17,6 +17,11 @@ Três listas, por tipo de máquina. Teste só a que você usa; o número no tít
 - [ ] Um script que escreve uma linha e para numa janela aberta gera o aviso em 15 minutos.
 - [ ] O mesmo script pedido duas vezes na mesma VM: a segunda é recusada com o log da primeira; com a opção marcada, as duas rodam.
 - [ ] **Baixar um script para a pasta** com o endereço do botão **Raw** do GitHub, fora da lista de permitidos.
+- [ ] `local_outputs` numa pasta com um `.xlsx` aberto no Excel: a lista mostra, e o download vem ou diz para fechar o programa.
+- [ ] Baixar um arquivo de uns 80 MiB pelo relay, no painel web: chega inteiro.
+- [ ] `remote_restart` com logon automático: **Reiniciar a máquina** com um script rodando espera, reinicia, e a VM volta a receber tarefas sozinha.
+- [ ] O mesmo numa VM com Windows Server e usuário comum: a lista mostra `RESTART_REFUSED` e o próximo passo, e a VM volta a receber tarefas.
+- [ ] O mesmo sem logon automático: recusado, e nada reinicia.
 
 ## 0.3.16: os scripts da própria VM
 

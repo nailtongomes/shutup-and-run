@@ -837,6 +837,106 @@ async fn a_script_is_fetched_to_the_folder_and_undone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// 1e. The files scripts leave, and the machine's restart (0.3.17): both off
+// until the machine's own config says otherwise.
+#[tokio::test]
+async fn a_windows_servers_files_and_restart_are_off_until_set_there() {
+    let base = std::env::temp_dir().join(format!("sar-outputs-api-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join("out");
+    std::fs::create_dir_all(dir.join("fiscal")).unwrap();
+    let big = vec![b'n'; 200_000];
+    std::fs::write(dir.join("fiscal/notas março.csv"), &big).unwrap();
+    std::fs::write(base.join("secret.txt"), "no").unwrap();
+    let env = [
+        ("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server"),
+        ("SHUTUP_AND_RUN_WORKER_OS", "windows"),
+        (
+            "SHUTUP_AND_RUN_ALLOWLIST",
+            "https://scripts.example.com/rpa/",
+        ),
+        ("SHUTUP_AND_RUN_MIN_FREE_MEMORY", "0"),
+        ("SHUTUP_AND_RUN_MIN_FREE_DISK", "0"),
+        (crate::config::TEST_WINDOWS_EXE, ""),
+    ];
+    const FILE: &str = "/v1/outputs/file?name=fiscal/notas%20mar%C3%A7o.csv";
+    let off = machine(2, "", &env);
+    for path in ["/v1/outputs", FILE] {
+        let (status, said) = call(&off.app, "GET", path, Some(TOKEN), vec![]).await;
+        assert_eq!(
+            (status, &said["code"]),
+            (StatusCode::NOT_FOUND, &json!("LOCAL_OUTPUTS_OFF"))
+        );
+    }
+    let restart = |app: Router| async move {
+        let (status, said) = call(&app, "POST", "/v1/restart", Some(TOKEN), vec![]).await;
+        (
+            status,
+            said["code"].as_str().unwrap_or_default().to_string(),
+        )
+    };
+    assert_eq!(
+        restart(off.app.clone()).await,
+        (StatusCode::CONFLICT, "RESTART_OFF".into())
+    );
+    let (_, health) = call(&off.app, "GET", "/health", Some(TOKEN), vec![]).await;
+    assert_eq!(
+        (&health["local_outputs"], &health["remote_restart"]),
+        (&json!(false), &json!(false))
+    );
+
+    let text = format!("local_outputs = '{}'\nremote_restart = true", dir.display());
+    let on = machine(2, &text, &env);
+    for path in ["/v1/outputs", FILE] {
+        let (status, _) = call(&on.app, "GET", path, None, vec![]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (_, found) = call(&on.app, "GET", "/v1/outputs", Some(TOKEN), vec![]).await;
+    assert_eq!(
+        found["files"][0]["name"], "fiscal/notas março.csv",
+        "{found}"
+    );
+    assert_eq!(found["files"][0]["bytes"], big.len());
+    let request = axum::http::Request::builder()
+        .uri(FILE)
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let given = tower::ServiceExt::oneshot(on.app.clone(), request)
+        .await
+        .unwrap();
+    assert_eq!(given.headers()["content-disposition"], "attachment");
+    assert_eq!(given.headers()["x-content-type-options"], "nosniff");
+    let got = axum::body::to_bytes(given.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(got == big, "{} bytes", got.len());
+    for name in [
+        "../secret.txt",
+        "..%2Fsecret.txt",
+        "fiscal",
+        "none.csv",
+        "C:/x",
+    ] {
+        let path = format!("/v1/outputs/file?name={name}");
+        let (status, said) = call(&on.app, "GET", &path, Some(TOKEN), vec![]).await;
+        assert_eq!(
+            (status, &said["code"]),
+            (StatusCode::NOT_FOUND, &json!("OUTPUT_NOT_FOUND")),
+            "{name}"
+        );
+    }
+    // A machine that would wait for a person to sign in is not restarted,
+    // nor one that does not say (this one is not Windows).
+    if crate::ready::read().autologon != Some(true) {
+        assert_eq!(
+            restart(on.app.clone()).await,
+            (StatusCode::CONFLICT, "WINDOWS_NO_AUTOLOGON".into())
+        );
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 // 2. Invalid payloads are rejected, with the documented body.
 #[tokio::test]
 async fn invalid_job_requests_are_rejected() {

@@ -1907,3 +1907,17 @@ then are the other jobs skipped, and the run ends in success, which `wait-ci.sh`
 as before. Anything else, an answer that does not come included, runs everything.
 
 **What it costs.** A test that fails one time in many has one chance to show it, not two.
+
+## Files out of a Windows server, and its restart, only where the machine says so (0.3.17)
+
+**Context.** What still took a remote desktop to a VM was fetching a report a script
+wrote, and restarting Windows for its updates.
+
+**Decision.** Two keys, both set at the machine only and off by default. `local_outputs`
+names one folder whose files the token may read, never write. `remote_restart` lets the
+token restart the machine, only when it is empty and only when Windows signs in by
+itself after. The monitor drives the restart with the list it already had for updates.
+
+**What it costs.** With the first, a token reads files that may hold a client's data, so
+the folder must hold nothing else. With the second, a token can close whatever a person
+left open on that machine. A shutdown was left out: nothing here could turn it on again.
