@@ -396,7 +396,7 @@ async function checkFleet(browser, lang, width) {
         if (reads === 1) await route.fulfill({status:502,contentType:'text/html',body:'<html>temporary proxy failure</html>'});
         else await route.fulfill({json:{ok:true,state:'complete',variables:[{name:'API_KEY',state:'equal'}]}});
       });
-      let windowsTemp = false, troubled = false, updates = [];
+      let windowsTemp = false, troubled = false, updates = [], cleaned = [];
       await page.route('**/api/state?*', async route => {
         const response = await route.fetch({url: wholeUrl(route)});
         const snapshot = await response.json();
@@ -441,7 +441,7 @@ async function checkFleet(browser, lang, width) {
       let cleanups = 0;
       await page.route('**/api/server-admin', async route => {
         const {name, binding, command} = route.request().postDataJSON();
-        assert.equal(name, 'rpa-server');
+        assert.equal(name, cleaned.length ? cleaned.shift() : 'rpa-server');
         assert.ok(binding);
         if (command.action === 'checks') return route.fulfill({json:{ok:true, answer:{
           capacity:{effective_max_slots:4, local_max_slots:8, revision:2},
@@ -528,6 +528,7 @@ async function checkFleet(browser, lang, width) {
       updates = [];
       await page.locator('#updates').waitFor({state:'hidden'});
       const before = cleanups;
+      cleaned = ['rpa-server', 'spare-server'];
       await page.locator('#clean-all').click();
       await page.locator('dialog.ask button[type=submit]').click();
       await page.locator('#clean-all-result').getByText(/^(Cleaned|Limpos): 2/).waitFor();
