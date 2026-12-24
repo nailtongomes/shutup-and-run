@@ -512,6 +512,13 @@
   .server-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
   .server-actions button[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
   .server-facts-line { color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+  /* A name and what it is on the left, its buttons always in sight. */
+  table.scripts {
+    width: 100%;
+    & td { overflow-wrap: anywhere; white-space: normal; }
+    & td:last-child { width: 1%; text-align: right; & button { white-space: nowrap; } }
+    @media (min-width: 641px) { & td:last-child { white-space: nowrap; } }
+  }
   /* The X of every dialog, there while its content scrolls. */
   dialog > .dialog-x {
     position: sticky; top: 0; float: right; z-index: 2; display: grid; place-items: center; width: 32px; height: 32px; min-height: 32px; padding: 0; margin: -6px -6px 0 8px;

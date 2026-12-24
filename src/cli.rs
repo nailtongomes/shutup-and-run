@@ -1632,6 +1632,18 @@ pub async fn base_checks() -> (Found, Option<Settings>) {
     // A Windows server has no Docker: its jobs are scripts (0.2.51).
     if let Some(settings) = settings.as_ref().filter(|s| s.scripts) {
         checks.push(python_check(settings));
+        if let Some(folder) = &settings.local_scripts {
+            let shown = folder.display();
+            checks.push(match crate::local::list(folder) {
+                Ok(found) => check(
+                    "local-scripts",
+                    true,
+                    format!("{} scripts in {shown}", found.scripts.len()),
+                ),
+                Err(err) => soft("local-scripts", false, format!("{shown}: {err}"))
+                    .coded(crate::local::MISSING),
+            });
+        }
         if settings.desktop_view {
             checks.push(match crate::desktop::connect(settings).await {
                 Ok(_) => check(

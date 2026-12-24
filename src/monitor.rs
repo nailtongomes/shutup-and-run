@@ -273,6 +273,12 @@ pub struct Template {
     pub count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// A command for several servers (0.3.16): their names, `server` unset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<String>,
+    /// What it is for, in the person's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// 1 to `max` letters, digits, spaces, '-', '_' or '.'.
@@ -325,6 +331,22 @@ impl Template {
         burst_checked(&self.request, self.count)
             .map_err(|e| format!("template {}: {e}", self.name))?;
         self.server = self.server.filter(|s| !s.trim().is_empty());
+        if self.servers.len() > MAX_SERVERS || self.servers.iter().any(|s| !plain_name(s, 40)) {
+            return Err(format!(
+                "template {}: servers are the names of at most {MAX_SERVERS} servers",
+                self.name
+            ));
+        }
+        self.note = self
+            .note
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+        if self.note.as_ref().is_some_and(|n| n.chars().count() > 300) {
+            return Err(format!(
+                "template {}: the note is at most 300 characters",
+                self.name
+            ));
+        }
         Ok(self)
     }
 }
@@ -1677,6 +1699,7 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/rollout", post(rollout::start))
         .route("/api/rollout/stop", post(rollout::stop))
         .route("/api/server-admin", post(server_admin))
+        .route("/api/scripts", post(scripts))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
         .route("/api/relays", post(save_relay))
@@ -2907,13 +2930,18 @@ async fn relay_server(
             if let Some(code) = code {
                 monitor.mark(&server.name, code, path.to_string());
             }
+            // What the folder of a server's own scripts answers has a next step.
+            let own = body["code"]
+                .as_str()
+                .filter(|code| crate::local::CODES.contains(code));
+            let hint = code.or(own).map(crate::hints::hint);
             let mut answer = Json(json!({
                 "ok": (200..300).contains(&status),
                 "status": status,
                 "answer": body,
                 "error": (!(200..300).contains(&status)).then(|| error_text(&serde_json::to_vec(&body).unwrap_or_default())),
                 "code": code,
-                "hint": code.map(crate::hints::hint),
+                "hint": hint,
             }))
             .into_response();
             answer.extensions_mut().insert(Answered(status));
@@ -3046,6 +3074,19 @@ async fn job_log(State(monitor): State<Arc<Monitor>>, Json(form): Json<JobForm>)
     }
     let path = format!("/v1/jobs/{}?logs=true", form.id);
     relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
+}
+
+/// `GET /v1/scripts` (0.3.16): the scripts a Windows server's own folder has,
+/// when the person opens them. Running one is a push like any other.
+async fn scripts(State(monitor): State<Arc<Monitor>>, Json(form): Json<NameForm>) -> Response {
+    relay(
+        &monitor,
+        &form.name,
+        reqwest::Method::GET,
+        "/v1/scripts",
+        None,
+    )
+    .await
 }
 
 #[derive(Deserialize)]

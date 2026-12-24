@@ -635,6 +635,22 @@ Some work needs Windows itself: a desktop program, Office, a certificate in a to
 - **What it printed** is kept as on Linux (`jobs logs`, `?logs=true`, the monitor's dialog), while it runs too: the last 1 MiB, held in memory (0.3.16; before, a file with no limit). A Python script's `print` shows at once and in UTF-8: `PYTHONUNBUFFERED=1` and `PYTHONIOENCODING=utf-8` are set unless the user of the machine or the job's `env` sets them.
 - **Not here:** `shm` (no `/dev/shm`), a job's own screen (`screen_view` is off; the machine's whole desktop opens on the web panel, [below](#its-desktop-on-the-web-panel-0312)), mounts. A restart of the server, or its update, ends the scripts running then, and each is reported once as `interrupted`: a Job Object ends with the process that holds it, so no script ever runs without a server watching it.
 
+### The machine's own scripts (0.3.16)
+
+Scripts that already live on the VM can be run from the monitor, or by the API, with no web server for them. Name their folder once, at the VM:
+
+```powershell
+shutup-and-run config set local_scripts C:\robos\scripts --apply
+```
+
+- **Off until you set it, and set only there.** No request, page or link names the folder or changes it. It is a folder's full path: not a drive's root, not a network share. The user the server runs as must be able to read it.
+- **A job names a script in it:** `"image": "local:finance/close month.py"`, with `/` between folders, plus `command`, `env`, `timeout_secs` and the rest as always. The name takes letters, digits, spaces, `.`, `_`, `-` and parentheses. Nothing outside the folder runs, not through `..` and not through a link. Without `local_scripts` it is `403`; a script that is not there is `409` `IMAGE_NOT_PRESENT`.
+- **It runs in its own folder, as it is now.** Nothing is copied or fetched, so an edit made on the VM is what the next job runs. The cleanup never deletes these files. Everything else is as above: the Job Object, the log, the time limit, a cancel that ends what it started, the history, `repeat`.
+- **The list** is `GET /v1/scripts`: up to 500 scripts, three folders deep, with size and date. Links, folders that start with `.` or `_`, `node_modules` and Python virtual environments are left out.
+- **Who can:** whoever holds the server's token, the monitor's owner. A script of this folder may do anything the signed-in user can, so keep in it only what you would run by hand. Client links and AI agents see none of this.
+
+In the monitor it is **Scripts** on the server's card ([MONITOR.md](MONITOR.md#scripts-of-a-windows-server)).
+
 ### Temporary files (0.3.14)
 
 Browsers, drivers and packed Python programs leave gigabytes in the user's `Temp`. The cleanup of a Windows server, by itself inside `cleanup_hours` or with **Clean now**, also deletes them:

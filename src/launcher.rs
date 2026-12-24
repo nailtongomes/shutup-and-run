@@ -1210,10 +1210,16 @@ impl Launcher {
     /// and under `pull_policy = "never"` its image there. Nothing starts.
     pub async fn check_repeat_request(&self, req: LaunchRequest) -> Result<(), LaunchError> {
         let Checked { spec, .. } = check_request(req, &self.settings, JobSource::Push)?;
-        if self.settings.pull_policy == PullPolicy::Never && !self.image_here(&spec.image).await {
+        if self.must_be_here(&spec.image) && !self.image_here(&spec.image).await {
             return Err(LaunchError::ImageNotPresent(spec.image));
         }
         Ok(())
+    }
+
+    /// Admission looks for this image: nothing fetches it for a job.
+    fn must_be_here(&self, image: &str) -> bool {
+        self.settings.pull_policy == PullPolicy::Never
+            || (self.settings.scripts && crate::local::is(image))
     }
 
     /// Whether `image` is on the machine, asking Docker at most once per
@@ -1675,7 +1681,7 @@ impl Launcher {
     ) -> Result<crate::store::RepeatRow, LaunchError> {
         let Checked { spec, .. } = check_request(req, &self.settings, JobSource::Push)?;
         let generation = self.worker.generation.load(Ordering::Acquire);
-        if self.settings.pull_policy == PullPolicy::Never && !self.image_here(&spec.image).await {
+        if self.must_be_here(&spec.image) && !self.image_here(&spec.image).await {
             self.runtime.running_ids().await.map_err(unavailable)?;
             return Err(LaunchError::ImageNotPresent(spec.image));
         }
@@ -1736,7 +1742,7 @@ impl Launcher {
         // Before the slot lock: a burst does not wait in line for Docker's
         // answer about the image, and nothing is pulled in the middle of it.
         let generation = self.worker.generation.load(Ordering::Acquire);
-        if self.settings.pull_policy == PullPolicy::Never && !self.image_here(&spec.image).await {
+        if self.must_be_here(&spec.image) && !self.image_here(&spec.image).await {
             // A Docker that does not answer is not an absent image (#116):
             // the caller retries, it does not prepare the image.
             self.runtime.running_ids().await.map_err(unavailable)?;
@@ -3022,6 +3028,16 @@ pub fn check_request(
 /// Windows server (0.2.51) a script's address and the addresses and folders
 /// it lists (`src/native.rs`).
 fn check_image(image: &str, settings: &Settings, skip_allowlist: bool) -> Result<(), LaunchError> {
+    // A script of the machine's own folder: on the list once the machine
+    // named the folder, and for no source without it.
+    if settings.scripts && crate::local::is(image) {
+        if settings.local_scripts.is_none() {
+            return Err(LaunchError::Forbidden);
+        }
+        return crate::local::parse(image)
+            .map(|_| ())
+            .map_err(LaunchError::BadRequest);
+    }
     let allowed = if settings.scripts {
         let script = crate::native::parse(image).map_err(LaunchError::BadRequest)?;
         crate::native::allowed(&script, &settings.allowlist)

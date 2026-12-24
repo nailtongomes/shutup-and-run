@@ -76,6 +76,10 @@ impl<'a> Pseudo<'a> {
 /// An image without its tag, digest or pin: the same robot across its
 /// versions. A script's address (a Windows server) loses its `#sha256=`.
 pub fn family(image: &str) -> &str {
+    // A Windows server's own script: its `:` is no tag's.
+    if crate::local::is(image) {
+        return image;
+    }
     let image = image.split('#').next().unwrap_or(image);
     let image = image.split('@').next().unwrap_or(image);
     // A tag is after the last `/`; a `:` before it is a registry's port.
@@ -570,6 +574,7 @@ mod tests {
             family("https://scripts.example.com/a/run.py#sha256=00"),
             "https://scripts.example.com/a/run.py"
         );
+        assert_eq!(family("local:rpa/run.py"), "local:rpa/run.py");
         let p = Pseudo::new(KEY);
         assert_eq!(p.id("f", family("robot:1")), p.id("f", family("robot:2")));
         assert_ne!(p.id("i", "robot:1"), p.id("i", "robot:2"));

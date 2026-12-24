@@ -67,6 +67,7 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
         .route("/v1/drain", post(set_drain))
         .merge(crate::screen::api_routes())
         .merge(crate::desktop::api_routes())
+        .merge(crate::local::api_routes())
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(launcher.clone(), require_auth))
         .layer(axum::middleware::from_fn(
@@ -174,6 +175,8 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 body["upgrade_failed_why"] = json!(launcher.upgrade_failed_why());
                 // 0.3.12: a Windows server whose desktop the panel may open.
                 // 0.3.13: how it last answered, `ready` or a `DESKTOP_*` code.
+                // 0.3.16: a Windows server that runs scripts of its own folder.
+                body["local_scripts"] = json!(launcher.settings().local_scripts.is_some());
                 body["desktop"] = json!(launcher.settings().desktop_view);
                 body["desktop_state"] = json!(crate::desktop::Health::state(&launcher));
             }

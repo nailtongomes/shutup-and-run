@@ -32,6 +32,16 @@ Dê um nome a cada robô com `COMPUTERNAME` no env: é assim que o monitor e o l
 
 O que cada parte lê e escreve, e a segurança: [SERVER.md](SERVER.md#watching-from-your-pc-shutup-and-run-monitor). Os códigos e o próximo passo de cada um: [FOR-AGENTS.md](FOR-AGENTS.md#codes-and-hints).
 
+## Scripts de um servidor Windows
+
+No servidor Windows que tem uma pasta de scripts definida ([passo a passo](runbooks/vm-windows.md#rodar-um-script-que-já-está-na-vm)), o botão **Scripts** do cartão mostra a lista, com data e tamanho (0.3.16).
+
+- **Executar…** pede os argumentos, o tempo máximo e os servidores. Marque vários para rodar o mesmo script em cada um; cada servidor mostra o próprio resultado e o log.
+- **Salvar comando** guarda o script, os argumentos, os servidores e uma nota com um nome, neste monitor. Da próxima vez ele aparece em **Comandos salvos**.
+- **Mais opções** leva o pedido para **Empurrar tarefa**, para repetir em horários, usar variáveis ou limites.
+
+O script começa na hora, com o usuário logado na máquina. Cancelar, histórico e log são os de qualquer tarefa. Links de cliente e agentes de IA não têm acesso.
+
 ## Relays de internet
 
 A página também lista os PCs que emprestam a conexão: de onde cada um conecta, quantos contêineres o usam, qual está em espera e qual está fora, com a instalação de um PC novo em uma linha ([SERVIDOR.pt-BR.md](SERVIDOR.pt-BR.md)).

@@ -10,6 +10,13 @@ Três listas, por tipo de máquina. Teste só a que você usa; o número no tít
 
 # Servidor Windows
 
+## 0.3.16: os scripts da própria VM
+
+- [ ] `config set local_scripts C:\robos\scripts --apply` e **Scripts** no cartão: a lista bate com a pasta.
+- [ ] Um `.py`, um `.bat` com espaço no nome e um `.ps1` rodam na pasta deles, com argumentos e acentos.
+- [ ] O mesmo comando salvo, em duas VMs: um resultado para cada uma.
+- [ ] Um script que abre um programa com janela aparece na área de trabalho da VM, e cancelar fecha os dois.
+
 ## 0.3.12: a área de trabalho de um servidor Windows no painel web
 
 O CI instala o TightVNC pela linha no runner do Windows e confere `GET /v1/desktop`. O que só uma VM de verdade mostra ([SERVER.md](SERVER.md#its-desktop-on-the-web-panel-0312)):

@@ -1858,3 +1858,21 @@ and kills the server found four things.
 - **Python prints at once and in UTF-8.** Into a pipe it held its lines until it
   ended, so the live log was empty, and wrote accents in the Windows code page.
   `PYTHONUTF8` was not used: it would also change how the script reads its files.
+
+## A Windows server runs scripts of a folder of its own (0.3.16)
+
+**Context.** The owner's VMs already have their scripts, updated by hand, and running
+one from afar meant a remote desktop to each VM. A Windows server ran only what it
+fetched from an address on its allowlist, by rule.
+
+**Decision.** `local_scripts` names one folder, at the machine, and a job names a
+script in it as `local:FOLDER/NAME.EXT`. It is the same job as any other: same
+admission, Job Object, log, history and schedule. The monitor lists the folder and
+sends one job per server ticked. A terminal in the page was refused: it would run
+anything, leave no history and bypass every limit.
+
+**What it costs.** With the key set, the server's token can start anything in that
+folder, not only what an address on the allowlist publishes, so whoever can write
+to the folder decides what runs. That is why it is off, set only at the machine,
+and one folder. The job's history keeps the script's name, not its content: two
+runs of one name may be two versions.

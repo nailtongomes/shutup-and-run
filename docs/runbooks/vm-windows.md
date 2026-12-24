@@ -45,6 +45,24 @@ Envie uma tarefa com o endereço do script no lugar da imagem:
 
 O endereço precisa estar na lista permitida. `.py` pede o Python instalado; `.ps1`, `.cmd`, `.bat` e `.exe` não. Quando o script termina, tudo o que ele abriu é encerrado. Para repetir ou agendar: [publicar e repetir](robo.md).
 
+## Rodar um script que já está na VM
+
+Para rodar pelo monitor um `.py`, `.bat` ou `.ps1` que já existe na máquina (0.3.16).
+
+1. **Na VM**, uma vez só, informe a pasta. Só o que está nela pode rodar:
+
+   ```powershell
+   shutup-and-run config set local_scripts C:\robos\scripts --apply
+   ```
+
+2. **No monitor**, abra o servidor e clique em **Scripts**.
+3. No script, clique em **Executar…**. Preencha os argumentos, se houver, e marque as outras VMs que também devem rodar.
+4. Clique em **Executar** e confirme. O resultado de cada VM aparece na mesma tela, com o **Log**.
+
+Para não precisar lembrar do comando, dê um nome e uma nota e clique em **Salvar comando**. Ele fica em **Comandos salvos**.
+
+O script roda na pasta em que está e com o usuário logado. Se você editar o arquivo na VM, a próxima execução já usa a versão nova. O botão **Scripts** só aparece em VM na versão 0.3.16 ou mais nova, com a pasta definida.
+
 ## Limpar o lixo do Windows
 
 O Windows junta gigabytes em `AppData\Local\Temp`. Com nenhuma tarefa rodando, em **Administração do servidor**, clique em **Limpar agora**. Além dos logs antigos, ele apaga os temporários do usuário sem mudança há 3 dias:

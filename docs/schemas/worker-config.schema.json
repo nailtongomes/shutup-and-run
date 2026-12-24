@@ -185,6 +185,11 @@
       "minLength": 1,
       "description": "Windows server only (0.2.51): where the scripts it fetched are kept, each at scripts_dir\\HOST\\PATH\\NAME.EXT, and run from that folder. Default: scripts beside the job history (%LOCALAPPDATA%\\shutup-and-run\\server\\scripts)."
     },
+    "local_scripts": {
+      "type": "string",
+      "minLength": 4,
+      "description": "Windows server only (0.3.16): a folder of this machine, by its full path (C:\\robos\\scripts), whose .py, .ps1, .cmd, .bat and .exe files a job may run by name, with the image local:NAME. Set at the machine only: no request and no page changes it. Not a drive's root nor a network share. Default: none, and no job runs a file of the machine's own."
+    },
     "python": {
       "type": "string",
       "minLength": 1,

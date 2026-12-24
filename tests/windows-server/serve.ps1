@@ -52,6 +52,13 @@ Set-Content -Encoding ascii -Path (Join-Path $scripts "args.bat") -Value "@echo 
 $files = Start-Process -PassThru -WindowStyle Hidden python -ArgumentList @("-m", "http.server", "$filesPort", "--bind", "127.0.0.1", "--directory", (Join-Path $work "published"))
 $config = Join-Path $work "server\config.json"
 New-Item -ItemType Directory -Force -Path (Split-Path $config) | Out-Null
+$own = Join-Path $work "own scripts"
+New-Item -ItemType Directory -Force -Path (Join-Path $own "day 1") | Out-Null
+Set-Content -Encoding ascii -Path (Join-Path $own "day 1/say it.bat") -Value "@echo off`r`necho in %CD%`r`necho said %~1`r`nexit /b 6"
+Set-Content -Encoding ascii -Path (Join-Path $own "where.py") -Value "import os, sys; print('py in', os.path.basename(os.getcwd()), *sys.argv[1:])"
+Set-Content -Encoding ascii -Path (Join-Path $own "where.ps1") -Value 'Write-Output "ps in $((Get-Location).Path) $args"'
+Set-Content -Encoding ascii -Path (Join-Path $work "outside.py") -Value "print('no')"
+cmd /c mklink /J "$own\out" "$work" | Out-Null
 $history = (Join-Path $work "server\jobs.sqlite").Replace("\", "/")
 @"
 {
@@ -61,6 +68,7 @@ $history = (Join-Path $work "server\jobs.sqlite").Replace("\", "/")
   "max_slots": 2,
   "resource_profile": "server",
   "allowlist": ["http://127.0.0.1:$filesPort/rpa/"],
+  "local_scripts": "$($own.Replace("\", "/"))",
   "min_free_disk": "0",
   "min_free_memory": "0",
   "history_path": "$history"
@@ -131,6 +139,18 @@ try {
   if ($done.exit_code -eq 5 -and $done.logs -match "second two words" -and -not (Test-Path $escaped)) { Pass "an argument of a batch file is text, never a command" }
   else { Bad "the batch file: $($done | ConvertTo-Json -Compress); escaped: $(Test-Path $escaped)" }
 
+  # The machine's own scripts (0.3.16).
+  $names = (Api GET "/v1/scripts" $null).Json.scripts.image -join "|"
+  if ($names -eq "local:day 1/say it.bat|local:where.ps1|local:where.py") { Pass "the folder's scripts are listed, not a junction's" } else { Bad "the list: $names" }
+  $done = Ended (Api POST "/v1/jobs" @{ image = "local:day 1/say it.bat"; command = @("two words") }).Json.id
+  if ($done.exit_code -eq 6 -and $done.logs -match "own scripts\\day 1" -and $done.logs -match "said two words") { Pass "a batch file of the folder runs where it is" } else { Bad "own .bat: $($done | ConvertTo-Json -Compress)" }
+  $done = Ended (Api POST "/v1/jobs" @{ image = "local:where.py"; command = @("a") }).Json.id
+  if ($done.exit_code -eq 0 -and $done.logs -match "py in own scripts a") { Pass "a Python script of the folder runs where it is" } else { Bad "own .py: $($done | ConvertTo-Json -Compress)" }
+  $done = Ended (Api POST "/v1/jobs" @{ image = "local:where.ps1"; command = @("b") }).Json.id
+  if ($done.exit_code -eq 0 -and $done.logs -match "own scripts b") { Pass "a PowerShell script of the folder runs where it is" } else { Bad "own .ps1: $($done | ConvertTo-Json -Compress)" }
+  $refused = @((Api POST "/v1/jobs" @{ image = "local:../outside.py" }).Status, (Api POST "/v1/jobs" @{ image = "local:out/outside.py" }).Status, (Api POST "/v1/jobs" @{ image = "local:gone.py" }).Status) -join " "
+  if ($refused -eq "400 409 409") { Pass "nothing outside the folder runs, not through a junction" } else { Bad "outside the folder: $refused" }
+
   $doctor = (& $Exe doctor --json) -join "`n"
   if ($doctor -match '"python"' -and $doctor -notmatch '"wsl"') { Pass "the doctor runs here and checks Python" } else { Bad "doctor: $doctor" }
   if ($doctor -match [regex]::Escape($token)) { Bad "the doctor printed the token" }
@@ -142,6 +162,7 @@ finally {
   foreach ($p in $server, $files) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
   Start-Sleep -Seconds 1
   if ($failed -ne 0) { Get-Content (Join-Path $work "err.log") -Tail 30 -ErrorAction SilentlyContinue }
+  cmd /c rmdir "$own\out" 2>$null
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 if ($failed -ne 0) { exit 1 }
