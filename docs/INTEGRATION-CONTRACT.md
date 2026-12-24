@@ -918,6 +918,10 @@ All times ending in `_at` and cleanup `at` are Unix seconds.
 `errors`. `protected_images` counts skipped candidates. `volumes` counts
 standalone prunes and stays zero. `freed_bytes` is an estimate. An interrupted
 pass or a failed pass is visible in history. `JOBS_RUNNING` does no work.
+A Windows server's pass has `temp` (0.3.14): `status` `running` in the answer,
+then `success` or `interrupted` in the attempt, with `removed`, `freed_bytes`
+and `in_use` ([temporary files](SERVER.md#temporary-files-0314)). `temp_days` of
+the summary is their age, null where nothing of it is cleaned.
 See [worker health](SERVER.md#worker-health-and-cleanup-036) for retention.
 Prometheus adds unlabelled `shutup_and_run_` series for cleanup, log capture,
 container removal errors, storage, sample coverage and advisory slots.

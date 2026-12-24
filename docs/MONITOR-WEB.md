@@ -391,7 +391,9 @@ view recent capacity changes, run filtered diagnostics and see a consultative
 capacity estimate, or clean up idle Docker resources. The local machine owner
 enables slot edits with `SHUTUP_AND_RUN_REMOTE_MAX_SLOTS` on the worker service.
 Cleanup blocks while jobs or image preparations are active. The confirmation
-describes the cleanup's scope on a shared Docker daemon.
+describes the cleanup's scope on a shared Docker daemon. On a Windows server it
+also deletes old [temporary files](SERVER.md#temporary-files-0314), in the background;
+the card says how much went and what was in use.
 
 To correct a machine's visible name, select **Edit** on its server card and use
 **Save display name**. The name is stored by the monitor. The same server ID is

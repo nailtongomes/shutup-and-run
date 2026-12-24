@@ -204,4 +204,6 @@ O CI instala o TightVNC pela linha no runner do Windows e confere `GET /v1/deskt
 - [ ] **Reinício.** Com logon automático, depois de reiniciar a VM a tela volta a abrir sem ninguém tocar nela.
 - [ ] **RDP (0.3.13).** Numa VM instalada pela 0.3.13, com uma sessão RDP aberta, a tela mostra essa sessão; fechada a janela do RDP, abrir a tela de novo mostra o console, ou o painel diz que não há sessão. Nunca uma aba que fica conectando.
 - [ ] **Conserto (0.3.13).** Com o serviço `tvnserver` parado, a mesma linha de instalação, num PowerShell sem administrador, pede o administrador uma vez, inicia o serviço e termina com `desktop: ready`.
+- [ ] **RDP numa instalação antiga (0.3.14).** Numa VM instalada pela 0.3.12, a linha da tela de novo, num PowerShell sem administrador, pede o administrador uma vez e a tela passa a mostrar a sessão de RDP. Recusado o pedido, a linha diz como fazer à mão e termina.
+- [ ] **Limpeza (0.3.14).** Numa VM com gigabytes em `AppData\Local\Temp`, **Limpar agora** com o Chrome e o AnyDesk abertos: o cartão mostra quanto foi liberado, e os dois seguem funcionando.
 - [ ] **Sandbox (0.3.13).** No Windows 11 24H2, `tests\windows-sandbox\run.ps1` termina sem deixar o `vmmemWindowsSandbox`, e uma segunda execução logo depois abre.

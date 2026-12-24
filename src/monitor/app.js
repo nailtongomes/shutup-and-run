@@ -3053,6 +3053,11 @@ function renderServerAdmin(server) {
     renderedAdmin = server?.binding;
     $("server-admin-result").replaceChildren();
   }
+  // A Windows server's temporary folders (0.3.14): the cleanup goes on with
+  // them after it answered, and the server's own reading says how it went.
+  const pass = health?.machine?.maintenance?.last_attempt;
+  $("server-admin-temp").hidden = !pass?.temp;
+  $("server-admin-temp").textContent = pass?.temp ? [T.temp, when(pass.at), tempText(pass.temp)].join(" · ") : "";
   if (!supported) return;
   const excess = Math.max(0, health.slots_used - health.slots_total);
   $("server-admin-summary").textContent = [
@@ -3065,6 +3070,11 @@ function renderServerAdmin(server) {
   }
   $("admin-cleanup").disabled = adminBusy || server.stopped;
 }
+
+const tempText = (temp) =>
+  temp.status === "running" ? T.temp_running :
+  temp.status === "interrupted" ? T.temp_interrupted :
+  fmt(T.temp_done, bytes(temp.freed_bytes), temp.removed, temp.in_use);
 
 const adminCall = (server, command) =>
   call("/api/server-admin", { name: server.name, binding: server.binding, command });
@@ -3080,11 +3090,13 @@ async function runServerAdmin(action) {
   renderServerAdmin(server);
   try {
     if (action === "cleanup") {
-      if (!await ask({text:fmt(server.health?.machine?.maintenance ? T.worker_clean : T.admin_cleanup_confirm, serverName(server)), ok:T.cleanup, danger:true}) || !visible()) return;
+      const days = server.health?.machine?.maintenance?.temp_days;
+      const text = fmt(server.health?.machine?.maintenance ? T.worker_clean : T.admin_cleanup_confirm, serverName(server));
+      if (!await ask({text, details: days ? fmt(T.temp_confirm, days) : undefined, ok:T.cleanup, danger:true}) || !visible()) return;
       const result = await adminCall(server, {action});
       const answer = result.data.answer;
       if (result.ok && answer?.errors) show(T.worker_partial);
-      else if (result.ok) show(fmt(T.admin_cleanup_done, bytes(answer?.freed_bytes)));
+      else if (result.ok) show([fmt(T.admin_cleanup_done, bytes(answer?.freed_bytes)), answer?.temp ? T.temp_started : ""].filter(Boolean).join(" "));
       else if (answer?.code === "JOBS_RUNNING") show(T.admin_cleanup_busy);
       else if (result.status === 0 || (result.data.status || result.status) >= 500) show(T.admin_unknown);
       else show(T.admin_unavailable);
@@ -3146,7 +3158,7 @@ async function runServerAdmin(action) {
         history.append(title);
         for (const pass of worker.history || []) {
           const row = document.createElement("p");
-          row.textContent = [when(pass.at), status(pass.status), fmt(T.worker_pass, pass.containers, pass.images, pass.logs, pass.errors), bytes(pass.freed_bytes)].join(" · ");
+          row.textContent = [when(pass.at), status(pass.status), fmt(T.worker_pass, pass.containers, pass.images, pass.logs, pass.errors), bytes(pass.freed_bytes), pass.temp ? `${T.temp}: ${tempText(pass.temp)}` : ""].filter(Boolean).join(" · ");
           history.append(row);
         }
         $("server-admin-result").append(history);

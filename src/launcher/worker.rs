@@ -12,7 +12,9 @@ const OVERDUE: i64 = 8 * 86400;
 
 #[derive(Default)]
 pub(super) struct Worker {
-    data: Sync<History>,
+    data: Arc<Sync<History>>,
+    /// The user's temporary folders on a Windows server; none elsewhere.
+    places: std::sync::OnceLock<crate::temp::Places>,
     // Bounded stripes keep duplicate events and the janitor off the same
     // container until the winner has written the log. Never hold a slot here.
     finishes: [Mutex<()>; 32],
@@ -46,6 +48,8 @@ struct History {
     storage_at: Option<i64>,
     hours: BTreeMap<i64, Hour>,
     #[serde(skip)]
+    temp_days: Option<u64>,
+    #[serde(skip)]
     last_sample: i64,
     #[serde(skip)]
     last_save: i64,
@@ -70,6 +74,9 @@ impl Worker {
                 last["status"] = json!("interrupted");
                 d.failures += 1;
             }
+            for swept in d.sweeping() {
+                swept["status"] = json!("interrupted");
+            }
         }
         worker
     }
@@ -90,6 +97,14 @@ impl History {
     fn trim(&mut self, now: i64) {
         let hour = now.div_euclid(3600);
         self.hours.retain(|h, _| *h > hour - WEEK && *h <= hour);
+    }
+    /// What the attempts say of a pass over the temporary folders that has
+    /// not ended.
+    fn sweeping(&mut self) -> impl Iterator<Item = &mut Value> {
+        self.attempts
+            .iter_mut()
+            .filter_map(|v| v.get_mut("temp"))
+            .filter(|temp| temp["status"] == "running")
     }
     fn save(&mut self, store: &Store, now: i64) {
         self.last_save = now;
@@ -137,7 +152,8 @@ impl History {
         }
         json!({"status":status,"last_attempt":last,"last_success":self.last_success,
             "last_success_age_secs":self.last_success.map(|at|(now-at).max(0)),
-            "missed_windows":self.missed,"findings":codes,"light_removed":self.light_removed})
+            "missed_windows":self.missed,"findings":codes,"light_removed":self.light_removed,
+            "temp_days":self.temp_days})
     }
 }
 
@@ -263,6 +279,57 @@ impl Launcher {
         Ok(())
     }
 
+    /// The cleanup also takes these folders from now on (a Windows server).
+    pub fn also_clean(&self, places: crate::temp::Places) {
+        if places.is_empty() {
+            return;
+        }
+        self.worker.data.lock().expect("worker").temp_days = Some(crate::temp::KEEP_DAYS);
+        let _ = self.worker.places.set(places);
+    }
+
+    /// Starts the pass over the temporary folders, which can take minutes:
+    /// apart, holding no slot, so jobs start meanwhile. `at` is the attempt
+    /// it belongs to. One at a time: a second only waits for the first.
+    fn sweep_temp(&self, history: &mut History, at: i64) -> Option<crate::temp::Swept> {
+        let places = self.worker.places.get()?.clone();
+        let running = crate::temp::Swept {
+            status: "running",
+            ..Default::default()
+        };
+        if history.sweeping().next().is_some() {
+            return Some(running);
+        }
+        let (data, store, now) = (self.worker.data.clone(), self.store.clone(), self.now());
+        tokio::task::spawn_blocking(move || {
+            let swept = crate::temp::Swept {
+                status: "success",
+                ..places.sweep(SystemTime::now())
+            };
+            tracing::info!(
+                removed = swept.removed,
+                freed_bytes = swept.freed_bytes,
+                in_use = swept.in_use,
+                "temporary folders cleaned"
+            );
+            let mut d = data.lock().expect("worker");
+            for entry in d.sweeping() {
+                *entry = json!(swept);
+            }
+            d.reclaimed = d.reclaimed.saturating_add(swept.freed_bytes);
+            d.save(&store, now);
+            if let Ok(Some(last)) = store.cleanup() {
+                if last.at == at {
+                    let _ = store.set_cleanup(&crate::store::Cleanup {
+                        freed_bytes: last.freed_bytes.saturating_add(swept.freed_bytes),
+                        ..last
+                    });
+                }
+            }
+        });
+        Some(running)
+    }
+
     pub async fn clean_now(&self) -> Result<Result<Cleaned, usize>, LaunchError> {
         self.clean_server("manual").await
     }
@@ -315,6 +382,9 @@ impl Launcher {
             "success"
         };
         let mut d = self.worker.data.lock().expect("worker");
+        if pass.is_ok() {
+            result.temp = self.sweep_temp(&mut d, now);
+        }
         d.reclaimed = d.reclaimed.saturating_add(result.freed_bytes);
         if result.errors == 0 {
             d.last_success = Some(now);

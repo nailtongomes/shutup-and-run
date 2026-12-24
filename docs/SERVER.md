@@ -22,7 +22,7 @@ any time          GET /health                               slots, disk, memory,
 1. **Prepare the image once a day.** `POST /v1/images/pull` starts the download and answers `202` at once. `GET /v1/images/pull?image=NAME` says `pulling`, `ready`, `failed` (with `error`) or `absent`. Under the server's `pull_policy` `never`, a job never pulls: a job whose image is not on the machine is refused with `409` `IMAGE_NOT_PRESENT`, so a burst never waits on a registry. Preparing a moving tag (`:latest`) every day is how the jobs follow it. Retagging can leave untagged layers. Review these with the Docker owner.
 2. **Bursts.** The orchestrator sends what it has queued, up to 200 pushes at once, every few minutes. Each has `image`, `env`, `job_key` (the task and its attempt) and `concurrency_key` (whose work it is: the lawyer). The server accepts while it has free slots and answers the rest at once with the reason; it keeps no queue of its own. Answers may take a moment in a burst: admission is one at a time.
 3. **The repeat is harmless.** The next burst sends the same tasks again. A `job_key` already here answers `200` with its job and starts nothing; a new attempt of a lawyer whose two jobs still run is `429` `CONCURRENCY_KEY_BUSY`; a full machine is `429` `no free slots`. Nothing is stored for a refusal.
-4. **Cleanup.** Inside `cleanup_hours` (`sun 01-03` unless set; `01-03` for every night), once per window, after 30 minutes with no job running or starting and no image being prepared: stopped containers of jobs that ended, eligible worker images unused for 30 days and job logs older than 7 days. `POST /v1/maintenance/cleanup` does the same now, or answers `409` `JOBS_RUNNING` with nothing done.
+4. **Cleanup.** Inside `cleanup_hours` (`sun 01-03` unless set; `01-03` for every night), once per window, after 30 minutes with no job running or starting and no image being prepared: stopped containers of jobs that ended, eligible worker images unused for 30 days and job logs older than 7 days. `POST /v1/maintenance/cleanup` does the same now, or answers `409` `JOBS_RUNNING` with nothing done. A Windows server's also deletes old [temporary files](#temporary-files-0314).
 
 `tests` in `src/api.rs` run that day on a fake Docker: 200 concurrent pushes against 20 slots that start 5 at a time are exactly 20 accepted and 180 refused with a reason, no slot counted twice, the same burst again starts nothing, every slot comes back after the cancels, and the env values reach the container and no answer, metric, log line or callback.
 
@@ -635,6 +635,20 @@ Some work needs Windows itself: a desktop program, Office, a certificate in a to
 - **What it printed** is kept as on Linux (`jobs logs`, `?logs=true`, the monitor's dialog), from a file the script writes while it runs.
 - **Not here:** `shm` (no `/dev/shm`), a job's own screen (`screen_view` is off; the machine's whole desktop opens on the web panel, [below](#its-desktop-on-the-web-panel-0312)), mounts. A restart of the server, or its update, ends the scripts running then, and each is reported once as `interrupted`: a Job Object ends with the process that holds it, so no script ever runs without a server watching it.
 
+### Temporary files (0.3.14)
+
+Browsers, drivers and packed Python programs leave gigabytes in the user's `Temp`. The cleanup of a Windows server, by itself inside `cleanup_hours` or with **Clean now**, also deletes them:
+
+- **Where:** `%LOCALAPPDATA%\Temp`, `CrashDumps` and Windows' error reports (`Microsoft\Windows\WER`), of the user the server runs as. The folders are fixed in the program; no request, key or page names one.
+- **What:** what nothing changed for 3 days. A folder goes whole or stays whole: anything newer inside keeps all of it.
+- **In use, it stays.** Before a folder goes it is renamed, which Windows refuses while a program has something in it open. That is counted (`in_use`), not an error.
+- **Links and junctions** are not followed. A `Temp` that is itself a junction is left alone.
+- **It goes on after the answer.** Gigabytes take minutes, so the call answers with `temp.status` `running`, no slot is held and jobs start meanwhile. The result (`removed`, `freed_bytes`, `in_use`) is in `/health` `machine.maintenance.last_attempt.temp` and in the monitor. One cut short by a restart is finished by the next.
+
+It leaves `C:\Windows\Temp` and Windows Update alone (they need an administrator, and the server is not one): use Windows' Storage Sense. It also leaves the recycle bin, downloads and browser profiles. A client's PC is never cleaned this way.
+
+### The session and the install
+
 **The session.** The server runs in the session of the logged-on user, so a script that opens windows (a visible browser, Excel, a program driven by its interface) has the desktop. A locked screen keeps it running; what clicks on the screen by coordinates (pyautogui) needs it unlocked. Keep the VM logged on (automatic logon), and start the server at logon.
 
 **Installing it** (0.2.52). In PowerShell, as the user who stays logged on (no administrator), with the line of the monitor's **+ New server** for `REACH` and `API_TOKEN`:
@@ -677,13 +691,13 @@ $env:SHUTUP_AND_RUN_DESKTOP = "1"
 
 before the install line above (the monitor's **+ New server** writes it when you tick Windows and the desktop). On a server that is already installed, that and `irm ... | iex` are enough. Windows asks for an administrator once. The line installs [TightVNC](https://www.tightvnc.com/) 2.8.91 (GPL, downloaded from its site and checked by SHA-256, not part of this project) as a service that takes connections from the machine itself only (`127.0.0.1:5900`), with no firewall rule and no web page of its own, makes a random password, and writes `desktop_password` and `desktop_view` to config.json. A VNC server that is already there is not touched: the line says how to use it.
 
-Run again, the same line repairs it (0.3.13): it starts TightVNC's service when it is stopped, installs it again when it is gone, and finishes an install that was cut short, with the password config.json already has. It ends with `desktop: ready`, or with why not and what to do.
+Run again, the same line repairs it (0.3.13): it starts TightVNC's service when it is stopped, installs it again when it is gone, and finishes an install that was cut short, with the password config.json already has. An install from before 0.3.13 is also told to show a session of Remote Desktop (0.3.14; Windows asks for an administrator, since only one can read or change TightVNC's settings). When another program has port 5900, it names the program and changes nothing. It ends with `desktop: ready`, or with why not and what to do.
 
 Then open the server on the web panel: **Watch screen** (the panel drops your mouse, keyboard and clipboard) or **Control screen** (asks first). It needs the panel's second name, `MONITOR_SCREEN_URL`, as a job's screen does. The page has Ctrl+Alt+Del, full screen, and a box to send text, to the clipboard or typed key by key.
 
 - **It is the whole machine**, with everything the signed-in user has open, not one job. Whoever controls it controls the machine. So it is for the administrator of the panel only: no client's link and no watch link opens it, and no job, API call or poll answer turns it on. The PC's own monitor (`127.0.0.1:8789`) does not have the button.
 - **Your mouse is the robot's.** Selenium does not care, but a script that clicks by coordinates shares the pointer with you.
-- **The session it shows.** The console's, what the hypervisor's screen shows. While somebody is in by Remote Desktop, an install since 0.3.13 shows that session instead (TightVNC's **Connect to RDP session**; tick it by hand on an older install). When the RDP window closes, the picture stops: open the screen again. With no session to show it does not open, and says so (`DESKTOP_NO_SESSION`). Automatic logon keeps one there; `tscon` sends an RDP session back to the console.
+- **The session it shows.** The console's, what the hypervisor's screen shows. While somebody is in by Remote Desktop, an install since 0.3.13 shows that session instead (TightVNC's **Connect to RDP session**; on an older install, run the line above again). When the RDP window closes, the picture stops: open the screen again. With no session to show it does not open, and says so (`DESKTOP_NO_SESSION`). Automatic logon keeps one there; `tscon` sends an RDP session back to the console.
 - **The server starts at logon**, so before a logon (a reboot with no automatic logon) there is no desktop to open. The hypervisor's console is the way in then.
 - **No sound and no file transfer.** To update a script, change it at its address, or paste it.
 - **The password** never leaves the machine: the server signs in to VNC itself and gives the panel a connection with none. While the install runs, a few seconds, the password is on the command lines of TightVNC's installer and of `config set`, which that user and an administrator of that machine can read.

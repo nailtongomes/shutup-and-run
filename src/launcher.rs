@@ -452,6 +452,10 @@ pub struct Cleaned {
     pub logs: u64,
     /// Observed increase in free disk space, including concurrent writes.
     pub freed_bytes: u64,
+    /// The user's temporary folders, on a Windows server (0.3.14): they go
+    /// on after the answer, so it says `running` here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temp: Option<crate::temp::Swept>,
 }
 
 impl Launcher {

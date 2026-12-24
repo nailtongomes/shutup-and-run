@@ -4717,6 +4717,50 @@ pub(crate) mod tests {
         let (status, _) = send(&pc.app, "POST", "/v1/maintenance/cleanup", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
+
+    /// A Windows server's cleanup answers at once and goes on with the
+    /// temporary folders apart; what it did is in the attempt.
+    #[tokio::test]
+    async fn the_cleanup_of_the_temporary_folders_goes_on_after_the_answer() {
+        let h = server_harness(2, "");
+        let dir = h.launcher.settings().history_path.with_extension("temp");
+        std::fs::create_dir_all(dir.join("old")).unwrap();
+        let trash = dir.join("shutup-and-run-trash-1");
+        std::fs::write(&trash, b"12345").unwrap();
+        let attempt = || async {
+            let (_, health) = send(&h.app, "GET", "/health", None).await;
+            health["machine"]["maintenance"].clone()
+        };
+        let (_, plain) = send(&h.app, "POST", "/v1/maintenance/cleanup", None).await;
+        assert!(plain.get("temp").is_none(), "{plain}");
+        assert!(attempt().await["temp_days"].is_null());
+
+        h.launcher
+            .also_clean(crate::temp::Places::new(vec![dir.clone()], &[]));
+        let (status, cleaned) = send(&h.app, "POST", "/v1/maintenance/cleanup", None).await;
+        assert_eq!(status, StatusCode::OK, "{cleaned}");
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/cleanup", &cleaned);
+        assert_eq!(cleaned["temp"]["status"], "running");
+        let mut after = attempt().await;
+        for _ in 0..200 {
+            if after["last_attempt"]["temp"]["status"] != "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            after = attempt().await;
+        }
+        assert_eq!(after["temp_days"], 3);
+        assert_eq!(
+            after["last_attempt"]["temp"],
+            json!({"status": "success", "removed": 1, "freed_bytes": 5, "in_use": 0})
+        );
+        assert!(!trash.exists() && dir.join("old").exists(), "made today");
+        let (_, checks) = send(&h.app, "GET", "/v1/admin/checks", None).await;
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/report", &checks);
+        assert!(h.launcher.last_cleanup().unwrap().freed_bytes >= 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A remote update (0.2.68) holds admission on an idle server only,
     /// once at a time, as a pause in memory; this test machine is no
     /// systemd service of install.sh, so the route says why it cannot.

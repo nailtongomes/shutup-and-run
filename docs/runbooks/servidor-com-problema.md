@@ -41,7 +41,7 @@ journalctl -u shutup-and-run -n 100
 ## Disco cheio
 
 1. **Pausar servidor** e espere esvaziar.
-2. Em **Administração do servidor**, clique em **Limpar agora**.
+2. Em **Administração do servidor**, clique em **Limpar agora**. Num servidor Windows ele também apaga os [temporários antigos](vm-windows.md#limpar-o-lixo-do-windows).
 3. Ainda cheio? Veja o que ocupa: `sudo docker system df` e `sudo du -xh --max-depth=2 / | sort -h | tail`.
 4. **Retomar servidor**.
 

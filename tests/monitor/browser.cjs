@@ -396,11 +396,14 @@ async function checkFleet(browser, lang, width) {
         if (reads === 1) await route.fulfill({status:502,contentType:'text/html',body:'<html>temporary proxy failure</html>'});
         else await route.fulfill({json:{ok:true,state:'complete',variables:[{name:'API_KEY',state:'equal'}]}});
       });
+      let windowsTemp = false;
       await page.route('**/api/state?*', async route => {
         const response = await route.fetch({url: wholeUrl(route)});
         const snapshot = await response.json();
         const server = snapshot.servers.find(entry => entry.name === 'rpa-server');
         if (server?.health) server.health.capacity_admin = true;
+        if (windowsTemp && server?.health) server.health.machine.maintenance = {temp_days:3, last_attempt:{at:1700000000, status:'success',
+          temp:{status:'success', removed:1340, freed_bytes:8.2 * 2 ** 30, in_use:12}}};
         await route.fulfill({response, json:snapshot});
       });
       await page.goto(URL);
@@ -450,6 +453,7 @@ async function checkFleet(browser, lang, width) {
         }
         assert.equal(command.action, 'cleanup');
         cleanups++;
+        if (cleanups > 1) return route.fulfill({json:{ok:true,answer:{status:'success',errors:0,freed_bytes:42,temp:{status:'running',removed:0,freed_bytes:0,in_use:0}}}});
         return route.fulfill({json:{ok:false,status:409,answer:{code:'JOBS_RUNNING'}}});
       });
       await page.locator('[data-panel="server-admin-card"]').click();
@@ -471,6 +475,17 @@ async function checkFleet(browser, lang, width) {
       await page.locator('dialog.ask button[type=submit]').click();
       await page.locator('#server-admin-result').getByText(/still running|ainda está executando/).waitFor();
       assert.equal(cleanups, 1);
+      // A Windows server's temporary folders: said before, and how it went after.
+      windowsTemp = true;
+      await page.locator('#server-admin-temp').getByText(/1340/).waitFor();
+      assert.match(await page.locator('#server-admin-temp').innerText(), /8[.,]2 G.*1340.*12/);
+      await page.locator('#admin-cleanup').click();
+      assert.match(await page.locator('dialog.ask').innerText(), /3 (days|dias)/);
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('#server-admin-result').getByText(/in the background|em segundo plano/).waitFor();
+      assert.equal(cleanups, 2);
+      if (process.env.SHOT) await page.locator('#server-admin-card').screenshot({path:process.env.SHOT});
+      windowsTemp = false;
       await page.locator('#fleet-filter').fill('queue-x');
       assert.equal(await page.locator('#fleet-list tbody tr').count(),1);
       const definition={schema_version:1,image:'alpine',repeat:{after_secs:300},required_env:['API_KEY'],job_key:'queue-x'};

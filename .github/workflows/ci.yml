@@ -466,6 +466,38 @@ jobs:
             $third = @(Servers)
             if ($third.Count -ne 1 -or $third[0].ProcessId -eq $second[0].ProcessId) { throw "--apply did not restart the one server" }
 
+            # The cleanup takes the user's old temporary files (0.3.14): an old
+            # folder goes, one with something new or something open stays.
+            $temp = Join-Path $env:LOCALAPPDATA "Temp"
+            foreach ($name in "ci-old", "ci-new", "ci-open") {
+              $folder = Join-Path $temp $name
+              New-Item -ItemType Directory -Force $folder | Out-Null
+              foreach ($file in "a.txt", "b.txt") { Set-Content (Join-Path $folder $file) $name }
+              foreach ($item in @(Get-ChildItem $folder) + @(Get-Item $folder)) {
+                $item.CreationTime = (Get-Date).AddDays(-9); $item.LastWriteTime = (Get-Date).AddDays(-9)
+              }
+            }
+            (Get-Item (Join-Path $temp "ci-new\b.txt")).LastWriteTime = Get-Date
+            $held = [IO.File]::Open((Join-Path $temp "ci-open\a.txt"), "Open", "Read", "ReadWrite, Delete")
+            try {
+              $cleaned = Invoke-RestMethod -Uri http://127.0.0.1:18787/v1/maintenance/cleanup -Method POST -Headers $auth
+              if ($cleaned.temp.status -ne "running") { throw "the cleanup said: $($cleaned | ConvertTo-Json -Depth 5)" }
+              for ($i = 0; $i -lt 120; $i++) {
+                $pass = (Invoke-RestMethod -Uri http://127.0.0.1:18787/health -Headers $auth).machine.maintenance.last_attempt.temp
+                if ($pass.status -ne "running") { break }
+                Start-Sleep -Seconds 1
+              }
+              $pass | ConvertTo-Json
+              if ($pass.status -ne "success" -or $pass.removed -lt 1 -or $pass.in_use -lt 1) { throw "the temporary folders were not cleaned" }
+              if (Test-Path (Join-Path $temp "ci-old")) { throw "the old folder is still there" }
+              foreach ($name in "ci-new", "ci-open") {
+                if (@(Get-ChildItem (Join-Path $temp $name)).Count -ne 2) { throw "$name did not stay whole" }
+              }
+            } finally {
+              $held.Dispose()
+              Remove-Item -Recurse -Force (Join-Path $temp "ci-*") -ErrorAction SilentlyContinue
+            }
+
             # The desktop, off until asked for: TightVNC as a service, only for
             # this machine, and its password in config.json and nowhere else.
             function Desktop { (& curl.exe -s -H "Authorization: Bearer $token" http://127.0.0.1:18787/v1/desktop) -join "" }
@@ -493,10 +525,16 @@ jobs:
             # then its service stopped with the key off, an install cut short.
             Uninstall-Package -Name "TightVNC" -Force | Out-Null
             if (Get-Service tvnserver -ErrorAction SilentlyContinue) { throw "TightVNC is still here" }
-            foreach ($turn in "gone", "stopped") {
+            # And one of before 0.3.13, running, that shows no RDP session (#151).
+            $vnc = "HKLM:\SOFTWARE\TightVNC\Server"
+            foreach ($turn in "gone", "stopped", "older") {
               if ($turn -eq "stopped") {
                 Stop-Service tvnserver -Force
                 & $installed config set desktop_view false | Out-Null
+              }
+              if ($turn -eq "older") {
+                Set-ItemProperty $vnc ConnectToRdp 0
+                Restart-Service tvnserver -Force
               }
               $said = (powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 *>&1 | Out-String)
               $said
@@ -505,6 +543,27 @@ jobs:
               $now = Get-Content -Raw $config | ConvertFrom-Json
               if ($now.desktop_password -ne $password -or -not $now.desktop_view) { throw "with TightVNC $turn the install left the desktop off, or on another password" }
               if ((Desktop) -notmatch '"ready"') { throw "with TightVNC $turn the install did not repair it: $(Desktop)" }
+              if ((Get-ItemProperty $vnc).ConnectToRdp -ne 1) { throw "with TightVNC $turn it does not show a session of Remote Desktop" }
+            }
+
+            # TightVNC gone and another program on its port: said, and the
+            # desktop stays off (#151).
+            Uninstall-Package -Name "TightVNC" -Force | Out-Null
+            & $installed config set desktop_view false | Out-Null
+            $other = Start-Process python -ArgumentList "-m", "http.server", "5900", "--bind", "127.0.0.1" -PassThru -WindowStyle Hidden
+            try {
+              for ($i = 0; -not (Get-NetTCPConnection -State Listen -LocalPort 5900 -ErrorAction SilentlyContinue); $i++) {
+                if ($i -ge 60 -or $other.HasExited) { throw "nothing took port 5900" }
+                Start-Sleep -Milliseconds 500
+              }
+              $said = (powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 *>&1 | Out-String)
+              $said
+              if ($LASTEXITCODE -ne 0) { throw "install.ps1 with port 5900 taken exited $LASTEXITCODE" }
+              if ($said -notmatch "port 5900 is taken by python") { throw "the install did not say who has port 5900" }
+              if ((Get-Content -Raw $config | ConvertFrom-Json).desktop_view) { throw "the install turned the desktop on over another program" }
+              if (Get-Service tvnserver -ErrorAction SilentlyContinue) { throw "TightVNC was installed over a port in use" }
+            } finally {
+              Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
             }
           } finally {
             Stop-Process -Id $files.Id -Force -ErrorAction SilentlyContinue

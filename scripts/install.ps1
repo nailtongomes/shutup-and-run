@@ -163,26 +163,37 @@ $VncSha = "1e62d0c6a61ea0cbe8427c1ed4a926e84c53b0da85bf97056bd2261a88ac8bf8"
 # shows the sign-in and the lock screen and an administrator's prompt too; it
 # listens on loopback only, with no firewall exception and no web page.
 # Run again, it finishes or repairs: a service stopped is started, one that is
-# gone is installed again, with the password config.json has.
+# gone is installed again, with the password config.json has, and one of
+# before 0.3.13 is told to show a session of Remote Desktop.
 function Install-Desktop {
     $Cfg = Get-Content -Raw $ServerConfig | ConvertFrom-Json
     $Service = Get-Service tvnserver -ErrorAction SilentlyContinue
-    $Busy = @(Get-NetTCPConnection -State Listen -LocalPort 5900 -ErrorAction SilentlyContinue).Count -gt 0
+    $Owners = @(Get-NetTCPConnection -State Listen -LocalPort 5900 -ErrorAction SilentlyContinue |
+        ForEach-Object { $Id = $_.OwningProcess; $P = Get-Process -Id $Id -ErrorAction SilentlyContinue; if ($P) { $P.ProcessName } else { "process $Id" } } |
+        Select-Object -Unique)
+    $Busy = $Owners.Count -gt 0
+    $Others = @($Owners | Where-Object { $_ -ne "tvnserver" })
     if ($Service -or $Busy) {
         if (-not $Cfg.desktop_view -and -not $Cfg.desktop_password) {
             # Not of an install of this: that writes the password first.
             Write-Host "desktop: a VNC server is here already (TightVNC's service, or port 5900), and was left as it is. To use it:"
             Write-Host "  let it take connections from this machine (loopback only), then"
             Write-Host "  shutup-and-run config set desktop_password ITS_PASSWORD"
-            Write-Host "  and run this install line again."
+            Write-Host "  shutup-and-run config set desktop_view true --apply"
+            return
+        }
+        if ($Others.Count -gt 0) {
+            # What answers there is not what was installed: never opened to
+            # the panel, nor given the password, by this line (#151).
+            Write-Host "WARNING: the desktop was not repaired: port 5900 is taken by $($Others -join ', '), not by TightVNC, and nothing was changed."
+            Write-Host "  End that program and run this install line again. If it is a VNC server of yours to use instead:"
+            Write-Host "  shutup-and-run config set desktop_password ITS_PASSWORD"
+            Write-Host "  shutup-and-run config set desktop_view true --apply"
             return
         }
         try {
-            if ($Service -and -not $Busy -and "$($Service.Status)" -ne "Running") {
-                Write-Host "desktop: TightVNC's service is $($Service.Status): starting it"
-                Start-AsAdmin (Join-Path $env:WINDIR "System32\sc.exe") @("start", "tvnserver") "start TightVNC" | Out-Null
-            }
             Enable-Desktop
+            if ($Service) { Repair-TightVnc $Service }
         } catch {
             Write-Host "WARNING: the desktop was not repaired: $_"
         }
@@ -228,6 +239,29 @@ function Install-Desktop {
         Write-Host "  run this install line again, with `$env:SHUTUP_AND_RUN_DESKTOP = `"1`"."
     } finally {
         Remove-Item -Force -ErrorAction SilentlyContinue $Msi
+    }
+}
+
+# Starts TightVNC's service when it is stopped, and has it show a session of
+# Remote Desktop, which an install before 0.3.13 did not (#151). Both in one
+# question to Windows. Only an administrator can read TightVNC's settings, so
+# where they cannot be read the setting is written again.
+function Repair-TightVnc($Service) {
+    $Key = "HKLM\SOFTWARE\TightVNC\Server"
+    $Rdp = try { (Get-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\TightVNC\Server" -ErrorAction Stop).ConnectToRdp } catch { $null }
+    $Stopped = "$($Service.Status)" -ne "Running"
+    if ($Rdp -eq 1 -and -not $Stopped) { return }
+    if ($Stopped) { Write-Host "desktop: TightVNC's service is $($Service.Status): starting it" }
+    try {
+        $Line = "reg add $Key /v ConnectToRdp /t REG_DWORD /d 1 /f /reg:64 & net stop tvnserver & net start tvnserver"
+        $Code = Start-AsAdmin (Join-Path $env:WINDIR "System32\cmd.exe") @("/d", "/c", "`"$Line`"") "start TightVNC, and let it show a session of Remote Desktop"
+        if ($null -ne $Code -and $Code -ne 0) { throw "starting TightVNC's service exited $Code" }
+        Write-Host "desktop: TightVNC shows a session of Remote Desktop when there is one"
+    } catch {
+        if ($Stopped) { throw }
+        Write-Host "desktop: TightVNC was left as it is ($_)."
+        Write-Host "  To see a session of Remote Desktop, tick Connect to RDP session in TightVNC Service - Offline Configuration,"
+        Write-Host "  or run this line again and accept the administrator's question."
     }
 }
 

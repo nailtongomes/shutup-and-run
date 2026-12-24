@@ -393,6 +393,14 @@ async fn serve() -> ExitCode {
     if let Some(scripts) = scripts {
         shutup_and_run::native::spawn_exit_watcher(scripts, launcher.clone());
     }
+    if launcher.settings().scripts {
+        let s = launcher.settings();
+        launcher.also_clean(shutup_and_run::temp::Places::of_this_user(&[
+            &s.history_path,
+            &s.scripts_dir,
+            &shutup_and_run::native::data_dir(),
+        ]));
+    }
     spawn_maintenance(launcher.clone());
     spawn_poller(launcher.clone());
     shutup_and_run::managed::spawn(launcher.clone());
