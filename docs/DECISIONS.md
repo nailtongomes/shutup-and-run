@@ -1687,7 +1687,8 @@ screen, and the browser waited on nothing.
 - **`/health` has the last answer, not a new one at each reading.** TightVNC locks
   an address out for up to an hour after wrong passwords, and here every address
   is 127.0.0.1. A right password clears its count (read in its source), so only
-  a refused one stops the asking.
+  a refused one stops the asking. It is asked again once a minute, ready or not
+  (0.3.14; five minutes when ready hid a session that had ended, issue #151).
 - **The page lists what is open, and closes it.** By a number that is not the
   screen's id, for the administrator only. No limit of screens open at once: they
   are all the administrator's.
@@ -1748,3 +1749,45 @@ operator could not find the command of the day in it.
 
 The cost: links from elsewhere to a section of the old README land at its top, and
 a step that changes in the page now changes in its runbook too.
+
+## A Windows server's cleanup deletes old temporary files
+
+A VM that runs browsers gains 5 to 10 GB of temporary files a week, and **Clean
+now** removed only what was the worker's own.
+
+- **The folders are in the code, not in a setting.** A path in a request or a key
+  would be a remote delete of any folder. The four are the logged-on user's, where
+  programs already accept that files vanish.
+- **Whole or not at all.** Deleting what can be deleted, file by file, would take
+  the data files of a packed Python program that has run for days, since only its
+  libraries are held open. So a folder with anything newer inside stays, and an
+  old one is renamed first: Windows refuses that while something in it is open.
+- **Three days, by the newest of the changed and created dates.** A file unpacked
+  today keeps the date of its package.
+- **After the answer.** The monitor waits 10 seconds for a server, and a slot held
+  for minutes would refuse robots. Nothing it deletes belongs to a job that starts
+  now.
+- **In the weekly cleanup too**, which the owner approved with the button.
+
+The cost: a folder one program touches every day keeps its old files, and what
+needs an administrator (`C:\Windows\Temp`) stays.
+
+## A Windows server updates itself when asked (0.3.14)
+
+Entering each VM to paste a line was most of the work of a release. The decision
+of 0.2.68 left Windows out; the owner asked for it.
+
+- **The same request, the same rules:** `POST /v1/upgrade` with the token, on an
+  empty server, choosing nothing. It runs `install.ps1` from `main`, the update of
+  the machine's own line, with its checksum and its rollback.
+- **In a scheduled task with no trigger.** `install.ps1` ends every process of the
+  `.exe`, the server first, and its task's children with it. A task of its own
+  stands where the systemd unit does on Linux. It needs no administrator.
+- **The user's `SHUTUP_AND_RUN_*` are cleared**, so an update never changes what
+  the machine is, nor asks for an administrator to repair a desktop.
+- **A failure is told by the release that came back.** The task leaves its exit
+  code in a file; a server that starts while an update has not ended reads it, and
+  `/health` has `upgrade_failed_at`.
+
+The cost: a server before 0.3.14 is updated once by hand. If neither release
+starts, somebody enters by the hypervisor, as with the line.

@@ -36,11 +36,26 @@ async function check(browser, lang, width) {
   // Nothing changed: only the time comes, and the page keeps what it shows (0.3.13).
   await page.waitForResponse(async r => r.url().includes('&since=') && (await r.json()).same === true, {timeout:30000});
   await page.locator('[data-desktop="watch"]').waitFor();
-  // A Windows server updates at the machine: the line, not a refusal.
+  // A Windows server updates itself (0.3.14); one before that answers no, and
+  // the page gives the line to run at the machine.
+  let updates = 0;
+  await page.route('**/api/upgrade', route => {
+    assert.deepEqual(route.request().postDataJSON(), {name:'win-box'});
+    updates++;
+    return route.fulfill({json: updates === 1
+      ? {ok:false, status:409, answer:{code:'UPGRADE_UNAVAILABLE', error:'update it at the machine'}}
+      : {ok:true, status:202, answer:{started:true, version:'0.3.14', latest:'0.3.15'}}});
+  });
   await page.locator('[data-upgrade]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  await page.locator('dialog.ask pre').waitFor();
   assert.match(await page.locator('dialog.ask pre').textContent(), /^irm https:.*install\.ps1 \| iex$/);
   await page.locator('dialog.ask button[type=submit]').click();
   await until('the line copied', async () => /install\.ps1 \| iex$/.test(await page.evaluate(() => navigator.clipboard.readText())));
+  await page.locator('[data-upgrade]:not([disabled])').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  await page.getByText(/0\.3\.14.*0\.3\.15/).first().waitFor();
+  assert.equal(updates, 2);
 
   const open = async (how, confirm) => {
     const [tab] = await Promise.all([context.waitForEvent('page'), (async () => {

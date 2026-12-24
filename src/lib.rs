@@ -47,6 +47,7 @@ pub mod safety;
 pub mod screen;
 pub mod status;
 pub mod store;
+pub mod temp;
 pub mod tls;
 pub mod upgrade;
 pub mod viewonly;

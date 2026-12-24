@@ -54,8 +54,8 @@ const SCREEN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 6 });
 /// How long a browser may take to begin.
 const BROWSER: Duration = Duration::from_secs(10);
 /// How old what `/health` says may get before the VNC server is asked again,
-/// in the background: when it had a screen, and when it did not.
-const AGAIN_READY: Duration = Duration::from_secs(300);
+/// in the background. A session that ended leaves no screen, so one that was
+/// ready is asked as often as one that was not (#151).
 const AGAIN: Duration = Duration::from_secs(60);
 /// TightVNC counts wrong passwords by address, here always 127.0.0.1, and
 /// doubles the wait at each, up to an hour, for the right one too: one that
@@ -100,7 +100,7 @@ impl Health {
         let mut seen = launcher.desktop.0.lock().expect("desktop");
         let (state, due) = match &seen.last {
             None => (None, true),
-            Some((Ok(()), at)) => (Some("ready"), at.elapsed() > AGAIN_READY),
+            Some((Ok(()), at)) => (Some("ready"), at.elapsed() > AGAIN),
             Some((Err((code, _)), at)) => (
                 Some(*code),
                 *code != PASSWORD_REFUSED && at.elapsed() > AGAIN,
@@ -406,7 +406,9 @@ struct Input<R> {
 impl<R: AsyncRead + Unpin> Input<R> {
     /// Reads until there is more payload; `None` when the browser is gone,
     /// closes, or sends what is not a binary frame of 1 MiB at most
-    /// (`viewonly::parse_frame`).
+    /// (`viewonly::parse_frame`). A message of many frames has no limit of
+    /// its own and needs none: each frame goes on as it comes, so what is
+    /// held is one frame and one read, whatever the message adds up to.
     async fn more(&mut self) -> Option<()> {
         let had = self.bytes.len();
         let mut chunk = [0u8; 8 * 1024];
@@ -538,6 +540,10 @@ pub(crate) mod tests {
 
     /// A Windows server's API, its VNC server at `port`: its URL.
     pub(crate) async fn windows_server(extra: &str, port: u16) -> String {
+        serve(windows_launcher(extra, port)).await
+    }
+
+    fn windows_launcher(extra: &str, port: u16) -> Arc<Launcher> {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir =
@@ -553,7 +559,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         settings.desktop_port = port;
-        serve(Launcher::new(settings, Arc::new(crate::mock::MockRuntime::new())).unwrap()).await
+        Launcher::new(settings, Arc::new(crate::mock::MockRuntime::new())).unwrap()
     }
 
     async fn serve(launcher: Arc<Launcher>) -> String {
@@ -803,6 +809,60 @@ pub(crate) mod tests {
         let auth = format!("Authorization: Bearer {TOKEN}\r\n");
         let (head, _) = upgrade(&url, &auth).await;
         assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    }
+
+    /// #151: a session that ended is seen within a minute or so, and not by
+    /// asking at every reading.
+    #[tokio::test]
+    async fn a_screen_that_went_away_is_soon_not_ready() {
+        let vnc = fake_vnc_that(b"RFB 003.008\n", &[2], false, Default::default()).await;
+        let launcher = windows_launcher(WITH_PASSWORD, vnc);
+        let ready = |ago: u64| {
+            let at = Instant::now().checked_sub(Duration::from_secs(ago));
+            launcher.desktop.0.lock().unwrap().last = Some((Ok(()), at.unwrap()));
+        };
+        ready(30);
+        assert_eq!(Health::state(&launcher), Some("ready"));
+        assert!(!launcher.desktop.0.lock().unwrap().asking);
+        ready(61);
+        assert_eq!(Health::state(&launcher), Some("ready"));
+        for _ in 0..100 {
+            if Health::state(&launcher) != Some("ready") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(Health::state(&launcher), Some(NO_SESSION));
+    }
+
+    /// #151: a message of many frames, more than 1 MiB together, is a stream
+    /// that goes through; what is held is never more than a frame and a read.
+    #[tokio::test]
+    async fn a_message_of_many_frames_is_never_gathered() {
+        const FRAME: usize = 700 * 1024;
+        let (mut from_browser, from) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            for opcode in [0x2, 0x0, 0x0, 0x0] {
+                // Not the last of its message, and masked with zeros.
+                let mut wire = vec![opcode, 0x80 | 127];
+                wire.extend((FRAME as u64).to_be_bytes());
+                wire.extend([0; 4]);
+                wire.extend(vec![7; FRAME]);
+                from_browser.write_all(&wire).await.unwrap();
+            }
+        });
+        let mut input = Input {
+            from,
+            frames: Vec::new(),
+            bytes: Vec::new(),
+        };
+        let mut passed = 0;
+        while input.more().await.is_some() {
+            let held = input.bytes.len() + input.frames.len();
+            assert!(held <= FRAME + 8 * 1024, "{held}");
+            passed += std::mem::take(&mut input.bytes).len();
+        }
+        assert_eq!(passed, 4 * FRAME);
     }
 
     /// TightVNC locks 127.0.0.1 out for up to an hour after wrong passwords.

@@ -452,6 +452,10 @@ pub struct Cleaned {
     pub logs: u64,
     /// Observed increase in free disk space, including concurrent writes.
     pub freed_bytes: u64,
+    /// The user's temporary folders, on a Windows server (0.3.14): they go
+    /// on after the answer, so it says `running` here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temp: Option<crate::temp::Swept>,
 }
 
 impl Launcher {
@@ -766,8 +770,8 @@ impl Launcher {
         let shortage = self.shortage_for(None, &machine);
         let mut health = json!({
             "profile": crate::status::Limits::of(&self.settings).profile,
-            // 0.3.13: `windows` for a Windows server, which updates at the
-            // machine (`UPGRADE_UNAVAILABLE`).
+            // 0.3.13: `windows` for a Windows server, which before 0.3.14
+            // updates at the machine (`UPGRADE_UNAVAILABLE`).
             "os": self.settings.worker_os,
             "cpus": inner.cpus,
             "load1": inner.load1,

@@ -903,8 +903,9 @@ async fn cleanup(State(launcher): State<Arc<Launcher>>) -> Response {
 /// `POST /v1/upgrade` (0.2.68, server only): this machine's own update
 /// (`shutup-and-run upgrade`), asked by the token holder. On an idle
 /// machine only; it holds admission (taken as a pause) while it runs, in
-/// a systemd unit of its own, and the service comes back on the new
-/// release, or on the one before when `install.sh` rolls back.
+/// a systemd unit of its own (a scheduled task on Windows, 0.3.14), and the
+/// service comes back on the new release, or on the one before when the
+/// install script rolls back.
 async fn upgrade(State(launcher): State<Arc<Launcher>>) -> Response {
     use crate::launcher::UpgradeHold;
     use crate::upgrade::Remote;
@@ -957,22 +958,11 @@ async fn upgrade(State(launcher): State<Arc<Launcher>>) -> Response {
         }
         Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
     }
-    let args = crate::upgrade::remote_command(&crate::upgrade::this_exe());
-    let child = std::process::Command::new(&args[0])
-        .args(&args[1..])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
+    let running = match crate::upgrade::Running::start() {
+        Ok(running) => running,
         Err(e) => {
             launcher.release_upgrade(true);
-            return error_body(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("systemd-run: {e}"),
-                None,
-            );
+            return error_body(StatusCode::INTERNAL_SERVER_ERROR, &e, None);
         }
     };
     tracing::info!(from = this, to = %newest, unit = crate::upgrade::REMOTE_UNIT, "remote update started");
@@ -980,11 +970,12 @@ async fn upgrade(State(launcher): State<Arc<Launcher>>) -> Response {
     tokio::spawn(async move {
         // The update restarts this service, which ends this task: getting
         // here means it failed, or found nothing to change.
-        let status = tokio::task::spawn_blocking(move || child.wait()).await;
+        let ended = tokio::task::spawn_blocking(move || running.wait())
+            .await
+            .unwrap_or_else(|e| e.to_string());
         tracing::warn!(
-            ?status,
             unit = crate::upgrade::REMOTE_UNIT,
-            "remote update ended and this release still runs: journalctl -u shutup-and-run-upgrade says why"
+            "remote update ended and this release still runs: {ended}"
         );
         held.release_upgrade(true);
     });
@@ -4717,6 +4708,50 @@ pub(crate) mod tests {
         let (status, _) = send(&pc.app, "POST", "/v1/maintenance/cleanup", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
+
+    /// A Windows server's cleanup answers at once and goes on with the
+    /// temporary folders apart; what it did is in the attempt.
+    #[tokio::test]
+    async fn the_cleanup_of_the_temporary_folders_goes_on_after_the_answer() {
+        let h = server_harness(2, "");
+        let dir = h.launcher.settings().history_path.with_extension("temp");
+        std::fs::create_dir_all(dir.join("old")).unwrap();
+        let trash = dir.join("shutup-and-run-trash-1");
+        std::fs::write(&trash, b"12345").unwrap();
+        let attempt = || async {
+            let (_, health) = send(&h.app, "GET", "/health", None).await;
+            health["machine"]["maintenance"].clone()
+        };
+        let (_, plain) = send(&h.app, "POST", "/v1/maintenance/cleanup", None).await;
+        assert!(plain.get("temp").is_none(), "{plain}");
+        assert!(attempt().await["temp_days"].is_null());
+
+        h.launcher
+            .also_clean(crate::temp::Places::new(vec![dir.clone()], &[]));
+        let (status, cleaned) = send(&h.app, "POST", "/v1/maintenance/cleanup", None).await;
+        assert_eq!(status, StatusCode::OK, "{cleaned}");
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/cleanup", &cleaned);
+        assert_eq!(cleaned["temp"]["status"], "running");
+        let mut after = attempt().await;
+        for _ in 0..200 {
+            if after["last_attempt"]["temp"]["status"] != "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            after = attempt().await;
+        }
+        assert_eq!(after["temp_days"], 3);
+        assert_eq!(
+            after["last_attempt"]["temp"],
+            json!({"status": "success", "removed": 1, "freed_bytes": 5, "in_use": 0})
+        );
+        assert!(!trash.exists() && dir.join("old").exists(), "made today");
+        let (_, checks) = send(&h.app, "GET", "/v1/admin/checks", None).await;
+        crate::contract::check_value_schema("slot-admin.schema.json#/$defs/report", &checks);
+        assert!(h.launcher.last_cleanup().unwrap().freed_bytes >= 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A remote update (0.2.68) holds admission on an idle server only,
     /// once at a time, as a pause in memory; this test machine is no
     /// systemd service of install.sh, so the route says why it cannot.

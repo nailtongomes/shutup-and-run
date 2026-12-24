@@ -438,6 +438,38 @@
           "type": "integer",
           "minimum": 0
         },
+        "temp": {
+          "type": "object",
+          "description": "0.3.14, a Windows server only: the user's temporary folders. The pass goes on after the answer, which says running; the attempt in /health and in the history says how it ended.",
+          "required": [
+            "status",
+            "removed",
+            "freed_bytes",
+            "in_use"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "running",
+                "success",
+                "interrupted"
+              ]
+            },
+            "removed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "freed_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "in_use": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
         "protected_images": {
           "type": "integer",
           "minimum": 0

@@ -393,6 +393,23 @@ async fn serve() -> ExitCode {
     if let Some(scripts) = scripts {
         shutup_and_run::native::spawn_exit_watcher(scripts, launcher.clone());
     }
+    if launcher.settings().scripts {
+        let s = launcher.settings();
+        launcher.also_clean(shutup_and_run::temp::Places::of_this_user(&[
+            &s.history_path,
+            &s.scripts_dir,
+            &shutup_and_run::native::data_dir(),
+        ]));
+        let updated = launcher.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(why) = shutup_and_run::upgrade::failed_since() {
+                tracing::warn!(
+                    "the update did not complete, and this is the release before it: {why}"
+                );
+                updated.release_upgrade(true);
+            }
+        });
+    }
     spawn_maintenance(launcher.clone());
     spawn_poller(launcher.clone());
     shutup_and_run::managed::spawn(launcher.clone());

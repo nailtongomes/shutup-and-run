@@ -23,7 +23,7 @@ shutup-and-run monitor off
 | Ler o que uma tarefa imprimiu | **Log**, ao vivo enquanto ela roda, com **Copiar para IA**. |
 | Passar um captcha, um segundo fator ou uma janela | **Assumir controle** da tela da tarefa. A imagem serve noVNC: `rpa-worker-selenium` com `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1` no env. |
 | Pôr uma máquina sem porta aberta | **+ Novo servidor** no cartão de um relay dá a linha de instalação, Linux ou Windows. |
-| Atualizar um servidor | **Atualizar** no cartão, sem tarefa rodando. Um servidor Windows recebe a linha para rodar na máquina. |
+| Atualizar um servidor | **Atualizar** no cartão, sem tarefa rodando. Um servidor Windows anterior à 0.3.14 recebe a linha para rodar uma vez na máquina. |
 | Deixar segredos fora dos pedidos | **Valores**: o pedido diz `{{kv.NOME}}`. |
 | Mudar de PC | **Salvar snapshot**, com senha, e **Restaurar snapshot** no outro. |
 | Dar ao cliente um monitor dele | **Compartilhar com o cliente**: um arquivo com aquele servidor, o token e os modelos dele, selado com senha. |

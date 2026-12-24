@@ -27,7 +27,7 @@ Monitor no seu PC Windows: rode a linha de instalação de novo.
 irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
 ```
 
-## 3. Servidores Linux
+## 3. Servidores
 
 No monitor, um de cada vez:
 
@@ -35,13 +35,11 @@ No monitor, um de cada vez:
 2. **Atualizar**. Ele volta a responder em cerca de um minuto.
 3. Confira a versão no cartão e clique em **Retomar servidor**.
 
-Ou na máquina: `sudo shutup-and-run upgrade`. Se a versão nova não responde, a anterior volta sozinha.
+Ou na máquina: `sudo shutup-and-run upgrade` (no Windows, sem `sudo`). Se a versão nova não responde, a anterior volta sozinha e o cartão avisa.
 
-## 4. Servidores Windows
+## 4. Servidor Windows anterior à 0.3.14
 
-A atualização encerra os scripts em andamento, então **pause e espere esvaziar**. O botão **Atualizar** dá a linha: rode-a na VM, no PowerShell, com o usuário que fica logado. A configuração e o token ficam.
-
-Depois, clique em **Retomar servidor**, se ele ainda estiver pausado.
+Ele ainda não se atualiza de longe. O botão **Atualizar** mostra a linha: rode-a **uma vez** na VM, no PowerShell, com o usuário que fica logado, sem scripts rodando. A configuração e o token ficam. Dali em diante, vale o passo 3.
 
 ## 5. PCs de clientes
 
@@ -57,6 +55,6 @@ Todos os cartões mostram a mesma versão, e o `doctor` de cada máquina não te
 | --- | --- |
 | `JOBS_RUNNING` | Ainda há tarefa rodando. Pause e espere. |
 | `UPGRADE_UNKNOWN` | O servidor não alcança o github.com. Confira a rede dele. |
-| `UPGRADE_UNAVAILABLE` | Atualize na própria máquina: `sudo shutup-and-run upgrade`. |
-| A atualização não terminou | `journalctl -u shutup-and-run-upgrade` no servidor. |
+| `UPGRADE_UNAVAILABLE` | Atualize na própria máquina: `sudo shutup-and-run upgrade`, ou a linha de instalação no Windows. |
+| A atualização não terminou | No servidor: `journalctl -u shutup-and-run-upgrade`. No Windows: o arquivo `upgrade.log` em `%LOCALAPPDATA%\shutup-and-run\server\upgrade`. |
 | `VERSION_MISMATCH` num PC com WSL | `shutup-and-run wsl update` |

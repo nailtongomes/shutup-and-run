@@ -32,7 +32,7 @@ $env:SHUTUP_AND_RUN_DESKTOP = "1"
 irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex
 ```
 
-A mesma linha conserta uma instalação da tela que ficou pela metade.
+A mesma linha conserta uma instalação da tela que ficou pela metade. Numa VM instalada antes da 0.3.13, ela também faz a tela mostrar uma sessão de RDP; aceite o pedido de administrador.
 
 ## Rodar um script
 
@@ -45,6 +45,16 @@ Envie uma tarefa com o endereço do script no lugar da imagem:
 
 O endereço precisa estar na lista permitida. `.py` pede o Python instalado; `.ps1`, `.cmd`, `.bat` e `.exe` não. Quando o script termina, tudo o que ele abriu é encerrado. Para repetir ou agendar: [publicar e repetir](robo.md).
 
+## Limpar o lixo do Windows
+
+O Windows junta gigabytes em `AppData\Local\Temp`. Com nenhuma tarefa rodando, em **Administração do servidor**, clique em **Limpar agora**. Além dos logs antigos, ele apaga os temporários do usuário sem mudança há 3 dias:
+
+- o que estiver aberto em algum programa fica, e aparece como em uso;
+- a limpeza segue em segundo plano, e o cartão mostra quanto foi liberado;
+- ela também roda sozinha aos domingos, entre 1h e 3h, se o servidor estiver parado há 30 minutos. Para toda noite: `shutup-and-run config set cleanup_hours 01-03 --apply`.
+
+`C:\Windows\Temp` e as sobras do Windows Update pedem administrador: ligue o Sensor de Armazenamento do Windows.
+
 ## Se falhar
 
 | O que aparece | Faça |
@@ -52,6 +62,7 @@ O endereço precisa estar na lista permitida. `.py` pede o Python instalado; `.p
 | `goes with SHUTUP_AND_RUN_PROFILE=server` | A máquina ainda não é um servidor: use a linha de **+ Novo servidor**. |
 | `this PC runs the WSL worker` | Esse PC já é um worker de cliente. Um servidor Windows precisa ser outra máquina. |
 | `DESKTOP_NOT_AVAILABLE` | O TightVNC está parado ou sumiu. Rode a linha da tela de novo. |
+| `port 5900 is taken by ...` | Outro programa ocupa a porta da tela, e nada foi mudado. Encerre-o e rode a linha de novo. |
 | `DESKTOP_NO_SESSION` | Não há ninguém logado. Entre pelo console do Proxmox e ligue o logon automático. |
 | A tela parou depois de fechar o RDP | Feche e abra a tela de novo no painel. |
 | `PYTHON_NOT_FOUND` | Instale o Python, ou aponte: `shutup-and-run config set python C:\venv\Scripts\python.exe --apply`. |
