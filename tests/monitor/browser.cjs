@@ -396,7 +396,7 @@ async function checkFleet(browser, lang, width) {
         if (reads === 1) await route.fulfill({status:502,contentType:'text/html',body:'<html>temporary proxy failure</html>'});
         else await route.fulfill({json:{ok:true,state:'complete',variables:[{name:'API_KEY',state:'equal'}]}});
       });
-      let windowsTemp = false, troubled = false;
+      let windowsTemp = false, troubled = false, updates = [], cleaned = [];
       await page.route('**/api/state?*', async route => {
         const response = await route.fetch({url: wholeUrl(route)});
         const snapshot = await response.json();
@@ -406,6 +406,10 @@ async function checkFleet(browser, lang, width) {
           temp:{status:'success', removed:1340, freed_bytes:8.2 * 2 ** 30, in_use:12}}};
         if (troubled && server?.health) {
           snapshot.latest = '99.1.0';
+          snapshot.updates = updates;
+          server.health.slots_used = 2; server.health.version = '0.3.14';
+          snapshot.servers = [server];
+          snapshot.servers.push({...server, name:'spare-server', display_name:'', health:{...server.health, slots_used:0}});
           Object.assign(server.health, {upgrade_failed_at:1700000000, upgrade_failed_why:'SHA256SUMS <b>does not</b> match'});
           server.health.machine.profile = 'server';
           snapshot.observe.findings = [{key:'s:disk', code:'OBSERVE_DISK_RUNNING_OUT', severity:'warning', server:'rpa-server', since:1700000000, evidence:{}, hint:'x', acknowledged:false}];
@@ -437,7 +441,7 @@ async function checkFleet(browser, lang, width) {
       let cleanups = 0;
       await page.route('**/api/server-admin', async route => {
         const {name, binding, command} = route.request().postDataJSON();
-        assert.equal(name, 'rpa-server');
+        assert.equal(name, cleaned.length ? cleaned.shift() : 'rpa-server');
         assert.ok(binding);
         if (command.action === 'checks') return route.fulfill({json:{ok:true, answer:{
           capacity:{effective_max_slots:4, local_max_slots:8, revision:2},
@@ -501,6 +505,34 @@ async function checkFleet(browser, lang, width) {
       await page.locator('#attention [data-cleanup="rpa-server"]').click();
       await Promise.all([page.waitForResponse('**/api/server-admin'), page.locator('dialog.ask button[type=submit]').click()]);
       assert.equal(cleanups, 3);
+      // 0.3.15: a busy one is updated when it empties; all, one at a time; and every cleanup.
+      const asked = [];
+      await page.route('**/api/rollout', route => { asked.push(route.request().postDataJSON().names); return route.fulfill({json:{ok:true}}); });
+      await page.route('**/api/rollout/stop', route => { asked.push('stop'); return route.fulfill({json:{ok:true}}); });
+      assert(await page.locator('#updates').isHidden());
+      await page.locator('[data-upgrade]').click();
+      assert.match(await page.locator('dialog.ask').innerText(), /2 (job|tarefa)/);
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('#update-all').click();
+      assert.match(await page.locator('dialog.ask').innerText(), /99\.1\.0/);
+      assert.equal((await page.locator('dialog.ask pre').innerText()).split('\n').length, 2);
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.waitForFunction(() => !document.querySelector('dialog.ask'));
+      assert.deepEqual(asked, [['rpa-server'], ['spare-server', 'rpa-server']]);
+      updates = [{server:'rpa-server', phase:'emptying', since:1700000000, paused:true}, {server:'spare-server', phase:'queued', since:1700000000}];
+      await page.locator('#updates-list').getByText(/waiting for its jobs|esperando as tarefas/).waitFor();
+      assert(await page.locator('#update-all').isHidden());
+      await Promise.all([page.waitForResponse('**/api/rollout/stop'), page.locator('#updates-stop').click()]);
+      updates = [{server:'rpa-server', phase:'failed', since:1700000000, why:'<i>disk</i> full'}, {server:'spare-server', phase:'left', since:1700000000}];
+      await page.locator('#updates-list').getByText('<i>disk</i> full').waitFor();
+      updates = [];
+      await page.locator('#updates').waitFor({state:'hidden'});
+      const before = cleanups;
+      cleaned = ['rpa-server', 'spare-server'];
+      await page.locator('#clean-all').click();
+      await page.locator('dialog.ask button[type=submit]').click();
+      await page.locator('#clean-all-result').getByText(/^(Cleaned|Limpos): 2/).waitFor();
+      assert.equal(cleanups, before + 2);
       troubled = false;
       await page.locator('#monitor-update').waitFor({state:'hidden'});
       await page.locator('#fleet-filter').fill('queue-x');

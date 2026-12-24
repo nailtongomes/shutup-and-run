@@ -1821,3 +1821,18 @@ was dropped, since none was reported as passed.
 - **An update asked on a monitor is no finding there.** Asked on another monitor,
   or by who holds the token, it is still said: that is the case the finding
   exists for.
+
+## Updating many servers is the monitor's wait, not the server's (0.3.15)
+
+- **The monitor holds the list**, not the page and not each server. A page is
+  closed in the hours a job may take. A server that updates itself when it
+  empties would need a new contract, and nobody would stop the others when a
+  release is bad. One at a time, and the first failure ends it.
+- **The update is asked before the pause.** An idle server updates at once with no
+  pause, and one that cannot update itself says so before its work is held.
+- **A pause made here is undone here**, on every way out: done, failed, stopped,
+  the monitor restarted. What it costs: a monitor on a PC that is turned off in
+  the middle leaves that one server paused until the PC is back. The person's own
+  **Resume** always wins.
+- **Six hours** is the default `max_timeout_secs` of a job. A server whose jobs
+  may run longer is given back without the update, rather than held for days.

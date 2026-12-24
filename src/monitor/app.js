@@ -73,6 +73,76 @@ const WINDOWS_LINE = "irm https://raw.githubusercontent.com/nailtongomes/shutup-
 // after its own (`latest`, 0.3.15), else the monitor's own.
 const newest = () => state.latest || state.version;
 
+// The servers that can update themselves when asked: a Windows one from
+// 0.3.14 on, any other from 0.2.68.
+const updatable = (s) => s.health?.machine?.profile === "server" && !s.stopped && !s.code
+  && atLeast(s.health.version, onWindows(s) ? "0.3.14" : "0.2.68");
+const waiting = (phase) => ["queued", "emptying", "updating"].includes(phase);
+const cleanable = (s) => s.health?.machine?.profile === "server" && s.binding && !s.stopped && !s.code;
+
+// The servers updated one at a time (0.3.15, `src/monitor/rollout.rs`).
+function renderRollout() {
+  const steps = state.updates || [], active = steps.some((u) => waiting(u.phase));
+  $("updates").hidden = !steps.length;
+  $("updates-stop").textContent = active ? T.rollout_stop : T.close;
+  $("updates-stop").disabled = active && !steps.some((u) => ["queued", "emptying"].includes(u.phase));
+  const why = { TIMEOUT: T.rollout_timeout, NOT_EMPTY: T.rollout_not_empty, RESUMED: T.rollout_resumed, OLD: T.rollout_old };
+  $("updates-list").innerHTML = steps.map((u) => {
+    const server = state.servers.find((s) => s.name === u.server);
+    const running = u.phase === "emptying" ? server?.health?.slots_used : 0;
+    const tone = u.phase === "failed" ? "bad" : ["skipped", "left"].includes(u.phase) ? "warn" : ["done", "current"].includes(u.phase) ? "ok" : "";
+    return `<li><b>${esc(server ? serverName(server) : u.server)}</b> <span class="${tone}">${esc(T["rollout_" + u.phase])}</span>
+      <span class="small muted">${esc(clock(u.since))}${running ? " · " + esc(fmt(T.rollout_jobs, running)) : ""}${u.target && u.phase === "done" ? " · " + esc(u.target) : ""}</span>
+      ${u.why ? `<br><span class="small mono wrap">${esc(why[u.why] || u.why)}</span>` : ""}</li>`;
+  }).join("");
+  const old = active ? [] : state.servers.filter((s) => updatable(s) && !atLeast(s.health.version, newest()));
+  $("update-all").hidden = old.length < 2;
+  $("update-all").textContent = fmt(T.update_all, old.length);
+  $("clean-all").hidden = state.servers.filter(cleanable).length < 2;
+}
+
+async function rollout(names, text) {
+  if (!(await ask({ text, details: names.length > 1 ? names.map(shownName).join("\n") : undefined, ok: T.rollout_ok }))) return;
+  const r = await call("/api/rollout", { names });
+  if (r.ok) { flash(T.rollout_started); $("updates").scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+  else flash(r.data.error || `HTTP ${r.status}`, "bad");
+  setTimeout(refresh, 300);
+}
+
+$("update-all").onclick = () => {
+  // The idle ones first: none waits for another's jobs without need.
+  const old = state.servers.filter((s) => updatable(s) && !atLeast(s.health.version, newest()))
+    .sort((a, b) => (a.health.slots_used || 0) - (b.health.slots_used || 0));
+  const left = state.servers.filter((s) => s.health?.machine?.profile === "server" && !updatable(s) && !atLeast(s.health.version, newest()));
+  rollout(old.map((s) => s.name), [fmt(T.confirm_update_all, old.length, newest()),
+    left.length ? fmt(T.update_all_left, left.map(serverName).join(", ")) : ""].filter(Boolean).join(" "));
+};
+$("updates-stop").onclick = async () => {
+  await call("/api/rollout/stop", {});
+  refresh();
+};
+
+// Every server's cleanup, one after the other: a busy one is left and named.
+$("clean-all").onclick = async () => {
+  const servers = state.servers.filter(cleanable), said = $("clean-all-result");
+  if (!(await ask({ text: fmt(T.confirm_clean_all, servers.length), details: servers.map(serverName).join("\n"), ok: T.cleanup, danger: true }))) return;
+  $("clean-all").disabled = true;
+  let freed = 0, done = 0;
+  const busy = [], other = [];
+  try {
+    for (const [i, server] of servers.entries()) {
+      said.textContent = fmt(T.clean_all_going, i + 1, servers.length);
+      const r = await adminCall(server, { action: "cleanup" }), answer = r.data.answer;
+      if (r.ok && !answer?.errors) { done++; freed += answer?.freed_bytes || 0; }
+      else if (answer?.code === "JOBS_RUNNING") busy.push(serverName(server));
+      else other.push(serverName(server));
+    }
+  } finally { $("clean-all").disabled = false; }
+  said.textContent = [fmt(T.clean_all_done, done, bytes(freed)), busy.length ? fmt(T.clean_all_busy, busy.join(", ")) : "",
+    other.length ? fmt(T.clean_all_other, other.join(", ")) : ""].filter(Boolean).join(" ");
+  refresh();
+};
+
 // An answer to what the person did: a notice in the corner (ui/core.js).
 const flash = (text, cls) => notify(text, cls || "ok");
 
@@ -452,6 +522,7 @@ function render() {
   const restoreFocus = keepFocus();
   const sc = state.screen;
   $("screen-bar").hidden = !sc;
+  renderRollout();
   $("monitor-update").hidden = !state.latest;
   if (state.latest) $("monitor-update").innerHTML = `${esc(fmt(state.web ? T.latest_web : T.latest_pc, state.latest, state.version))} <a href="https://github.com/nailtongomes/shutup-and-run/releases/tag/v${esc(state.latest)}" rel="noreferrer" target="_blank">${esc(T.latest_news)}</a>`;
   $("screen-bar").innerHTML = sc ? `${esc(fmt(T.screen_bar, String(sc.id).slice(0, 12), sc.name))}
@@ -1306,7 +1377,10 @@ document.addEventListener("click", async (event) => {
     setTimeout(refresh, 800);
   } else if (d.upgrade) {
     // 0.2.68: the server updates itself, on an idle machine only.
-    const windows = onWindows(state.servers.find((s) => s.name === selected)), name = shownName(selected);
+    const server = state.servers.find((s) => s.name === selected);
+    const windows = onWindows(server), name = shownName(selected);
+    // 0.3.15: a busy one is paused, waited for, updated and resumed.
+    if (updatable(server) && server.health.slots_used > 0) return rollout([selected], fmt(T.confirm_when_empty, name, server.health.slots_used));
     if (!(await ask({ text: fmt(T.confirm_upgrade, name), ok: T.upgrade }))) return;
     el.disabled = true;
     const r = await call("/api/upgrade", { name: selected });
@@ -1321,7 +1395,7 @@ document.addEventListener("click", async (event) => {
     }
     // A server before 0.2.68 has no such route.
     else if ([404, 405, 501].includes(r.data.status)) flash(fmt(T.upgrade_old, selected), "warn");
-    else if (a.code === "JOBS_RUNNING") flash(fmt(T.upgrade_busy, selected, a.running), "warn");
+    else if (a.code === "JOBS_RUNNING") { el.disabled = false; return rollout([selected], fmt(T.confirm_when_empty, name, a.running)); }
     else flash([a.error || (r.data.error !== "null" && r.data.error) || `HTTP ${r.data.status}`, r.data.hint].filter(Boolean).join(" — "), "bad");
     el.disabled = false;
     setTimeout(refresh, 800);

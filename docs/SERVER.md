@@ -580,7 +580,7 @@ sudo shutup-and-run upgrade   # 0.2.62; before it, the install line with SHUTUP_
 curl -s --cacert sar-cert.pem -X POST -H "Authorization: Bearer $SAR_TOKEN" -d '{"draining":false}' https://SERVER_IP:8787/v1/drain
 ```
 
-**From the monitor, without logging in to the server (0.2.68; a Windows server too, 0.3.14):** **Pause**, wait for it to empty, **Update** on the server's card, then **Resume** once its version is the new one. **Update** is `POST /v1/upgrade` with the token:
+**From the monitor, without logging in to the server (0.2.68; a Windows server too, 0.3.14):** **Update** on the server's card. When jobs run, the monitor pauses the server, waits for them to end, updates it and resumes it (0.3.15, [Update when empty](MONITOR-WEB.md#update-when-empty-and-update-all-0315)). The update itself is `POST /v1/upgrade` with the token:
 
 ```bash
 curl -s --cacert sar-cert.pem -X POST -H "Authorization: Bearer $SAR_TOKEN" https://SERVER_IP:8787/v1/upgrade

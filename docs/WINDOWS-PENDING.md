@@ -23,6 +23,7 @@ O CI instala o TightVNC pela linha no runner do Windows e confere `GET /v1/deskt
 - [ ] **Conserto (0.3.13).** Com o serviço `tvnserver` parado, a mesma linha de instalação, num PowerShell sem administrador, pede o administrador uma vez, inicia o serviço e termina com `desktop: ready`.
 - [ ] **RDP numa instalação antiga (0.3.14).** Numa VM instalada pela 0.3.12, a linha da tela de novo, num PowerShell sem administrador, pede o administrador uma vez e a tela passa a mostrar a sessão de RDP. Recusado o pedido, a linha diz como fazer à mão e termina.
 - [ ] **Atualizar de longe.** Da 0.3.14 para a versão seguinte, numa VM vazia: **Atualizar** no cartão, sem entrar na máquina; ela volta na versão nova em cerca de um minuto, e a tela abre de novo.
+- [ ] **Atualizar quando esvaziar (depois da 0.3.15).** Com duas VMs numa versão anterior, uma com um script rodando: **Atualizar todos** atualiza a livre, pausa a outra, espera o script terminar, atualiza e retoma. As duas terminam recebendo tarefas.
 - [ ] **Limpeza (0.3.14).** Numa VM com gigabytes em `AppData\Local\Temp`, **Limpar agora** com o Chrome e o AnyDesk abertos: o cartão mostra quanto foi liberado, e os dois seguem funcionando.
 - [ ] **Sandbox (0.3.13).** No Windows 11 24H2, `tests\windows-sandbox\run.ps1` termina sem deixar o `vmmemWindowsSandbox`, e uma segunda execução logo depois abre.
 
