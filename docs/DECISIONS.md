@@ -1877,12 +1877,12 @@ to the folder decides what runs. That is why it is off, set only at the machine,
 and one folder. The job's history keeps the script's name, not its content: two
 runs of one name may be two versions.
 
-**A download never invents trust** (until 0.3.17, below). A script got into the
+**A download never invents trust** (until 0.4.1, below). A script got into the
 folder only from an address the machine already accepted, so the token could not
 plant content of its own. Sending the file itself from the page was refused for that reason. One version is
 kept, not a history: the owner's repository of scripts is the history.
 
-## A script is downloaded to the folder from any address (0.3.17)
+## A script is downloaded to the folder from any address (0.4.1)
 
 **Context.** Each new address had to be added to each VM's allowlist, at the VM, before
 the monitor could download a script from it: the visit the download was made to spare.
@@ -1896,7 +1896,7 @@ put any script there and run it. The server cannot tell the monitor from another
 so a token of such a server is as good as a seat at the machine. The key stays off by
 default and is set at the machine only.
 
-## Main does not test again what the pull request tested (0.3.17)
+## Main does not test again what the pull request tested (0.4.1)
 
 **Context.** A merge ran the whole of `ci.yml` a second time on files that had just
 passed it, and the release waited about eight minutes more for it.
@@ -1907,3 +1907,17 @@ then are the other jobs skipped, and the run ends in success, which `wait-ci.sh`
 as before. Anything else, an answer that does not come included, runs everything.
 
 **What it costs.** A test that fails one time in many has one chance to show it, not two.
+
+## Files out of a Windows server, and its restart, only where the machine says so (0.4.1)
+
+**Context.** What still took a remote desktop to a VM was fetching a report a script
+wrote, and restarting Windows for its updates.
+
+**Decision.** Two keys, both set at the machine only and off by default. `local_outputs`
+names one folder whose files the token may read, never write. `remote_restart` lets the
+token restart the machine, only when it is empty and only when Windows signs in by
+itself after. The monitor drives the restart with the list it already had for updates.
+
+**What it costs.** With the first, a token reads files that may hold a client's data, so
+the folder must hold nothing else. With the second, a token can close whatever a person
+left open on that machine. A shutdown was left out: nothing here could turn it on again.

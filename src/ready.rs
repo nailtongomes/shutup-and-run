@@ -1,5 +1,5 @@
 //! Whether a Windows server (`src/native.rs`) comes back by itself and stays
-//! awake (0.3.17): automatic logon, sleep, and a restart Windows Update
+//! awake (0.4.1): automatic logon, sleep, and a restart Windows Update
 //! waits for. Read only, a few registry values and one power setting, for
 //! `doctor`, `/health` (`windows_attention`) and the monitor's Observation.
 //! Nothing here changes the machine.

@@ -68,6 +68,8 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
         .merge(crate::screen::api_routes())
         .merge(crate::desktop::api_routes())
         .merge(crate::local::api_routes())
+        .merge(crate::outputs::api_routes())
+        .merge(crate::restart::api_routes())
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(launcher.clone(), require_auth))
         .layer(axum::middleware::from_fn(
@@ -177,9 +179,12 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 // 0.3.13: how it last answered, `ready` or a `DESKTOP_*` code.
                 // 0.3.16: a Windows server that runs scripts of its own folder.
                 body["local_scripts"] = json!(launcher.settings().local_scripts.is_some());
-                // 0.3.17: what keeps it from coming back, or staying, by itself.
+                // 0.4.1: what keeps it from coming back, or staying, by itself.
                 if launcher.settings().scripts {
                     body["windows_attention"] = json!(crate::ready::read().codes());
+                    body["local_outputs"] = json!(launcher.settings().local_outputs.is_some());
+                    body["remote_restart"] = json!(launcher.settings().remote_restart);
+                    body["uptime_secs"] = json!(crate::restart::uptime_secs());
                 }
                 body["desktop"] = json!(launcher.settings().desktop_view);
                 body["desktop_state"] = json!(crate::desktop::Health::state(&launcher));

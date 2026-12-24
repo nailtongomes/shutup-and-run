@@ -26,7 +26,7 @@ concurrency:
 jobs:
   # A merge whose files are, one by one, those its pull request's run passed
   # with is not tested twice: main's run ends here, and release.yml, which
-  # waits for it, publishes sooner (0.3.17). Anything in doubt is tested.
+  # waits for it, publishes sooner (0.4.1). Anything in doubt is tested.
   tested:
     runs-on: ubuntu-latest
     permissions:

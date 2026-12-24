@@ -15,7 +15,7 @@ async function check(browser, lang, width) {
   await page.route('**/api/state?*', async route => {
     const response = await route.fetch({ url: route.request().url().replace(/&since=\w+/, '') });
     const snapshot = await response.json();
-    for (const server of snapshot.servers) server.health.local_scripts = true;
+    for (const server of snapshot.servers) Object.assign(server.health, { local_scripts: true, local_outputs: true, remote_restart: server.name === 'rpa-server' });
     await route.fulfill({ response, json: snapshot });
   });
   const list = [['close month.py', 812], ['rpa/<img src=x>.bat', 40], ['update.bat', 2048]].map(([name, bytes]) =>
@@ -46,7 +46,7 @@ async function check(browser, lang, width) {
   assert.equal(await dialog.locator('[data-script-run]').count(), 3);
   assert.equal(await dialog.locator('img').count(), 0, 'a name is text');
   assert.match(await dialog.locator('#scripts-folder').textContent(), /C:\\robos\\scripts.*1 /);
-  // Each one's newest run, a click from its log (0.3.17).
+  // Each one's newest run, a click from its log (0.4.1).
   assert.match(await dialog.locator('#scripts-list [data-log="job-9"].bad').textContent(), /exit 2|saída 2|código 2/);
   assert.match(await dialog.locator('#scripts-list [data-log="job-8"].warn').textContent(), /running|rodando/);
   assert.equal(await dialog.locator('#scripts-list [data-log]').count(), 2);
@@ -81,6 +81,20 @@ async function check(browser, lang, width) {
   await dialog.locator('[data-script-undo]').click();
   const [undo] = await Promise.all([page.waitForRequest('**/api/scripts/undo'), page.locator('dialog.ask button[type=submit]').click()]);
   assert.deepEqual(undo.postDataJSON(), { name: 'rpa-server', image: 'local:update.bat' });
+  // What its scripts left: listed when opened, one file at a time (0.4.1).
+  await page.route('**/api/outputs', route => route.fulfill({ json: { ok: true, status: 200,
+    answer: { folder: 'C:\\robos\\out', files: [{ name: 'fiscal/<b>x</b>.csv', bytes: 9, modified_at: 1700000000 }, { name: 'gone.csv', bytes: 1, modified_at: 1 }], skipped: 0, truncated: false } } }));
+  await page.route('**/api/outputs/file', route => route.request().postDataJSON().file === 'gone.csv'
+    ? route.fulfill({ json: { ok: false, status: 404, error: 'no such file', hint: 'open it again' } })
+    : route.fulfill({ contentType: 'application/octet-stream', body: 'a;b\n1;2\n' }));
+  await dialog.locator('#scripts-outputs summary').click();
+  await dialog.locator('[data-output]').first().waitFor();
+  assert.equal(await dialog.locator('#outputs-list b').count(), 0, 'a name is text');
+  const [saving] = await Promise.all([page.waitForEvent('download'), dialog.locator('[data-output]').first().click()]);
+  assert.match(saving.suggestedFilename(), /\.csv$/);
+  await dialog.locator('#outputs-msg.ok').waitFor();
+  await dialog.locator('[data-output="gone.csv"]').click();
+  await dialog.locator('#outputs-msg.bad').filter({ hasText: 'open it again' }).waitFor();
   // Another folder: the line for that machine, never a request; remembered.
   await dialog.locator('#scripts-own summary').click();
   const path = dialog.locator('#scripts-own-path'), line = dialog.locator('#scripts-own-line');
@@ -156,6 +170,13 @@ async function check(browser, lang, width) {
   await page.locator('dialog.ask button[type=submit]').click();
   await saved.waitFor({ state: 'detached' });
   await dialog.locator('#scripts-close').click();
+  // The machine's restart: one question that says what is lost, then the list.
+  await page.locator('[data-restart]').click();
+  assert.match(await ask.textContent(), /unsaved work|não salvo/);
+  let restart;
+  await page.route('**/api/rollout', route => { restart = route.request().postDataJSON(); route.fulfill({ json: { ok: true, updates: [] } }); });
+  await Promise.all([page.waitForResponse('**/api/rollout'), ask.locator('button[type=submit]').click()]);
+  assert.deepEqual(restart, { names: ['rpa-server'], restart: true });
   assert.deepEqual(errors, []);
   await context.close();
 }

@@ -86,14 +86,14 @@ function renderRollout() {
   $("updates").hidden = !steps.length;
   $("updates-stop").textContent = active ? T.rollout_stop : T.close;
   $("updates-stop").disabled = active && !steps.some((u) => ["queued", "emptying"].includes(u.phase));
-  const why = { TIMEOUT: T.rollout_timeout, NOT_EMPTY: T.rollout_not_empty, RESUMED: T.rollout_resumed, OLD: T.rollout_old };
+  const why = { TIMEOUT: T.rollout_timeout, NOT_EMPTY: T.rollout_not_empty, RESUMED: T.rollout_resumed, OLD: T.rollout_old, NOT_BACK: T.restart_not_back };
   $("updates-list").innerHTML = steps.map((u) => {
     const server = state.servers.find((s) => s.name === u.server);
     const running = u.phase === "emptying" ? server?.health?.slots_used : 0;
     const tone = u.phase === "failed" ? "bad" : ["skipped", "left"].includes(u.phase) ? "warn" : ["done", "current"].includes(u.phase) ? "ok" : "";
-    return `<li><b>${esc(server ? serverName(server) : u.server)}</b> <span class="${tone}">${esc(T["rollout_" + u.phase])}</span>
+    return `<li><b>${esc(server ? serverName(server) : u.server)}</b> <span class="${tone}">${esc((u.restart && T["restart_" + u.phase]) || T["rollout_" + u.phase])}</span>
       <span class="small muted">${esc(clock(u.since))}${running ? " · " + esc(fmt(T.rollout_jobs, running)) : ""}${u.target && u.phase === "done" ? " · " + esc(u.target) : ""}</span>
-      ${u.why ? `<br><span class="small mono wrap">${esc(why[u.why] || u.why)}</span>` : ""}</li>`;
+      ${u.why ? `<br><span class="small mono wrap">${esc(why[u.why] || u.hint || u.why)}</span>` : ""}</li>`;
   }).join("");
   const old = active ? [] : state.servers.filter((s) => updatable(s) && !atLeast(s.health.version, newest()));
   $("update-all").hidden = old.length < 2;
@@ -101,9 +101,9 @@ function renderRollout() {
   $("clean-all").hidden = state.servers.filter(cleanable).length < 2;
 }
 
-async function rollout(names, text) {
-  if (!(await ask({ text, details: names.length > 1 ? names.map(shownName).join("\n") : undefined, ok: T.rollout_ok }))) return;
-  const r = await call("/api/rollout", { names });
+async function rollout(names, text, restart = false) {
+  if (!(await ask({ text, details: names.length > 1 ? names.map(shownName).join("\n") : undefined, ok: restart ? T.restart_ok : T.rollout_ok, danger: restart }))) return;
+  const r = await call("/api/rollout", { names, restart });
   if (r.ok) { flash(T.rollout_started); $("updates").scrollIntoView({ behavior: "smooth", block: "nearest" }); }
   else flash(r.data.error || `HTTP ${r.status}`, "bad");
   setTimeout(refresh, 300);
@@ -644,6 +644,7 @@ function detail(s) {
     ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
     ${h ? `<button type="button" data-drain="${h.draining ? "false" : "true"}" data-machine="${id}">${esc(h.draining ? T.resume : T.pause)}</button>` : ""}
     ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, newest()) : T.upgrade)}</button>` : ""}
+    ${h?.remote_restart ? `<button type="button" data-restart="1">${esc(T.restart)}</button>` : ""}
     ${h?.local_scripts || (admin && onWindows(s) && h.local_scripts === false) ? `<button type="button" data-scripts="${id}">${esc(T.scripts_open)}</button>` : ""}
     ${panel("tools-card", T.image_pull)}
     ${admin ? panel("server-admin-card", T.server_admin) : ""}
@@ -1399,6 +1400,10 @@ document.addEventListener("click", async (event) => {
     const r = await call("/api/drain", { name: server, draining });
     flash(r.ok ? fmt(draining ? T.paused_ok : T.resumed_ok, server) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 800);
+  } else if (d.restart) {
+    // 0.4.1: the machine, when it empties; the same list as the updates.
+    const used = state.servers.find((s) => s.name === selected)?.health?.slots_used || 0;
+    return rollout([selected], fmt(T.confirm_restart, shownName(selected)) + (used ? "\n\n" + fmt(T.confirm_restart_busy, used) : ""), true);
   } else if (d.upgrade) {
     // 0.2.68: the server updates itself, on an idle machine only.
     const server = state.servers.find((s) => s.name === selected);
@@ -2011,6 +2016,7 @@ async function openScripts(server) {
   $("scripts-list").replaceChildren();
   $("scripts-results").replaceChildren();
   showScriptForm(false);
+  $("scripts-outputs").open = false;
   paintSaved();
   $("scripts-own").open = !(state.servers || []).find((s) => s.name === server)?.health?.local_scripts;
   $("scripts-own-path").value = store.get(OWN_FOLDER) || "";
@@ -2049,6 +2055,46 @@ async function readScripts(visit) {
     answer.skipped ? fmt(T.scripts_skipped, answer.skipped) : "", answer.truncated ? T.scripts_more : ""].filter(Boolean).join(" ");
   paintScripts();
 }
+// The files its scripts left in the one folder the machine gives (0.4.1).
+$("scripts-outputs").addEventListener("toggle", async (event) => {
+  if (!event.target.open) return;
+  const visit = scripts.visit, server = scripts.server;
+  $("outputs-folder").textContent = "…";
+  $("outputs-list").replaceChildren();
+  note("outputs-msg", "");
+  const r = await call("/api/outputs", { name: server });
+  if (visit !== scripts.visit) return;
+  const answer = r.data.answer || {}, files = answer.files || [];
+  if (!r.ok || !r.data.ok) {
+    $("outputs-folder").textContent = "";
+    return note("outputs-msg", [r.data.error, r.data.hint].filter(Boolean).join(" — "), "warn");
+  }
+  $("outputs-folder").textContent = [fmt(T.outputs_folder, answer.folder),
+    answer.skipped ? fmt(T.outputs_skipped, answer.skipped) : "", answer.truncated ? T.outputs_more : ""].filter(Boolean).join(" ");
+  $("outputs-list").innerHTML = files.length ? `<table class="scripts"><tbody>${files.map((f) => `<tr><td><span class="mono">${esc(f.name)}</span><br><span class="small muted">${esc(when(f.modified_at))} · ${esc(bytes(f.bytes))}</span></td>
+      <td><button type="button" class="small" data-output="${esc(f.name)}" aria-label="${esc(T.scripts_fetch_go)} ${esc(f.name)}">${esc(T.scripts_fetch_go)}</button></td></tr>`).join("")}</tbody></table>`
+    : `<p class="muted small">${esc(T.outputs_none)}</p>`;
+});
+$("outputs-list").addEventListener("click", async (event) => {
+  const el = event.target.closest("[data-output]");
+  if (!el) return;
+  const visit = scripts.visit, file = el.dataset.output;
+  const say = (text, tone) => { if (visit === scripts.visit) note("outputs-msg", text, tone); };
+  el.disabled = true;
+  say(fmt(T.outputs_getting, file), "muted");
+  try {
+    const r = await fetch("/api/outputs/file", { method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: scripts.server, file }) });
+    if (r.ok && r.headers.get("content-type") === "application/octet-stream") {
+      download(await r.blob(), file.split("/").pop());
+      say(fmt(T.outputs_got, file), "ok");
+    } else {
+      const said = await r.json().catch(() => ({}));
+      say([said.error && said.error !== "null" ? said.error : `HTTP ${said.status || r.status}`, said.hint].filter(Boolean).join(" — "), "bad");
+    }
+  } catch (_) { say(fmt(T.outputs_cut, file), "bad"); }
+  el.disabled = false;
+});
 const savedScripts = () => (state.templates || []).filter(isScript);
 const savedOn = (t) => t.servers?.length ? t.servers : [t.server || scripts.server];
 function keepLast(server, list) {
@@ -2091,6 +2137,7 @@ function paintSaved() {
 }
 function showScriptForm(on) {
   $("scripts-lists").hidden = $("scripts-own").hidden = on;
+  $("scripts-outputs").hidden = on || (state.servers || []).find((s) => s.name === scripts.server)?.health?.local_outputs === undefined;
   $("scripts-form").hidden = !on;
 }
 function scriptForm(image, saved) {

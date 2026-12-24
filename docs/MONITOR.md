@@ -36,13 +36,16 @@ What each part reads and writes, and its security: [SERVER.md](SERVER.md#watchin
 
 On a Windows server that named a folder of its own scripts ([SERVER.md](SERVER.md#the-machines-own-scripts-0316)), **Scripts** on its card lists them with date and size (0.3.16). The folder is any you choose: **Use another folder** makes the line to run on that machine, and this browser remembers the path for the next one.
 
-- **Run…** asks for the arguments, a time limit and the servers. Tick several to run the same script on each; every one shows its own result and its log. A script already running on a server is not started there again, unless you tick **Allow another run at the same time** (0.3.17).
-- Each script, and each saved command, says when it last ran and how it ended (0.3.17). Click it for the log.
+- **Run…** asks for the arguments, a time limit and the servers. Tick several to run the same script on each; every one shows its own result and its log. A script already running on a server is not started there again, unless you tick **Allow another run at the same time** (0.4.1).
+- Each script, and each saved command, says when it last ran and how it ended (0.4.1). Click it for the log.
 - **Save command** keeps the script, arguments, servers and a note under a name, in this monitor. It is under **Saved commands** the next time, on any of those servers.
 - **More options** takes it to **Push job**, for a schedule, env or limits.
 - **Download a script to the folder** takes any address the server reaches (on GitHub, the one of the **Raw** button) and puts the script in the folder of each server ticked. **Undo** on the list goes back to the version before.
+- **Files its scripts left** lists the newest files of one folder the machine gives, and downloads one at a time (0.4.1). It is off until you name the folder at that machine ([SERVER.md](SERVER.md#the-files-its-scripts-leave-041)).
 
 A script starts at once, as the user signed in on the machine. Cancel, history and log are those of any task. Client links and AI agents do not have it.
+
+**Restart machine** (0.4.1), on the card of a Windows server that turned it on, restarts the VM when it empties and resumes it when it is back ([SERVER.md](SERVER.md#restarting-the-machine-from-the-monitor-041)).
 
 ## Internet relays
 

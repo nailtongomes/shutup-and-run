@@ -59,6 +59,7 @@ Set-Content -Encoding ascii -Path (Join-Path $own "where.py") -Value "import os,
 Set-Content -Encoding ascii -Path (Join-Path $own "where.ps1") -Value 'Write-Output "ps in $((Get-Location).Path) $args"'
 Set-Content -Encoding ascii -Path (Join-Path $work "outside.py") -Value "print('no')"
 cmd /c mklink /J "$own\out" "$work" | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $work "results\day") | Out-Null
 $history = (Join-Path $work "server\jobs.sqlite").Replace("\", "/")
 @"
 {
@@ -69,6 +70,7 @@ $history = (Join-Path $work "server\jobs.sqlite").Replace("\", "/")
   "resource_profile": "server",
   "allowlist": ["http://127.0.0.1:$filesPort/rpa/"],
   "local_scripts": "$($own.Replace("\", "/"))",
+  "local_outputs": "$((Join-Path $work "results").Replace("\", "/"))",
   "min_free_disk": "0",
   "min_free_memory": "0",
   "history_path": "$history"
@@ -169,6 +171,22 @@ try {
   if ($busy.Json.code -eq "SCRIPT_IN_USE" -and $undone.Status -eq 200 -and (Get-Content -Raw (Join-Path $own "where.py")) -eq $before) { Pass "undo waits for the job, then the version before is back" } else { Bad "undo: $($busy.Status) then $($undone.Status) $($undone.Json | ConvertTo-Json -Compress)" }
   $refused = @((Api POST "/v1/scripts/fetch" @{ url = "ftp://127.0.0.1:$filesPort/elsewhere/where.py" }).Status, (Api POST "/v1/scripts/fetch" @{ url = $where; image = "local:out/where.py" }).Status) -join " "
   if ($refused -eq "400 409" -and -not (Test-Path (Join-Path $work "where.py"))) { Pass "no fetch but from http or https, nor through a junction" } else { Bad "the refused fetches: $refused" }
+
+  # The files scripts leave: one written by a job, listed and given whole.
+  Set-Content -Encoding ascii -Path (Join-Path $own "report.py") -Value "import sys; open(sys.argv[1], 'wb').write(bytes(range(256)) * 2000)"
+  $job = Api POST "/v1/jobs" @{ image = "local:report.py"; command = @((Join-Path $work "results\day\report 1.bin")) }
+  Ended $job.Json.id | Out-Null
+  $found = @((Api GET "/v1/outputs" $null).Json.files)
+  $copy = Join-Path $work "copy.bin"
+  Invoke-WebRequest -Uri "$base/v1/outputs/file?name=day/report%201.bin" -Headers $headers -OutFile $copy -TimeoutSec 30
+  $same = (Get-FileHash $copy).Hash -eq (Get-FileHash (Join-Path $work "results\day\report 1.bin")).Hash
+  if ($found.Count -eq 1 -and $found[0].name -eq "day/report 1.bin" -and $same) { Pass "a file a script left is listed and given whole" } else { Bad "outputs: $($found | ConvertTo-Json -Compress), same: $same" }
+  $refused = @("../server/jobs.sqlite", "..%5Cserver%5Cjobs.sqlite", "C:/Windows/win.ini", "nul", "day/report%201.bin::%24DATA") | ForEach-Object { (Api GET "/v1/outputs/file?name=$_" $null).Status }
+  if ((@($refused) | Select-Object -Unique) -join " " -eq "404") { Pass "no other file of the machine is given" } else { Bad "the refused files: $refused" }
+  $restart = Api POST "/v1/restart" $null
+  if ($restart.Status -eq 409 -and $restart.Json.code -eq "RESTART_OFF") { Pass "the machine is not restarted unless its own config says so" } else { Bad "restart: $($restart.Status) $($restart.Json | ConvertTo-Json -Compress)" }
+  $up = (Api GET "/health" $null).Json.uptime_secs
+  if ($up -gt 0) { Pass "it says how long the machine is up" } else { Bad "uptime_secs: '$up'" }
 
   $doctor = (& $Exe doctor --json) -join "`n"
   # What the runner is does not matter: the two must say the same.

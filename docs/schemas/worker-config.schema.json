@@ -190,6 +190,16 @@
       "minLength": 4,
       "description": "Windows server only (0.3.16): a folder of this machine, by its full path (C:\\robos\\scripts), whose .py, .ps1, .cmd, .bat and .exe files a job may run by name, with the image local:NAME. Set at the machine only: no request and no page changes it. Not a drive's root nor a network share. Default: none, and no job runs a file of the machine's own."
     },
+    "local_outputs": {
+      "type": "string",
+      "minLength": 4,
+      "description": "Windows server only (0.4.1): a folder of this machine, by its full path (C:\\robos\\output), whose files the holder of the token may list and download, up to 100 MiB each. Read only. Set at the machine only. Not a drive's root nor a network share. Default: none, and no file of the machine is given."
+    },
+    "remote_restart": {
+      "type": "boolean",
+      "default": false,
+      "description": "Windows server only (0.4.1): the holder of the token may restart this machine, only while no job runs and only when Windows signs in by itself. Set at the machine only."
+    },
     "python": {
       "type": "string",
       "minLength": 1,

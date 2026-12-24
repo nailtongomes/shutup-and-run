@@ -8,7 +8,7 @@
 //! Object, log and history as one fetched from an address.
 //!
 //! `POST /v1/scripts/fetch` puts a script there from an address the token's
-//! holder gives (any one since 0.3.17), and `/undo` puts back the version
+//! holder gives (any one since 0.4.1), and `/undo` puts back the version
 //! before it, kept in `.previous` inside the folder. Neither touches a script
 //! a job is running.
 
@@ -44,7 +44,7 @@ pub const FETCH_FAILED: &str = "SCRIPT_FETCH_FAILED";
 /// The folder did not take the file.
 pub const NOT_KEPT: &str = "SCRIPT_NOT_WRITTEN";
 pub const NO_PREVIOUS: &str = "SCRIPT_NO_PREVIOUS";
-/// A server before 0.3.17, which took addresses of its allowlist only.
+/// A server before 0.4.1, which took addresses of its allowlist only.
 pub const NOT_ALLOWED: &str = "SCRIPT_NOT_ALLOWED";
 /// The version before the last fetch of each script, by the same name. The
 /// list leaves it out, and no name of a job reaches it: it starts with a dot.
@@ -113,6 +113,11 @@ pub fn parse(image: &str) -> Result<Script, String> {
 
 /// The value of `local_scripts`: a folder of a drive, by its full path.
 pub fn folder(text: &str) -> Result<PathBuf, String> {
+    folder_of("local_scripts", text)
+}
+
+/// The same for the key `key`.
+pub fn folder_of(key: &str, text: &str) -> Result<PathBuf, String> {
     let text = text.trim();
     let drive = text.as_bytes();
     let on_a_drive = drive.len() > 2
@@ -127,7 +132,7 @@ pub fn folder(text: &str) -> Result<PathBuf, String> {
         || text.chars().any(char::is_control)
         || below.split(['\\', '/']).any(|part| part == "..")
     {
-        return Err("local_scripts is the full path of a folder, as C:\\robos\\scripts: not a drive's root, a network share or a path with ..".into());
+        return Err(format!("{key} is the full path of a folder, as C:\\robos\\scripts: not a drive's root, a network share or a path with .."));
     }
     let text = text.trim_end_matches(['\\', '/']);
     Ok(PathBuf::from(if cfg!(windows) {
@@ -182,7 +187,7 @@ pub struct Listed {
     pub modified_at: Option<i64>,
     /// A fetch replaced it, and `undo` puts the version before back.
     pub previous: bool,
-    /// Its newest job here, ended or not (0.3.17).
+    /// Its newest job here, ended or not (0.4.1).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last: Option<crate::store::LastRun>,
 }
@@ -389,7 +394,7 @@ struct Fetch {
 }
 
 /// `POST /v1/scripts/fetch`: the script of an address, put in the folder
-/// now. Any address (0.3.17, the owner's choice): who has the token already
+/// now. Any address (0.4.1, the owner's choice): who has the token already
 /// chooses what runs here. Asked by a person: it is never fetched again by
 /// itself.
 async fn fetch(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {

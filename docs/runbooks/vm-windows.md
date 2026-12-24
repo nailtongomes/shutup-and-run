@@ -22,7 +22,7 @@
 ## Confira
 
 - A instalação termina com `desktop: ready`.
-- `shutup-and-run doctor` não tem linha com falha. Ele confere também se a VM volta sozinha: logon automático, suspensão e reinício pendente do Windows Update (0.3.17). No monitor, os mesmos avisos aparecem em **Observação**.
+- `shutup-and-run doctor` não tem linha com falha. Ele confere também se a VM volta sozinha: logon automático, suspensão e reinício pendente do Windows Update (0.4.1). No monitor, os mesmos avisos aparecem em **Observação**.
 - No painel, a página do servidor tem **Ver tela** e **Controlar tela**.
 
 ## Se já é um servidor e falta a tela
@@ -73,9 +73,30 @@ O script roda na pasta em que está e com o usuário logado. Se você editar o a
 2. Em **Salvar como**, escreva a pasta e o nome se o arquivo não fica na raiz, como `fiscal/importar notas.py`.
 3. Clique em **Baixar** e confirme. Cada VM responde na mesma tela.
 
-Uma VM anterior à 0.3.17 só aceita endereço da lista de permitidos dela: atualize a VM.
+Uma VM anterior à 0.4.1 só aceita endereço da lista de permitidos dela: atualize a VM.
 
 Se a versão nova falhar, clique em **Desfazer** ao lado do script. Um script em execução não é trocado: espere terminar ou cancele a tarefa.
+
+### Baixar o que um script gerou
+
+1. Uma vez, na VM, crie uma pasta só para isso e informe:
+
+   ```powershell
+   shutup-and-run config set local_outputs "C:\robos\saida" --apply
+   ```
+
+2. Faça os scripts gravarem nela.
+3. No monitor, em **Scripts**, abra **Arquivos gerados pelos scripts** e clique em **Baixar**.
+
+Quem tem o token da VM lê todos os arquivos dessa pasta. Não aponte para uma pasta com outras coisas.
+
+## Reiniciar a VM sem entrar nela
+
+1. Uma vez, na VM, com o logon automático ligado: `shutup-and-run config set remote_restart true --apply`.
+2. No cartão do servidor, clique em **Reiniciar a máquina** e confirme. Se houver tarefa rodando, a VM é pausada e reinicia quando ela terminar.
+3. Acompanhe em **Atualizações e reinícios**. A VM volta a receber tarefas sozinha.
+
+O Windows fecha tudo o que estiver aberto, inclusive trabalho não salvo.
 
 ## Limpar o lixo do Windows
 
@@ -100,6 +121,7 @@ O Windows junta gigabytes em `AppData\Local\Temp`. Com nenhuma tarefa rodando, e
 | `WINDOWS_NO_AUTOLOGON` | Depois de um reinício, a VM espera alguém entrar. Ligue o logon automático (o Autologon, da Microsoft, faz isso). |
 | `WINDOWS_SLEEPS` | A VM suspende sozinha. Nela, rode `powercfg /change standby-timeout-ac 0`. |
 | `WINDOWS_REBOOT_PENDING` | O Windows Update espera um reinício. Pause a VM no monitor, espere esvaziar e reinicie na hora que você escolher. |
+| `RESTART_REFUSED` | O Windows não deixou o usuário reiniciar. Na VM, como administrador, em `secpol.msc`, inclua o usuário em **Desligar o sistema**. |
 | `OBSERVE_JOB_SILENT` | Um script parou de escrever há 15 minutos ou mais. Veja o log e a tela da VM; se travou, cancele a tarefa. |
 | `PYTHON_NOT_FOUND` | Instale o Python, ou aponte: `shutup-and-run config set python C:\venv\Scripts\python.exe --apply`. |
 | Sem botões de tela no painel | O painel está sem `MONITOR_SCREEN_URL`: [painel web](painel-web.md). |

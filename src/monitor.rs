@@ -276,7 +276,7 @@ pub struct Template {
     /// A command for several servers (0.3.16): their names, `server` unset.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<String>,
-    /// A script that may run twice at once on one server (0.3.17).
+    /// A script that may run twice at once on one server (0.4.1).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overlap: bool,
     /// What it is for, in the person's words.
@@ -1707,6 +1707,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/server-admin", post(server_admin))
         .route("/api/scripts", post(scripts))
         .route("/api/scripts/fetch", post(script_fetch))
+        .route("/api/outputs", post(outputs))
+        .route("/api/outputs/file", post(output_file))
         .route("/api/scripts/undo", post(script_undo))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
@@ -2941,7 +2943,9 @@ async fn relay_server(
             // What the folder of a server's own scripts answers has a next step.
             let own = body["code"]
                 .as_str()
-                .filter(|code| crate::local::CODES.contains(code));
+                .filter(|code| {
+                    crate::local::CODES.contains(code) || crate::outputs::CODES.contains(code)
+                });
             let hint = code.or(own).map(crate::hints::hint);
             let mut answer = Json(json!({
                 "ok": (200..300).contains(&status),
@@ -3093,7 +3097,7 @@ struct ScriptFetchForm {
 }
 
 /// `POST /v1/scripts/fetch`: a script put in the server's folder from the
-/// address the person typed (any one since 0.3.17), asked once.
+/// address the person typed (any one since 0.4.1), asked once.
 async fn script_fetch(
     State(monitor): State<Arc<Monitor>>,
     Json(form): Json<ScriptFetchForm>,
@@ -3134,6 +3138,93 @@ async fn scripts(State(monitor): State<Arc<Monitor>>, Json(form): Json<NameForm>
         None,
     )
     .await
+}
+
+/// `GET /v1/outputs` (0.4.1): the newest files of a Windows server's
+/// folder of results, when the person opens the list.
+async fn outputs(State(monitor): State<Arc<Monitor>>, Json(form): Json<NameForm>) -> Response {
+    let path = "/v1/outputs";
+    relay(&monitor, &form.name, reqwest::Method::GET, path, None).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutputForm {
+    name: String,
+    file: String,
+}
+
+/// The longest one file may take through a relay.
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// `GET /v1/outputs/file`: one file, passed on as it arrives. It is kept
+/// nowhere here; a refusal is the JSON every other call answers.
+async fn output_file(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<OutputForm>,
+) -> Response {
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no server named {:?}", form.name),
+        );
+    };
+    if let Some(answer) = monitor.stopped(&server.name) {
+        return answer;
+    }
+    let mut url = reqwest::Url::parse("http://x/v1/outputs/file").expect("a fixed URL");
+    url.query_pairs_mut().append_pair("name", &form.file);
+    let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+    let seen = Arc::new(Mutex::new(None));
+    let asked = match client(&server.url, &server.fingerprint, seen.clone()) {
+        Ok(client) => {
+            client
+                .get(format!("{}{path}", server.url))
+                .bearer_auth(&server.token)
+                .timeout(OUTPUT_TIMEOUT)
+                .send()
+                .await
+        }
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let response = match asked {
+        Ok(response) if response.status() == StatusCode::OK => response,
+        // Refused, or not reached: said as any other call says it.
+        _ => {
+            return relay_server(&monitor, server, reqwest::Method::GET, &path, None).await;
+        }
+    };
+    let length = response.content_length();
+    // Never more than the server may give, whatever it says.
+    let left = Some(crate::outputs::MAX_BYTES);
+    let body = futures_util::stream::unfold((response, left), |(mut response, left)| async move {
+        let left = left?;
+        match response.chunk().await {
+            Ok(None) => None,
+            Ok(Some(chunk)) => Some(match left.checked_sub(chunk.len() as u64) {
+                Some(left) => (Ok(chunk), (response, Some(left))),
+                None => {
+                    let over = std::io::Error::other("the file is over the limit");
+                    (Err(over), (response, None))
+                }
+            }),
+            Err(e) => Some((Err(std::io::Error::other(e)), (response, None))),
+        }
+    });
+    let mut answer = Response::new(axum::body::Body::from_stream(body));
+    let headers = answer.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (header::CONTENT_DISPOSITION, "attachment"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        headers.insert(name, axum::http::HeaderValue::from_static(value));
+    }
+    if let Some(length) = length {
+        headers.insert(header::CONTENT_LENGTH, length.into());
+    }
+    answer
 }
 
 #[derive(Deserialize)]

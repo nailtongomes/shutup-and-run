@@ -1650,6 +1650,18 @@ pub async fn base_checks() -> (Found, Option<Settings>) {
                     .coded(crate::local::MISSING),
             });
         }
+        if let Some(folder) = &settings.local_outputs {
+            let shown = folder.display();
+            checks.push(match crate::outputs::list(folder, settings) {
+                Ok(_) => check(
+                    "local-outputs",
+                    true,
+                    format!("the files of {shown} can be downloaded with the token"),
+                ),
+                Err(err) => soft("local-outputs", false, format!("{shown}: {err}"))
+                    .coded(crate::outputs::MISSING),
+            });
+        }
         if settings.desktop_view {
             checks.push(match crate::desktop::connect(settings).await {
                 Ok(_) => check(

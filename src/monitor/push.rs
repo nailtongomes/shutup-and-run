@@ -13,7 +13,7 @@ pub(super) struct PushForm {
     request: Value,
     #[serde(default = "one")]
     count: u32,
-    /// A script that is not started while one of it runs there (0.3.17).
+    /// A script that is not started while one of it runs there (0.4.1).
     #[serde(default)]
     alone: bool,
 }
