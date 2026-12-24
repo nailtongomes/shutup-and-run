@@ -410,9 +410,14 @@ the card says how much went and what was in use.
 **Clean all** (0.3.15), above the servers when there are two or more, asks each one's
 cleanup in turn, after one confirmation. One with a job running is left as it is and named.
 
-To correct a machine's visible name, select **Edit** on its server card and use
-**Save display name**. The name is stored by the monitor. The same server ID is
+To correct a machine's visible name, select **Edit** on its server card, change
+**Display name** and **Save** (0.4.2: one button saves the whole form). Empty, the
+server's own name shows. The name is stored by the monitor. The same server ID is
 used by existing templates, client links and API calls.
+
+Each server shows its system beside its name, Windows or Linux (0.4.2, from the
+server's 0.3.13 on), and the filter above the servers can show one of them only.
+What a Windows server does not have, images and containers, is left out of its page.
 
 ### Compact analysis
 

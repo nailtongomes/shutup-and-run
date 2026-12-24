@@ -158,7 +158,7 @@ fn field(text: &str, name: &str, min: u32, max: u32, names: &[&str]) -> Result<u
 
 /// The date of a day counted from 1970-01-01 (Howard Hinnant's
 /// `civil_from_days`): year, month 1-12, day 1-31.
-fn civil(days: i64) -> (i64, u32, u32) {
+pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

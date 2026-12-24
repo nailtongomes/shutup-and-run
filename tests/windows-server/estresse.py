@@ -438,7 +438,7 @@ class Bench:
             got = list(pool.map(one, range(90)))
         self.rule(set(got) <= {200, 404, 409, 429, 503}, "90 trocas, desfazimentos e execuções juntos: cada um feito ou recusado", sorted(set(got)))
         self.rule(ran and all(r.strip() == "INTEIRO" for r in ran), f"{len(ran)} execuções no meio das trocas: sempre um script inteiro", [r[-200:] for r in ran if r.strip() != "INTEIRO"][:3])
-        left = sorted(f for f in os.listdir(self.folder) if f not in ("pasta.py", ".previous"))
+        left = sorted(f for f in os.listdir(self.folder) if f != "pasta.py" and not (f.startswith("pasta.py.") and f.endswith(".bak")))
         self.rule(not left, "nenhum arquivo pela metade fica na pasta", left)
         self.idle()
         put = self.api("POST", fetch, {"url": self.base + "dorme.py"})[0]

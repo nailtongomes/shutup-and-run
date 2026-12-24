@@ -743,7 +743,9 @@ async fn a_script_is_fetched_to_the_folder_and_undone() {
         (StatusCode::NOT_FOUND, &json!("SCRIPT_NO_PREVIOUS"))
     );
     version.store(2, Ordering::Relaxed);
-    ask(FETCH, json!({"url": url, "image": image})).await;
+    assert!(done.get("kept").is_none(), "{done}");
+    let (_, over) = ask(FETCH, json!({"url": url, "image": image})).await;
+    assert_eq!(over["kept"], "report.py.bak", "{over}");
     assert_eq!(read(), "print(2)");
     let (_, same) = ask(FETCH, json!({"url": url, "image": image})).await;
     assert_eq!(same["changed"], false);

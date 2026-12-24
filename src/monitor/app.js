@@ -67,6 +67,17 @@ async function takeScreen(server, id, el, desktop) {
 
 // A Windows server (0.2.51): `os` since 0.3.13, only one of them has a desktop.
 const onWindows = (s) => s?.health?.machine?.os === "windows" || !!s?.health?.desktop;
+// What a server runs on, `null` before its /health said it (0.3.13).
+const system = (s) => onWindows(s) ? "windows" : s?.health?.machine?.os || null;
+// Its mark beside the name: Windows' four panes, or the penguin.
+const SYSTEM_MARKS = {
+  windows: '<path d="M1 3.1 6.9 2.3v5.3H1zM7.9 2.1 15 1.1v6.5H7.9zM1 8.6h5.9v5.3L1 13.1zM7.9 8.6H15v6.4l-7.1-1z"/>',
+  linux: '<path fill-rule="evenodd" d="M8 .8c-2 0-3.1 1.5-3.1 3.4 0 1.7-.2 2.5-1.2 4-.9 1.3-1.4 2.6-1 3.8L1.4 13c-.6.5-.3 1.3.5 1.5l2.6.7c.6.1 1.1-.1 1.4-.6h4.2c.3.5.8.7 1.4.6l2.6-.7c.8-.2 1.1-1 .5-1.5L13.3 12c.4-1.2-.1-2.5-1-3.8-1-1.5-1.2-2.3-1.2-4C11.1 2.3 10 .8 8 .8zM6.7 3.3a.7.8 0 1 1 0 1.6.7.8 0 0 1 0-1.6zm2.6 0a.7.8 0 1 1 0 1.6.7.8 0 0 1 0-1.6zM8 5.3l1.5.8L8 7.1 6.5 6.1zM8 8c1.7 0 2.7 1.5 2.7 3.2 0 1.3-1 2.2-2.7 2.2s-2.7-.9-2.7-2.2C5.3 9.5 6.3 8 8 8z"/>',
+};
+function systemMark(s) {
+  const os = system(s), name = { windows: "Windows", linux: "Linux" }[os];
+  return name ? `<svg class="system" viewBox="0 0 16 16" role="img" aria-label="${name}"><title>${name}</title>${SYSTEM_MARKS[os]}</svg>` : "";
+}
 const WINDOWS_LINE = "irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex";
 
 // What a server should run: the newest release when the monitor knows of one
@@ -182,6 +193,8 @@ filterServer.setAttribute("aria-label", T.server);
 for (const [key, label] of Object.entries({all:T.fleet_all, attention:T.fleet_attention, full:T.fleet_full, idle:T.fleet_idle, paused:T.fleet_paused})) {
   filterServer.add(new Option(label, key));
 }
+filterServer.add(new Option("Windows", "windows"));
+filterServer.add(new Option("Linux", "linux"));
 // The filter is kept, like the view; the search is not (0.3.9).
 filterServer.value = [...filterServer.options].some((o) => o.value === store.get("monitor.filter")) ? store.get("monitor.filter") : "all";
 function filterServers() {
@@ -192,7 +205,7 @@ function filterServers() {
   const cards = $("servers").querySelectorAll(".server-card");
   for (const el of cards) {
     const button = el.querySelector("[data-select]");
-    const matches = filter === "all" || (filter === "paused" ? el.dataset.paused === "true" :
+    const matches = filter === "all" || (filter === "paused" ? el.dataset.paused === "true" : filter in SYSTEM_MARKS ? el.dataset.system === filter :
       el.dataset.rank === ({attention:"0", full:"1", idle:"3"})[filter]);
     // A server by its name, or by a job it runs (0.3.9).
     el.hidden = !matches || !(button.dataset.select + " " + button.textContent + " " + el.dataset.jobs).toLowerCase().includes(query);
@@ -298,9 +311,9 @@ function serverItem({ server, tone, label, rank }) {
     next ? esc(fmt(T.card_next, clock(next))) : "",
   ].filter(Boolean);
   const keys = jobs.flatMap((j) => [j.label, j.job_key]).filter(Boolean).join(" ");
-  return `<article class="server-card${chosen ? " selected" : ""}" data-paused="${!!h?.draining}" data-rank="${rank}" data-jobs="${esc(keys)}">
+  return `<article class="server-card${chosen ? " selected" : ""}" data-paused="${!!h?.draining}" data-system="${system(server) || ""}" data-rank="${rank}" data-jobs="${esc(keys)}">
       <div class="server-card-top">
-        <button type="button" class="link server-select" aria-pressed="${chosen}" data-select="${id}" title="${name}">${name}</button>
+        <button type="button" class="link server-select" aria-pressed="${chosen}" data-select="${id}" title="${name}">${systemMark(server)}${name}</button>
         <span class="server-health ${tone}" title="${esc(server.detail || label)}"><span class="dot ${tone}" aria-hidden="true"></span>${esc(label)}</span>
       </div>
       <p class="server-slots">${h ? esc(fmt(T.slots_in_use, `${h.slots_used}/${h.slots_total}`)) : "–"}${h ? bar(h.slots_used, h.slots_total, null, tone === "ok" ? "ok" : "warn") : ""}</p>
@@ -562,17 +575,20 @@ function render() {
   const read = !!server?.health;
   $("more-card").hidden = $("ended-card").hidden = $("charts-card").hidden = !read;
   if (read) {
-    $("detail-more").innerHTML = `<div class="cols">${imagesCard(server)}${countsCard(server)}${serverCard(server)}</div>`;
+    $("detail-more").innerHTML = `<div class="cols">${onWindows(server) ? "" : imagesCard(server)}${countsCard(server)}${serverCard(server)}</div>`;
     $("monitor-charts").innerHTML = chartSlots(server) + chartMemory(server);
     $("charts-count").textContent = 2;
     const images = Object.keys(server.metrics?.images || {}).length;
-    $("machine-count").textContent = `${images} · ${T.images}`;
+    $("more-card").querySelector("[data-t]").textContent = onWindows(server) ? T.machine_details_windows : T.machine_details;
+    $("machine-count").textContent = onWindows(server) ? "" : `${images} · ${T.images}`;
     $("images-count").textContent = images;
     renderEnded(server);
   }
   renderServerAdmin(server);
   $("footer").textContent = fmt(T.footer, state.poll_secs, state.file);
-  $("push-card").hidden = $("tools-card").hidden = !server;
+  $("push-card").hidden = !server;
+  // A Windows server runs scripts: no image to prepare there (0.4.2).
+  $("tools-card").hidden = !server || onWindows(server);
   $("push-target").textContent = $("tools-target").textContent = server ? serverName(server) : "";
   $("relays-count").textContent = state.relays?.length || 0;
   $("kv-count").textContent = state.kv?.length || 0;
@@ -633,7 +649,7 @@ function detail(s) {
   // A panel of this card (its fields stay across the readings, below).
   const panel = (card, text) => `<button type="button" data-panel="${card}" aria-controls="${card}" aria-expanded="${$(card).open}">${esc(text)}</button>`;
   return `<div class="selected-server">
-    <div><h2 id="server-heading">${name}</h2><p class="server-health ${status.tone}"><span class="dot ${status.tone}" aria-hidden="true"></span>${esc(status.label)}
+    <div><h2 id="server-heading">${systemMark(s)}${name}</h2><p class="server-health ${status.tone}"><span class="dot ${status.tone}" aria-hidden="true"></span>${esc(status.label)}
       <span class="server-facts-line"><span class="mono">${esc(s.url)}</span>${h ? ` · ${serverVersion(h.version)}` : ""}</span></p></div>
     <button type="button" data-whole-fleet>${esc(T.whole_fleet)}</button>
   </div>
@@ -646,7 +662,7 @@ function detail(s) {
     ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, newest()) : T.upgrade)}</button>` : ""}
     ${h?.remote_restart ? `<button type="button" data-restart="1">${esc(T.restart)}</button>` : ""}
     ${h?.local_scripts || (admin && onWindows(s) && h.local_scripts === false) ? `<button type="button" data-scripts="${id}">${esc(T.scripts_open)}</button>` : ""}
-    ${panel("tools-card", T.image_pull)}
+    ${onWindows(s) ? "" : panel("tools-card", T.image_pull)}
     ${admin ? panel("server-admin-card", T.server_admin) : ""}
     <button type="button" data-edit="${id}">${esc(T.edit_server)}</button>
     <button type="button" data-share="${id}">${esc(T.share)}</button>
@@ -683,10 +699,10 @@ function machineReadings(s, status) {
   const c = m.last_cleanup;
   return `<div class="tiles">
     ${tile(T.slots, fmt(T.slots_in_use, `${h.slots_used}/${h.slots_total}`), freeLine, bar(h.slots_used, h.slots_total, null, status.tone))}
-    ${tile(T.load, m.load1 == null ? "–" : Number(m.load1).toFixed(2), fmt(T.cpus, m.cpus ?? "–"))}
+    ${onWindows(s) && m.load1 == null ? "" : tile(T.load, m.load1 == null ? "–" : Number(m.load1).toFixed(2), fmt(T.cpus, m.cpus ?? "–"))}
     ${tile(T.memory, bytes(m.memory_available_bytes), fmt(T.min_total, bytes(m.min_free_memory_bytes), bytes(m.memory_total_bytes)))}
     ${tile(T.disk, bytes(m.disk_free_bytes), fmt(T.min, bytes(m.min_free_disk_bytes)))}
-    ${tile(T.cleanup, c ? span(state.now - c.at) : T.never, c ? fmt(T.cleaned, c.images, bytes(c.freed_bytes)) : "")}
+    ${tile(T.cleanup, c ? span(state.now - c.at) : T.never, c ? onWindows(s) ? fmt(T.freed, bytes(c.freed_bytes)) : fmt(T.cleaned, c.images, bytes(c.freed_bytes)) : "")}
   </div>`;
 }
 
@@ -1191,7 +1207,7 @@ function countsCard(s) {
   const avg = (sum, n) => (n ? (sum / n).toFixed(1) : "–");
   return `<div class="card"><h2>${esc(T.refusals)}</h2>${list(m.refusals)}
     <h2>${esc(T.ended)}</h2>${list(m.ended)}
-    <p class="muted small">${esc(fmt(T.averages, m.pulls ?? 0, avg(m.pull_secs, m.pulls), m.starts ?? 0, avg(m.start_secs, m.starts)))}</p></div>`;
+    <p class="muted small">${esc(onWindows(s) ? fmt(T.averages_windows, m.starts ?? 0, avg(m.start_secs, m.starts)) : fmt(T.averages, m.pulls ?? 0, avg(m.pull_secs, m.pulls), m.starts ?? 0, avg(m.start_secs, m.starts)))}</p></div>`;
 }
 
 // A server's release (`version` of /health, 0.2.58): marked when it is not
@@ -1227,7 +1243,7 @@ function serverCard(s) {
     ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>
     <dt>${esc(T.state)}</dt><dd>${esc(`${fmt(T.profile, s.health.machine?.profile ?? "–")} · ${fmt(T.mode, s.health.mode ?? "–")}`)}</dd>` : ""}
     ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(onWindows(s) ? T.upgrade_failed_windows : T.upgrade_failed, clock(s.health.upgrade_failed_at)))}${s.health.upgrade_failed_why ? `<br><span class="mono wrap" id="upgrade-why">${esc(s.health.upgrade_failed_why)}</span>` : ""}</dd>` : ""}
-    ${s.health ? hostLines(s.diagnostics, s.diagnostics_failed) : ""}</dl></div>`;
+    ${s.health && !onWindows(s) ? hostLines(s.diagnostics, s.diagnostics_failed) : ""}</dl></div>`;
 }
 
 // ---- actions
@@ -1448,8 +1464,8 @@ function openForm(server) {
   field("name").value = server ? server.name : "";
   field("name").readOnly = !!server;
   $("display-name-field").hidden = !server;
-  $("save-display-name").hidden = !server;
-  field("display_name").value = server?.display_name || server?.name || "";
+  field("display_name").value = server?.display_name || "";
+  field("display_name").placeholder = server?.name || "";
   field("url").value = server ? server.url : "";
   field("fingerprint").value = server ? server.fingerprint : "";
   field("token").required = !server;
@@ -1458,28 +1474,12 @@ function openForm(server) {
   openDialog($("form-dialog"));
 }
 
-$("save-display-name").addEventListener("click", async () => {
-  if (!editing) return;
-  const server = editing;
-  const button = $("save-display-name");
-  button.disabled = true;
-  const result = await call("/api/servers/display-name", { name: server.name, display_name: field("display_name").value });
-  button.disabled = false;
-  if (editing !== server || !$("form-dialog").open) return;
-  if (!result.ok) {
-    $("form-error").textContent = result.data.error;
-    $("form-error").hidden = false;
-    return;
-  }
-  $("form-dialog").close();
-  refresh();
-});
-
 $("server-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.target;
   const r = await call("/api/servers", {
     name: field("name").value, url: field("url").value, token: field("token").value, fingerprint: field("fingerprint").value,
+    ...(editing ? { display_name: field("display_name").value } : {}),
   });
   if (!r.ok) { $("form-error").textContent = r.data.error; $("form-error").hidden = false; return; }
   field("token").value = "";
@@ -1970,6 +1970,10 @@ $("tpl-delete").addEventListener("click", async () => {
 const isScript = (t) => typeof t.request?.image === "string" && t.request.image.startsWith("local:");
 const scriptServers = () => (state.servers || []).filter((s) => s.health?.local_scripts);
 let scripts = { server: null, list: [], image: null, saved: null, visit: 0, last: {} };
+// The file name an address gives, as the server reads it.
+function fileOf(url) {
+  try { return decodeURIComponent(new URL(url).pathname.split("/").pop()); } catch (_) { return ""; }
+}
 
 /** The arguments of one line: spaces apart, quotes around one that has them. */
 function splitArgs(line) {
@@ -2122,7 +2126,7 @@ function paintScripts() {
   const q = $("scripts-search").value.trim().toLowerCase();
   const rows = scripts.list.map((s, i) => ({ ...s, i })).filter((s) => s.name.toLowerCase().includes(q));
   $("scripts-list").innerHTML = rows.length ? `<table class="scripts"><tbody>${rows.map((s) => `<tr><td><span class="mono">${esc(s.name)}</span><br><span class="small muted">${esc(when(s.modified_at))} · ${esc(bytes(s.bytes))}</span>${s.last ? `<br>${lastRun(s.last, scripts.server)}` : ""}</td>
-      <td>${s.previous ? `<button type="button" class="small" data-script-undo="${s.i}" aria-label="${esc(T.scripts_undo)} ${esc(s.name)}">${esc(T.scripts_undo)}</button> ` : ""}<button type="button" class="small" data-script-run="${s.i}" aria-label="${esc(T.scripts_go)} ${esc(s.name)}">${esc(T.scripts_run)}</button></td></tr>`).join("")}</tbody></table>`
+      <td>${s.previous ? `<button type="button" class="small" data-script-undo="${s.i}" aria-label="${esc(T.scripts_undo)} ${esc(s.name)}">${esc(T.scripts_undo)}</button> ` : ""}<button type="button" class="small" data-script-replace="${s.i}" aria-label="${esc(T.scripts_replace_one)} ${esc(s.name)}">${esc(T.scripts_replace_one)}</button> <button type="button" class="small" data-script-run="${s.i}" aria-label="${esc(T.scripts_go)} ${esc(s.name)}">${esc(T.scripts_run)}</button></td></tr>`).join("")}</tbody></table>`
     : `<p class="muted small">${esc(T.scripts_none)}</p>`;
 }
 function paintSaved() {
@@ -2135,6 +2139,16 @@ function paintSaved() {
         <button type="button" class="small danger" data-script-delete="${esc(t.name)}" aria-label="${esc(T.scripts_delete)} ${esc(t.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}</tbody></table>`
     : `<p class="muted small">${esc(T.scripts_saved_none)}</p>`;
 }
+// Another version of a script of the list: its name goes in the form.
+$("scripts-list").addEventListener("click", (event) => {
+  const script = scripts.list[event.target.closest("[data-script-replace]")?.dataset.scriptReplace];
+  if (!script) return;
+  const form = $("scripts-fetch-form").elements;
+  $("scripts-fetch").open = true;
+  form.as.value = script.name;
+  form.url.focus();
+  form.url.scrollIntoView({ block: "center" });
+});
 function showScriptForm(on) {
   $("scripts-lists").hidden = $("scripts-own").hidden = on;
   $("scripts-outputs").hidden = on || (state.servers || []).find((s) => s.name === scripts.server)?.health?.local_outputs === undefined;
@@ -2260,15 +2274,27 @@ $("scripts-fetch-form").addEventListener("submit", async (event) => {
   note("scripts-fetch-msg", servers.length ? "" : T.scripts_pick, "bad");
   if (!servers.length) return;
   const { visit } = scripts;
-  const text = fmt(T.confirm_script_fetch, url, servers.map(shownName).join(", ")) + (/^http:/i.test(url) ? "\n\n" + T.scripts_fetch_plain : "");
-  if (!(await ask({ text, ok: T.scripts_fetch_go }))) return;
   const send = form.querySelector("[type=submit]");
+  send.disabled = true;
+  // Who has one by that name now: said before it is replaced (0.4.2).
+  const name = as || fileOf(url);
+  const image = "local:" + name.toLowerCase();
+  const there = (await Promise.all(servers.map(async (server) => {
+    const r = await call("/api/scripts", { name: server });
+    return r.ok && r.data.ok && (r.data.answer?.scripts || []).some((s) => s.image.toLowerCase() === image) ? server : null;
+  }))).filter(Boolean);
+  send.disabled = false;
+  if (visit !== scripts.visit || !$("scripts-dialog").open) return;
+  const text = [fmt(T.confirm_script_fetch, url, servers.map(shownName).join(", ")),
+    there.length ? fmt(T.scripts_there, name, there.map(shownName).join(", ")) : "",
+    /^http:/i.test(url) ? T.scripts_fetch_plain : ""].filter(Boolean).join("\n\n");
+  if (!(await ask({ text, ok: there.length ? T.scripts_replace_go : T.scripts_fetch_go, danger: there.length > 0 }))) return;
   send.disabled = true;
   const { say } = serverLines(servers);
   await Promise.all(servers.map(async (name, i) => {
     const r = await call("/api/scripts/fetch", { name, url, ...(as ? { image: "local:" + as } : {}) });
     const done = r.ok && r.data.ok && r.data.answer;
-    if (done) say(i, fmt(done.changed ? T.scripts_fetched : T.scripts_same, done.image.slice(6)), "ok");
+    if (done) say(i, fmt(done.changed ? T.scripts_fetched : T.scripts_same, done.image.slice(6)) + (done.kept ? " — " + fmt(T.scripts_kept, done.kept) : ""), "ok");
     else say(i, fmt(T.scripts_not_fetched, [r.data.error, r.data.hint].filter(Boolean).join(" — ") || r.status), "bad");
   }));
   send.disabled = false;
@@ -3571,10 +3597,10 @@ async function runServerAdmin(action) {
       const week = worker?.week;
       const status = value => T.worker_status.split("|")[["healthy","warning","critical","insufficient_data","success","partial","failed","interrupted","running","never"].indexOf(value)] || "–";
       const details = [
-        `${T.admin_docker} · ${report.docker_available ? T.admin_docker_ok : T.admin_docker_down}`,
+        onWindows(server) ? "" : `${T.admin_docker} · ${report.docker_available ? T.admin_docker_ok : T.admin_docker_down}`,
         `${T.memory} · ${bytes(report.memory_available_bytes)}`,
         `${T.disk} · ${bytes(report.disk_free_bytes)}`,
-        `${T.load} · ${report.load1 ?? "–"} / ${report.cpus ?? "–"}`,
+        onWindows(server) && report.load1 == null ? "" : `${T.load} · ${report.load1 ?? "–"} / ${report.cpus ?? "–"}`,
         ceiling ? fmt(T.admin_ceiling, ceiling) : "",
         ...(week ? [
           [status(worker.status), ...(worker.findings || [])].join(" · "),

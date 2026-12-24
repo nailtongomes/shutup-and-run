@@ -9,7 +9,8 @@
 //!
 //! `POST /v1/scripts/fetch` puts a script there from an address the token's
 //! holder gives (any one since 0.4.1), and `/undo` puts back the version
-//! before it, kept in `.previous` inside the folder. Neither touches a script
+//! before it, kept beside the script as `NAME.EXT.bak` (0.4.2; before, in
+//! `.previous` inside the folder). Neither touches a script
 //! a job is running.
 
 use crate::launcher::Launcher;
@@ -46,9 +47,14 @@ pub const NOT_KEPT: &str = "SCRIPT_NOT_WRITTEN";
 pub const NO_PREVIOUS: &str = "SCRIPT_NO_PREVIOUS";
 /// A server before 0.4.1, which took addresses of its allowlist only.
 pub const NOT_ALLOWED: &str = "SCRIPT_NOT_ALLOWED";
-/// The version before the last fetch of each script, by the same name. The
-/// list leaves it out, and no name of a job reaches it: it starts with a dot.
+/// Where a server before 0.4.2 kept the version before the last fetch, by the
+/// same name: still undone from, never written to. The list leaves it out,
+/// and no name of a job reaches it: it starts with a dot.
 const KEPT: &str = ".previous";
+/// The version before the last fetch, beside the script: the person sees it
+/// there and deletes it when they want. No job runs it and the list leaves it
+/// out: it is no script's extension.
+const BACKUP: &str = "bak";
 /// A name's parts: the folders below the folder, and the file.
 const MAX_PARTS: usize = 8;
 /// What the list shows: folders this deep, this many scripts, and at most
@@ -259,7 +265,7 @@ pub fn list(folder: &Path) -> std::io::Result<Listing> {
             out.scripts.push(Listed {
                 image,
                 name,
-                previous: script.below(&folder.join(KEPT)).is_file(),
+                previous: kept_of(folder, &script).is_some(),
                 last: None,
                 bytes: meta.len(),
                 modified_at: meta
@@ -300,10 +306,95 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(format!(".{name}.{suffix}"))
 }
 
+/// `NAME.EXT.bak`, beside the script; with `when`, `NAME.EXT.WHEN.bak`.
+fn backup_of(path: &Path, when: Option<&str>) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(match when {
+        Some(when) => format!("{name}.{when}.{BACKUP}"),
+        None => format!("{name}.{BACKUP}"),
+    })
+}
+
+/// The version that `undo` puts back, when one is kept.
+fn kept_of(folder: &Path, script: &Script) -> Option<PathBuf> {
+    let old = script.below(&folder.join(KEPT));
+    [backup_of(&script.below(folder), None), old]
+        .into_iter()
+        .find(|kept| own_file(kept) == Some(true))
+}
+
+/// The time in a backup's name, by the machine's own clock: `20261224-173158`.
+fn stamp() -> String {
+    let now = crate::status::now_unix();
+    let here = now + crate::lending::offset_secs(None, now);
+    let (year, month, day) = crate::cron::civil(here.div_euclid(86_400));
+    let secs = here.rem_euclid(86_400);
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    format!("{year:04}{month:02}{day:02}-{h:02}{m:02}{s:02}")
+}
+
+/// Whether a dated backup of `path` holds this very content already.
+fn dated(path: &Path, body: &[u8]) -> bool {
+    let start = format!(
+        "{}.",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let end = format!(".{BACKUP}");
+    let entries = path.parent().and_then(|dir| std::fs::read_dir(dir).ok());
+    entries.into_iter().flatten().flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        name.len() > start.len() + end.len()
+            && name.starts_with(&start)
+            && name.ends_with(&end)
+            && entry
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == body.len() as u64)
+            && std::fs::read(entry.path()).is_ok_and(|kept| kept == body)
+    })
+}
+
+/// Keeps `path` as its `.bak`. One that is there already, from an earlier
+/// fetch, takes the time into its name first, unless a dated one is the same:
+/// no version kept is lost.
+fn back_up(path: &Path, now: &[u8]) -> std::io::Result<PathBuf> {
+    let kept = backup_of(path, None);
+    match std::fs::read(&kept) {
+        Ok(was) if was == now => return Ok(kept),
+        Ok(was) if dated(path, &was) => {}
+        Ok(_) => {
+            let when = stamp();
+            let free = (1..1000)
+                .map(|n| match n {
+                    1 => backup_of(path, Some(&when)),
+                    n => backup_of(path, Some(&format!("{when}-{n}"))),
+                })
+                .find(|name| std::fs::symlink_metadata(name).is_err())
+                .ok_or(std::io::ErrorKind::AlreadyExists)?;
+            std::fs::rename(&kept, free)?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let part = beside(&kept, "part");
+    let done = std::fs::write(&part, now).and_then(|()| std::fs::rename(&part, &kept));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done.map(|()| kept)
+}
+
+/// What a fetch did with the script it brought.
+#[derive(Debug, PartialEq)]
+struct Put {
+    /// `false`: the folder has that very script already, and nothing changed.
+    changed: bool,
+    /// The file name of the version it replaced.
+    kept: Option<String>,
+}
+
 /// Puts `body` as the script, keeping the version it replaces. Each file is
-/// whole at every moment: it is written beside and renamed. `Ok(false)`: the
-/// folder has that very script already, and its previous version stays.
-fn put(folder: &Path, script: &Script, body: &[u8]) -> Result<bool, String> {
+/// whole at every moment: it is written beside and renamed.
+fn put(folder: &Path, script: &Script, body: &[u8]) -> Result<Put, String> {
     let path = script.below(folder);
     check_parent(folder, &path)?;
     let fail = |what: &Path, err: std::io::Error| format!("{}: {err}", what.display());
@@ -311,38 +402,47 @@ fn put(folder: &Path, script: &Script, body: &[u8]) -> Result<bool, String> {
     if here == Some(false) {
         return Err(format!("{} is a link or a folder", path.display()));
     }
-    if here == Some(true) && std::fs::read(&path).map_err(|e| fail(&path, e))? == body {
-        return Ok(false);
+    let now = match here {
+        Some(_) => Some(std::fs::read(&path).map_err(|e| fail(&path, e))?),
+        None => None,
+    };
+    if now.as_deref() == Some(body) {
+        return Ok(Put {
+            changed: false,
+            kept: None,
+        });
+    }
+    let backup = backup_of(&path, None);
+    if now.is_some() && own_file(&backup) == Some(false) {
+        return Err(format!("{} is a link or a folder", backup.display()));
     }
     let part = beside(&path, "part");
     let done = std::fs::write(&part, body)
         .map_err(|e| fail(&part, e))
         .and_then(|()| {
-            if path.exists() {
-                let kept = script.below(&folder.join(KEPT));
-                let dir = kept.parent().unwrap_or(folder);
-                std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
-                check_parent(folder, &kept)?;
-                let copy = beside(&kept, "part");
-                std::fs::copy(&path, &copy).map_err(|e| fail(&copy, e))?;
-                std::fs::rename(&copy, &kept).map_err(|e| fail(&kept, e))?;
-            }
-            std::fs::rename(&part, &path).map_err(|e| fail(&path, e))
+            let kept = match &now {
+                Some(now) => Some(back_up(&path, now).map_err(|e| fail(&backup, e))?),
+                None => None,
+            };
+            std::fs::rename(&part, &path).map_err(|e| fail(&path, e))?;
+            Ok(kept)
         });
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
     }
-    done.map(|()| true)
+    done.map(|kept| Put {
+        changed: true,
+        kept: kept.and_then(|k| Some(k.file_name()?.to_string_lossy().into_owned())),
+    })
 }
 
 /// Swaps the script and its previous version: undone twice, it is as it was.
 /// `Ok(false)`: no previous version is kept.
 fn swap(folder: &Path, script: &Script) -> Result<bool, String> {
     let path = script.below(folder);
-    let kept = script.below(&folder.join(KEPT));
-    if own_file(&kept) != Some(true) {
+    let Some(kept) = kept_of(folder, script) else {
         return Ok(false);
-    }
+    };
     check_parent(folder, &kept)?;
     check_parent(folder, &path)?;
     if own_file(&path) == Some(false) {
@@ -431,10 +531,14 @@ async fn fetch(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {
         .while_script_rests(&image, move || put(&folder, &script, &body))
         .await;
     match put {
-        Ok(Some(Ok(changed))) => {
+        Ok(Some(Ok(Put { changed, kept }))) => {
             tracing::info!(url = %from.shown(), %image, changed, %sha256, "script put in the folder");
-            Json(json!({"image": image, "changed": changed, "bytes": bytes, "sha256": sha256}))
-                .into_response()
+            let mut done =
+                json!({"image": image, "changed": changed, "bytes": bytes, "sha256": sha256});
+            if let Some(kept) = kept {
+                done["kept"] = kept.into();
+            }
+            Json(done).into_response()
         }
         other => not_done(other, &image),
     }
@@ -475,8 +579,8 @@ async fn undo(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {
     }
 }
 
-fn not_done(
-    done: Result<Option<Result<bool, String>>, crate::launcher::LaunchError>,
+fn not_done<T>(
+    done: Result<Option<Result<T, String>>, crate::launcher::LaunchError>,
     image: &str,
 ) -> Response {
     match done {
@@ -630,13 +734,20 @@ mod tests {
         let script = parse("local:rpa/run.py").unwrap();
         let now = || std::fs::read_to_string(dir.join("rpa/run.py")).unwrap();
         let kept = || list(&dir).unwrap().scripts[0].previous;
+        let done = |changed, kept: Option<&str>| {
+            Ok(Put {
+                changed,
+                kept: kept.map(str::to_owned),
+            })
+        };
         assert_eq!(swap(&dir, &script), Ok(false), "nothing to undo");
-        assert_eq!(put(&dir, &script, b"one"), Ok(true));
+        assert_eq!(put(&dir, &script, b"one"), done(true, None));
         assert!(!kept(), "a new script has no version before it");
-        assert_eq!(put(&dir, &script, b"two"), Ok(true));
+        assert_eq!(put(&dir, &script, b"two"), done(true, Some("run.py.bak")));
         assert!(kept());
+        assert_eq!(std::fs::read(dir.join("rpa/run.py.bak")).unwrap(), b"one");
         // The same script again is no version: undo still goes to "one".
-        assert_eq!(put(&dir, &script, b"two"), Ok(false));
+        assert_eq!(put(&dir, &script, b"two"), done(false, None));
         assert_eq!(swap(&dir, &script), Ok(true));
         assert_eq!(now(), "one");
         assert_eq!(swap(&dir, &script), Ok(true));
@@ -649,6 +760,43 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.join("rpa")).unwrap().count(), 1);
         // A folder that is not there is not made up.
         assert!(put(&dir, &parse("local:new/run.py").unwrap(), b"x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_version_a_fetch_replaced_stays_until_a_person_deletes_it() {
+        let dir = temp("backups");
+        let script = parse("local:run.py").unwrap();
+        for body in ["one", "two", "three", "four"] {
+            put(&dir, &script, body.as_bytes()).unwrap();
+        }
+        let mut kept: Vec<(String, String)> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "bak"))
+            .map(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                (std::fs::read_to_string(&p).unwrap(), name)
+            })
+            .collect();
+        kept.sort();
+        let bodies: Vec<&str> = kept.iter().map(|(body, _)| body.as_str()).collect();
+        assert_eq!(bodies, ["one", "three", "two"]);
+        assert_eq!(kept[1].1, "run.py.bak", "the newest keeps the plain name");
+        assert!(kept[0].1.starts_with("run.py.2"), "{kept:?}");
+        let listing = list(&dir).unwrap();
+        assert_eq!((listing.scripts.len(), listing.skipped), (1, 0));
+        // Going back and forth between two versions leaves no pile of them.
+        for body in ["three", "four", "three", "four"] {
+            put(&dir, &script, body.as_bytes()).unwrap();
+        }
+        assert!(std::fs::read_dir(&dir).unwrap().count() <= 6);
+        // What a server before 0.4.2 kept is still undone.
+        std::fs::create_dir_all(dir.join(KEPT)).unwrap();
+        std::fs::write(dir.join("old.py"), "new").unwrap();
+        std::fs::write(dir.join(KEPT).join("old.py"), "old").unwrap();
+        assert_eq!(swap(&dir, &parse("local:old.py").unwrap()), Ok(true));
+        assert_eq!(std::fs::read(dir.join("old.py")).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -670,10 +818,11 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("out.py")).unwrap(), b"x");
         // Nor does the version kept follow one.
         std::fs::write(inside.join("a.py"), "a").unwrap();
-        std::os::unix::fs::symlink(&dir, inside.join(KEPT)).unwrap();
+        std::os::unix::fs::symlink(dir.join("out.py"), inside.join("a.py.bak")).unwrap();
         assert!(put(&inside, &parse("local:a.py").unwrap(), b"b").is_err());
+        assert_eq!(swap(&inside, &parse("local:a.py").unwrap()), Ok(false));
         assert_eq!(std::fs::read(inside.join("a.py")).unwrap(), b"a");
-        assert!(!dir.join("a.py").exists());
+        assert_eq!(std::fs::read(dir.join("out.py")).unwrap(), b"x");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

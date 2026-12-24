@@ -431,7 +431,7 @@ async function checkFleet(browser, lang, width) {
       assert(await page.locator('#automations-card').evaluate(e=>e.open));
       await page.locator('[data-edit="rpa-server"]').first().click();
       await page.locator('input[name=display_name]').fill('Operações RPA');
-      await page.locator('#save-display-name').click();
+      await page.locator('#form-save').click();
       await page.locator('#servers [data-select="rpa-server"]').getByText('Operações RPA').waitFor();
       await page.reload();
       await page.locator('#servers [data-select="rpa-server"]').getByText('Operações RPA').waitFor();

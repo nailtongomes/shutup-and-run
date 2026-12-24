@@ -158,6 +158,8 @@ try {
   $before = Get-Content -Raw (Join-Path $own "where.py")
   Set-Content -Encoding ascii -Path (Join-Path $scripts "where.py") -Value "import time; print('new one', flush=True); time.sleep(600)"
   $put = Api POST "/v1/scripts/fetch" @{ url = $where }
+  $kept = Join-Path $own "where.py.bak"
+  if ($put.Json.kept -eq "where.py.bak" -and (Test-Path $kept) -and (Get-Content -Raw $kept) -eq $before) { Pass "the version a fetch replaced is beside it, as .bak" } else { Bad "the .bak: $($put.Json | ConvertTo-Json -Compress)" }
   $job = Api POST "/v1/jobs" @{ image = "local:where.py" }
   $live = ""
   for ($i = 0; $i -lt 60 -and -not $live; $i++) { Start-Sleep -Milliseconds 500; $live = (Api GET "/v1/jobs/$($job.Json.id)?logs=true" $null).Json.logs }
