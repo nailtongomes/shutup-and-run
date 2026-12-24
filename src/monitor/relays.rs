@@ -572,6 +572,9 @@ pub(super) struct NewServerForm {
     /// Windows: its desktop on the web panel too (0.3.12).
     #[serde(default)]
     desktop: bool,
+    /// Windows: the folder of the scripts it already has (0.3.16).
+    #[serde(default)]
+    scripts: String,
 }
 
 /// The line of a server reached through `relay` (0.2.50): its id, a
@@ -630,6 +633,13 @@ pub(super) async fn new_server(
         }
         images.push(image.to_string());
     }
+    let scripts = match form.windows && !form.scripts.trim().is_empty() {
+        true => match crate::local::quotable_folder(&form.scripts) {
+            Ok(folder) => format!("$env:SHUTUP_AND_RUN_LOCAL_SCRIPTS = '{folder}'; "),
+            Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+        },
+        false => String::new(),
+    };
     let result = monitor.change(|book| {
         let relay = book
             .relays
@@ -674,14 +684,14 @@ pub(super) async fn new_server(
                 false => "",
             };
             let windows = format!(
-                "$env:SHUTUP_AND_RUN_PROFILE = 'server'; $env:SHUTUP_AND_RUN_REACH = '{reach}'; $env:SHUTUP_AND_RUN_API_TOKEN = '{token}'; {allow}{desktop}irm {raw}/install.ps1 | iex"
+                "$env:SHUTUP_AND_RUN_PROFILE = 'server'; $env:SHUTUP_AND_RUN_REACH = '{reach}'; $env:SHUTUP_AND_RUN_API_TOKEN = '{token}'; {allow}{scripts}{desktop}irm {raw}/install.ps1 | iex"
             );
             Json(json!({
                 "ok": true,
                 "id": id,
                 "url": url,
                 "lines": match form.windows {
-                    // Nothing in it has a quote: words, addresses, hex.
+                    // Nothing in it has a quote: words, addresses, hex, a folder.
                     true => json!({"windows": windows, "reach": reach}),
                     false => json!({"linux": linux, "reach": reach}),
                 },

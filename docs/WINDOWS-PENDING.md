@@ -13,6 +13,7 @@ Três listas, por tipo de máquina. Teste só a que você usa; o número no tít
 ## 0.3.16: os scripts da própria VM
 
 - [ ] `config set local_scripts C:\robos\scripts --apply` e **Scripts** no cartão: a lista bate com a pasta.
+- [ ] **Scripts** > **Usar outra pasta**: a linha copiada, colada no PowerShell e no `cmd`, troca a pasta, com espaço e acento no caminho.
 - [ ] Um `.py`, um `.bat` com espaço no nome e um `.ps1` rodam na pasta deles, com argumentos e acentos.
 - [ ] O mesmo comando salvo, em duas VMs: um resultado para cada uma.
 - [ ] Um script que abre um programa com janela aparece na área de trabalho da VM, e cancelar fecha os dois.
@@ -38,7 +39,7 @@ O CI instala o TightVNC pela linha no runner do Windows e confere `GET /v1/deskt
 
 ## 0.2.52: instalar o servidor Windows pela linha
 
-O roteiro para um agente de IA testar no Windows Sandbox, e o relatório a devolver: [RUNBOOK-SANDBOX.pt-BR.md](RUNBOOK-SANDBOX.pt-BR.md).
+O roteiro para um agente de IA testar no Windows Sandbox, e o relatório a devolver: [RUNBOOK-SANDBOX.pt-BR.md](RUNBOOK-SANDBOX.pt-BR.md). Para forçar uma VM Windows de teste até o limite: [RUNBOOK-ESTRESSE.pt-BR.md](RUNBOOK-ESTRESSE.pt-BR.md).
 
 O CI roda `install.ps1` com `SHUTUP_AND_RUN_PROFILE=server` no runner do Windows (a tarefa no logon, `/health` com o token dado, a allowlist, e a atualização que mantém o token e reinicia o processo). Numa VM de verdade:
 

@@ -42,6 +42,6 @@
 
 ## For people who change the project
 
-[CONTRIBUTING.md](../CONTRIBUTING.md) · [AGENTS.md](../AGENTS.md) · [Decisions](DECISIONS.md) · [Releases](RELEASES.md) · [Hand test](TESTING.md) · [Windows, still to test](WINDOWS-PENDING.md)
+[CONTRIBUTING.md](../CONTRIBUTING.md) · [AGENTS.md](../AGENTS.md) · [Decisions](DECISIONS.md) · [Releases](RELEASES.md) · [Hand test](TESTING.md) · [Stress of a Windows server](RUNBOOK-ESTRESSE.pt-BR.md) (in Portuguese) · [Windows, still to test](WINDOWS-PENDING.md)
 
 History, not updated: [first handoff](history/HANDOFF.md) · [security review of November 2026](history/REVIEW-2026-11-11.md) · [plan for Windows and macOS](history/ROADMAP-windows-macos.md)

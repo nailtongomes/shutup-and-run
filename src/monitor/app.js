@@ -644,7 +644,7 @@ function detail(s) {
     ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
     ${h ? `<button type="button" data-drain="${h.draining ? "false" : "true"}" data-machine="${id}">${esc(h.draining ? T.resume : T.pause)}</button>` : ""}
     ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, newest()) : T.upgrade)}</button>` : ""}
-    ${h?.local_scripts ? `<button type="button" data-scripts="${id}">${esc(T.scripts_open)}</button>` : ""}
+    ${h?.local_scripts || (admin && onWindows(s) && h.local_scripts === false) ? `<button type="button" data-scripts="${id}">${esc(T.scripts_open)}</button>` : ""}
     ${panel("tools-card", T.image_pull)}
     ${admin ? panel("server-admin-card", T.server_admin) : ""}
     <button type="button" data-edit="${id}">${esc(T.edit_server)}</button>
@@ -1983,6 +1983,24 @@ function splitArgs(line) {
 const joinArgs = (args) => (args || []).map((a) => !/[\s"']/.test(a) && a ? a
   : a.split('"').map((part) => part ? `"${part}"` : "").join(`'"'`) || '""').join(" ");
 
+// The owner's own folder: this browser remembers it, the machine alone sets it.
+const OWN_FOLDER = "monitor.scripts_folder";
+/** A Windows folder that fits in quotes in any terminal, or null (src/local.rs). */
+function ownFolder(text) {
+  const path = text.trim().replaceAll("/", "\\").replace(/\\+$/, "");
+  return /^[A-Za-z]:(\\[\p{L}\p{N} ._()-]+)+$/u.test(path) && !path.split("\\").includes("..") ? path : null;
+}
+function ownFolderLine() {
+  const text = $("scripts-own-path").value, path = ownFolder(text);
+  $("scripts-own-line").value = path ? `shutup-and-run config set local_scripts "${path}" --apply` : "";
+  $("scripts-own-copy").disabled = !path;
+  $("scripts-own-copy").textContent = T.i_copy;
+  const wrong = !path && text.trim();
+  $("scripts-own-note").className = wrong ? "small bad" : "small muted";
+  $("scripts-own-note").textContent = wrong ? T.scripts_own_bad : T.scripts_own_note;
+  if (path) store.set(OWN_FOLDER, path);
+}
+
 async function openScripts(server) {
   const visit = scripts.visit + 1;
   scripts = { server, list: [], image: null, saved: null, visit };
@@ -1994,6 +2012,9 @@ async function openScripts(server) {
   $("scripts-results").replaceChildren();
   showScriptForm(false);
   paintSaved();
+  $("scripts-own").open = !(state.servers || []).find((s) => s.name === server)?.health?.local_scripts;
+  $("scripts-own-path").value = store.get(OWN_FOLDER) || "";
+  ownFolderLine();
   $("scripts-fetch").open = false;
   $("scripts-fetch-form").reset();
   serverBoxes("scripts-fetch-servers", [server]);
@@ -2044,7 +2065,7 @@ function paintSaved() {
     : `<p class="muted small">${esc(T.scripts_saved_none)}</p>`;
 }
 function showScriptForm(on) {
-  $("scripts-lists").hidden = on;
+  $("scripts-lists").hidden = $("scripts-own").hidden = on;
   $("scripts-form").hidden = !on;
 }
 function scriptForm(image, saved) {
@@ -2176,6 +2197,10 @@ $("scripts-fetch-form").addEventListener("submit", async (event) => {
 });
 $("scripts-back").addEventListener("click", () => { $("scripts-results").replaceChildren(); showScriptForm(false); });
 $("scripts-search").addEventListener("input", paintScripts);
+$("scripts-own-path").addEventListener("input", ownFolderLine);
+$("scripts-own-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("scripts-own-line").value); $("scripts-own-copy").textContent = T.env_copied; } catch (_) { $("scripts-own-line").select(); }
+});
 $("scripts-close").addEventListener("click", () => $("scripts-dialog").close());
 
 // ---- values
@@ -2675,13 +2700,14 @@ const nsField = (name) => $("ns-form").elements.namedItem(name);
 // web panel (0.3.12).
 function nsSystem() {
   const windows = nsField("windows").checked;
-  $("ns-desktop").hidden = !windows;
+  $("ns-desktop").hidden = $("ns-scripts").hidden = !windows;
   $("ns-allow").textContent = windows ? T.ns_allow_windows : T.ns_allow;
   nsField("allowlist").placeholder = windows ? "https://scripts.example.com/rpa/" : "ghcr.io/you/worker";
 }
 nsField("windows").addEventListener("change", nsSystem);
 function openNewServer(relay) {
   $("ns-form").reset();
+  nsField("scripts").value = store.get(OWN_FOLDER) || "";
   nsSystem();
   $("ns-form").dataset.relay = relay;
   $("ns-title").textContent = fmt(T.ns_title, relay);
@@ -2696,8 +2722,10 @@ function openNewServer(relay) {
 $("ns-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const r = await call("/api/relays/server", { relay: $("ns-form").dataset.relay, id: nsField("id").value, allowlist: nsField("allowlist").value,
-    windows: nsField("windows").checked, desktop: nsField("windows").checked && nsField("desktop").checked });
+    windows: nsField("windows").checked, desktop: nsField("windows").checked && nsField("desktop").checked,
+    scripts: nsField("windows").checked ? nsField("scripts").value : "" });
   if (!r.ok) { $("ns-error").textContent = r.data.error; $("ns-error").hidden = false; return; }
+  if (nsField("windows").checked && ownFolder(nsField("scripts").value)) store.set(OWN_FOLDER, ownFolder(nsField("scripts").value));
   $("ns-error").hidden = true;
   $("ns-ask").hidden = true;
   $("ns-out").hidden = false;
@@ -2928,6 +2956,7 @@ for (const [id, key] of [["push-check", "check"], ["push-repeat", "push_repeat"]
 $("ended-search").placeholder = T.f_search;
 $("scripts-search").placeholder = T.scripts_search;
 $("scripts-search").setAttribute("aria-label", T.scripts_search);
+$("scripts-own-line").setAttribute("aria-label", T.scripts_own_line);
 $("log-filter").placeholder = T.log_filter;
 $("ended-failed").checked = endedPrefs.failed;
 $("ended-short").checked = endedPrefs.short;

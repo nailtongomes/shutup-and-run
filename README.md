@@ -20,7 +20,7 @@ The step-by-step runbooks are in [Portuguese](docs/runbooks/README.md); this tab
 | I want to | Go to |
 | --- | --- |
 | Run robots on a Linux server of mine | [A dedicated Linux server](docs/SERVER.md#install-over-ssh) |
-| Run scripts on a Windows VM and open its screen in the browser | [A Windows server](docs/SERVER.md#a-windows-server-scripts-no-wsl-0251), [its desktop](docs/SERVER.md#its-desktop-on-the-web-panel-0312) |
+| Run scripts on a Windows VM, the ones already on it too, and open its screen in the browser | [A Windows server](docs/SERVER.md#a-windows-server-scripts-no-wsl-0251), [its desktop](docs/SERVER.md#its-desktop-on-the-web-panel-0312) |
 | Repeat or schedule a robot | [Jobs that come back](docs/SERVER.md#jobs-that-come-back-by-themselves-repeat-0260), [at set times](docs/SERVER.md#jobs-at-set-times-repeatcron-031) |
 | See every machine, read logs, take a job's screen | [The monitor](docs/MONITOR.md) |
 | Open it from anywhere and give a client a link | [The web panel](docs/MONITOR-WEB.md) |

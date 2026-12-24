@@ -49,11 +49,13 @@ O endereço precisa estar na lista permitida. `.py` pede o Python instalado; `.p
 
 Para rodar pelo monitor um `.py`, `.bat` ou `.ps1` que já existe na máquina (0.3.16).
 
-1. **Na VM**, uma vez só, informe a pasta. Só o que está nela pode rodar:
+1. **Na VM**, uma vez só, informe a sua pasta. Pode ser qualquer uma, e só o que está nela pode rodar:
 
    ```powershell
-   shutup-and-run config set local_scripts C:\robos\scripts --apply
+   shutup-and-run config set local_scripts "C:\robos\scripts" --apply
    ```
+
+   O monitor monta essa linha com o seu caminho em **Scripts** > **Usar outra pasta**, e lembra dele. Numa VM nova, preencha a pasta em **+ Novo servidor** e ela já vai na linha de instalação. Para trocar depois, rode a linha com o novo caminho.
 
 2. **No monitor**, abra o servidor e clique em **Scripts**.
 3. No script, clique em **Executar…**. Preencha os argumentos, se houver, e marque as outras VMs que também devem rodar.

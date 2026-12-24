@@ -728,10 +728,33 @@ async fn a_relay_of_tls_is_read_over_https_and_invites_with_sars_and_the_pcs_tok
     }
     assert!(line.ends_with("/install.ps1 | iex"), "{line}");
     assert!(!line.contains(admin) && !line.contains(join), "{line}");
+    // The folder of its own scripts (0.3.16), nothing that leaves the quote.
+    let folder = |id: &str, scripts: &str| {
+        local(
+            "POST",
+            "/api/relays/server",
+            Some(json!({"relay": "tls", "id": id, "windows": true, "scripts": scripts})),
+        )
+    };
+    for bad in [
+        "C:/x'; calc; '",
+        "C:/x\u{2019}; calc",
+        "/robos",
+        "C:/",
+        "C:/a/../b",
+    ] {
+        let (status, refused) = answer(&app, folder("win-3", bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    }
+    let (status, own) = answer(&app, folder("win-3", "c:/robôs/meus scripts/")).await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    let line = own["lines"]["windows"].as_str().unwrap();
+    let set = r"$env:SHUTUP_AND_RUN_LOCAL_SCRIPTS = 'c:\robôs\meus scripts'; ";
+    assert!(line.contains(set), "{line}");
     let (_, plain) = answer(&app, windows("win-2", "", false)).await;
     let line = plain["lines"]["windows"].as_str().unwrap();
     assert!(
-        !line.contains("DESKTOP") && !line.contains("ALLOWLIST"),
+        !line.contains("DESKTOP") && !line.contains("ALLOWLIST") && !line.contains("LOCAL_SCRIPTS"),
         "{line}"
     );
     monitor.book.lock().unwrap().servers.truncate(1);

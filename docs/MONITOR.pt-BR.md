@@ -34,7 +34,7 @@ O que cada parte lê e escreve, e a segurança: [SERVER.md](SERVER.md#watching-f
 
 ## Scripts de um servidor Windows
 
-No servidor Windows que tem uma pasta de scripts definida ([passo a passo](runbooks/vm-windows.md#rodar-um-script-que-já-está-na-vm)), o botão **Scripts** do cartão mostra a lista, com data e tamanho (0.3.16).
+No servidor Windows que tem uma pasta de scripts definida ([passo a passo](runbooks/vm-windows.md#rodar-um-script-que-já-está-na-vm)), o botão **Scripts** do cartão mostra a lista, com data e tamanho (0.3.16). A pasta é a que você escolher: **Usar outra pasta** gera a linha para rodar naquela máquina, e este navegador lembra o caminho para a próxima.
 
 - **Executar…** pede os argumentos, o tempo máximo e os servidores. Marque vários para rodar o mesmo script em cada um; cada servidor mostra o próprio resultado e o log.
 - **Salvar comando** guarda o script, os argumentos, os servidores e uma nota com um nome, neste monitor. Da próxima vez ele aparece em **Comandos salvos**.

@@ -172,6 +172,14 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: ./tests/windows-server/serve.ps1 -Exe target\release\shutup-and-run.exe
+      # The short form of docs/RUNBOOK-ESTRESSE.pt-BR.md: a load on a server
+      # of its own, about a minute.
+      - name: a Windows server under load
+        shell: pwsh
+        timeout-minutes: 6
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/windows-server/estresse.py --exe target\release\shutup-and-run.exe --burst 100 --churn 15 --procs 30 --log-mib 50 --conns 100 --crashes 1
       # The hand-test scripts have no linter; at least they parse in Windows
       # PowerShell 5.1, the one every PC has.
       - name: the PowerShell test scripts parse
@@ -442,6 +450,8 @@ jobs:
             $env:SHUTUP_AND_RUN_PORT = "18787"
             $env:SHUTUP_AND_RUN_API_TOKEN = $token
             $env:SHUTUP_AND_RUN_ALLOWLIST = "http://127.0.0.1:8096/rpa/"
+            $own = Join-Path $env:RUNNER_TEMP "robos e scripts"
+            $env:SHUTUP_AND_RUN_LOCAL_SCRIPTS = $own
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 as a server exited $LASTEXITCODE" }
             $task = Get-ScheduledTask -TaskName shutup-and-run-server
@@ -449,6 +459,7 @@ jobs:
             if ($trigger.CimClass.CimClassName -ne "MSFT_TaskLogonTrigger" -or -not $trigger.UserId) { throw "the server's task does not start at this user's logon" }
             if ("$($task.Principal.RunLevel)" -ne "Limited") { throw "the server's task runs $($task.Principal.RunLevel)" }
             if ((Health) -ne "200") { throw "/health with the token given did not answer 200" }
+            if (-not (Test-Path $own)) { throw "the folder of scripts was not made" }
             try {
               Invoke-WebRequest -Uri http://127.0.0.1:18787/v1/jobs -Method POST -Headers $auth -ContentType "application/json" -Body '{"image":"https://elsewhere.example/rpa/x.py"}' -UseBasicParsing | Out-Null
               $code = 202
@@ -460,10 +471,12 @@ jobs:
             if ($doctor -notmatch '"python"') { throw "the doctor is not the server's: $doctor" }
 
             # The update: the line with no variables but the release's.
-            Remove-Item Env:SHUTUP_AND_RUN_PROFILE, Env:SHUTUP_AND_RUN_API_TOKEN, Env:SHUTUP_AND_RUN_ALLOWLIST, Env:SHUTUP_AND_RUN_PORT
+            Remove-Item Env:SHUTUP_AND_RUN_PROFILE, Env:SHUTUP_AND_RUN_API_TOKEN, Env:SHUTUP_AND_RUN_ALLOWLIST, Env:SHUTUP_AND_RUN_PORT, Env:SHUTUP_AND_RUN_LOCAL_SCRIPTS
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 over the server exited $LASTEXITCODE" }
             if ((Health) -ne "200") { throw "the update did not keep the token" }
+            $kept = (& curl.exe -s -H "Authorization: Bearer $token" http://127.0.0.1:18787/v1/scripts | ConvertFrom-Json).folder
+            if ($kept -ne $own) { throw "the folder of scripts is '$kept', not '$own'" }
             $second = @(Servers)
             if ($second.Count -ne 1) { throw "$($second.Count) servers running after the update" }
             if ($second[0].ProcessId -eq $first[0].ProcessId) { throw "the update did not restart the server" }
