@@ -28,6 +28,8 @@ pub const HOST_LOAD_ABOVE_JOBS: &str = "OBSERVE_HOST_LOAD_ABOVE_JOBS";
 pub const DISK_RUNNING_OUT: &str = "OBSERVE_DISK_RUNNING_OUT";
 pub const JOB_CPU_SUSTAINED: &str = "OBSERVE_JOB_CPU_SUSTAINED";
 pub const JOB_OVERRUNNING: &str = "OBSERVE_JOB_OVERRUNNING";
+/// 0.3.17: a script that printed, and then nothing for `SILENT_SECS`.
+pub const JOB_SILENT: &str = "OBSERVE_JOB_SILENT";
 pub const JOB_NETWORK_UNUSUAL: &str = "OBSERVE_JOB_NETWORK_UNUSUAL";
 pub const IMAGE_FAMILY_NEW: &str = "OBSERVE_IMAGE_FAMILY_NEW";
 pub const IMAGE_VERSIONS_DIFFER: &str = "OBSERVE_IMAGE_VERSIONS_DIFFER";
@@ -79,6 +81,8 @@ const CPU_TIMES: f64 = 2.0;
 const CPU_MIN_CORES: f64 = 0.5;
 const DURATION_TIMES: f64 = 3.0;
 const DURATION_MIN_EXTRA: f64 = 600.0;
+/// A script that prints is expected to print again within this.
+const SILENT_SECS: i64 = 15 * 60;
 const NETWORK_TIMES: f64 = 5.0;
 const NETWORK_MIN_BYTES: f64 = 100.0 * 1024.0 * 1024.0;
 /// The disk: hours looked back, the most hours left to say it, the least fall.
@@ -628,6 +632,18 @@ impl Observer {
         for job in &jobs {
             job_rules(name, job, kept, live, now, out);
         }
+        // 0.3.17: a Windows server that a restart, or sleep, would take away.
+        let said = health["windows_attention"].as_array();
+        for code in crate::ready::CODES {
+            if said.is_some_and(|said| said.iter().any(|c| c == code)) {
+                let severity = if code == crate::ready::SLEEPS {
+                    WARNING
+                } else {
+                    NOTICE
+                };
+                out.push(candidate(code, severity, json!({})).on_server(name, ""));
+            }
+        }
         if !learning {
             for (family, f) in &kept.families {
                 if f.first_seen > kept.since + LEARNING_SECS - 1
@@ -1124,15 +1140,25 @@ fn job_rules(
         return;
     };
     let family = crate::analysis::family(image);
-    let Some(f) = kept.families.get(family) else {
-        return;
-    };
     let started = job["started_at"].as_i64();
     let make = |code, severity, evidence: Value| {
         candidate(code, severity, evidence)
             .on_server(name, id)
             .family(family)
             .job(id, started)
+    };
+    let known = kept.families.get(family);
+    // A script that never prints says nothing by its silence, nor does one
+    // still within the time it usually takes.
+    if let Some(at) = job["last_output_at"].as_i64() {
+        let usual = known.and_then(|f| p90(&f.duration_secs)).unwrap_or(0.0);
+        let ran = started.map_or(0, |started| now - started) as f64;
+        if now - at >= SILENT_SECS && ran > usual {
+            out.push(make(JOB_SILENT, WARNING, json!({"silent_secs": now - at})).since(at));
+        }
+    }
+    let Some(f) = known else {
+        return;
     };
     if let (Some(usual), Some(history)) = (p90(&f.cpu_cores), live.jobs_cpu.get(id)) {
         let first = history.iter().find(|(at, _)| *at >= now - SUSTAINED_SECS);
@@ -1451,6 +1477,57 @@ mod tests {
                 assert!(v.is_number(), "{}: {v}", f.code);
             }
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_script_that_printed_and_went_silent_is_said_and_one_that_never_prints_is_not() {
+        let d = dir("silent");
+        let mut o = Observer::open(&d);
+        let t0 = 1_800_000_000;
+        let job = |last: Value| {
+            json!([{"id": "job-1", "image": "local:day/close.py", "phase": "running",
+                "started_at": t0, "last_output_at": last}])
+        };
+        let seen = |o: &mut Observer, last: Value, ended: Value, at: i64| {
+            o.tick(&state(vec![server(0.1, job(last), ended)]), at);
+            codes(o)
+        };
+        let printed = json!(t0 + 60);
+        assert!(seen(&mut o, printed.clone(), json!([]), t0 + 900).is_empty());
+        assert_eq!(
+            seen(&mut o, printed.clone(), json!([]), t0 + 961),
+            [JOB_SILENT]
+        );
+        let f = &o.findings()[0];
+        assert_eq!((f.job.as_deref(), f.since), (Some("job-1"), t0 + 60));
+        assert_eq!(f.evidence["silent_secs"], 901);
+        // It prints again, or never did, or its server does not say.
+        assert!(seen(&mut o, json!(t0 + 970), json!([]), t0 + 976).is_empty());
+        assert!(seen(&mut o, Value::Null, json!([]), t0 + 9000).is_empty());
+        // One that takes an hour is given its hour.
+        let hour: Vec<Value> = (0..6)
+            .map(|i| ended(i, "local:day/close.py", 3600, 1000, 0))
+            .collect();
+        assert!(seen(&mut o, printed.clone(), json!(hour), t0 + 3000).is_empty());
+        assert!(seen(&mut o, printed, json!(hour), t0 + 3700).contains(&JOB_SILENT));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_windows_server_that_is_not_ready_is_said_by_code() {
+        let d = dir("ready");
+        let mut o = Observer::open(&d);
+        let mut s = server(0.1, json!([]), json!([]));
+        s["health"]["windows_attention"] =
+            json!(["WINDOWS_NO_AUTOLOGON", "WINDOWS_SLEEPS", "something else"]);
+        o.tick(&state(vec![s.clone()]), 1_800_000_000);
+        let mut found = codes(&o);
+        found.sort();
+        assert_eq!(found, ["WINDOWS_NO_AUTOLOGON", "WINDOWS_SLEEPS"]);
+        s["health"]["windows_attention"] = json!([]);
+        o.tick(&state(vec![s]), 1_800_000_015);
+        assert!(codes(&o).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -167,6 +167,8 @@ A server can keep answering while something else eats it: a Selenium Grid left o
 | `OBSERVE_JOB_CPU_SUSTAINED` | A job using, over 10 minutes, twice the CPU of the p90 of its image's last ended jobs (and at least half a core). |
 | `OBSERVE_JOB_OVERRUNNING` | A job running three times that p90 of duration, and 10 minutes more. |
 | `OBSERVE_JOB_NETWORK_UNUSUAL` | A job past five times that p90 of network bytes, and 100 MiB. |
+| `OBSERVE_JOB_SILENT` | 0.3.17: a script of a Windows server that had printed something and then nothing for 15 minutes, and has run longer than the p90 of its last runs. One that never prints is not said. |
+| `WINDOWS_NO_AUTOLOGON`, `WINDOWS_SLEEPS`, `WINDOWS_REBOOT_PENDING` | 0.3.17: a Windows server that a restart would leave off until a person signs in, that goes to sleep, or whose Windows Update waits for a restart. Its `/health` says so. |
 | `OBSERVE_IMAGE_FAMILY_NEW` | An image (without its tag) the server never ran, after its first day; said for a day. |
 | `OBSERVE_IMAGE_VERSIONS_DIFFER` | 0.3.0: one image (without its tag) whose newest job ran another tag or digest on this server than on the others, for 30 minutes; said on the servers in the minority (on all of them in a tie). The images are shown on the panel, never in the analysis link. |
 | `OBSERVE_DISK_RUNNING_OUT` | At the pace of the last hours, the disk reaches its minimum within 24 hours. On a server, its line has **Clean now**, with the usual question first (0.3.15). |

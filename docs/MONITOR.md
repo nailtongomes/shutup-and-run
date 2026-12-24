@@ -61,6 +61,6 @@ The monitor on a server of yours, to open from anywhere ([MONITOR-WEB.md](MONITO
 - **A link to watch one run**: `{watch}` in a push's env becomes a link of that job alone.
 - **An analysis link**: a new one each day, with counts and pseudonyms, for a tool or an AI.
 
-On both, **Observation** says early what a server that still answers may hide (CPU no job explains, a disk running out, an image never seen), and **Secrets** shows and copies each Value and each server's token on demand.
+On both, **Observation** says early what a server that still answers may hide (CPU no job explains, a disk running out, an image never seen, a Windows script that stopped printing, a VM that would not come back from a restart), and **Secrets** shows and copies each Value and each server's token on demand.
 
 The pictures come from a made-up scene, `scripts/monitor-screenshots.sh`.

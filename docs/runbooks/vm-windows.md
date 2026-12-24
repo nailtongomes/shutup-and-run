@@ -22,7 +22,7 @@
 ## Confira
 
 - A instalação termina com `desktop: ready`.
-- `shutup-and-run doctor` não tem linha com falha.
+- `shutup-and-run doctor` não tem linha com falha. Ele confere também se a VM volta sozinha: logon automático, suspensão e reinício pendente do Windows Update (0.3.17). No monitor, os mesmos avisos aparecem em **Observação**.
 - No painel, a página do servidor tem **Ver tela** e **Controlar tela**.
 
 ## Se já é um servidor e falta a tela
@@ -97,6 +97,10 @@ O Windows junta gigabytes em `AppData\Local\Temp`. Com nenhuma tarefa rodando, e
 | `port 5900 is taken by ...` | Outro programa ocupa a porta da tela, e nada foi mudado. Encerre-o e rode a linha de novo. |
 | `DESKTOP_NO_SESSION` | Não há ninguém logado. Entre pelo console do Proxmox e ligue o logon automático. |
 | A tela parou depois de fechar o RDP | Feche e abra a tela de novo no painel. |
+| `WINDOWS_NO_AUTOLOGON` | Depois de um reinício, a VM espera alguém entrar. Ligue o logon automático (o Autologon, da Microsoft, faz isso). |
+| `WINDOWS_SLEEPS` | A VM suspende sozinha. Nela, rode `powercfg /change standby-timeout-ac 0`. |
+| `WINDOWS_REBOOT_PENDING` | O Windows Update espera um reinício. Pause a VM no monitor, espere esvaziar e reinicie na hora que você escolher. |
+| `OBSERVE_JOB_SILENT` | Um script parou de escrever há 15 minutos ou mais. Veja o log e a tela da VM; se travou, cancele a tarefa. |
 | `PYTHON_NOT_FOUND` | Instale o Python, ou aponte: `shutup-and-run config set python C:\venv\Scripts\python.exe --apply`. |
 | Sem botões de tela no painel | O painel está sem `MONITOR_SCREEN_URL`: [painel web](painel-web.md). |
 

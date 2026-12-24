@@ -177,6 +177,10 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 // 0.3.13: how it last answered, `ready` or a `DESKTOP_*` code.
                 // 0.3.16: a Windows server that runs scripts of its own folder.
                 body["local_scripts"] = json!(launcher.settings().local_scripts.is_some());
+                // 0.3.17: what keeps it from coming back, or staying, by itself.
+                if launcher.settings().scripts {
+                    body["windows_attention"] = json!(crate::ready::read().codes());
+                }
                 body["desktop"] = json!(launcher.settings().desktop_view);
                 body["desktop_state"] = json!(crate::desktop::Health::state(&launcher));
             }
@@ -1091,6 +1095,7 @@ async fn list_jobs(
                 "cpu_ms": job.cpu_ms,
                 "memory_peak_bytes": job.memory_peak,
                 "network_bytes": job.network_bytes,
+                "last_output_at": launcher.last_output_at(&job.id),
                 "pull_done_bytes": job.pull.map(|(done, _)| done),
                 "pull_total_bytes": job.pull.map(|(_, total)| total),
             })

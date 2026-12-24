@@ -160,6 +160,8 @@ try {
   $live = ""
   for ($i = 0; $i -lt 60 -and -not $live; $i++) { Start-Sleep -Milliseconds 500; $live = (Api GET "/v1/jobs/$($job.Json.id)?logs=true" $null).Json.logs }
   if ($put.Status -eq 200 -and $live -match "new one") { Pass "a script fetched to the folder is what the next job runs" } else { Bad "the fetch: $($put.Status) $($put.Json | ConvertTo-Json -Compress); '$live'" }
+  $printed = ((Api GET "/v1/jobs?state=running" $null).Json.jobs | Where-Object { $_.id -eq $job.Json.id }).last_output_at
+  if ($printed -and [math]::Abs([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $printed) -lt 60) { Pass "a running script says when it last printed" } else { Bad "last_output_at: '$printed'" }
   $busy = Api POST "/v1/scripts/undo" @{ image = "local:where.py" }
   Api DELETE "/v1/jobs/$($job.Json.id)" $null | Out-Null
   Ended $job.Json.id | Out-Null
@@ -169,6 +171,10 @@ try {
   if ($refused -eq "400 409" -and -not (Test-Path (Join-Path $work "where.py"))) { Pass "no fetch but from http or https, nor through a junction" } else { Bad "the refused fetches: $refused" }
 
   $doctor = (& $Exe doctor --json) -join "`n"
+  # What the runner is does not matter: the two must say the same.
+  $said = (Api GET "/health" $null).Json.windows_attention
+  $codes = @("WINDOWS_NO_AUTOLOGON", "WINDOWS_SLEEPS", "WINDOWS_REBOOT_PENDING") | Where-Object { $doctor -match $_ }
+  if ($null -ne $said -and (@($said) -join " ") -eq (@($codes) -join " ") -and $doctor -match '"autologon"') { Pass "it says whether the machine comes back by itself: $(@($said) -join ' ')" } else { Bad "windows_attention '$(@($said) -join ' ')', the doctor '$(@($codes) -join ' ')'" }
   if ($doctor -match '"python"' -and $doctor -notmatch '"wsl"') { Pass "the doctor runs here and checks Python" } else { Bad "doctor: $doctor" }
   if ($doctor -match [regex]::Escape($token)) { Bad "the doctor printed the token" }
   foreach ($log in "out.log", "err.log") {

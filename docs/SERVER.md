@@ -530,7 +530,7 @@ curl -s --cacert sar-cert.pem -H "Authorization: Bearer $SAR_TOKEN" 'https://SER
    "pull_done_bytes":null,"pull_total_bytes":null}]}
 ```
 
-`phase` is `starting` while the job waits its turn or pulls its image, then `running`. `cpu_ms`, `memory_peak_bytes` and `network_bytes` come from one reading every 30 seconds: `null` in a job's first seconds.
+`phase` is `starting` while the job waits its turn or pulls its image, then `running`. `cpu_ms`, `memory_peak_bytes` and `network_bytes` come from one reading every 30 seconds: `null` in a job's first seconds. `last_output_at` (0.3.17) is when a script of a Windows server last printed: `null` before its first line, and always on Linux.
 
 `state=ended` lists `id`, `image`, `job_key`, `concurrency_key`, `started_at`, `ended_at`, `duration_secs`, `exit_code`, `reason`, `oom_killed`, `cpu_ms`, `memory_peak_bytes`, `network_bytes`, `disk_bytes` and `label`, at most `limit` (1 to 2000, 50 by default; 500 before 0.2.67). Like the running list, never env, command or callback. `label` (0.2.67, in both lists) is `COMPUTERNAME` of the request's env, cleaned to plain characters and 64 at most: give each robot a name there and the monitor and a client's link show it.
 
@@ -695,6 +695,8 @@ It puts the `.exe` in `%ProgramData%\shutup-and-run` (checked against `SHA256SUM
 ```
 
 The API answers on loopback, in plain HTTP: `reach` is how it is reached from elsewhere, with nothing open on the VM. Without `SHUTUP_AND_RUN_REACH` it answers on the VM only; run the line again with it. A key of your own (`python`, `scripts_dir`, a certificate) is `shutup-and-run config set KEY VALUE --apply`: it ends the server and runs its logon task again (0.3.13), and while a script runs it saves the key, restarts nothing and says so, since the scripts end with the server; `config apply` later. Before 0.3.13 the install line restarts it. The same line with no variables is the update, as are **Update** in the monitor and `shutup-and-run upgrade` there (0.3.14): it keeps the config and the token, ends the server (the scripts running then are reported `interrupted`), swaps the `.exe`, starts it and checks `/health`, and puts the previous `.exe` back if the new one does not answer. To remove it: `schtasks /Delete /TN shutup-and-run-server /F`, end `shutup-and-run.exe`, and delete `%LOCALAPPDATA%\shutup-and-run\server`.
+
+`shutup-and-run doctor` also says whether the machine comes back and stays by itself (0.3.17): automatic logon (`WINDOWS_NO_AUTOLOGON`), sleep (`WINDOWS_SLEEPS`) and a restart Windows Update waits for (`WINDOWS_REBOOT_PENDING`). `/health` gives the same codes in `windows_attention`, and the monitor lists them in **Observation**. They are read, never changed.
 
 `shutup-and-run doctor` checks the config and that `python` answers (`PYTHON_NOT_FOUND` otherwise; scripts of `.ps1`, `.cmd` and `.exe` need none). In the monitor it is a server like the others: its URL, its token, the relay's pin.
 
