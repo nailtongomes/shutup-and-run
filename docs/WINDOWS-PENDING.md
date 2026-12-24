@@ -22,6 +22,8 @@ Três listas, por tipo de máquina. Teste só a que você usa; o número no tít
 - [ ] `remote_restart` com logon automático: **Reiniciar a máquina** com um script rodando espera, reinicia, e a VM volta a receber tarefas sozinha.
 - [ ] O mesmo numa VM com Windows Server e usuário comum: a lista mostra `RESTART_REFUSED` e o próximo passo, e a VM volta a receber tarefas.
 - [ ] O mesmo sem logon automático: recusado, e nada reinicia.
+- [ ] `clean-leftovers.ps1 -DryRun` com um Selenium cujo Python foi encerrado no Gerenciador de Tarefas: a lista mostra o `chromedriver.exe`, e não o Chrome aberto por você; sem `-DryRun`, o driver e o Chrome dele somem.
+- [ ] Numa VM de teste, com acesso pelo console: `taskkill /F /IM shutup-and-run.exe` e, noutra vez, o `conhost.exe` que o abriu. O serviço volta sozinho em alguns minutos? Anote em [SERVER.md](SERVER.md#cleanup-scripts-of-your-own).
 
 ## 0.3.16: os scripts da própria VM
 

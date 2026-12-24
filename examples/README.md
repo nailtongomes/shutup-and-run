@@ -4,6 +4,8 @@ Each file is something to import and change, not a library. The runner has no co
 
 No orchestrator yet? `shutup-and-run demo` runs one container on the machine with nothing else, and `shutup-and-run job validate task.json` checks a task before any of these sends it.
 
+`windows/clean-leftovers.ps1` is for a Windows server: it ends the browser drivers, and if asked the Pythons, that other scripts left running ([SERVER.md](../docs/SERVER.md#cleanup-scripts-of-your-own)).
+
 ## End to end, in five steps
 
 | Step | n8n | Kestra |

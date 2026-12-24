@@ -213,11 +213,11 @@ jobs:
         run: python tests/windows-server/estresse.py --exe target\release\shutup-and-run.exe --burst 100 --churn 15 --procs 30 --log-mib 50 --conns 100 --crashes 1
       # The hand-test scripts have no linter; at least they parse in Windows
       # PowerShell 5.1, the one every PC has.
-      - name: the PowerShell test scripts parse
+      - name: the PowerShell scripts parse
         shell: powershell
         run: |
           $bad = 0
-          foreach ($file in Get-ChildItem -Recurse tests -Filter *.ps1) {
+          foreach ($file in Get-ChildItem -Recurse tests, examples -Filter *.ps1) {
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors) | Out-Null
             foreach ($e in $errors) { Write-Host "$($file.Name):$($e.Extent.StartLineNumber): $($e.Message)"; $bad++ }

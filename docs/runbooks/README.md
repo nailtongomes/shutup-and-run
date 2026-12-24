@@ -8,6 +8,7 @@ Cada página tem a mesma forma: quando usar, os passos, como conferir e o que fa
 | --- | --- |
 | Pôr um servidor Linux novo para rodar meus robôs | [Servidor Linux novo](servidor-linux.md) |
 | Usar uma VM Windows, com scripts Python e a tela no painel | [VM Windows](vm-windows.md) |
+| Encerrar Python e chromedriver presos numa VM Windows | [Limpar processos presos](vm-windows.md#limpar-processos-presos) |
 | Publicar um robô, repetir, agendar ou corrigir | [Publicar e repetir um robô](robo.md) |
 | Entender por que um robô falhou ou travou | [Um robô falhou](robo-falhou.md) |
 | Resolver um servidor que não responde ou recusa tarefas | [Servidor com problema](servidor-com-problema.md) |
