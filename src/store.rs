@@ -3,6 +3,7 @@
 
 use crate::{REASON_START_FAILED, REASON_TIMEOUT};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -112,6 +113,16 @@ pub struct NewJob {
     /// A name for people (0.2.67): `COMPUTERNAME` of the request's env,
     /// cleaned by `launcher::job_label`. None when it named none.
     pub label: Option<String>,
+}
+
+/// The newest job of an image: when, and how it ended if it did.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LastRun {
+    pub id: String,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub exit_code: Option<i64>,
+    pub reason: Option<String>,
 }
 
 /// A job that has not ended, for `GET /v1/jobs?state=running`: its row and
@@ -829,6 +840,35 @@ impl Store {
             pending: count("SELECT COUNT(*) FROM jobs WHERE callback_state = 'pending'")?,
             failed: count("SELECT COUNT(*) FROM jobs WHERE callback_state = 'failed'")?,
         })
+    }
+
+    /// The newest job of each image that starts with `prefix`, by the
+    /// image in lowercase: Windows' file names ignore case.
+    pub fn last_of_images(&self, prefix: &str) -> Result<HashMap<String, LastRun>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut stmt = conn
+            .prepare(
+                "SELECT image, id, started_at, ended_at, exit_code, reason, MAX(rowid) AS newest
+                 FROM jobs WHERE substr(image, 1, ?2) = ?1 GROUP BY image ORDER BY newest",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![prefix, prefix.chars().count() as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?.to_lowercase(),
+                    LastRun {
+                        id: row.get(1)?,
+                        started_at: row.get(2)?,
+                        ended_at: row.get(3)?,
+                        exit_code: row.get(4)?,
+                        reason: row.get(5)?,
+                    },
+                ))
+            })
+            .map_err(sql)?
+            .collect::<Result<HashMap<_, _>, _>>()
+            .map_err(sql)?;
+        Ok(rows)
     }
 
     /// The images of the jobs that have not ended, each once.

@@ -10,7 +10,7 @@
 #
 # Nothing is published before the `ci` workflow passed on this same commit
 # (scripts/wait-ci.sh, job `ci`): the merge commit is not the one the pull
-# request's CI saw. The binaries are built while it runs, and wait. CI red:
+# request's CI saw, though its files may be (scripts/ci-tested.sh). The binaries are built while it runs, and wait. CI red:
 # fix or re-run it, then "Run workflow" (or re-run this one's failed jobs).
 #
 # install.sh downloads the musl asset of `uname -m` from releases/latest and checks

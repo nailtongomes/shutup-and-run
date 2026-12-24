@@ -13,6 +13,49 @@ pub(super) struct PushForm {
     request: Value,
     #[serde(default = "one")]
     count: u32,
+    /// A script that is not started while one of it runs there (0.3.17).
+    #[serde(default)]
+    alone: bool,
+}
+
+/// This monitor asks for one script of one server at a time: two clicks, or
+/// two tabs, do not both find it at rest.
+struct Asking<'a>(&'a Monitor, (String, String));
+
+impl<'a> Asking<'a> {
+    fn begin(monitor: &'a Monitor, server: &str, image: &str) -> Option<Self> {
+        let ask = (server.to_string(), image.to_string());
+        let fresh = monitor.asking.lock().expect("asking").insert(ask.clone());
+        fresh.then(|| Self(monitor, ask))
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.0.asking.lock().expect("asking").remove(&self.1);
+    }
+}
+
+/// The job of `image` that has not ended on the server, if any. `Err`: the
+/// server did not say, so nothing is sent.
+async fn running_one(
+    monitor: &Monitor,
+    server: &str,
+    image: &str,
+) -> Result<Option<String>, String> {
+    let (status, body) = monitor.get_json(server, "/v1/jobs?state=running").await?;
+    let jobs = body["jobs"]
+        .as_array()
+        .filter(|_| status == 200)
+        .ok_or_else(|| format!("the server did not list its jobs ({status})"))?;
+    Ok(jobs
+        .iter()
+        .find(|job| {
+            job["image"]
+                .as_str()
+                .is_some_and(|other| other.to_lowercase() == image)
+        })
+        .map(|job| job["id"].as_str().unwrap_or_default().to_string()))
 }
 
 pub(super) fn one() -> u32 {
@@ -384,6 +427,40 @@ pub(super) async fn push(
     };
     if let Some(answer) = monitor.stopped(&server.name) {
         return answer;
+    }
+    // Held until the push is answered: the next ask sees its job there.
+    let mut _asking = None;
+    if form.alone {
+        let image = form.request["image"]
+            .as_str()
+            .unwrap_or_default()
+            .to_lowercase();
+        _asking = Asking::begin(&monitor, &server.name, &image);
+        let running = match &_asking {
+            Some(_) => running_one(&monitor, &server.name, &image).await,
+            None => Ok(Some(String::new())),
+        };
+        match running {
+            Ok(None) => {}
+            Ok(Some(id)) => {
+                return Json(json!({
+                    "ok": true,
+                    "server": server.name,
+                    "asked": form.count,
+                    "sent": 0,
+                    "accepted": 0,
+                    "jobs": [],
+                    "first_problem": {
+                        "status": 409,
+                        "reason": "script_running",
+                        "error": "it is running there already",
+                        "running": id,
+                    },
+                }))
+                .into_response()
+            }
+            Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+        }
     }
     let seen = Arc::new(Mutex::new(None));
     let client = match client(&server.url, &server.fingerprint, seen.clone()) {

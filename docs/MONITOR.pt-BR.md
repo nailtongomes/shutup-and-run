@@ -36,10 +36,11 @@ O que cada parte lê e escreve, e a segurança: [SERVER.md](SERVER.md#watching-f
 
 No servidor Windows que tem uma pasta de scripts definida ([passo a passo](runbooks/vm-windows.md#rodar-um-script-que-já-está-na-vm)), o botão **Scripts** do cartão mostra a lista, com data e tamanho (0.3.16). A pasta é a que você escolher: **Usar outra pasta** gera a linha para rodar naquela máquina, e este navegador lembra o caminho para a próxima.
 
-- **Executar…** pede os argumentos, o tempo máximo e os servidores. Marque vários para rodar o mesmo script em cada um; cada servidor mostra o próprio resultado e o log.
+- **Executar…** pede os argumentos, o tempo máximo e os servidores. Marque vários para rodar o mesmo script em cada um; cada servidor mostra o próprio resultado e o log. Um script que já está rodando num servidor não começa de novo nele, a menos que você marque **Permitir outra execução ao mesmo tempo** (0.3.17).
+- Cada script e cada comando salvo mostra quando rodou pela última vez e como terminou (0.3.17). Clique para ver o log.
 - **Salvar comando** guarda o script, os argumentos, os servidores e uma nota com um nome, neste monitor. Da próxima vez ele aparece em **Comandos salvos**.
 - **Mais opções** leva o pedido para **Empurrar tarefa**, para repetir em horários, usar variáveis ou limites.
-- **Baixar um script para a pasta** recebe um endereço que está na lista de permitidos do servidor e grava o script na pasta de cada servidor marcado. **Desfazer**, na lista, volta para a versão anterior.
+- **Baixar um script para a pasta** recebe qualquer endereço que o servidor alcance (no GitHub, o do botão **Raw**) e grava o script na pasta de cada servidor marcado. **Desfazer**, na lista, volta para a versão anterior.
 
 O script começa na hora, com o usuário logado na máquina. Cancelar, histórico e log são os de qualquer tarefa. Links de cliente e agentes de IA não têm acesso.
 

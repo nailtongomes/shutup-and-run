@@ -678,8 +678,8 @@ async fn a_windows_server_runs_a_script_of_the_folder_it_named() {
     assert_eq!(gone["code"], "LOCAL_SCRIPTS_MISSING");
 }
 
-// 1d. A script put in that folder from an address of the allowlist, and put
-// back (0.3.16): never from elsewhere, never under a job that runs it.
+// 1d. A script put in that folder from an address, any one (0.3.17), and put
+// back: never under a job that runs it.
 #[tokio::test]
 async fn a_script_is_fetched_to_the_folder_and_undone() {
     let version = Arc::new(AtomicU64::new(1));
@@ -695,6 +695,10 @@ async fn a_script_is_fetched_to_the_folder_and_undone() {
         .route(
             "/other/report.py",
             axum::routing::get(|| async { "print(0)" }),
+        )
+        .route(
+            "/blob/report.py",
+            axum::routing::get(|| async { "\n<!DOCTYPE html><title>report.py</title>" }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let from = format!("http://{}", listener.local_addr().unwrap());
@@ -748,14 +752,23 @@ async fn a_script_is_fetched_to_the_folder_and_undone() {
     // Without a name, the address's own.
     let (_, named) = ask(FETCH, json!({"url": url})).await;
     assert_eq!(named["image"], "local:report.py");
+    // From off the allowlist, with a query, under a name of its own: the
+    // list of addresses is the jobs', not the person's.
+    let signed = format!("{from}/other/report.py?sig=a%2Fb");
+    let (status, other) = ask(FETCH, json!({"url": signed, "image": "local:Other.py"})).await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Other.py")).unwrap(),
+        "print(0)"
+    );
 
     // Refused, with nothing written.
     let pinned = format!("{url}#sha256={}", "0".repeat(64));
     for (body, status, code) in [
         (
-            json!({"url": format!("{from}/other/report.py")}),
-            403,
-            "SCRIPT_NOT_ALLOWED",
+            json!({"url": format!("{from}/blob/report.py")}),
+            502,
+            "SCRIPT_FETCH_FAILED",
         ),
         (
             json!({"url": format!("{from}/rpa/gone.py")}),
@@ -782,6 +795,9 @@ async fn a_script_is_fetched_to_the_folder_and_undone() {
         json!({"url": url, "image": "local:day/report.bat"}),
         json!({"url": url, "image": "day/report.py"}),
         json!({"url": "https://a.example/x?token=1"}),
+        json!({"url": "ftp://a.example/x.py"}),
+        json!({"url": "https://me:pass@a.example/x.py"}),
+        json!({"url": "C:/robos/x.py"}),
         json!({"url": url, "folder": "C:/"}),
         json!({}),
     ] {
@@ -798,6 +814,15 @@ async fn a_script_is_fetched_to_the_folder_and_undone() {
     let (status, job) = push(&m.app, &json!({"image": image}).to_string()).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{job}");
     m.launcher.settled().await;
+    // The list says its newest job, whatever the case of the name.
+    let (_, list) = call(&m.app, "GET", "/v1/scripts", Some(TOKEN), vec![]).await;
+    let row = |name: &str| {
+        let rows = list["scripts"].as_array().unwrap();
+        rows.iter().find(|s| s["name"] == name).unwrap().clone()
+    };
+    assert_eq!(row("day/report.py")["last"]["id"], job["id"], "{list}");
+    assert!(row("day/report.py")["last"]["ended_at"].is_null());
+    assert!(row("Other.py").get("last").is_none());
     for (path, body) in [
         (FETCH, json!({"url": url, "image": "local:day/REPORT.py"})),
         (UNDO, json!({"image": image})),

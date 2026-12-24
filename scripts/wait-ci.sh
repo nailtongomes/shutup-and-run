@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # For release.yml: wait for the `ci` workflow's run on this commit (its push
 # to main) and exit 0 only when it passed. The merge commit on main is not
-# the commit the pull request's CI saw, so a release waits for its own.
+# the commit the pull request's CI saw, so a release waits for its own, which
+# ends at once when the files are the ones it saw (scripts/ci-tested.sh).
 #
 #   GH_TOKEN=... GITHUB_REPOSITORY=owner/repo bash scripts/wait-ci.sh SHA
 set -euo pipefail

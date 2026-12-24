@@ -45,7 +45,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -276,6 +276,9 @@ pub struct Template {
     /// A command for several servers (0.3.16): their names, `server` unset.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<String>,
+    /// A script that may run twice at once on one server (0.3.17).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlap: bool,
     /// What it is for, in the person's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -1059,6 +1062,8 @@ pub struct Monitor {
     rollout: Mutex<Vec<rollout::Step>>,
     /// The bursts this monitor sent, newest last (`SENT_FILE`).
     sent: Mutex<Vec<Sent>>,
+    /// Scripts being asked for with `alone`, each by server and name.
+    asking: Mutex<HashSet<(String, String)>>,
     probes: Mutex<HashMap<String, env_check::Pending>>,
     poll_gate: tokio::sync::Mutex<()>,
     /// The web panel's own findings, from its access log (0.2.59).
@@ -1109,6 +1114,7 @@ impl Monitor {
             own: std::sync::OnceLock::new(),
             observe: Mutex::new(crate::observe::Observer::open(dir)),
             sent: Mutex::new(read_sent(dir)),
+            asking: Mutex::new(HashSet::new()),
             panel_findings: std::sync::OnceLock::new(),
             watch_links: std::sync::OnceLock::new(),
         }))
@@ -3086,8 +3092,8 @@ struct ScriptFetchForm {
     image: Option<String>,
 }
 
-/// `POST /v1/scripts/fetch`: a script put in the server's folder from an
-/// address of the server's own allowlist, asked once by the person.
+/// `POST /v1/scripts/fetch`: a script put in the server's folder from the
+/// address the person typed (any one since 0.3.17), asked once.
 async fn script_fetch(
     State(monitor): State<Arc<Monitor>>,
     Json(form): Json<ScriptFetchForm>,

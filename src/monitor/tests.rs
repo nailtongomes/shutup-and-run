@@ -238,6 +238,7 @@ async fn a_server_shared_with_its_client_carries_that_server_alone_sealed() {
                     count: 1,
                     server: Some(on.into()),
                     servers: vec![],
+                    overlap: false,
                     note: None,
                 });
             }
@@ -333,6 +334,7 @@ async fn a_snapshot_sealed_with_a_password_restores_the_whole_monitor_elsewhere(
                 count: 2,
                 server: Some("s1".into()),
                 servers: vec![],
+                overlap: false,
                 note: None,
             });
             Ok(())
@@ -2288,6 +2290,18 @@ async fn it_lists_the_jobs_that_ended_and_shows_a_jobs_log() {
         "{live}"
     );
 
+    // Asked to run alone (0.3.17): refused while one runs, and not sent.
+    let again = |alone: bool| {
+        let burst = json!({"name": "s1", "alone": alone, "count": 1,
+                           "request": {"image": "Alpine".to_lowercase(), "job_key": "a-{run}"}});
+        local("POST", "/api/push", Some(burst))
+    };
+    let (_, busy) = answer(&app, again(true)).await;
+    assert_eq!((&busy["accepted"], &busy["sent"]), (&json!(0), &json!(0)));
+    assert_eq!(busy["first_problem"]["reason"], "script_running", "{busy}");
+    assert_eq!(busy["first_problem"]["running"], id);
+    assert_eq!(launcher.store().running_ids().unwrap().len(), 1);
+
     mock.stop(&id, 3).await;
     let _ = launcher.job(&id, false).await.unwrap();
     monitor.poll_all().await;
@@ -2322,6 +2336,15 @@ async fn it_lists_the_jobs_that_ended_and_shows_a_jobs_log() {
         answer(&app, local("POST", "/api/log", Some(bad))).await.0,
         StatusCode::BAD_REQUEST
     );
+    // At rest, two asked at once are one job.
+    let (one, two) = tokio::join!(answer(&app, again(true)), answer(&app, again(true)));
+    let accepted = |a: &Value| a["accepted"].as_u64().unwrap();
+    assert_eq!(accepted(&one.1) + accepted(&two.1), 1, "{one:?} {two:?}");
+    let second = [&one.1, &two.1]
+        .iter()
+        .find_map(|a| a["jobs"][0]["id"].as_str().map(String::from))
+        .unwrap();
+    assert_eq!(launcher.store().running_ids().unwrap(), [second]);
 }
 
 #[tokio::test]

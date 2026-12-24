@@ -1964,7 +1964,7 @@ $("tpl-delete").addEventListener("click", async () => {
 
 const isScript = (t) => typeof t.request?.image === "string" && t.request.image.startsWith("local:");
 const scriptServers = () => (state.servers || []).filter((s) => s.health?.local_scripts);
-let scripts = { server: null, list: [], image: null, saved: null, visit: 0 };
+let scripts = { server: null, list: [], image: null, saved: null, visit: 0, last: {} };
 
 /** The arguments of one line: spaces apart, quotes around one that has them. */
 function splitArgs(line) {
@@ -2003,7 +2003,7 @@ function ownFolderLine() {
 
 async function openScripts(server) {
   const visit = scripts.visit + 1;
-  scripts = { server, list: [], image: null, saved: null, visit };
+  scripts = { server, list: [], image: null, saved: null, visit, last: {} };
   $("scripts-title").textContent = fmt(T.scripts_title, shownName(server));
   $("scripts-folder").textContent = "…";
   $("scripts-error").hidden = true;
@@ -2023,6 +2023,16 @@ async function openScripts(server) {
   await readScripts(visit);
 }
 async function readScripts(visit) {
+  // The servers of the saved commands too: each says when it last ran one.
+  const others = new Set(savedScripts().flatMap(savedOn));
+  others.delete(scripts.server);
+  for (const s of scriptServers()) {
+    if (others.has(s.name)) call("/api/scripts", { name: s.name }).then((r) => {
+      if (visit !== scripts.visit || !r.ok || !r.data.ok) return;
+      keepLast(s.name, r.data.answer?.scripts);
+      paintSaved();
+    });
+  }
   const r = await call("/api/scripts", { name: scripts.server });
   if (visit !== scripts.visit) return;
   const answer = r.data.answer || {};
@@ -2033,9 +2043,22 @@ async function readScripts(visit) {
     return;
   }
   scripts.list = answer.scripts || [];
+  keepLast(scripts.server, scripts.list);
+  paintSaved();
   $("scripts-folder").textContent = [fmt(T.scripts_folder, answer.folder),
     answer.skipped ? fmt(T.scripts_skipped, answer.skipped) : "", answer.truncated ? T.scripts_more : ""].filter(Boolean).join(" ");
   paintScripts();
+}
+const savedScripts = () => (state.templates || []).filter(isScript);
+const savedOn = (t) => t.servers?.length ? t.servers : [t.server || scripts.server];
+function keepLast(server, list) {
+  scripts.last[server] = new Map((list || []).filter((s) => s.last).map((s) => [s.image.toLowerCase(), s.last]));
+}
+// A script's newest job on a server, a click away from its log.
+function lastRun(last, server, text = "") {
+  const how = last.ended_at == null ? ["warn", T.scripts_last_running]
+    : resultOf(last) === "ok" ? ["ok", T.scripts_last_ok] : resultOf(last) === "cancelled" ? ["muted", T.scripts_last_cancelled] : ["bad", `${T.scripts_last_bad} (${outcome(last)})`];
+  return `<button type="button" class="link small ${how[0]}" data-log="${esc(last.id)}" data-server="${esc(server)}">${esc(text + how[1])}${last.ended_at == null ? "" : " ·"} ${esc(when(last.ended_at ?? last.started_at))}</button>`;
 }
 // One box per server that runs its own scripts, the ones of `on` ticked.
 function serverBoxes(id, on) {
@@ -2052,14 +2075,16 @@ function serverLines(servers) {
 function paintScripts() {
   const q = $("scripts-search").value.trim().toLowerCase();
   const rows = scripts.list.map((s, i) => ({ ...s, i })).filter((s) => s.name.toLowerCase().includes(q));
-  $("scripts-list").innerHTML = rows.length ? `<table class="scripts"><tbody>${rows.map((s) => `<tr><td><span class="mono">${esc(s.name)}</span><br><span class="small muted">${esc(when(s.modified_at))} · ${esc(bytes(s.bytes))}</span></td>
+  $("scripts-list").innerHTML = rows.length ? `<table class="scripts"><tbody>${rows.map((s) => `<tr><td><span class="mono">${esc(s.name)}</span><br><span class="small muted">${esc(when(s.modified_at))} · ${esc(bytes(s.bytes))}</span>${s.last ? `<br>${lastRun(s.last, scripts.server)}` : ""}</td>
       <td>${s.previous ? `<button type="button" class="small" data-script-undo="${s.i}" aria-label="${esc(T.scripts_undo)} ${esc(s.name)}">${esc(T.scripts_undo)}</button> ` : ""}<button type="button" class="small" data-script-run="${s.i}" aria-label="${esc(T.scripts_go)} ${esc(s.name)}">${esc(T.scripts_run)}</button></td></tr>`).join("")}</tbody></table>`
     : `<p class="muted small">${esc(T.scripts_none)}</p>`;
 }
 function paintSaved() {
-  const saved = (state.templates || []).filter(isScript);
+  const saved = savedScripts();
+  const ran = (t) => savedOn(t).map((name) => [name, scripts.last[name]?.get(t.request.image.toLowerCase())]).filter(([, last]) => last)
+    .map(([name, last]) => `<br>${lastRun(last, name, shownName(name) + ": ")}`).join("");
   $("scripts-saved").innerHTML = saved.length ? `<table class="scripts"><tbody>${saved.map((t) => `<tr><td><strong>${esc(t.name)}</strong>${t.note ? `<br><span class="small">${esc(t.note)}</span>` : ""}
-      <br><span class="mono small muted">${esc([t.request.image.slice(6), joinArgs(t.request.command)].join(" "))}</span></td>
+      <br><span class="mono small muted">${esc([t.request.image.slice(6), joinArgs(t.request.command)].join(" "))}</span>${ran(t)}</td>
       <td><button type="button" class="small" data-script-saved="${esc(t.name)}" aria-label="${esc(T.scripts_go)} ${esc(t.name)}">${esc(T.scripts_run)}</button>
         <button type="button" class="small danger" data-script-delete="${esc(t.name)}" aria-label="${esc(T.scripts_delete)} ${esc(t.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}</tbody></table>`
     : `<p class="muted small">${esc(T.scripts_saved_none)}</p>`;
@@ -2078,8 +2103,8 @@ function scriptForm(image, saved) {
   form.minutes.value = Math.max(1, Math.round((saved?.request.timeout_secs || 3600) / 60));
   form.name.value = saved?.name || "";
   form.note.value = saved?.note || "";
-  const on = saved?.servers?.length ? saved.servers : [saved?.server || scripts.server];
-  serverBoxes("scripts-servers", on);
+  form.overlap.checked = !!saved?.overlap;
+  serverBoxes("scripts-servers", saved ? savedOn(saved) : [scripts.server]);
   $("scripts-results").replaceChildren();
   note("scripts-msg", "");
   showScriptForm(true);
@@ -2097,14 +2122,15 @@ function scriptAsked() {
   delete request.command;
   if (command.length) request.command = command;
   if (!request.job_key) request.job_key = scripts.image.slice(6).replace(/[^A-Za-z0-9._-]+/g, "_").slice(-60) + "-{run}";
-  return { request, servers };
+  return { request, servers, overlap: form.overlap.checked };
 }
 const SCRIPT_FAILS = 5;
+const logButton = (id, server) => `<button type="button" class="small" data-log="${esc(id)}" data-server="${esc(server)}">${esc(T.log)}</button>`;
 $("scripts-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const asked = scriptAsked();
   if (!asked) return;
-  const { request, servers } = asked;
+  const { request, servers, overlap } = asked;
   const visit = scripts.visit;
   const line = [scripts.image.slice(6), joinArgs(request.command)].join(" ").trim();
   if (!(await ask({ text: fmt(T.scripts_confirm, line, servers.map(shownName).join(", ")), ok: T.scripts_go }))) return;
@@ -2113,15 +2139,20 @@ $("scripts-form").addEventListener("submit", async (event) => {
   const { rows, say } = serverLines(servers);
   const shown = () => scripts.visit === visit && $("scripts-dialog").open && rows[0].isConnected;
   const following = await Promise.all(servers.map(async (name, i) => {
-    const r = await call("/api/push", { name, request, count: 1, required_env: scripts.saved?.required_env || {} });
+    const r = await call("/api/push", { name, request, count: 1, alone: !overlap, required_env: scripts.saved?.required_env || {} });
     const job = r.ok && (r.data.jobs || [])[0];
     if (!job?.id || !r.data.accepted) {
       const p = r.data.first_problem || r.data;
+      if (p.reason === "script_running") {
+        say(i, T.scripts_running, "warn");
+        if (p.running) rows[i].querySelector(".act").innerHTML = logButton(p.running, name);
+        return null;
+      }
       say(i, fmt(T.scripts_refused, p.reason === "image_not_present" ? T.scripts_not_there : [p.error || p.reason, p.hint].filter(Boolean).join(" — ") || r.status), "bad");
       return null;
     }
     say(i, T.scripts_queued, "warn");
-    rows[i].querySelector(".act").innerHTML = `<button type="button" class="small" data-log="${esc(job.id)}" data-server="${esc(name)}">${esc(T.log)}</button>`;
+    rows[i].querySelector(".act").innerHTML = logButton(job.id, name);
     return { i, name, id: job.id, fails: 0 };
   }));
   send.disabled = false;
@@ -2155,7 +2186,7 @@ $("scripts-save").addEventListener("click", async () => {
   if (!name) { note("scripts-msg", T.scripts_need_name, "bad"); form.name.focus(); return; }
   if (name !== scripts.saved?.name && state.templates.some((t) => t.name === name)
     && !(await ask({ text: fmt(T.scripts_replace, name), ok: T.save, danger: true }))) return;
-  const r = await call("/api/templates", { name, note: form.note.value, servers: asked.servers, request: asked.request, count: 1,
+  const r = await call("/api/templates", { name, note: form.note.value, servers: asked.servers, request: asked.request, count: 1, overlap: asked.overlap,
     required_env: scripts.saved?.required_env || {} });
   if (!r.ok) { note("scripts-msg", r.data.error, "bad"); return; }
   await refresh();
@@ -2182,7 +2213,8 @@ $("scripts-fetch-form").addEventListener("submit", async (event) => {
   note("scripts-fetch-msg", servers.length ? "" : T.scripts_pick, "bad");
   if (!servers.length) return;
   const { visit } = scripts;
-  if (!(await ask({ text: fmt(T.confirm_script_fetch, url, servers.map(shownName).join(", ")), ok: T.scripts_fetch_go }))) return;
+  const text = fmt(T.confirm_script_fetch, url, servers.map(shownName).join(", ")) + (/^http:/i.test(url) ? "\n\n" + T.scripts_fetch_plain : "");
+  if (!(await ask({ text, ok: T.scripts_fetch_go }))) return;
   const send = form.querySelector("[type=submit]");
   send.disabled = true;
   const { say } = serverLines(servers);

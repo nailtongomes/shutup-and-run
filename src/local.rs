@@ -7,9 +7,10 @@
 //! opened a terminal there would run it, through the same admission, Job
 //! Object, log and history as one fetched from an address.
 //!
-//! `POST /v1/scripts/fetch` puts a script there from an address of the
-//! machine's allowlist, and `/undo` puts back the version before it, kept in
-//! `.previous` inside the folder. Neither touches a script a job is running.
+//! `POST /v1/scripts/fetch` puts a script there from an address the token's
+//! holder gives (any one since 0.3.17), and `/undo` puts back the version
+//! before it, kept in `.previous` inside the folder. Neither touches a script
+//! a job is running.
 
 use crate::launcher::Launcher;
 use axum::body::Bytes;
@@ -43,6 +44,7 @@ pub const FETCH_FAILED: &str = "SCRIPT_FETCH_FAILED";
 /// The folder did not take the file.
 pub const NOT_KEPT: &str = "SCRIPT_NOT_WRITTEN";
 pub const NO_PREVIOUS: &str = "SCRIPT_NO_PREVIOUS";
+/// A server before 0.3.17, which took addresses of its allowlist only.
 pub const NOT_ALLOWED: &str = "SCRIPT_NOT_ALLOWED";
 /// The version before the last fetch of each script, by the same name. The
 /// list leaves it out, and no name of a job reaches it: it starts with a dot.
@@ -180,6 +182,9 @@ pub struct Listed {
     pub modified_at: Option<i64>,
     /// A fetch replaced it, and `undo` puts the version before back.
     pub previous: bool,
+    /// Its newest job here, ended or not (0.3.17).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<crate::store::LastRun>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -250,6 +255,7 @@ pub fn list(folder: &Path) -> std::io::Result<Listing> {
                 image,
                 name,
                 previous: script.below(&folder.join(KEPT)).is_file(),
+                last: None,
                 bytes: meta.len(),
                 modified_at: meta
                     .modified()
@@ -382,9 +388,10 @@ struct Fetch {
     image: Option<String>,
 }
 
-/// `POST /v1/scripts/fetch`: the script of an address on this machine's
-/// allowlist, put in the folder now. Asked by a person: it is never fetched
-/// again by itself.
+/// `POST /v1/scripts/fetch`: the script of an address, put in the folder
+/// now. Any address (0.3.17, the owner's choice): who has the token already
+/// chooses what runs here. Asked by a person: it is never fetched again by
+/// itself.
 async fn fetch(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {
     let Some(folder) = launcher.settings().local_scripts.clone() else {
         return refused(OFF, "local_scripts is not set on this machine".into());
@@ -393,29 +400,21 @@ async fn fetch(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {
         Ok(form) => form,
         Err(err) => return bad_request(format!("invalid JSON: {err}")),
     };
-    let from = match crate::native::parse(&form.url) {
+    let from = match crate::native::AnyUrl::parse(&form.url) {
         Ok(from) => from,
         Err(why) => return bad_request(why),
     };
-    if !crate::native::allowed(&from, &launcher.settings().allowlist) {
-        return answer(
-            StatusCode::FORBIDDEN,
-            NOT_ALLOWED,
-            format!("{} is not on this machine's allowlist", from.url),
-        );
-    }
-    let image = form.image.unwrap_or_else(|| {
-        let file = from.url.rsplit('/').next().unwrap_or_default();
-        format!("{SCHEME}{file}")
-    });
+    let its_own = format!("{SCHEME}{}", from.file());
+    let own = parse(&its_own);
+    let image = form.image.unwrap_or(its_own);
     let script = match parse(&image) {
         Ok(script) => script,
         Err(why) => return bad_request(why),
     };
-    if script.extension != from.extension {
+    if let Some(own) = own.ok().filter(|own| own.extension != script.extension) {
         return bad_request(format!(
             "the address is a .{} and the name a .{}",
-            from.extension, script.extension
+            own.extension, script.extension
         ));
     }
     let body = match crate::native::download(&from).await {
@@ -428,7 +427,7 @@ async fn fetch(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {
         .await;
     match put {
         Ok(Some(Ok(changed))) => {
-            tracing::info!(url = %from.url, %image, changed, %sha256, "script put in the folder");
+            tracing::info!(url = %from.shown(), %image, changed, %sha256, "script put in the folder");
             Json(json!({"image": image, "changed": changed, "bytes": bytes, "sha256": sha256}))
                 .into_response()
         }
@@ -496,7 +495,17 @@ async fn scripts(State(launcher): State<Arc<Launcher>>) -> Response {
         return refused(OFF, "local_scripts is not set on this machine".into());
     };
     let shown = folder.display().to_string();
-    match tokio::task::spawn_blocking(move || list(&folder)).await {
+    let store = launcher.store().clone();
+    let listed = tokio::task::spawn_blocking(move || {
+        let mut listing = list(&folder)?;
+        // The history is a help here: without it the list is still the list.
+        let mut last = store.last_of_images(SCHEME).unwrap_or_default();
+        for script in &mut listing.scripts {
+            script.last = last.remove(&script.image.to_lowercase());
+        }
+        std::io::Result::Ok(listing)
+    });
+    match listed.await {
         Ok(Ok(listing)) => Json(json!({
             "folder": shown,
             "scripts": listing.scripts,
