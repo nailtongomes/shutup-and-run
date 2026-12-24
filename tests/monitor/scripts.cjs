@@ -101,7 +101,7 @@ async function check(browser, lang, width) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
   try {
     await Promise.all([check(browser, 'en', 1440), check(browser, 'pt', 390)]);
     console.log('scripts: ok');
