@@ -10,6 +10,10 @@ Três listas, por tipo de máquina. Teste só a que você usa; o número no tít
 
 # Servidor Windows
 
+## 0.4.2: monitor e medição
+
+- [ ] Em **Scripts**, **Substituir…** num script da VM: o antigo fica ao lado como `.bak`; repetindo com outra versão, o primeiro `.bak` ganha a data no nome.
+
 ## 0.4.1: menos visitas à VM
 
 - [ ] `shutup-and-run doctor` diz a verdade sobre o logon automático (ligado e desligado) e sobre a suspensão (`powercfg /change standby-timeout-ac 30` e depois `0`).

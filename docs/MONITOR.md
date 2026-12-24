@@ -40,7 +40,7 @@ On a Windows server that named a folder of its own scripts ([SERVER.md](SERVER.m
 - Each script, and each saved command, says when it last ran and how it ended (0.4.1). Click it for the log.
 - **Save command** keeps the script, arguments, servers and a note under a name, in this monitor. It is under **Saved commands** the next time, on any of those servers.
 - **More options** takes it to **Push job**, for a schedule, env or limits.
-- **Download a script to the folder** takes any address the server reaches (on GitHub, the one of the **Raw** button) and puts the script in the folder of each server ticked. **Undo** on the list goes back to the version before.
+- **Download a script to the folder** takes any address the server reaches (on GitHub, the one of the **Raw** button) and puts the script in the folder of each server ticked. When a server has one by that name, the question says which (0.4.2): the version it has stays beside the new one as `.bak`, until you delete it. **Replace…**, on the list, fills in the name. **Undo** goes back to the version before.
 - **Files its scripts left** lists the newest files of one folder the machine gives, and downloads one at a time (0.4.1). It is off until you name the folder at that machine ([SERVER.md](SERVER.md#the-files-its-scripts-leave-041)).
 
 A script starts at once, as the user signed in on the machine. Cancel, history and log are those of any task. Client links and AI agents do not have it.

@@ -75,6 +75,10 @@ O script roda na pasta em que está e com o usuário logado. Se você editar o a
 
 Uma VM anterior à 0.4.1 só aceita endereço da lista de permitidos dela: atualize a VM.
 
+Se a VM já tem um script com esse nome, a pergunta avisa e o botão vira **Substituir**. Para trocar um script da lista, clique em **Substituir…** ao lado dele: o nome já vai preenchido.
+
+A versão trocada fica na mesma pasta, com `.bak` no final (`importar notas.py.bak`). Se já existe um `.bak`, o antigo ganha a data no nome. Nenhum é apagado sozinho: apague quando não precisar mais (0.4.2).
+
 Se a versão nova falhar, clique em **Desfazer** ao lado do script. Um script em execução não é trocado: espere terminar ou cancele a tarefa.
 
 ### Baixar o que um script gerou

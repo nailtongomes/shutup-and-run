@@ -204,7 +204,6 @@
     <h2 id="form-title"></h2>
     <label><span data-t="f_name"></span><input name="name" required maxlength="40" autocomplete="off"></label>
     <label id="display-name-field" hidden><span data-t="display_name"></span><input name="display_name" maxlength="80" autocomplete="off"></label>
-    <button type="button" id="save-display-name" hidden data-t="save_display_name"></button>
     <label><span data-t="f_url"></span><input name="url" required placeholder="https://203.0.113.10:8787" autocomplete="off"></label>
     <label><span data-t="f_token"></span><input name="token" type="password" autocomplete="off"></label>
     <p class="muted small" id="token-note"></p>
@@ -304,7 +303,7 @@
     <h3 data-t="scripts_file"></h3>
     <input id="scripts-search" type="search" autocomplete="off" spellcheck="false">
     <div id="scripts-list"></div>
-    <details id="scripts-fetch">
+    <details id="scripts-fetch" tabindex="-1">
       <summary data-t="scripts_fetch"></summary>
       <form id="scripts-fetch-form">
         <p class="muted small" data-t="scripts_fetch_note"></p>

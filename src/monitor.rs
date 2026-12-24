@@ -1677,7 +1677,6 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/observe/ack", post(acknowledge))
         .route("/api/observe/ack-server", post(acknowledge_server))
         .route("/api/servers", post(save_server))
-        .route("/api/servers/display-name", post(save_display_name))
         .route("/api/servers/remove", post(remove_server))
         .route("/api/servers/retry", post(retry_server))
         .route("/api/fingerprint", post(read_fingerprint))
@@ -2173,36 +2172,6 @@ fn checked_display_name(name: &str) -> Result<String, String> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DisplayName {
-    name: String,
-    display_name: String,
-}
-
-async fn save_display_name(
-    State(monitor): State<Arc<Monitor>>,
-    Json(form): Json<DisplayName>,
-) -> Response {
-    let display_name = match checked_display_name(&form.display_name) {
-        Ok(value) => value,
-        Err(e) => return refused(StatusCode::BAD_REQUEST, e),
-    };
-    let result = monitor.change(|book| {
-        let server = book
-            .servers
-            .iter_mut()
-            .find(|server| server.name == form.name)
-            .ok_or_else(|| "unknown server".to_owned())?;
-        server.display_name = display_name;
-        Ok(())
-    });
-    match result {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
-        Err(e) => refused(StatusCode::BAD_REQUEST, e),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ServerForm {
     name: String,
     url: String,
@@ -2211,6 +2180,8 @@ struct ServerForm {
     token: String,
     #[serde(default)]
     fingerprint: String,
+    /// The name the page shows; without it, the one kept stays.
+    display_name: Option<String>,
 }
 
 async fn save_server(
@@ -2234,8 +2205,9 @@ async fn save_server(
         };
         let server = Server {
             name: name.clone(),
-            display_name: old
-                .map(|i| book.servers[i].display_name.clone())
+            display_name: form
+                .display_name
+                .or_else(|| old.map(|i| book.servers[i].display_name.clone()))
                 .unwrap_or_default(),
             url: form.url,
             token,

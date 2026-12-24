@@ -15,6 +15,7 @@ async function check(browser, lang, width) {
   await page.route('**/api/state?*', async route => {
     const response = await route.fetch({ url: route.request().url().replace(/&since=\w+/, '') });
     const snapshot = await response.json();
+    for (const server of snapshot.servers) server.health.machine.os = 'windows';
     for (const server of snapshot.servers) Object.assign(server.health, { local_scripts: true, local_outputs: true, remote_restart: server.name === 'rpa-server' });
     await route.fulfill({ response, json: snapshot });
   });
@@ -40,6 +41,16 @@ async function check(browser, lang, width) {
 
   await page.goto(URL);
   await page.locator('#servers [data-select="rpa-server"]').click();
+  // Its system beside the name, and nothing of images or containers (0.4.2).
+  assert.equal(await page.locator('#servers .server-card svg.system[aria-label="Windows"]').count(), 2);
+  assert.equal(await page.locator('#server-heading svg.system[aria-label="Windows"]').count(), 1);
+  assert.equal(await page.locator('[data-panel="tools-card"]').count(), 0);
+  assert(await page.locator('#tools-card').isHidden());
+  await page.locator('#server-filter').selectOption('linux');
+  assert.equal(await page.locator('#servers .server-card:visible').count(), 0);
+  await page.locator('#server-filter').selectOption('windows');
+  assert.equal(await page.locator('#servers .server-card:visible').count(), 2);
+  await page.locator('#server-filter').selectOption('all');
   await page.locator('[data-scripts]').click();
   const dialog = page.locator('#scripts-dialog');
   await dialog.locator('[data-script-run]').first().waitFor();
@@ -56,7 +67,7 @@ async function check(browser, lang, width) {
     const body = route.request().postDataJSON();
     asked.push([route.request().url().split('/').pop(), body]);
     route.fulfill({ json: body.name === 'office-box' ? { ok: false, status: 409, error: 'a job is running it', hint: 'wait' }
-      : { ok: true, status: 200, answer: { image: body.image, changed: true } } });
+      : { ok: true, status: 200, answer: { image: body.image || 'local:close month.py', changed: true, ...(body.image ? {} : { kept: 'close month.py.bak' }) } } });
   });
   await dialog.locator('#scripts-fetch summary').click();
   await dialog.locator('[name=url]').fill('https://scripts.example.com/rpa/new.py');
@@ -64,7 +75,7 @@ async function check(browser, lang, width) {
   await dialog.locator('#scripts-fetch-servers [value="office-box"]').check();
   await dialog.locator('#scripts-fetch-form [type=submit]').click();
   assert.match(await page.locator('dialog.ask').textContent(), /scripts\.example\.com/);
-  assert.doesNotMatch(await page.locator('dialog.ask').textContent(), /encryption|criptografia/);
+  assert.doesNotMatch(await page.locator('dialog.ask').textContent(), /encryption|criptografia|\.bak/);
   assert.equal(asked.length, 0);
   await page.locator('dialog.ask button[type=submit]').click();
   await dialog.locator('#scripts-results .ok').filter({ hasText: 'rpa/new.py' }).waitFor();
@@ -77,6 +88,17 @@ async function check(browser, lang, width) {
   assert.match(await page.locator('dialog.ask').textContent(), /encryption|criptografia/);
   await page.locator('dialog.ask button:not([type=submit])').first().click();
   assert.equal(asked.length, 2);
+  // One that is there already: said, with the servers that have it (0.4.2).
+  await dialog.locator('[name=url]').fill('https://scripts.example.com/rpa/close%20month.py?v=2');
+  await dialog.locator('[name=as]').fill('');
+  await dialog.locator('#scripts-fetch-form [type=submit]').click();
+  await page.locator('dialog.ask').filter({ hasText: /close month\.py[^]*\.bak/ }).waitFor();
+  assert.match(await page.locator('dialog.ask button[type=submit]').textContent(), /Replace|Substituir/);
+  await page.locator('dialog.ask button[type=submit]').click();
+  await dialog.locator('#scripts-results .ok').filter({ hasText: 'close month.py.bak' }).waitFor();
+  assert.equal(asked.at(-1)[1].image, undefined);
+  await dialog.locator('[data-script-replace="2"]').click();
+  assert.equal(await dialog.locator('[name=as]').inputValue(), 'update.bat');
   assert.equal(await dialog.locator('[data-script-undo]').count(), 1);
   await dialog.locator('[data-script-undo]').click();
   const [undo] = await Promise.all([page.waitForRequest('**/api/scripts/undo'), page.locator('dialog.ask button[type=submit]').click()]);

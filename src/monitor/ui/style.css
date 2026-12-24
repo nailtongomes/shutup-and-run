@@ -375,6 +375,8 @@
       display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: baseline; min-width: 0;
     }
     & .server-select { display: block; text-align: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    & .system { width: 14px; height: 14px; margin-inline-end: 6px; vertical-align: -2px; fill: var(--muted); }
+    & h2 > .system { width: 18px; height: 18px; vertical-align: -2px; }
     & .server-health {
       display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 12px;
       font-weight: 600; overflow-wrap: anywhere;

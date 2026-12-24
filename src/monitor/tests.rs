@@ -2426,6 +2426,30 @@ async fn a_wrong_token_stops_the_polling_before_the_server_bans_this_pc() {
     let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
     assert_eq!(state["servers"][0]["code"], Value::Null);
     assert_eq!(state["servers"][0]["stopped"], false);
+
+    // The form's one Save takes the name shown too (0.4.2); a save without
+    // it keeps the one there is, and none goes back to the server's own.
+    for (sent, shown) in [
+        (json!(" Office VM "), "Office VM"),
+        (Value::Null, "Office VM"),
+        (json!(""), ""),
+    ] {
+        let mut form = json!({"name": "s1", "url": url});
+        if !sent.is_null() {
+            form["display_name"] = sent;
+        }
+        let saved = answer(&app, local("POST", "/api/servers", Some(form))).await;
+        assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+        let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+        assert_eq!(state["servers"][0]["display_name"], shown);
+    }
+    let long = json!({"name": "s1", "url": url, "display_name": "x".repeat(81)});
+    assert_eq!(
+        answer(&app, local("POST", "/api/servers", Some(long)))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
 }
 
 #[tokio::test]
