@@ -6,14 +6,19 @@
 //! even through a link. A script runs in its own folder, as a person who
 //! opened a terminal there would run it, through the same admission, Job
 //! Object, log and history as one fetched from an address.
+//!
+//! `POST /v1/scripts/fetch` puts a script there from an address of the
+//! machine's allowlist, and `/undo` puts back the version before it, kept in
+//! `.previous` inside the folder. Neither touches a script a job is running.
 
 use crate::launcher::Launcher;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,7 +27,26 @@ pub const SCHEME: &str = "local:";
 pub const OFF: &str = "LOCAL_SCRIPTS_OFF";
 pub const MISSING: &str = "LOCAL_SCRIPTS_MISSING";
 /// What these routes refuse with: each has a hint.
-pub const CODES: &[&str] = &[OFF, MISSING];
+pub const CODES: &[&str] = &[
+    OFF,
+    MISSING,
+    IN_USE,
+    FETCH_FAILED,
+    NOT_KEPT,
+    NO_PREVIOUS,
+    NOT_ALLOWED,
+];
+/// A job runs the script: it is not replaced under it.
+pub const IN_USE: &str = "SCRIPT_IN_USE";
+/// The address did not give the script.
+pub const FETCH_FAILED: &str = "SCRIPT_FETCH_FAILED";
+/// The folder did not take the file.
+pub const NOT_KEPT: &str = "SCRIPT_NOT_WRITTEN";
+pub const NO_PREVIOUS: &str = "SCRIPT_NO_PREVIOUS";
+pub const NOT_ALLOWED: &str = "SCRIPT_NOT_ALLOWED";
+/// The version before the last fetch of each script, by the same name. The
+/// list leaves it out, and no name of a job reaches it: it starts with a dot.
+const KEPT: &str = ".previous";
 /// A name's parts: the folders below the folder, and the file.
 const MAX_PARTS: usize = 8;
 /// What the list shows: folders this deep, this many scripts, and at most
@@ -36,6 +60,14 @@ const LOOK_MAX: usize = 20_000;
 pub struct Script {
     parts: Vec<String>,
     pub extension: String,
+}
+
+impl Script {
+    fn below(&self, folder: &Path) -> PathBuf {
+        self.parts
+            .iter()
+            .fold(folder.to_path_buf(), |at, part| at.join(part))
+    }
 }
 
 pub fn is(image: &str) -> bool {
@@ -106,10 +138,7 @@ pub fn folder(text: &str) -> Result<PathBuf, String> {
 /// The script's file, if it is one and is in the folder: what its path leads
 /// to is looked at, so a link that leads out of the folder is not in it.
 pub fn resolve(folder: &Path, script: &Script) -> Result<PathBuf, String> {
-    let path = script
-        .parts
-        .iter()
-        .fold(folder.to_path_buf(), |at, part| at.join(part));
+    let path = script.below(folder);
     let missing = || {
         format!(
             "no script {} in this machine's folder",
@@ -133,6 +162,8 @@ pub struct Listed {
     pub name: String,
     pub bytes: u64,
     pub modified_at: Option<i64>,
+    /// A fetch replaced it, and `undo` puts the version before back.
+    pub previous: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -195,13 +226,14 @@ pub fn list(folder: &Path) -> std::io::Result<Listing> {
             }
             let name = format!("{prefix}{file}");
             let image = format!("{SCHEME}{name}");
-            if parse(&image).is_err() {
+            let Ok(script) = parse(&image) else {
                 out.skipped += 1;
                 continue;
-            }
+            };
             out.scripts.push(Listed {
                 image,
                 name,
+                previous: script.below(&folder.join(KEPT)).is_file(),
                 bytes: meta.len(),
                 modified_at: meta
                     .modified()
@@ -215,16 +247,231 @@ pub fn list(folder: &Path) -> std::io::Result<Listing> {
     Ok(out)
 }
 
+/// Whether `path` is a file of its own, no link; `None`: nothing is there.
+fn own_file(path: &Path) -> Option<bool> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| meta.is_file() && !crate::temp::is_link(&meta))
+}
+
+/// The folder `path` goes in, there and inside the folder after its links.
+fn check_parent(folder: &Path, path: &Path) -> Result<(), String> {
+    let parent = path.parent().unwrap_or(folder);
+    let inside = folder
+        .canonicalize()
+        .ok()
+        .zip(parent.canonicalize().ok())
+        .is_some_and(|(folder, parent)| parent.starts_with(folder) && parent.is_dir());
+    if inside {
+        return Ok(());
+    }
+    Err(format!("{} is not a folder there", parent.display()))
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.{suffix}"))
+}
+
+/// Puts `body` as the script, keeping the version it replaces. Each file is
+/// whole at every moment: it is written beside and renamed. `Ok(false)`: the
+/// folder has that very script already, and its previous version stays.
+fn put(folder: &Path, script: &Script, body: &[u8]) -> Result<bool, String> {
+    let path = script.below(folder);
+    check_parent(folder, &path)?;
+    let fail = |what: &Path, err: std::io::Error| format!("{}: {err}", what.display());
+    let here = own_file(&path);
+    if here == Some(false) {
+        return Err(format!("{} is a link or a folder", path.display()));
+    }
+    if here == Some(true) && std::fs::read(&path).map_err(|e| fail(&path, e))? == body {
+        return Ok(false);
+    }
+    let part = beside(&path, "part");
+    let done = std::fs::write(&part, body)
+        .map_err(|e| fail(&part, e))
+        .and_then(|()| {
+            if path.exists() {
+                let kept = script.below(&folder.join(KEPT));
+                let dir = kept.parent().unwrap_or(folder);
+                std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
+                check_parent(folder, &kept)?;
+                let copy = beside(&kept, "part");
+                std::fs::copy(&path, &copy).map_err(|e| fail(&copy, e))?;
+                std::fs::rename(&copy, &kept).map_err(|e| fail(&kept, e))?;
+            }
+            std::fs::rename(&part, &path).map_err(|e| fail(&path, e))
+        });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done.map(|()| true)
+}
+
+/// Swaps the script and its previous version: undone twice, it is as it was.
+/// `Ok(false)`: no previous version is kept.
+fn swap(folder: &Path, script: &Script) -> Result<bool, String> {
+    let path = script.below(folder);
+    let kept = script.below(&folder.join(KEPT));
+    if own_file(&kept) != Some(true) {
+        return Ok(false);
+    }
+    check_parent(folder, &kept)?;
+    check_parent(folder, &path)?;
+    if own_file(&path) == Some(false) {
+        return Err(format!("{} is a link or a folder", path.display()));
+    }
+    let fail = |err: std::io::Error| format!("{}: {err}", path.display());
+    let aside = beside(&path, "undo");
+    let there = path.exists();
+    if there {
+        std::fs::rename(&path, &aside).map_err(fail)?;
+    }
+    if let Err(err) = std::fs::rename(&kept, &path) {
+        if there {
+            let _ = std::fs::rename(&aside, &path);
+        }
+        return Err(fail(err));
+    }
+    if there {
+        std::fs::rename(&aside, &kept).map_err(fail)?;
+    }
+    Ok(true)
+}
+
 pub fn api_routes() -> Router<Arc<Launcher>> {
-    Router::new().route("/v1/scripts", get(scripts))
+    Router::new()
+        .route("/v1/scripts", get(scripts))
+        .route("/v1/scripts/fetch", post(fetch))
+        .route("/v1/scripts/undo", post(undo))
+}
+
+fn answer(status: StatusCode, code: &'static str, error: String) -> Response {
+    (status, Json(json!({"error": error, "code": code}))).into_response()
 }
 
 fn refused(code: &'static str, error: String) -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({"error": error, "code": code})),
-    )
-        .into_response()
+    answer(StatusCode::NOT_FOUND, code, error)
+}
+
+fn bad_request(error: String) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fetch {
+    url: String,
+    /// `local:FOLDER/NAME.EXT`; without it, the address's file name.
+    image: Option<String>,
+}
+
+/// `POST /v1/scripts/fetch`: the script of an address on this machine's
+/// allowlist, put in the folder now. Asked by a person: it is never fetched
+/// again by itself.
+async fn fetch(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {
+    let Some(folder) = launcher.settings().local_scripts.clone() else {
+        return refused(OFF, "local_scripts is not set on this machine".into());
+    };
+    let form: Fetch = match serde_json::from_slice(&body) {
+        Ok(form) => form,
+        Err(err) => return bad_request(format!("invalid JSON: {err}")),
+    };
+    let from = match crate::native::parse(&form.url) {
+        Ok(from) => from,
+        Err(why) => return bad_request(why),
+    };
+    if !crate::native::allowed(&from, &launcher.settings().allowlist) {
+        return answer(
+            StatusCode::FORBIDDEN,
+            NOT_ALLOWED,
+            format!("{} is not on this machine's allowlist", from.url),
+        );
+    }
+    let image = form.image.unwrap_or_else(|| {
+        let file = from.url.rsplit('/').next().unwrap_or_default();
+        format!("{SCHEME}{file}")
+    });
+    let script = match parse(&image) {
+        Ok(script) => script,
+        Err(why) => return bad_request(why),
+    };
+    if script.extension != from.extension {
+        return bad_request(format!(
+            "the address is a .{} and the name a .{}",
+            from.extension, script.extension
+        ));
+    }
+    let body = match crate::native::download(&from).await {
+        Ok(body) => body,
+        Err(why) => return answer(StatusCode::BAD_GATEWAY, FETCH_FAILED, why),
+    };
+    let (bytes, sha256) = (body.len(), crate::native::sha256_hex(&body));
+    let put = launcher
+        .while_script_rests(&image, move || put(&folder, &script, &body))
+        .await;
+    match put {
+        Ok(Some(Ok(changed))) => {
+            tracing::info!(url = %from.url, %image, changed, %sha256, "script put in the folder");
+            Json(json!({"image": image, "changed": changed, "bytes": bytes, "sha256": sha256}))
+                .into_response()
+        }
+        other => not_done(other, &image),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Undo {
+    image: String,
+}
+
+/// `POST /v1/scripts/undo`: the version before the last fetch, back in place.
+async fn undo(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {
+    let Some(folder) = launcher.settings().local_scripts.clone() else {
+        return refused(OFF, "local_scripts is not set on this machine".into());
+    };
+    let image = match serde_json::from_slice::<Undo>(&body) {
+        Ok(form) => form.image,
+        Err(err) => return bad_request(format!("invalid JSON: {err}")),
+    };
+    let script = match parse(&image) {
+        Ok(script) => script,
+        Err(why) => return bad_request(why),
+    };
+    let swapped = launcher
+        .while_script_rests(&image, move || swap(&folder, &script))
+        .await;
+    match swapped {
+        Ok(Some(Ok(true))) => {
+            tracing::info!(%image, "script put back to its previous version");
+            Json(json!({"image": image, "changed": true})).into_response()
+        }
+        Ok(Some(Ok(false))) => refused(
+            NO_PREVIOUS,
+            format!("no previous version of {image} is kept"),
+        ),
+        other => not_done(other, &image),
+    }
+}
+
+fn not_done(
+    done: Result<Option<Result<bool, String>>, crate::launcher::LaunchError>,
+    image: &str,
+) -> Response {
+    match done {
+        Ok(None) => answer(
+            StatusCode::CONFLICT,
+            IN_USE,
+            format!("a job is running {image}"),
+        ),
+        Ok(Some(Err(why))) => answer(StatusCode::CONFLICT, NOT_KEPT, why),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "the job history is unavailable"})),
+        )
+            .into_response(),
+    }
 }
 
 /// `GET /v1/scripts`: what the folder has now.
@@ -346,6 +593,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_fetch_keeps_the_version_before_and_undo_swaps_them() {
+        let dir = temp("put");
+        std::fs::create_dir_all(dir.join("rpa")).unwrap();
+        let script = parse("local:rpa/run.py").unwrap();
+        let now = || std::fs::read_to_string(dir.join("rpa/run.py")).unwrap();
+        let kept = || list(&dir).unwrap().scripts[0].previous;
+        assert_eq!(swap(&dir, &script), Ok(false), "nothing to undo");
+        assert_eq!(put(&dir, &script, b"one"), Ok(true));
+        assert!(!kept(), "a new script has no version before it");
+        assert_eq!(put(&dir, &script, b"two"), Ok(true));
+        assert!(kept());
+        // The same script again is no version: undo still goes to "one".
+        assert_eq!(put(&dir, &script, b"two"), Ok(false));
+        assert_eq!(swap(&dir, &script), Ok(true));
+        assert_eq!(now(), "one");
+        assert_eq!(swap(&dir, &script), Ok(true));
+        assert_eq!(now(), "two");
+        // Deleted by hand: undo brings the one kept back.
+        std::fs::remove_file(dir.join("rpa/run.py")).unwrap();
+        assert_eq!(swap(&dir, &script), Ok(true));
+        assert_eq!(now(), "one");
+        assert_eq!(list(&dir).unwrap().scripts.len(), 1, "no leftover listed");
+        assert_eq!(std::fs::read_dir(dir.join("rpa")).unwrap().count(), 1);
+        // A folder that is not there is not made up.
+        assert!(put(&dir, &parse("local:new/run.py").unwrap(), b"x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_out_of_the_folder_is_not_in_it() {
@@ -357,8 +633,17 @@ mod tests {
         std::os::unix::fs::symlink(&dir, inside.join("up")).unwrap();
         assert!(list(&inside).unwrap().scripts.is_empty());
         for name in ["local:in.py", "local:up/out.py"] {
-            assert!(resolve(&inside, &parse(name).unwrap()).is_err(), "{name}");
+            let script = parse(name).unwrap();
+            assert!(resolve(&inside, &script).is_err(), "{name}");
+            assert!(put(&inside, &script, b"changed").is_err(), "{name}");
         }
+        assert_eq!(std::fs::read(dir.join("out.py")).unwrap(), b"x");
+        // Nor does the version kept follow one.
+        std::fs::write(inside.join("a.py"), "a").unwrap();
+        std::os::unix::fs::symlink(&dir, inside.join(KEPT)).unwrap();
+        assert!(put(&inside, &parse("local:a.py").unwrap(), b"b").is_err());
+        assert_eq!(std::fs::read(inside.join("a.py")).unwrap(), b"a");
+        assert!(!dir.join("a.py").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

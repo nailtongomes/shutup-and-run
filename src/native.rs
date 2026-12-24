@@ -292,6 +292,95 @@ fn sha256_of(path: &Path) -> Option<String> {
 }
 
 /// The copy here can run as it is: it exists, and matches the pin if any.
+/// What fetches a script: https after a redirect, and a limit of time.
+fn fetcher() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(FETCH_SECS))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 || attempt.url().scheme() != "https" {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
+        .user_agent(concat!("shutup-and-run/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|err| format!("http client: {err}"))
+}
+
+/// A script's body that did not come whole, or is not what it should be.
+enum Broken {
+    Cut(String),
+    Refused(String),
+}
+
+async fn read_body(
+    mut response: reqwest::Response,
+    script: &ScriptUrl,
+    progress: &Progress<'_>,
+) -> Result<Vec<u8>, Broken> {
+    let total = response.content_length().unwrap_or(0);
+    if total > MAX_SCRIPT_BYTES {
+        return Err(Broken::Refused(format!(
+            "the script is {total} bytes, over the {MAX_SCRIPT_BYTES} this server fetches"
+        )));
+    }
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                body.extend_from_slice(&chunk);
+                if body.len() as u64 > MAX_SCRIPT_BYTES {
+                    return Err(Broken::Refused(format!(
+                        "the script is over the {MAX_SCRIPT_BYTES} bytes this server fetches"
+                    )));
+                }
+                progress(body.len() as u64, total.max(body.len() as u64));
+            }
+            Ok(None) => break,
+            Err(err) => return Err(Broken::Cut(err.without_url().to_string())),
+        }
+    }
+    if let Some(pin) = &script.sha256 {
+        let got = sha256_hex(&body);
+        if &got != pin {
+            return Err(Broken::Refused(format!(
+                "the script fetched has sha256 {got}, not the {pin} its address pins"
+            )));
+        }
+    }
+    Ok(body)
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The script an address answers now, whole, for the machine's own folder.
+pub(crate) async fn download(script: &ScriptUrl) -> Result<Vec<u8>, String> {
+    let response = fetcher()?
+        .get(&script.url)
+        .send()
+        .await
+        .map_err(|err| err.without_url().to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("the address answered {}", response.status()));
+    }
+    let body = read_body(response, script, &|_, _| {})
+        .await
+        .map_err(|err| {
+            let (Broken::Cut(why) | Broken::Refused(why)) = err;
+            why
+        })?;
+    if body.is_empty() {
+        return Err("the address answered an empty file".into());
+    }
+    Ok(body)
+}
+
 fn present(local: &Path, script: &ScriptUrl) -> bool {
     match &script.sha256 {
         Some(pin) => sha256_of(local).as_deref() == Some(pin.as_str()),
@@ -335,18 +424,7 @@ impl ProcessRuntime {
             RuntimeError::new(format!("could not create {}: {err}", scripts.display()))
         })?;
         forget_old_runs(&runs);
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(FETCH_SECS))
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 || attempt.url().scheme() != "https" {
-                    attempt.stop()
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .user_agent(concat!("shutup-and-run/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|err| RuntimeError::new(format!("http client: {err}")))?;
+        let client = fetcher().map_err(RuntimeError::new)?;
         let (exits, receiver) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
             scripts,
@@ -422,7 +500,7 @@ impl ProcessRuntime {
                 )))
             }
         };
-        let mut response = match request.send().await {
+        let response = match request.send().await {
             Ok(response) => response,
             Err(err) => return fallback(err.without_url().to_string()),
         };
@@ -449,39 +527,11 @@ impl ProcessRuntime {
             etag: header(reqwest::header::ETAG),
             last_modified: header(reqwest::header::LAST_MODIFIED),
         };
-        let total = response.content_length().unwrap_or(0);
-        if total > MAX_SCRIPT_BYTES {
-            return Err(RuntimeError::new(format!(
-                "the script is {total} bytes, over the {MAX_SCRIPT_BYTES} this server fetches"
-            )));
-        }
-        let mut body = Vec::new();
-        loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => {
-                    body.extend_from_slice(&chunk);
-                    if body.len() as u64 > MAX_SCRIPT_BYTES {
-                        return Err(RuntimeError::new(format!(
-                            "the script is over the {MAX_SCRIPT_BYTES} bytes this server fetches"
-                        )));
-                    }
-                    progress(body.len() as u64, total.max(body.len() as u64));
-                }
-                Ok(None) => break,
-                Err(err) => return fallback(err.without_url().to_string()),
-            }
-        }
-        if let Some(pin) = &script.sha256 {
-            let got: String = Sha256::digest(&body)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            if &got != pin {
-                return Err(RuntimeError::new(format!(
-                    "the script fetched has sha256 {got}, not the {pin} its address pins"
-                )));
-            }
-        }
+        let body = match read_body(response, script, progress).await {
+            Ok(body) => body,
+            Err(Broken::Cut(why)) => return fallback(why),
+            Err(Broken::Refused(why)) => return Err(RuntimeError::new(why)),
+        };
         let folder = local.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(folder).map_err(|err| {
             RuntimeError::new(format!("could not create {}: {err}", folder.display()))

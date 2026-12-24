@@ -1876,3 +1876,8 @@ folder, not only what an address on the allowlist publishes, so whoever can writ
 to the folder decides what runs. That is why it is off, set only at the machine,
 and one folder. The job's history keeps the script's name, not its content: two
 runs of one name may be two versions.
+
+**A download never invents trust.** A script gets into the folder only from an
+address the machine already accepts, so the token cannot plant content of its own.
+Sending the file itself from the page was refused for that reason. One version is
+kept, not a history: the owner's repository of scripts is the history.

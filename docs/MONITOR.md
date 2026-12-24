@@ -39,6 +39,7 @@ On a Windows server that named a folder of its own scripts ([SERVER.md](SERVER.m
 - **Run…** asks for the arguments, a time limit and the servers. Tick several to run the same script on each; every one shows its own result and its log.
 - **Save command** keeps the script, arguments, servers and a note under a name, in this monitor. It is under **Saved commands** the next time, on any of those servers.
 - **More options** takes it to **Push job**, for a schedule, env or limits.
+- **Download a script to the folder** takes an address on the server's own allowlist and puts the script in the folder of each server ticked. **Undo** on the list goes back to the version before.
 
 A script starts at once, as the user signed in on the machine. Cancel, history and log are those of any task. Client links and AI agents do not have it.
 

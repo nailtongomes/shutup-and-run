@@ -63,6 +63,20 @@ Para não precisar lembrar do comando, dê um nome e uma nota e clique em **Salv
 
 O script roda na pasta em que está e com o usuário logado. Se você editar o arquivo na VM, a próxima execução já usa a versão nova. O botão **Scripts** só aparece em VM na versão 0.3.16 ou mais nova, com a pasta definida.
 
+### Atualizar um script sem entrar na VM
+
+1. O endereço do script, ou a pasta dele, precisa estar na lista de permitidos **da VM**. Confira com `shutup-and-run config get allowlist`. Para mudar, escreva a lista inteira:
+
+   ```powershell
+   shutup-and-run config set allowlist https://scripts.exemplo.com/rpa/ --apply
+   ```
+
+2. No monitor, em **Scripts**, abra **Baixar um script para a pasta**, cole o endereço e marque as VMs.
+3. Em **Salvar como**, escreva a pasta e o nome se o arquivo não fica na raiz, como `fiscal/importar notas.py`.
+4. Clique em **Baixar** e confirme. Cada VM responde na mesma tela.
+
+Se a versão nova falhar, clique em **Desfazer** ao lado do script. Um script em execução não é trocado: espere terminar ou cancele a tarefa.
+
 ## Limpar o lixo do Windows
 
 O Windows junta gigabytes em `AppData\Local\Temp`. Com nenhuma tarefa rodando, em **Administração do servidor**, clique em **Limpar agora**. Além dos logs antigos, ele apaga os temporários do usuário sem mudança há 3 dias:
