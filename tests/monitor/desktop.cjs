@@ -33,6 +33,8 @@ async function check(browser, lang, width) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
 
   assert.equal(await page.locator('#desktop-no-url').count(), 0);
+  // What opening it takes, said beside the button (0.4.2).
+  assert.match(await page.locator('#desktop-cost').textContent(), lang === 'pt' ? /40 MiB, 0,31 CPU .*0,62.*80 KiB\/s/ : /40 MiB, 0\.31 CPU .*0\.62.*80 KiB\/s/);
   // Nothing changed: only the time comes, and the page keeps what it shows (0.3.13).
   await page.waitForResponse(async r => r.url().includes('&since=') && (await r.json()).same === true, {timeout:30000});
   await page.locator('[data-desktop="watch"]').waitFor();

@@ -67,6 +67,32 @@ pub fn server_min_free_memory(total: Option<u64>) -> u64 {
     }
 }
 
+/// What a Windows server keeps (0.4.2): a tenth of it, 512 MiB to 2 GiB.
+/// Its `available` is what is left after Windows itself, which on a VM of
+/// 5 GB leaves about 2 GiB: the 2 GiB of a Linux server would refuse jobs
+/// on a machine that is doing nothing.
+pub fn windows_server_min_free_memory(total: Option<u64>) -> u64 {
+    match total {
+        Some(total) => (total / 10).clamp(GIB / 2, 2 * GIB),
+        None => GIB,
+    }
+}
+
+/// What a script may use on a Windows server (0.4.2): the machine shared by
+/// its slots (`max_slots`), never under a Linux server's 1 CPU and
+/// 1.5 GiB. There one job is one browser; a script may open three.
+pub fn windows_server_job(
+    total: Option<u64>,
+    cpus: usize,
+    slots: usize,
+    min_free: u64,
+) -> (f64, u64) {
+    let slots = slots.max(1);
+    let share = (cpus as f64 / slots as f64 * 100.0).floor() / 100.0;
+    let memory = total.map_or(0, |t| t.saturating_sub(min_free) / slots as u64);
+    (share.max(SERVER_CPUS), memory.max(SERVER_JOB_MEMORY))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Free {
     pub memory: Option<u64>,
@@ -300,6 +326,30 @@ pub fn human(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_servers_script_gets_the_machine_by_its_slots() {
+        let total = Some(5120 * 1024 * 1024);
+        let free = windows_server_min_free_memory(total);
+        assert_eq!(free, GIB / 2);
+        // One slot of a VM of 5 GiB and 2 processors: all of it but that.
+        assert_eq!(
+            windows_server_job(total, 2, 1, free),
+            (2.0, 4608 * 1024 * 1024)
+        );
+        // Never under a Linux server's job, however many the slots.
+        assert_eq!(
+            windows_server_job(total, 2, 6, free),
+            (SERVER_CPUS, SERVER_JOB_MEMORY)
+        );
+        assert_eq!(windows_server_job(Some(33 * GIB), 8, 3, GIB).0, 2.66);
+        assert_eq!(windows_server_min_free_memory(Some(64 * GIB)), 2 * GIB);
+        assert_eq!(windows_server_min_free_memory(None), GIB);
+        assert_eq!(
+            windows_server_job(None, 4, 1, GIB),
+            (4.0, SERVER_JOB_MEMORY)
+        );
+    }
 
     #[test]
     fn the_disk_checked_is_where_docker_keeps_its_images() {

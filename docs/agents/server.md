@@ -35,3 +35,16 @@ automatically resend. The browser sends only what the person changed; from a
 worker before 0.3.11 (names only) its blank Keep is distinct from explicit empty
 Replace and Remove. Keep contract schemas, migration, actual-container and
 EN/PT desktop/mobile browser regressions aligned with this behavior.
+
+- **What the service takes (0.4.2, `src/usage.rs`).** Read from the system's process list
+  (`NtQuerySystemInformation`, no right needed), every 30 seconds and every 5 with the desktop
+  open. Figures only leave it: never a process's name, path or id, in `/health` or in the
+  analysis link (`analysis::own_use`, field by field). A new desktop program goes in `REMOTE`.
+  `last_screen` is one row of `meta`; no series of it is kept.
+- **A Windows server's limits come from its machine** (`resources::windows_server_job`,
+  `windows_server_min_free_memory`): never under a Linux server's 1 CPU and 1.5 GiB, never a
+  figure of Linux's `min_free_memory`, which refused jobs on an idle VM of 5 GB. The commitment
+  rule (`JOBS_MEMORY_COMMITTED`) must keep fitting `max_slots` jobs that name no memory.
+- **Short jobs (0.4.2).** `sample_early` reads a new job at 3, 9 and 18 seconds; a Windows
+  server reads it again after it ended, since the Job Object keeps the totals. Those readings
+  never count in the hourly CPU (`Sampled::ticked_ns`), whose interval is 30 seconds.

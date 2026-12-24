@@ -226,6 +226,9 @@ pub const PULL_LIMIT_SECS: u64 = 1800;
 /// memory): once per job every this long, one small Docker call, kept in
 /// memory until the job ends.
 pub const THROTTLE_SAMPLE_SECS: u64 = 30;
+/// Seconds a new job runs before its first reading, then between the next
+/// ones: at 3, 9 and 18 seconds of its life.
+const EARLY_SAMPLES: [u64; 3] = [3, 6, 9];
 
 /// A running job's readings so far: the last throttling counters, the CPU
 /// time at the last reading, and the most memory any reading saw.
@@ -235,6 +238,9 @@ pub struct Sampled {
     pub cpu_ns: Option<u64>,
     pub memory_peak: Option<u64>,
     pub network_bytes: Option<u64>,
+    /// `cpu_ns` at the last reading of every job (`sample_throttling`): the
+    /// early ones of a new job (`EARLY_SAMPLES`) come between those.
+    ticked_ns: Option<u64>,
 }
 
 impl Sampled {
@@ -377,6 +383,8 @@ pub struct Launcher {
     upgrade_failed_why: std::sync::Mutex<Option<String>>,
     /// How the desktop of a Windows server last answered (0.3.13).
     pub(crate) desktop: crate::desktop::Health,
+    /// What this service takes from the machine (0.4.2).
+    pub(crate) usage: crate::usage::Meter,
     /// Jobs answered with 202 whose image is still being pulled. They hold a
     /// slot. This set is memory only: after a restart such a row has no
     /// container and reconcile closes it.
@@ -529,6 +537,7 @@ impl Launcher {
             upgrade_failed_at: std::sync::atomic::AtomicI64::new(0),
             upgrade_failed_why: std::sync::Mutex::new(None),
             desktop: Default::default(),
+            usage: Default::default(),
             starting: Mutex::new(HashSet::new()),
             poll_error: std::sync::Mutex::new(None),
             last_poll: std::sync::Mutex::new(None),
@@ -829,6 +838,12 @@ impl Launcher {
             "last_cleanup": self.last_cleanup(),
         });
         if self.settings.server {
+            // 0.4.2: what a job may use here, and a Windows server's own
+            // measure of its processors (it has no load) and its network.
+            health["max_job_cpus"] = json!(self.settings.max_job_cpus);
+            health["max_job_memory_bytes"] = json!(self.settings.max_job_memory);
+            health["cpu_busy_cores"] = json!(self.usage.busy_cores());
+            health["network_bytes_per_sec"] = json!(self.usage.network_per_sec());
             health["maintenance"] = self
                 .worker
                 .brief(self.now(), self.settings.cleanup_hours.is_some());
@@ -970,6 +985,38 @@ impl Launcher {
         crate::safety::revoke(&self.safety_store, channel, self.clock.now_unix() as i64)
     }
 
+    /// Reads a new job's counters a few times before the readings of every
+    /// job, one in 30 s, reach it: many jobs end sooner than that (0.4.2).
+    fn sample_early(self: &Arc<Self>, id: &str) {
+        let launcher = Arc::downgrade(self);
+        let id = id.to_string();
+        tokio::spawn(async move {
+            for wait in EARLY_SAMPLES {
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                let Some(launcher) = launcher.upgrade() else {
+                    return;
+                };
+                launcher.sample_one(&id).await;
+            }
+        });
+    }
+
+    async fn sample_one(&self, id: &str) {
+        let running =
+            |job: Option<crate::store::JobRecord>| job.is_some_and(|job| !job.is_finished());
+        if !running(self.store.get(id).ok().flatten()) {
+            return;
+        }
+        let Ok(Some(read)) = self.runtime.stats(id).await else {
+            return;
+        };
+        let mut samples = self.samples.lock().expect("samples");
+        // Ended meanwhile: its row is closed, and nobody would take this away.
+        if running(self.store.get(id).ok().flatten()) {
+            samples.entry(id.to_string()).or_default().add(read);
+        }
+    }
+
     /// One reading of each running job's counters, kept until the job ends.
     /// A job that ends before its first reading has none. What it used so
     /// far also goes into its row, so the page and `jobs` show it while it
@@ -990,11 +1037,12 @@ impl Launcher {
                 let sampled = {
                     let mut samples = self.samples.lock().expect("samples");
                     let sampled = samples.entry(id.clone()).or_default();
-                    match read.cpu_ns.zip(sampled.cpu_ns) {
+                    match read.cpu_ns.zip(sampled.ticked_ns) {
                         Some((now, last)) => cpu_delta += now.saturating_sub(last),
                         None => measured = false,
                     }
                     sampled.add(read);
+                    sampled.ticked_ns = read.cpu_ns;
                     *sampled
                 };
                 let cpu_ms = sampled.cpu_ns.map(|ns| ns / 1_000_000);
@@ -2169,6 +2217,9 @@ impl Launcher {
             }
         }
         self.starting.lock().await.remove(&id);
+        if failure.is_none() {
+            self.sample_early(&id);
+        }
         // A started container keeps its permit for its first seconds.
         if failure.is_some() {
             self.release_start(&id);
@@ -2327,6 +2378,14 @@ impl Launcher {
         } else {
             exit_code
         };
+        // A Windows server still has the whole of what the job used, however
+        // short it was; a container's counters went with it.
+        if self.settings.scripts {
+            if let Ok(Some(read)) = self.runtime.stats(id).await {
+                let mut samples = self.samples.lock().expect("samples");
+                samples.entry(id.to_string()).or_default().add(read);
+            }
+        }
         let ended = self.clock.now_unix() as i64;
         // The container has stopped, so its copies of the certificate go.
         crate::certificate::unstage(&self.settings, id);
@@ -2675,8 +2734,15 @@ pub fn spawn_maintenance(launcher: Arc<Launcher>) {
     // not hold the reaper either.
     let throttling = launcher.clone();
     tokio::spawn(async move {
+        if throttling.settings.server {
+            throttling.usage.load(&throttling.store);
+            throttling.usage.tick();
+        }
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(THROTTLE_SAMPLE_SECS)).await;
+            if throttling.settings.server {
+                throttling.usage.tick();
+            }
             throttling.sample_throttling().await;
         }
     });
@@ -4656,6 +4722,31 @@ mod tests {
         let row = launcher.store.get(&id).unwrap().unwrap();
         assert_eq!(row.pull, None);
         assert!(launcher.live_status().await.pulling.is_empty());
+    }
+
+    /// 0.4.2: a job that ends before the first reading of every job.
+    #[tokio::test]
+    async fn a_short_job_is_measured_by_its_early_readings() {
+        use crate::runtime::Stats;
+        let (launcher, mock) = harness_with(2, |_| {});
+        let read = |cpu_ns| Stats {
+            cpu_ns: Some(cpu_ns),
+            memory_bytes: Some(200 << 20),
+            ..Stats::default()
+        };
+        let id = started(&launcher, job("alpine", None)).await;
+        mock.set_stats(Some(read(2_000_000_000))).await;
+        launcher.sample_one(&id).await;
+        mock.stop(&id, 0).await;
+        launcher.on_exit(&id, 0).await;
+        let row = launcher.store.get(&id).unwrap().unwrap();
+        assert_eq!(
+            (row.cpu_ms, row.memory_peak),
+            (Some(2_000), Some(200 << 20))
+        );
+        // One that ended while Docker answered leaves nothing behind.
+        launcher.sample_one(&id).await;
+        assert!(launcher.samples.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

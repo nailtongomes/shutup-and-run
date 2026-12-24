@@ -30,10 +30,10 @@ any time          GET /health                               slots, disk, memory,
 
 | | `none` (Linux default) | `shared-pc` (Windows default) | `server` |
 | --- | --- | --- | --- |
-| CPU per job (`max_job_cpus`) | no limit | 1 | 1 |
-| Memory per job (`max_job_memory`) | no limit | 1.5g | 1.5g |
+| CPU per job (`max_job_cpus`) | no limit | 1 | 1 (a Windows server: [by its slots](#what-a-script-may-use-and-what-the-server-takes-042)) |
+| Memory per job (`max_job_memory`) | no limit | 1.5g | 1.5g (a Windows server: by its slots) |
 | `/dev/shm` of a job that names none (`default_job_shm`) | Docker's 64m | Docker's 64m | 1g |
-| Memory a new job needs free (`min_free_memory`) | not checked | 1.5g | a sixteenth of the memory, 2g to 8g (8g of 128) |
+| Memory a new job needs free (`min_free_memory`) | not checked | 1.5g | a sixteenth of the memory, 2g to 8g (8g of 128); a Windows server, a tenth, 512m to 2g |
 | Disk a new job needs free (`min_free_disk`) | not checked | 5g | 10g |
 | Memory limits of the jobs that have not ended add up (`JOBS_MEMORY_COMMITTED`) | no | yes | yes |
 | Jobs starting at once (`max_starting`) | no limit | no limit | 5 |
@@ -739,6 +739,23 @@ The API answers on loopback, in plain HTTP: `reach` is how it is reached from el
 `shutup-and-run doctor` also says whether the machine comes back and stays by itself (0.4.1): automatic logon (`WINDOWS_NO_AUTOLOGON`), sleep (`WINDOWS_SLEEPS`) and a restart Windows Update waits for (`WINDOWS_REBOOT_PENDING`). `/health` gives the same codes in `windows_attention`, and the monitor lists them in **Observation**. They are read, never changed.
 
 `shutup-and-run doctor` checks the config and that `python` answers (`PYTHON_NOT_FOUND` otherwise; scripts of `.ps1`, `.cmd` and `.exe` need none). In the monitor it is a server like the others: its URL, its token, the relay's pin.
+
+### What a script may use, and what the server takes (0.4.2)
+
+A Windows VM is often small, and one script may open three browsers. So the limits follow the machine, not a Linux server's 1 CPU and 1.5 GiB:
+
+- **Kept free** (`min_free_memory`): a tenth of the memory, 512 MiB to 2 GiB. Below it a new script waits or is refused; none that runs is touched.
+- **Each script** (`max_job_cpus`, `max_job_memory`): what is left, shared by `max_slots`, and never under 1 CPU and 1.5 GiB. A VM of 5 GiB with 2 processors and one slot gives its script 2 CPUs and 4.5 GiB; with two slots, 1 CPU and 2.2 GiB each. It is a ceiling, not a reservation. Read when the server starts: after changing `max_slots` or the VM's memory, restart it.
+- A value set in `config.json` wins, as always. `shutup-and-run doctor` prints the ones in force, and `/health` has them in `machine` (`max_job_cpus`, `max_job_memory_bytes`).
+
+What the service itself costs is measured, not promised. `GET /health` says it in `own_use`, and the monitor shows it in the server's settings and beside **Watch screen**:
+
+- `service`: this process, its memory (Task Manager's figure) and CPU, in cores, over the last 30 seconds.
+- `remote`: TightVNC, all its processes. It runs all the time, with the screen closed too.
+- `last_screen`: the last time the desktop was open for 10 seconds or more: the most memory both held, their CPU on average and at most (5 seconds at a time), the bytes sent, how long. It survives a restart of the server. Look at it, and at the memory available now, before opening the screen beside a heavy script.
+- `machine.cpu_busy_cores` and `machine.network_bytes_per_sec`: the whole VM, over the same 30 seconds. Windows has no load average, so the first takes its place in the maintenance advice too.
+
+What each script used (CPU, peak memory) is read when it ends, however short it was. Its network is not measured on Windows.
 
 ### Its desktop on the web panel (0.3.12)
 

@@ -14,6 +14,11 @@ Três listas, por tipo de máquina. Teste só a que você usa; o número no tít
 
 - [ ] Em **Scripts**, **Substituir…** num script da VM: o antigo fica ao lado como `.bak`; repetindo com outra versão, o primeiro `.bak` ganha a data no nome.
 
+- [ ] A VM de 5 GB com uma vaga: `shutup-and-run doctor` diz 2 CPUs, cerca de 4,5 GiB por script e 512 MiB livres; um script com três navegadores roda como fora do serviço.
+- [ ] Na página do servidor, **Este serviço** e **TightVNC** batem, mais ou menos, com a coluna **Memória** do Gerenciador de Tarefas.
+- [ ] Abra a tela por um minuto com um robô rodando e feche: a linha ao lado de **Ver tela** diz quanto ela usou. Anote aqui o valor da sua VM.
+- [ ] Um script de 3 segundos termina com CPU e memória no histórico.
+
 ## 0.4.1: menos visitas à VM
 
 - [ ] `shutup-and-run doctor` diz a verdade sobre o logon automático (ligado e desligado) e sobre a suspensão (`powercfg /change standby-timeout-ac 30` e depois `0`).

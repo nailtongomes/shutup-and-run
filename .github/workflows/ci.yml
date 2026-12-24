@@ -608,6 +608,9 @@ jobs:
             $wide = @($open | Where-Object { $_.LocalAddress -notin "127.0.0.1", "::1" })
             if ($open.Count -eq 0 -or $wide.Count -gt 0) { throw "TightVNC listens on: $(($open | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ', ')" }
             if (Get-NetFirewallRule -DisplayName "*TightVNC*" -ErrorAction SilentlyContinue) { throw "TightVNC has a firewall rule" }
+            # What it takes, closed and open (0.4.2).
+            python tests\windows-server\screen.py http://127.0.0.1:18787 $token 25
+            if ($LASTEXITCODE -ne 0) { throw "the desktop was not measured: $LASTEXITCODE" }
             # Again: nothing changes.
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 again with the desktop exited $LASTEXITCODE" }

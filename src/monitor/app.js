@@ -669,6 +669,7 @@ function detail(s) {
     <button type="button" class="danger" data-remove="${id}">${esc(T.remove)}</button>
   </div>
   ${state.web && !state.web_screen && h?.desktop ? `<p class="small muted" id="desktop-no-url">${esc(T.desktop_no_url)}</p>` : ""}
+  ${state.web && state.web_screen && h?.desktop ? screenCost(h) : ""}
   ${state.web && h?.desktop && s.desktop_hint ? `<p class="small warn" id="desktop-problem">${esc(fmt(T.desktop_problem, s.desktop_hint))}</p>` : ""}
   ${(state.desktops || []).filter((o) => o.server === s.name).map((o) => `<p class="small desktop-open">${esc(fmt(o.control ? T.desktop_controlling : T.desktop_watching, clock(o.since)))}
     <button type="button" data-desktop-end="${o.id}">${esc(T.desktop_end)}</button></p>`).join("")}
@@ -692,6 +693,33 @@ function paintPanels() {
 }
 for (const id of PANELS) $(id).addEventListener("toggle", paintPanels);
 
+// 0.4.2: what a server's own service takes, and the program that shows its
+// desktop, with the screen closed and the last time it was open.
+const coresText = (n) => Number(n).toLocaleString(LANG === "pt" ? "pt-BR" : "en-US", { maximumFractionDigits: 2 });
+const useText = (u) => fmt(T.own_use, bytes(u.memory_bytes), coresText(u.cpu_cores));
+function screenText(own) {
+  const last = own?.last_screen;
+  return last ? fmt(T.last_screen, bytes(last.memory_bytes), coresText(last.cpu_cores), coresText(last.cpu_cores_peak),
+    `${bytes(last.sent_bytes / Math.max(1, last.secs))}/s`, span(last.secs)) : "";
+}
+
+/** Before the person opens the screen: what it will take, and what there is. */
+function screenCost(h) {
+  const own = h?.own_use;
+  if (!own?.remote && !own?.last_screen) return "";
+  const cost = screenText(own) || fmt(T.screen_unmeasured, bytes(own.remote.memory_bytes));
+  return `<p class="small muted" id="desktop-cost">${esc(`${cost} ${fmt(T.screen_free, bytes(h.machine?.memory_available_bytes))}`)}</p>`;
+}
+
+function ownLines(h) {
+  const m = h?.machine || {}, own = h?.own_use;
+  return `${m.max_job_memory_bytes ? `<dt>${esc(T.per_job)}</dt><dd>${esc(`${m.max_job_cpus != null ? fmt(T.cpus, coresText(m.max_job_cpus)) + " · " : ""}${bytes(m.max_job_memory_bytes)}`)}</dd>` : ""}
+    ${own?.service ? `<dt>${esc(T.own_service)}</dt><dd>${esc(useText(own.service))}</dd>` : ""}
+    ${own?.remote ? `<dt>${esc(own.screens_open ? T.own_remote_open : T.own_remote)}</dt><dd>${esc(useText(own.remote))}</dd>` : ""}
+    ${own?.last_screen ? `<dt>${esc(T.own_screen)}</dt><dd class="small">${esc(screenText(own))}</dd>` : ""}
+    ${m.network_bytes_per_sec != null ? `<dt>${esc(T.machine_network)}</dt><dd>${esc(`${bytes(m.network_bytes_per_sec)}/s`)}</dd>` : ""}`;
+}
+
 function machineReadings(s, status) {
   const h = s.health;
   const m = h.machine || {};
@@ -699,7 +727,8 @@ function machineReadings(s, status) {
   const c = m.last_cleanup;
   return `<div class="tiles">
     ${tile(T.slots, fmt(T.slots_in_use, `${h.slots_used}/${h.slots_total}`), freeLine, bar(h.slots_used, h.slots_total, null, status.tone))}
-    ${onWindows(s) && m.load1 == null ? "" : tile(T.load, m.load1 == null ? "–" : Number(m.load1).toFixed(2), fmt(T.cpus, m.cpus ?? "–"))}
+    ${m.load1 == null && m.cpu_busy_cores != null ? tile(T.cpu_busy, coresText(m.cpu_busy_cores), fmt(T.cpus, m.cpus ?? "–"))
+      : onWindows(s) && m.load1 == null ? "" : tile(T.load, m.load1 == null ? "–" : Number(m.load1).toFixed(2), fmt(T.cpus, m.cpus ?? "–"))}
     ${tile(T.memory, bytes(m.memory_available_bytes), fmt(T.min_total, bytes(m.min_free_memory_bytes), bytes(m.memory_total_bytes)))}
     ${tile(T.disk, bytes(m.disk_free_bytes), fmt(T.min, bytes(m.min_free_disk_bytes)))}
     ${tile(T.cleanup, c ? span(state.now - c.at) : T.never, c ? onWindows(s) ? fmt(T.freed, bytes(c.freed_bytes)) : fmt(T.cleaned, c.images, bytes(c.freed_bytes)) : "")}
@@ -1241,7 +1270,8 @@ function serverCard(s) {
     <dt>${esc(T.checked)}</dt><dd>${s.checked_at ? esc(clock(s.checked_at)) : "–"}</dd>
     <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd>
     ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>
-    <dt>${esc(T.state)}</dt><dd>${esc(`${fmt(T.profile, s.health.machine?.profile ?? "–")} · ${fmt(T.mode, s.health.mode ?? "–")}`)}</dd>` : ""}
+    <dt>${esc(T.state)}</dt><dd>${esc(`${fmt(T.profile, s.health.machine?.profile ?? "–")} · ${fmt(T.mode, s.health.mode ?? "–")}`)}</dd>
+    ${ownLines(s.health)}` : ""}
     ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(onWindows(s) ? T.upgrade_failed_windows : T.upgrade_failed, clock(s.health.upgrade_failed_at)))}${s.health.upgrade_failed_why ? `<br><span class="mono wrap" id="upgrade-why">${esc(s.health.upgrade_failed_why)}</span>` : ""}</dd>` : ""}
     ${s.health && !onWindows(s) ? hostLines(s.diagnostics, s.diagnostics_failed) : ""}</dl></div>`;
 }

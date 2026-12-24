@@ -54,6 +54,7 @@ pub mod store;
 pub mod temp;
 pub mod tls;
 pub mod upgrade;
+mod usage;
 pub mod viewonly;
 pub mod watch;
 pub mod webpanel;

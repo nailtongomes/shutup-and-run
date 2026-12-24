@@ -161,6 +161,13 @@ Se o serviço caiu, não espere que ele volte sozinho. Entre pelo console do Pro
 | `PYTHON_NOT_FOUND` | Instale o Python, ou aponte: `shutup-and-run config set python C:\venv\Scripts\python.exe --apply`. |
 | Sem botões de tela no painel | O painel está sem `MONITOR_SCREEN_URL`: [painel web](painel-web.md). |
 
+## Quanto posso rodar, e quando é seguro abrir a tela
+
+- Na página do servidor, abra **Métricas e configuração do servidor**. **No máximo, cada tarefa** é o limite de cada script; **Este serviço** e **TightVNC** são o que o próprio serviço ocupa.
+- Ao lado de **Ver tela** está quanto a tela usou da última vez e a memória disponível agora. Se sobra bem mais do que ela usou, pode abrir.
+- Com uma vaga, o script fica com a VM quase toda (menos 10% da memória, de 512 MB a 2 GB). Três navegadores no mesmo script cabem numa VM de 5 GB se já cabiam fora do serviço.
+- Mudou a memória da VM ou as vagas? Reinicie o servidor: os limites são calculados quando ele começa.
+
 Quem controla a tela controla a máquina inteira. Por isso só o administrador do painel a abre, nunca um link de cliente.
 
 Detalhes: [SERVER.md, servidor Windows](../SERVER.md#a-windows-server-scripts-no-wsl-0251) e [a área de trabalho](../SERVER.md#its-desktop-on-the-web-panel-0312).

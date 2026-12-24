@@ -675,10 +675,28 @@ impl Settings {
             _ if shared_pc => Some(shared_default),
             _ => None,
         };
+        let free_memory = take_string(env, "SHUTUP_AND_RUN_MIN_FREE_MEMORY", file.min_free_memory);
+        let min_free_memory_default = profile_default(free_memory.is_some());
+        let min_free_memory = match free_memory {
+            Some(raw) => parse_size("min_free_memory", &raw)?,
+            None if scripts => crate::resources::windows_server_min_free_memory(machine_memory),
+            None if server => crate::resources::server_min_free_memory(machine_memory),
+            None if shared_pc => shared_memory(),
+            None => 0,
+        };
+        let (server_cpus, server_memory) = if scripts {
+            let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+            crate::resources::windows_server_job(machine_memory, cpus, max_slots, min_free_memory)
+        } else {
+            (
+                crate::resources::SERVER_CPUS,
+                crate::resources::SERVER_JOB_MEMORY,
+            )
+        };
         let max_job_cpus = match take_string(env, "SHUTUP_AND_RUN_MAX_JOB_CPUS", file.max_job_cpus)
         {
             Some(raw) => Some(parse_cpus(&raw)?),
-            None if server => Some(crate::resources::SERVER_CPUS),
+            None if server => Some(server_cpus),
             None => shared_pc.then_some(crate::resources::SHARED_PC_CPUS),
         };
         let job_memory = take_string(env, "SHUTUP_AND_RUN_MAX_JOB_MEMORY", file.max_job_memory);
@@ -694,16 +712,8 @@ impl Settings {
                 }
                 Some(bytes)
             }
-            None if server => Some(crate::resources::SERVER_JOB_MEMORY),
+            None if server => Some(server_memory),
             None => shared_pc.then(shared_memory),
-        };
-        let free_memory = take_string(env, "SHUTUP_AND_RUN_MIN_FREE_MEMORY", file.min_free_memory);
-        let min_free_memory_default = profile_default(free_memory.is_some());
-        let min_free_memory = match free_memory {
-            Some(raw) => parse_size("min_free_memory", &raw)?,
-            None if server => crate::resources::server_min_free_memory(machine_memory),
-            None if shared_pc => shared_memory(),
-            None => 0,
         };
         let min_free_disk =
             match take_string(env, "SHUTUP_AND_RUN_MIN_FREE_DISK", file.min_free_disk) {
@@ -2248,6 +2258,17 @@ mod tests {
         )
         .unwrap();
         assert!(server.scripts && server.server && !server.shared_pc);
+        // 0.4.2: what the machine has, by its slots, and not a Linux figure.
+        let total = crate::resources::memory_total();
+        assert_eq!(
+            server.min_free_memory,
+            crate::resources::windows_server_min_free_memory(total)
+        );
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let (cpu, memory) =
+            crate::resources::windows_server_job(total, cpus, 2, server.min_free_memory);
+        assert_eq!(server.max_job_cpus, Some(cpu));
+        assert_eq!(server.max_job_memory, Some(memory));
         assert_eq!(server.pull_policy, PullPolicy::Always);
         assert_eq!(server.default_job_shm, None);
         assert!(!server.screen_view);

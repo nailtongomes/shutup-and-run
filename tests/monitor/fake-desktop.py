@@ -18,6 +18,10 @@ import urllib.request
 PORT, SCENE, TOKEN = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 WIDTH, HEIGHT = 400, 300
 SENT = []
+# What the service and TightVNC take, closed and the last time open (0.4.2).
+OWN_USE = {"service": {"memory_bytes": 12 << 20, "cpu_cores": 0.01}, "remote": {"memory_bytes": 9 << 20, "cpu_cores": 0.0},
+           "screens_open": 0, "last_screen": {"ended_at": 1, "secs": 100, "memory_bytes": 40 << 20, "cpu_cores": 0.31,
+                                              "cpu_cores_peak": 0.62, "sent_bytes": 100 * (80 << 10)}}
 STATE = ["ready"]
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
@@ -133,7 +137,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except urllib.error.HTTPError as e:
             return self.send_error(e.code)
         if self.path == "/health":
-            data = json.dumps({**json.loads(data), "desktop": True, "desktop_state": STATE[0]}).encode()
+            data = json.dumps({**json.loads(data), "desktop": True, "desktop_state": STATE[0],
+                               "own_use": OWN_USE}).encode()
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))

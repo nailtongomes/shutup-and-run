@@ -99,10 +99,15 @@ fn pick(from: &Value, keys: &[&str]) -> Value {
     Value::Object(out)
 }
 
-const MACHINE: [&str; 10] = [
+const MACHINE: [&str; 15] = [
     "profile",
+    "os",
     "cpus",
     "load1",
+    "cpu_busy_cores",
+    "network_bytes_per_sec",
+    "max_job_cpus",
+    "max_job_memory_bytes",
     "memory_total_bytes",
     "memory_available_bytes",
     "min_free_memory_bytes",
@@ -111,6 +116,26 @@ const MACHINE: [&str; 10] = [
     "shortage",
     "last_cleanup",
 ];
+
+/// What the server's own service, and the program that shows its desktop,
+/// take (0.4.2): figures only, field by field.
+fn own_use(health: &Value) -> Value {
+    let own = &health["own_use"];
+    if !own.is_object() {
+        return Value::Null;
+    }
+    let figures = |of: &Value, keys: &[&str]| of.is_object().then(|| pick(of, keys));
+    let used = ["memory_bytes", "cpu_cores"];
+    json!({
+        "service": figures(&own["service"], &used),
+        "remote": figures(&own["remote"], &used),
+        "screens_open": own["screens_open"].as_u64(),
+        "last_screen": figures(
+            &own["last_screen"],
+            &["ended_at", "secs", "memory_bytes", "cpu_cores", "cpu_cores_peak", "sent_bytes"],
+        ),
+    })
+}
 
 /// The columns of `running.rows` and `ended.rows`.
 pub const RUNNING_COLUMNS: [&str; 8] = [
@@ -221,6 +246,8 @@ fn ended_summary(rows: &[Value]) -> Value {
     let started: Vec<i64> = all.iter().filter_map(|r| r[started].as_i64()).collect();
     json!({
         "jobs": all.len(),
+        // 0.4.2: with what they used. The others ended before a reading.
+        "measured": numbers(&all, peak).len(),
         "from": started.iter().min(),
         "to": started.iter().max(),
         "reasons": reasons(&all),
@@ -372,6 +399,7 @@ pub fn server(p: &Pseudo, s: &Value, ended: Option<&Value>) -> Value {
                 &["status", "draining", "upgrading", "mode", "slots_total", "slots_used", "slots_free", "repeats", "repeats_waiting"],
             );
             h["machine"] = pick(&health["machine"], &MACHINE);
+            h["own_use"] = own_use(health);
             h
         }),
         "metrics": metrics.is_object().then_some(metrics_out),
@@ -514,13 +542,14 @@ pub fn observation(
 }
 
 /// For whoever reads it: what it is and where to look.
-pub const ABOUT: [&str; 13] = [
+pub const ABOUT: [&str; 14] = [
     "shutup-and-run web panel: a daily snapshot for diagnosis, made from what the panel already reads of its servers (/health, /metrics, /v1/jobs) and relays (/pcs). Times are Unix seconds (UTC); sizes are bytes.",
     "Servers, relays and images are pseudonyms (s-, r-, i-, f-), stable from day to day until the owner rotates the key. f- is an image without its tag: one robot across its versions; i- changes with the version.",
     "servers[].ended.rows are the newest ended jobs (columns in ended.columns); ended.summary has them counted by reason, and duration and memory peak as p50/p90/max, also by family.",
     "Ended reasons (0.3.0), with the next step: exited with exit_code 0 is a success; exited with another code is the job's own failure (its log, on the panel, says why); timeout_kill ran past its timeout_secs (stuck, or a timeout too short for the image now); oom_killed used all its memory limit (more memory, or a lighter job); start_failed ran no container (an image not prepared, Docker); interrupted: the server, Docker or the machine stopped under it, and it is not run again; launcher_kill was cancelled on request (the monitor, a client's link, DELETE /v1/jobs).",
     "Regressions: compare a family's reasons, durations and memory peaks before and after a version change (servers[].version, ended.rows by started_at); look for more timeout_kill, oom_killed, interrupted or exited with a non-zero exit_code.",
-    "Capacity: health.slots_* and history (one point per reading: slots and memory); metrics.refusals by reason (no_slots, memory_committed, concurrency_key_busy...) say when work was turned away; machine.shortage says what holds a push now.",
+    "Capacity: health.slots_* and history (one point per reading: slots and memory); metrics.refusals by reason (no_slots, memory_committed, concurrency_key_busy...) say when work was turned away; machine.shortage says what holds a push now. machine.os windows is a Windows server: its jobs are scripts, it has no load, and machine.cpu_busy_cores is the processors in use (0.4.2).",
+    "What the service itself takes (0.4.2): health.own_use.service, and own_use.remote for the program that shows a Windows server's desktop (TightVNC), in memory and cores; last_screen is the most both held, and what they took, the last time the desktop was open. ended.summary.measured is how many of the jobs have figures of use: the rest ended before the first reading.",
     "Images: metrics.pulls/pull_secs and starts/start_secs are counts and seconds since the server's process started; prepare_failures counts failed image pulls.",
     "Relays: PCs counted by state, their versions, streams and bytes; down is a PC seen before that is neither connected nor waiting.",
     "panel: client links counted by state (live, paused, removed, expired) and permission, and the access log's last 24 hours counted by what was done.",
@@ -594,7 +623,9 @@ mod tests {
             "code": null, "stopped": false, "checked_at": 100, "ok_at": 100, "failing_since": null,
             "health": {"status": "ok", "version": "0.2.58", "draining": false, "mode": "jobs",
                 "slots_total": 4, "slots_used": 1, "slots_free": 3,
-                "machine": {"profile": "server", "cpus": 8, "hostname": "acme-vm-01"}},
+                "machine": {"profile": "server", "cpus": 8, "hostname": "acme-vm-01", "os": "windows", "cpu_busy_cores": 0.5},
+                "own_use": {"service": {"memory_bytes": 9, "cpu_cores": 0.01, "path": "acme"}, "remote": null, "screens_open": 0,
+                    "last_screen": {"secs": 60, "memory_bytes": 40, "user": "acme"}}},
             "metrics": {"refusals": {"no_slots": 2.0}, "ended": {"exited": 3.0},
                 "images": {"ghcr.io/acme/robot:1": 99.0}, "prepare_failures": 0.0,
                 "pulls": 1.0, "pull_secs": 3.0, "starts": 4.0, "start_secs": 2.0},
@@ -632,10 +663,17 @@ mod tests {
         assert_eq!(out["version"], "0.2.58");
         assert_eq!(out["answers"], true);
         assert_eq!(out["health"]["machine"]["cpus"], 8);
+        assert_eq!(out["health"]["machine"]["os"], "windows");
+        assert_eq!(out["health"]["machine"]["cpu_busy_cores"], 0.5);
+        let own = &out["health"]["own_use"];
+        assert_eq!(own["service"]["memory_bytes"], 9);
+        assert_eq!(own["last_screen"]["memory_bytes"], 40);
+        assert!(own["remote"].is_null());
         assert_eq!(out["metrics"]["images_prepared"], 1);
         assert_eq!(out["running"]["rows"].as_array().unwrap().len(), 1);
         let summary = &out["ended"]["summary"];
         assert_eq!(summary["jobs"], 2);
+        assert_eq!(summary["measured"], 2);
         assert_eq!(summary["reasons"]["timeout_kill"], 1);
         assert_eq!(summary["oom_killed"], 1);
         assert_eq!(summary["duration_secs"]["max"], 900.0);
