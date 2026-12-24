@@ -277,6 +277,7 @@
       <label><span data-t="ns_id"></span><input name="id" required maxlength="40" placeholder="vm-3" autocomplete="off" spellcheck="false"></label>
       <label class="choice"><input type="checkbox" name="windows"> <span data-t="ns_windows"></span></label>
       <label class="choice" id="ns-desktop" hidden><input type="checkbox" name="desktop"> <span data-t="ns_desktop"></span></label>
+      <label id="ns-scripts" hidden><span data-t="ns_scripts"></span><input name="scripts" class="mono" maxlength="240" placeholder="C:\robos\scripts" autocomplete="off" spellcheck="false"></label>
       <label><span id="ns-allow"></span><input name="allowlist" maxlength="2000" placeholder="ghcr.io/you/worker" autocomplete="off" spellcheck="false"></label>
     </div>
     <div id="ns-out" hidden>
@@ -314,6 +315,12 @@
       </form>
     </details>
   </div>
+  <details id="scripts-own">
+    <summary data-t="scripts_own"></summary>
+    <label><span data-t="scripts_own_path"></span><input id="scripts-own-path" class="mono" maxlength="240" autocomplete="off" spellcheck="false" placeholder="C:\robos\scripts"></label>
+    <p class="muted small" id="scripts-own-note"></p>
+    <div class="row"><input id="scripts-own-line" class="mono" readonly><button type="button" id="scripts-own-copy" disabled></button></div>
+  </details>
   <form id="scripts-form" hidden>
     <p><strong id="scripts-chosen" class="mono"></strong></p>
     <label><span data-t="scripts_args"></span><input name="args" class="mono" maxlength="4000" autocomplete="off" spellcheck="false"></label>

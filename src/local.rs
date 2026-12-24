@@ -135,6 +135,22 @@ pub fn folder(text: &str) -> Result<PathBuf, String> {
     }))
 }
 
+/// The same, for a line pasted in PowerShell inside quotes: a Windows path
+/// with nothing in it that could end the quote. The monitor may be on Linux.
+pub fn quotable_folder(text: &str) -> Result<String, String> {
+    folder(text)?;
+    let text = text.trim().trim_end_matches(['\\', '/']);
+    let plain = |c: char| c.is_alphanumeric() || " ._-()\\/".contains(c);
+    match text.split_once(':') {
+        Some((drive, below)) if drive.len() == 1 && below.chars().all(plain) => {
+            Ok(text.replace('/', "\\"))
+        }
+        _ => Err(format!(
+            "folder {text:?}: a full path as C:\\robos\\scripts, with letters, digits, spaces and ._-() only"
+        )),
+    }
+}
+
 /// The script's file, if it is one and is in the folder: what its path leads
 /// to is looked at, so a link that leads out of the folder is not in it.
 pub fn resolve(folder: &Path, script: &Script) -> Result<PathBuf, String> {

@@ -159,10 +159,12 @@ async function check(browser, lang, width) {
   await page.locator('#ns-form [name=windows]').check();
   assert.equal(await allow.textContent(), M.ns_allow_windows);
   assert(await page.locator('#ns-desktop').isVisible());
+  assert(await page.locator('#ns-scripts').isVisible());
   if (SHOTS) await page.screenshot({path:`${SHOTS}/new-${lang}-${width}.png`});
   await page.locator('#ns-form [name=windows]').uncheck();
   assert.equal(await allow.textContent(), M.ns_allow);
   assert.equal(await page.locator('#ns-desktop').isVisible(), false);
+  assert.equal(await page.locator('#ns-scripts').isVisible(), false);
   await context.close();
 }
 

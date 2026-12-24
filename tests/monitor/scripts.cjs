@@ -66,6 +66,17 @@ async function check(browser, lang, width) {
   await dialog.locator('[data-script-undo]').click();
   const [undo] = await Promise.all([page.waitForRequest('**/api/scripts/undo'), page.locator('dialog.ask button[type=submit]').click()]);
   assert.deepEqual(undo.postDataJSON(), { name: 'rpa-server', image: 'local:update.bat' });
+  // Another folder: the line for that machine, never a request; remembered.
+  await dialog.locator('#scripts-own summary').click();
+  const path = dialog.locator('#scripts-own-path'), line = dialog.locator('#scripts-own-line');
+  for (const bad of ['C:/', 'robos', 'C:/a"; calc', 'C:/a/$x', 'C:/a/../b']) {
+    await path.fill(bad);
+    assert.equal(await line.inputValue(), '', bad);
+    assert(await dialog.locator('#scripts-own-copy').isDisabled(), bad);
+  }
+  await path.fill('d:/robôs/meus scripts/');
+  assert.equal(await line.inputValue(), 'shutup-and-run config set local_scripts "d:\\robôs\\meus scripts" --apply');
+  assert.equal(await page.evaluate(() => localStorage.getItem('monitor.scripts_folder')), 'd:\\robôs\\meus scripts');
   await dialog.locator('#scripts-search').fill('close');
   assert.equal(await dialog.locator('[data-script-run]').count(), 1);
   await dialog.locator('[data-script-run]').click();

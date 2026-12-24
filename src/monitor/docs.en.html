@@ -164,7 +164,7 @@ curl -sk -H "Authorization: Bearer $TOKEN" "$S/v1/jobs/ID?logs=true"</code></pre
 <p><b>Templates</b>: "Save as…" keeps the request, the count and the server under a name; "Load" puts them back. Write secrets as <code>{{kv.NAME}}</code>, not their value, so a template keeps none. A task of this PC comes with its secrets as <code>{{kv.NAME}}</code> already, and the page says which are not in Values yet.</p>
 
 <h2 id="scripts">Scripts of a Windows server (0.3.16)</h2>
-<p>A Windows server that has a folder of scripts gets a <b>Scripts</b> button on its card. The folder is named only at the machine itself: <code>shutup-and-run config set local_scripts C:\robos\scripts --apply</code>.</p>
+<p>A Windows server that has a folder of scripts gets a <b>Scripts</b> button on its card. The folder is any you choose: name it in <b>+ New server</b>, or in <b>Scripts</b> &gt; <b>Use another folder</b>, which makes the line to run on the machine itself. It changes only there.</p>
 <ul>
   <li><b>Run…</b>: the arguments, a time limit and which servers. Each one shows its own result and its log.</li>
   <li><b>Save command</b>: keeps the script, arguments, servers and a note in this monitor.</li>

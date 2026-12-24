@@ -70,6 +70,9 @@
 # logon task shutup-and-run-server, and checks /health. Run it again to
 # update or to restart on a changed config: it ends the server, and the
 # scripts running then are reported `interrupted`.
+# To run the scripts this machine already has (0.3.16), add
+# $env:SHUTUP_AND_RUN_LOCAL_SCRIPTS = "C:\robos\scripts": your own folder, made
+# if it is not there. The same line on a server already here changes it.
 # To open this machine's desktop from the owner's web panel (0.3.12), add
 # $env:SHUTUP_AND_RUN_DESKTOP = "1": it installs TightVNC as a service that
 # only this machine itself reaches (127.0.0.1:5900), with a password of its
@@ -350,6 +353,13 @@ function Install-Server {
         if ($LASTEXITCODE -ne 0) { throw "SHUTUP_AND_RUN_REACH was refused: shutup-and-run config set reach exited $LASTEXITCODE" }
     }
 
+    # The owner's own folder of scripts, read by the .exe too.
+    if ($env:SHUTUP_AND_RUN_LOCAL_SCRIPTS) {
+        & $Exe config set local_scripts $env:SHUTUP_AND_RUN_LOCAL_SCRIPTS | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "SHUTUP_AND_RUN_LOCAL_SCRIPTS was refused: shutup-and-run config set local_scripts exited $LASTEXITCODE" }
+        New-Item -ItemType Directory -Force -Path $env:SHUTUP_AND_RUN_LOCAL_SCRIPTS | Out-Null
+    }
+
     if ($env:SHUTUP_AND_RUN_DESKTOP -eq "1") { Install-Desktop }
 
     # At the logon of this user, under a console host with no window, as the
@@ -391,6 +401,7 @@ function Install-Server {
     Write-Host "  token:         shutup-and-run config get token --reveal"
     Write-Host "  config:        $ServerConfig"
     Write-Host "  allowlist:     $($Cfg.allowlist -join ' ')"
+    if ($Cfg.local_scripts) { Write-Host "  own scripts:   $($Cfg.local_scripts)" }
     Write-Host "  health:        $Health"
     Write-Host "  status page:   $Local/  (admin / shutup-and-run config get admin_password --reveal)"
     if ($env:SHUTUP_AND_RUN_DESKTOP -eq "1") { Show-Desktop }
@@ -399,7 +410,7 @@ function Install-Server {
     if (-not $Cfg.reach) {
         Write-Host "To reach it from elsewhere, run this again with the line of your monitor's + New server."
     }
-    if ($Placeholder) {
+    if ($Placeholder -and -not $Cfg.local_scripts) {
         Write-Host ""
         Write-Host "WARNING: SHUTUP_AND_RUN_ALLOWLIST was not set. The allowlist is the placeholder"
         Write-Host "  https://scripts.example.com/rpa/, which is not yours. No job of yours will start"
@@ -417,6 +428,9 @@ if ($env:SHUTUP_AND_RUN_DESKTOP -eq "1" -and -not $Server) {
 }
 if (($env:SHUTUP_AND_RUN_REACH -or $env:SHUTUP_AND_RUN_API_TOKEN) -and -not $Server) {
     throw "SHUTUP_AND_RUN_REACH and SHUTUP_AND_RUN_API_TOKEN go with SHUTUP_AND_RUN_PROFILE=server"
+}
+if ($env:SHUTUP_AND_RUN_LOCAL_SCRIPTS -and -not $Server) {
+    throw "SHUTUP_AND_RUN_LOCAL_SCRIPTS goes with SHUTUP_AND_RUN_PROFILE=server"
 }
 if ($Server -and $env:SHUTUP_AND_RUN_POLL_URL) {
     throw "SHUTUP_AND_RUN_POLL_URL is not for a server: it takes pushes only (POST /v1/jobs)"

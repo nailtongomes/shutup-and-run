@@ -643,7 +643,7 @@ Scripts that already live on the VM can be run from the monitor, or by the API, 
 shutup-and-run config set local_scripts C:\robos\scripts --apply
 ```
 
-- **Off until you set it, and set only there.** No request, page or link names the folder or changes it. It is a folder's full path: not a drive's root, not a network share. The user the server runs as must be able to read it.
+- **Off until you set it, and set only there.** Any folder of yours: the install line takes it too (`$env:SHUTUP_AND_RUN_LOCAL_SCRIPTS`, which the monitor's **+ New server** fills in, and which makes the folder), and **Scripts** > **Use another folder** in the monitor writes the line above with your path. No request changes it. It is a folder's full path: not a drive's root, not a network share. The user the server runs as must be able to read it.
 - **A job names a script in it:** `"image": "local:finance/close month.py"`, with `/` between folders, plus `command`, `env`, `timeout_secs` and the rest as always. The name takes letters, digits, spaces, `.`, `_`, `-` and parentheses. Nothing outside the folder runs, not through `..` and not through a link. Without `local_scripts` it is `403`; a script that is not there is `409` `IMAGE_NOT_PRESENT`.
 - **It runs in its own folder, as it is now.** Nothing is copied or fetched, so an edit made on the VM is what the next job runs. The cleanup never deletes these files. Everything else is as above: the Job Object, the log, the time limit, a cancel that ends what it started, the history, `repeat`.
 - **The list** is `GET /v1/scripts`: up to 500 scripts, three folders deep, with size and date. Links, folders that start with `.` or `_`, `node_modules` and Python virtual environments are left out.

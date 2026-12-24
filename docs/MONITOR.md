@@ -34,7 +34,7 @@ What each part reads and writes, and its security: [SERVER.md](SERVER.md#watchin
 
 ## Scripts of a Windows server
 
-On a Windows server that named a folder of its own scripts ([SERVER.md](SERVER.md#the-machines-own-scripts-0316)), **Scripts** on its card lists them with date and size (0.3.16).
+On a Windows server that named a folder of its own scripts ([SERVER.md](SERVER.md#the-machines-own-scripts-0316)), **Scripts** on its card lists them with date and size (0.3.16). The folder is any you choose: **Use another folder** makes the line to run on that machine, and this browser remembers the path for the next one.
 
 - **Run…** asks for the arguments, a time limit and the servers. Tick several to run the same script on each; every one shows its own result and its log.
 - **Save command** keeps the script, arguments, servers and a note under a name, in this monitor. It is under **Saved commands** the next time, on any of those servers.
