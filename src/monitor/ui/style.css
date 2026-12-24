@@ -516,6 +516,7 @@
   table.scripts {
     width: 100%;
     & td { overflow-wrap: anywhere; white-space: normal; }
+    & .link { font-weight: 400; text-align: left; white-space: normal; &.ok { color: var(--ok); } &.bad { color: var(--bad); } &.warn { color: var(--warn); } &.muted { color: var(--muted); } }
     & td:last-child { width: 1%; text-align: right; & button { white-space: nowrap; } }
     @media (min-width: 641px) { & td:last-child { white-space: nowrap; } }
   }

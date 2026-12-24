@@ -1877,7 +1877,33 @@ to the folder decides what runs. That is why it is off, set only at the machine,
 and one folder. The job's history keeps the script's name, not its content: two
 runs of one name may be two versions.
 
-**A download never invents trust.** A script gets into the folder only from an
-address the machine already accepts, so the token cannot plant content of its own.
-Sending the file itself from the page was refused for that reason. One version is
+**A download never invents trust** (until 0.3.17, below). A script got into the
+folder only from an address the machine already accepted, so the token could not
+plant content of its own. Sending the file itself from the page was refused for that reason. One version is
 kept, not a history: the owner's repository of scripts is the history.
+
+## A script is downloaded to the folder from any address (0.3.17)
+
+**Context.** Each new address had to be added to each VM's allowlist, at the VM, before
+the monitor could download a script from it: the visit the download was made to spare.
+
+**Decision.** The owner lifted the rule for `POST /v1/scripts/fetch` alone. The monitor
+asks for a confirmation naming the address and the servers, and warns when it is
+`http://`. The allowlist still holds for a job's `image`, which a program sends.
+
+**What it costs.** On a server with `local_scripts` set, whoever holds the token can now
+put any script there and run it. The server cannot tell the monitor from another holder,
+so a token of such a server is as good as a seat at the machine. The key stays off by
+default and is set at the machine only.
+
+## Main does not test again what the pull request tested (0.3.17)
+
+**Context.** A merge ran the whole of `ci.yml` a second time on files that had just
+passed it, and the release waited about eight minutes more for it.
+
+**Decision.** The first job of `ci.yml` on `main` asks GitHub whether the pull request's
+last commit has the same tree, already held the commit `main` was on, and passed. Only
+then are the other jobs skipped, and the run ends in success, which `wait-ci.sh` reads
+as before. Anything else, an answer that does not come included, runs everything.
+
+**What it costs.** A test that fails one time in many has one chance to show it, not two.

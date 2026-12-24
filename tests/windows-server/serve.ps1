@@ -165,8 +165,8 @@ try {
   Ended $job.Json.id | Out-Null
   $undone = Api POST "/v1/scripts/undo" @{ image = "local:where.py" }
   if ($busy.Json.code -eq "SCRIPT_IN_USE" -and $undone.Status -eq 200 -and (Get-Content -Raw (Join-Path $own "where.py")) -eq $before) { Pass "undo waits for the job, then the version before is back" } else { Bad "undo: $($busy.Status) then $($undone.Status) $($undone.Json | ConvertTo-Json -Compress)" }
-  $refused = @((Api POST "/v1/scripts/fetch" @{ url = "http://127.0.0.1:$filesPort/elsewhere/where.py" }).Status, (Api POST "/v1/scripts/fetch" @{ url = $where; image = "local:out/where.py" }).Status) -join " "
-  if ($refused -eq "403 409" -and -not (Test-Path (Join-Path $work "where.py"))) { Pass "no fetch from off the allowlist, nor through a junction" } else { Bad "the refused fetches: $refused" }
+  $refused = @((Api POST "/v1/scripts/fetch" @{ url = "ftp://127.0.0.1:$filesPort/elsewhere/where.py" }).Status, (Api POST "/v1/scripts/fetch" @{ url = $where; image = "local:out/where.py" }).Status) -join " "
+  if ($refused -eq "400 409" -and -not (Test-Path (Join-Path $work "where.py"))) { Pass "no fetch but from http or https, nor through a junction" } else { Bad "the refused fetches: $refused" }
 
   $doctor = (& $Exe doctor --json) -join "`n"
   if ($doctor -match '"python"' -and $doctor -notmatch '"wsl"') { Pass "the doctor runs here and checks Python" } else { Bad "doctor: $doctor" }

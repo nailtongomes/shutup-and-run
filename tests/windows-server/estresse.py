@@ -450,7 +450,7 @@ class Bench:
         bad = ["local:../fora.py", "local:..\\fora.py", "local:" + self.work.replace("\\", "/") + "/fora.py", "local:.previous/pasta.py", "local:pasta.py::$DATA", "local:pasta.py.", "local:PASTA~1.PY ", "local:con.py/../fora.py"]
         got = [self.api("POST", "/v1/jobs", {"image": i})[0] for i in bad] + [self.api("POST", fetch, {"url": self.base + "ok.py", "image": i})[0] for i in bad]
         self.rule(set(got) == {400}, "nada fora da pasta roda nem é gravado", got)
-        self.rule(self.api("POST", fetch, {"url": "https://fora.example/rpa/ok.py"})[0] == 403, "um endereço fora da lista não é baixado")
+        self.rule(self.api("POST", fetch, {"url": "ftp://fora.example/rpa/ok.py"})[0] == 400, "um endereço que não é http nem https não é baixado")
         for job in (self.api("GET", "/v1/jobs?state=running")[1] or {}).get("jobs", []):
             self.api("DELETE", f"/v1/jobs/{job['id']}")
 

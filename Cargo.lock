@@ -1681,6 +1681,7 @@ dependencies = [
  "hyper-util",
  "jsonschema",
  "libc",
+ "percent-encoding",
  "reqwest",
  "ring",
  "rusqlite",

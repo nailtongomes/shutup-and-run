@@ -2,7 +2,8 @@ name: ci
 
 # One run a commit: a branch's work runs in its pull request (on the merge
 # with main; one that conflicts with main does not run until it is solved),
-# and main runs on its own push, which release.yml waits for. A branch
+# and main runs on its own push, which release.yml waits for (it tests only
+# what the pull request's run did not: job `tested`). A branch
 # without a pull request: "Run workflow".
 #
 # Each binary is built once, in a build-* job, and the tests take it from
@@ -23,7 +24,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A merge whose files are, one by one, those its pull request's run passed
+  # with is not tested twice: main's run ends here, and release.yml, which
+  # waits for it, publishes sooner (0.3.17). Anything in doubt is tested.
+  tested:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      already: ${{ steps.look.outputs.already }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - id: look
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-tested.sh "${GITHUB_SHA}" | tee -a "${GITHUB_OUTPUT}"
+
   check:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -60,6 +83,8 @@ jobs:
           command: check advisories licenses bans sources
 
   build-linux:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -72,6 +97,8 @@ jobs:
           retention-days: 7
 
   build-windows:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -89,6 +116,8 @@ jobs:
   # Ampere, AWS Graviton; 0.2.45). Each is installed by install.sh from a
   # local release and smoked, pushed and polled tasks included.
   build-musl:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -130,6 +159,8 @@ jobs:
           retention-days: 7
 
   windows-tests:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -870,6 +901,8 @@ jobs:
   # aarch64 binary is the release's asset; the x86_64 one runs Termux's
   # files and Android's libc in termux/termux-docker for the test.
   android:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -896,6 +929,8 @@ jobs:
           retention-days: 7
 
   android-termux:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

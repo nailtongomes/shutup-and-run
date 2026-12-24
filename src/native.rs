@@ -87,6 +87,20 @@ fn bad(why: &str) -> String {
     format!("the script's address is invalid: {why}")
 }
 
+/// The address without its `#sha256=HEX`, and that pin.
+fn pinned(raw: &str) -> Result<(&str, Option<String>), String> {
+    let Some((address, fragment)) = raw.split_once('#') else {
+        return Ok((raw, None));
+    };
+    let hex = fragment
+        .strip_prefix("sha256=")
+        .ok_or_else(|| bad("the only part after # is sha256=HEX"))?;
+    if hex.len() != 64 || !hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+        return Err(bad("sha256= takes 64 lowercase hex characters"));
+    }
+    Ok((address, Some(hex.to_string())))
+}
+
 /// `https://HOST[:PORT]/PATH/NAME.EXT[#sha256=HEX]`, or `http://` to a
 /// loopback host. Each path segment is letters, digits, `.`, `_`, `-` or
 /// `~`; no query, no login, no `..`, no percent sign.
@@ -94,22 +108,7 @@ pub fn parse(raw: &str) -> Result<ScriptUrl, String> {
     if raw.is_empty() || raw.len() > 512 {
         return Err(bad("it is empty or longer than 512 characters"));
     }
-    let (address, fragment) = match raw.split_once('#') {
-        Some((address, fragment)) => (address, Some(fragment)),
-        None => (raw, None),
-    };
-    let sha256 = match fragment {
-        None => None,
-        Some(fragment) => {
-            let hex = fragment
-                .strip_prefix("sha256=")
-                .ok_or_else(|| bad("the only part after # is sha256=HEX"))?;
-            if hex.len() != 64 || !hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
-                return Err(bad("sha256= takes 64 lowercase hex characters"));
-            }
-            Some(hex.to_string())
-        }
-    };
+    let (address, sha256) = pinned(raw)?;
     if address
         .chars()
         .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '%' | '?' | '@'))
@@ -163,6 +162,57 @@ pub fn parse(raw: &str) -> Result<ScriptUrl, String> {
         segments,
         extension,
     })
+}
+
+/// An address a person gives for one download to the machine's own folder
+/// (0.3.17): any `http` or `https` one, a query included, and never one with
+/// a login in it. Nothing of it becomes a path: the name is checked apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnyUrl {
+    url: reqwest::Url,
+    sha256: Option<String>,
+}
+
+impl AnyUrl {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let raw = raw.trim();
+        if raw.is_empty() || raw.len() > 2048 || raw.chars().any(|c| c.is_control() || c == ' ') {
+            return Err(bad("it is empty, has a space or is over 2048 characters"));
+        }
+        let (address, sha256) = pinned(raw)?;
+        let url = reqwest::Url::parse(address).map_err(|_| bad("it is not a URL"))?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err(bad("https:// or http://, and a host"));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(bad("no login in it"));
+        }
+        Ok(Self { url, sha256 })
+    }
+
+    /// The last part of its path, which may be a script's name.
+    pub fn file(&self) -> String {
+        let last = self.url.path().rsplit('/').next().unwrap_or_default();
+        percent_encoding::percent_decode_str(last)
+            .decode_utf8_lossy()
+            .into_owned()
+    }
+
+    /// For a log line: no query, which may be a signature or a token.
+    pub fn shown(&self) -> String {
+        let mut url = self.url.clone();
+        url.set_query(None);
+        url.to_string()
+    }
+}
+
+/// What the address answered is a web page: the page about a script (a
+/// repository's, a login's), not the script.
+pub fn is_web_page(body: &[u8]) -> bool {
+    let start = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
+    let start = String::from_utf8_lossy(&start[..start.len().min(512)]).to_ascii_lowercase();
+    let start = start.trim_start();
+    start.starts_with("<!doctype html") || start.starts_with("<html")
 }
 
 /// An allowlist entry of a Windows server: a script's address, or a folder
@@ -316,7 +366,7 @@ enum Broken {
 
 async fn read_body(
     mut response: reqwest::Response,
-    script: &ScriptUrl,
+    pin: Option<&str>,
     progress: &Progress<'_>,
 ) -> Result<Vec<u8>, Broken> {
     let total = response.content_length().unwrap_or(0);
@@ -341,9 +391,9 @@ async fn read_body(
             Err(err) => return Err(Broken::Cut(err.without_url().to_string())),
         }
     }
-    if let Some(pin) = &script.sha256 {
+    if let Some(pin) = pin {
         let got = sha256_hex(&body);
-        if &got != pin {
+        if got != pin {
             return Err(Broken::Refused(format!(
                 "the script fetched has sha256 {got}, not the {pin} its address pins"
             )));
@@ -360,16 +410,16 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// The script an address answers now, whole, for the machine's own folder.
-pub(crate) async fn download(script: &ScriptUrl) -> Result<Vec<u8>, String> {
+pub(crate) async fn download(script: &AnyUrl) -> Result<Vec<u8>, String> {
     let response = fetcher()?
-        .get(&script.url)
+        .get(script.url.clone())
         .send()
         .await
         .map_err(|err| err.without_url().to_string())?;
     if !response.status().is_success() {
         return Err(format!("the address answered {}", response.status()));
     }
-    let body = read_body(response, script, &|_, _| {})
+    let body = read_body(response, script.sha256.as_deref(), &|_, _| {})
         .await
         .map_err(|err| {
             let (Broken::Cut(why) | Broken::Refused(why)) = err;
@@ -377,6 +427,9 @@ pub(crate) async fn download(script: &ScriptUrl) -> Result<Vec<u8>, String> {
         })?;
     if body.is_empty() {
         return Err("the address answered an empty file".into());
+    }
+    if is_web_page(&body) {
+        return Err("the address answered a web page, not a script: on GitHub, use the address of its Raw button".into());
     }
     Ok(body)
 }
@@ -527,7 +580,7 @@ impl ProcessRuntime {
             etag: header(reqwest::header::ETAG),
             last_modified: header(reqwest::header::LAST_MODIFIED),
         };
-        let body = match read_body(response, script, progress).await {
+        let body = match read_body(response, script.sha256.as_deref(), progress).await {
             Ok(body) => body,
             Err(Broken::Cut(why)) => return fallback(why),
             Err(Broken::Refused(why)) => return Err(RuntimeError::new(why)),
@@ -1172,6 +1225,42 @@ mod tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_a_person_gives_is_any_one_but_a_login() {
+        for good in [
+            "https://scripts.example.com/rpa/x.py",
+            "http://192.0.2.7:8080/a%20b.bat?sig=a%2Fb&e=1",
+            "https://scripts.example.com/download?id=7",
+        ] {
+            assert!(AnyUrl::parse(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "x.py",
+            "C:/robos/x.py",
+            "file:///C:/robos/x.py",
+            "ftp://scripts.example.com/x.py",
+            "https://user:pass@scripts.example.com/x.py",
+            "https://scripts.example.com/x y.py",
+            "https://scripts.example.com/x.py#top",
+        ] {
+            assert!(AnyUrl::parse(bad).is_err(), "{bad}");
+        }
+        let signed = AnyUrl::parse("https://a.example/m%C3%AAs%201.py?sig=s3cret").unwrap();
+        assert_eq!(signed.file(), "mês 1.py");
+        assert!(!signed.shown().contains("s3cret"));
+    }
+
+    #[test]
+    fn a_web_page_is_not_a_script() {
+        for page in ["<!DOCTYPE html>", "\u{feff} \n<html lang=pt>"] {
+            assert!(is_web_page(page.as_bytes()), "{page}");
+        }
+        for script in ["print('<html>')", "@echo off", "MZ\u{0}"] {
+            assert!(!is_web_page(script.as_bytes()), "{script}");
+        }
+    }
 
     #[test]
     fn an_address_is_canonical_https_with_a_known_extension() {

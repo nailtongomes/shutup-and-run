@@ -19,13 +19,17 @@ async function check(browser, lang, width) {
     await route.fulfill({ response, json: snapshot });
   });
   const list = [['close month.py', 812], ['rpa/<img src=x>.bat', 40], ['update.bat', 2048]].map(([name, bytes]) =>
-    ({ image: 'local:' + name, name, bytes, modified_at: 1700000000, previous: name === 'update.bat' }));
+    ({ image: 'local:' + name, name, bytes, modified_at: 1700000000, previous: name === 'update.bat',
+      ...(name === 'update.bat' ? { last: { id: 'job-9', started_at: 1700000000, ended_at: 1700000060, exit_code: 2, reason: 'exited' } } : {}),
+      ...(name === 'close month.py' ? { last: { id: 'job-8', started_at: 1700000000, ended_at: null, exit_code: null, reason: null } } : {}) }));
   await page.route('**/api/scripts', route => route.fulfill({ json: { ok: true, status: 200,
     answer: { folder: 'C:\\robos\\scripts', scripts: list, skipped: 1, truncated: false } } }));
   const pushes = [];
+  let again = false;
   await page.route('**/api/push', route => {
     const body = route.request().postDataJSON();
     pushes.push(body);
+    if (again) return route.fulfill({ json: { ok: true, sent: 0, asked: 1, accepted: 0, jobs: [], first_problem: { status: 409, reason: 'script_running', error: 'x', running: 'job-8' } } });
     route.fulfill({ json: body.name === 'office-box'
       ? { ok: true, sent: 1, asked: 1, accepted: 0, jobs: [], first_problem: { status: 409, reason: 'image_not_present', error: 'image not present' } }
       : { ok: true, sent: 1, asked: 1, accepted: 1, jobs: [{ id: 'job-1', job_key: 'k' }] } });
@@ -42,6 +46,10 @@ async function check(browser, lang, width) {
   assert.equal(await dialog.locator('[data-script-run]').count(), 3);
   assert.equal(await dialog.locator('img').count(), 0, 'a name is text');
   assert.match(await dialog.locator('#scripts-folder').textContent(), /C:\\robos\\scripts.*1 /);
+  // Each one's newest run, a click from its log (0.3.17).
+  assert.match(await dialog.locator('#scripts-list [data-log="job-9"].bad').textContent(), /exit 2|saída 2|código 2/);
+  assert.match(await dialog.locator('#scripts-list [data-log="job-8"].warn').textContent(), /running|rodando/);
+  assert.equal(await dialog.locator('#scripts-list [data-log]').count(), 2);
   // A download to two servers, one line each; then Undo, where one is kept.
   const asked = [];
   await page.route('**/api/scripts/*', route => {
@@ -56,12 +64,19 @@ async function check(browser, lang, width) {
   await dialog.locator('#scripts-fetch-servers [value="office-box"]').check();
   await dialog.locator('#scripts-fetch-form [type=submit]').click();
   assert.match(await page.locator('dialog.ask').textContent(), /scripts\.example\.com/);
+  assert.doesNotMatch(await page.locator('dialog.ask').textContent(), /encryption|criptografia/);
   assert.equal(asked.length, 0);
   await page.locator('dialog.ask button[type=submit]').click();
   await dialog.locator('#scripts-results .ok').filter({ hasText: 'rpa/new.py' }).waitFor();
   await dialog.locator('#scripts-results .bad').filter({ hasText: 'a job is running it' }).waitFor();
   assert.deepEqual(asked.map(([, body]) => body.name).sort(), ['office-box', 'rpa-server']);
   assert.deepEqual(asked[0][1], { name: asked[0][1].name, url: 'https://scripts.example.com/rpa/new.py', image: 'local:rpa/new.py' });
+  // Plain http is said before it is sent; a cancel sends nothing.
+  await dialog.locator('[name=url]').fill('http://192.0.2.7/new.py');
+  await dialog.locator('#scripts-fetch-form [type=submit]').click();
+  assert.match(await page.locator('dialog.ask').textContent(), /encryption|criptografia/);
+  await page.locator('dialog.ask button:not([type=submit])').first().click();
+  assert.equal(asked.length, 2);
   assert.equal(await dialog.locator('[data-script-undo]').count(), 1);
   await dialog.locator('[data-script-undo]').click();
   const [undo] = await Promise.all([page.waitForRequest('**/api/scripts/undo'), page.locator('dialog.ask button[type=submit]').click()]);
@@ -102,10 +117,19 @@ async function check(browser, lang, width) {
   assert.deepEqual(pushes.map(p => p.name).sort(), ['office-box', 'rpa-server']);
   for (const push of pushes) {
     assert.equal(push.count, 1);
+    assert.equal(push.alone, true, 'one at a time unless asked otherwise');
     assert.deepEqual(push.request, { image: 'local:close month.py', timeout_secs: 300,
       command: ['--day', 'two words', 'say "hi"', 'C:\\a'], job_key: 'close_month.py-{run}' });
   }
 
+  // Already there: said, with the log of the one that runs. Then allowed.
+  again = true;
+  await dialog.locator('#scripts-form [type=submit]').click();
+  await ask.locator('button[type=submit]').click();
+  await row.nth(0).filter({ hasText: /already|já está/ }).waitFor();
+  assert.equal(await row.nth(0).locator('[data-log="job-8"]').count(), 1);
+  again = false;
+  await dialog.locator('[name=overlap]').check();
   // Saved by name, with its note and servers, and read back the same.
   await dialog.locator('#scripts-save').click();
   assert.match(await dialog.locator('#scripts-msg').textContent(), /name|nome/);
@@ -120,6 +144,7 @@ async function check(browser, lang, width) {
   await saved.locator('[data-script-saved]').click();
   assert.equal(await dialog.locator('[name=args]').inputValue(), `--day "two words" "say "'"'"hi"'"' C:\\a`);
   assert.equal(await dialog.locator('[name=minutes]').inputValue(), '5');
+  assert(await dialog.locator('[name=overlap]').isChecked());
   assert.equal(await dialog.locator('#scripts-servers :checked').count(), 2);
   // More options: the whole request, in the push form.
   await dialog.locator('#scripts-full').click();
