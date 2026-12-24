@@ -38,7 +38,7 @@ O CI instala o TightVNC pela linha no runner do Windows e confere `GET /v1/deskt
 
 ## 0.2.52: instalar o servidor Windows pela linha
 
-O roteiro para um agente de IA testar no Windows Sandbox, e o relatório a devolver: [RUNBOOK-SANDBOX.pt-BR.md](RUNBOOK-SANDBOX.pt-BR.md).
+O roteiro para um agente de IA testar no Windows Sandbox, e o relatório a devolver: [RUNBOOK-SANDBOX.pt-BR.md](RUNBOOK-SANDBOX.pt-BR.md). Para forçar uma VM Windows de teste até o limite: [RUNBOOK-ESTRESSE.pt-BR.md](RUNBOOK-ESTRESSE.pt-BR.md).
 
 O CI roda `install.ps1` com `SHUTUP_AND_RUN_PROFILE=server` no runner do Windows (a tarefa no logon, `/health` com o token dado, a allowlist, e a atualização que mantém o token e reinicia o processo). Numa VM de verdade:
 

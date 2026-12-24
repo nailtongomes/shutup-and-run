@@ -47,6 +47,6 @@ Os textos marcados com **(em inglês)** são a referência completa. Os outros e
 
 ## Para quem mexe no projeto
 
-[CONTRIBUTING.md](../CONTRIBUTING.md) · [AGENTS.md](../AGENTS.md) · [Decisões](DECISIONS.md) · [Versões](RELEASES.md) · [Teste manual](TESTING.pt-BR.md) · [Windows Sandbox](RUNBOOK-SANDBOX.pt-BR.md) · [Pendências no Windows](WINDOWS-PENDING.md)
+[CONTRIBUTING.md](../CONTRIBUTING.md) · [AGENTS.md](../AGENTS.md) · [Decisões](DECISIONS.md) · [Versões](RELEASES.md) · [Teste manual](TESTING.pt-BR.md) · [Windows Sandbox](RUNBOOK-SANDBOX.pt-BR.md) · [Estresse no Windows](RUNBOOK-ESTRESSE.pt-BR.md) · [Pendências no Windows](WINDOWS-PENDING.md)
 
 Histórico, sem atualização: [primeira passagem do projeto](history/HANDOFF.md) · [revisão de segurança de novembro de 2026](history/REVIEW-2026-11-11.md) · [plano para Windows e macOS](history/ROADMAP-windows-macos.md)

@@ -172,6 +172,14 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: ./tests/windows-server/serve.ps1 -Exe target\release\shutup-and-run.exe
+      # The short form of docs/RUNBOOK-ESTRESSE.pt-BR.md: a load on a server
+      # of its own, about a minute.
+      - name: a Windows server under load
+        shell: pwsh
+        timeout-minutes: 6
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/windows-server/estresse.py --exe target\release\shutup-and-run.exe --burst 100 --churn 15 --procs 30 --log-mib 50 --conns 100 --crashes 1
       # The hand-test scripts have no linter; at least they parse in Windows
       # PowerShell 5.1, the one every PC has.
       - name: the PowerShell test scripts parse

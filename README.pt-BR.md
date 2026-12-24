@@ -18,7 +18,7 @@
 | Quero | Vá para |
 | --- | --- |
 | Rodar robôs num servidor Linux meu | [Servidor Linux novo](docs/runbooks/servidor-linux.md) |
-| Rodar scripts numa VM Windows e abrir a tela dela no navegador | [VM Windows](docs/runbooks/vm-windows.md) |
+| Rodar scripts numa VM Windows, os que já estão nela também, e abrir a tela dela no navegador | [VM Windows](docs/runbooks/vm-windows.md) |
 | Repetir ou agendar um robô, ou corrigir um que já repete | [Publicar e repetir um robô](docs/runbooks/robo.md) |
 | Saber por que um robô falhou | [Um robô falhou](docs/runbooks/robo-falhou.md) |
 | Abrir tudo de qualquer lugar e dar um link ao cliente | [Painel web e link do cliente](docs/runbooks/painel-web.md) |
