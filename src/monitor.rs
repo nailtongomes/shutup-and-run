@@ -3049,7 +3049,6 @@ async fn ended_jobs(State(monitor): State<Arc<Monitor>>, Json(form): Json<EndedF
     relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
 }
 
-/// `POST /v1/drain`: pause new jobs, or take them again. Running ones finish.
 /// `POST /api/upgrade` (0.2.68): `POST /v1/upgrade` on the server, its
 /// own update to the newest release, after a confirmation. The server
 /// refuses while a job runs and says when it cannot update itself.
@@ -3073,6 +3072,7 @@ async fn upgrade_server(
     answer
 }
 
+/// `POST /v1/drain`: pause new jobs, or take them again. Running ones finish.
 async fn set_drain(State(monitor): State<Arc<Monitor>>, Json(form): Json<DrainForm>) -> Response {
     relay(
         &monitor,
@@ -3094,7 +3094,8 @@ shutup-and-run monitor [serve] [--port N] [--background]
     (resource_profile = server) through their API: slots, memory, disk,
     the running jobs, a button to cancel one, and a burst of jobs to push,
     from a request or a managed container of this PC. It talks to the
-    servers you add on the page and to nothing else. Ctrl+C stops it.
+    servers you add on the page and, once a day, to github.com for the
+    newest release (SHUTUP_AND_RUN_NO_RELEASE_CHECK=1: never). Ctrl+C stops it.
 
 shutup-and-run monitor web [--listen ADDRESS:PORT] [--dir DIR] [--trust LIST]
 shutup-and-run monitor web-credential [--dir DIR]
