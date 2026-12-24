@@ -1521,6 +1521,11 @@ impl Launcher {
             .collect())
     }
 
+    /// When a running script last printed (a Windows server, 0.3.17).
+    pub fn last_output_at(&self, id: &str) -> Option<i64> {
+        self.runtime.last_output_at(id)
+    }
+
     /// The jobs that ended last, newest first, at most `limit`.
     pub fn ended(&self, limit: usize) -> Result<Vec<crate::store::Unfinished>, LaunchError> {
         self.store.ended(limit).map_err(store_err)

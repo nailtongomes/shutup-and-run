@@ -61,6 +61,6 @@ O monitor num servidor seu, para abrir de qualquer lugar ([montagem](runbooks/pa
 - **Um link para acompanhar uma execução**: `{watch}` no env de um envio vira um link só daquela tarefa.
 - **Um link de análise**: um novo por dia, com contagens e pseudônimos, para uma ferramenta ou uma IA.
 
-Nos dois, **Observação** avisa cedo o que um servidor que ainda responde pode esconder (processador que nenhuma tarefa explica, disco acabando, imagem nunca vista), e **Segredos** mostra e copia, a pedido, cada Valor e o token de cada servidor.
+Nos dois, **Observação** avisa cedo o que um servidor que ainda responde pode esconder (processador que nenhuma tarefa explica, disco acabando, imagem nunca vista, script Windows que parou de escrever, VM que não voltaria de um reinício), e **Segredos** mostra e copia, a pedido, cada Valor e o token de cada servidor.
 
 As imagens vêm de uma cena inventada, `scripts/monitor-screenshots.sh`.

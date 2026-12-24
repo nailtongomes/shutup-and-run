@@ -10,6 +10,14 @@ Três listas, por tipo de máquina. Teste só a que você usa; o número no tít
 
 # Servidor Windows
 
+## 0.3.17: menos visitas à VM
+
+- [ ] `shutup-and-run doctor` diz a verdade sobre o logon automático (ligado e desligado) e sobre a suspensão (`powercfg /change standby-timeout-ac 30` e depois `0`).
+- [ ] Com uma atualização do Windows esperando reinício, **Observação** mostra o aviso; depois do reinício, ele some.
+- [ ] Um script que escreve uma linha e para numa janela aberta gera o aviso em 15 minutos.
+- [ ] O mesmo script pedido duas vezes na mesma VM: a segunda é recusada com o log da primeira; com a opção marcada, as duas rodam.
+- [ ] **Baixar um script para a pasta** com o endereço do botão **Raw** do GitHub, fora da lista de permitidos.
+
 ## 0.3.16: os scripts da própria VM
 
 - [ ] `config set local_scripts C:\robos\scripts --apply` e **Scripts** no cartão: a lista bate com a pasta.

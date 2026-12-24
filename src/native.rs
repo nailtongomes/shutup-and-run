@@ -635,9 +635,13 @@ pub fn spawn_exit_watcher(runtime: Arc<ProcessRuntime>, launcher: Arc<crate::lau
     });
 }
 
-/// The end of what a job printed, at most [`KEEP_OUTPUT`] bytes.
+/// The end of what a job printed, at most [`KEEP_OUTPUT`] bytes, and when it
+/// last printed (Unix seconds, 0 before the first byte).
 #[derive(Default)]
-struct Output(Mutex<std::collections::VecDeque<u8>>);
+struct Output(
+    Mutex<std::collections::VecDeque<u8>>,
+    std::sync::atomic::AtomicI64,
+);
 
 impl Output {
     fn push(&self, bytes: &[u8]) {
@@ -645,6 +649,14 @@ impl Output {
         kept.extend(bytes);
         let over = kept.len().saturating_sub(KEEP_OUTPUT);
         kept.drain(..over);
+        self.1.store(
+            crate::status::now_unix(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    fn last_at(&self) -> Option<i64> {
+        Some(self.1.load(std::sync::atomic::Ordering::Relaxed)).filter(|at| *at > 0)
     }
 
     fn tail(&self, max_bytes: usize) -> Vec<u8> {
@@ -854,6 +866,11 @@ impl Runtime for ProcessRuntime {
         let text = String::from_utf8_lossy(&output.tail(KEEP_OUTPUT)).into_owned();
         let all: Vec<&str> = text.lines().collect();
         Ok(all[all.len().saturating_sub(lines)..].join("\n"))
+    }
+
+    fn last_output_at(&self, id: &str) -> Option<i64> {
+        let jobs = self.jobs.lock().expect("jobs");
+        jobs.get(id).and_then(|run| run.output.last_at())
     }
 
     async fn output(&self, id: &str, max_bytes: usize) -> Result<Vec<u8>, RuntimeError> {
@@ -1396,9 +1413,11 @@ mod tests {
     #[test]
     fn a_job_keeps_the_end_of_what_it_printed_and_a_crash_leaves_no_file() {
         let output = Output::default();
+        assert_eq!(output.last_at(), None, "a script that prints nothing");
         output.fill(&vec![b'x'; 3 * KEEP_OUTPUT][..]);
         output.fill(&b"the end"[..]);
         assert_eq!(output.0.lock().unwrap().len(), KEEP_OUTPUT);
+        assert!((crate::status::now_unix() - output.last_at().unwrap()).abs() < 5);
         assert_eq!(output.tail(7), b"the end");
         assert_eq!(output.tail(usize::MAX).len(), KEEP_OUTPUT);
 

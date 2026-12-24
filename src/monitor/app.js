@@ -258,7 +258,7 @@ function jobFlags() {
   return flags;
 }
 const flagMark = (titles) => titles?.length
-  ? ` <span class="above-usual warn" title="${esc(titles.join(" · "))}">${esc(T.above_usual)}</span>` : "";
+  ? ` <span class="above-usual warn" title="${esc(titles.join(" · "))}">${esc(titles.length === 1 && titles[0] === codeTitle("OBSERVE_JOB_SILENT") ? titles[0] : T.above_usual)}</span>` : "";
 
 // Cards or one line per server; a phone starts with the list.
 const VIEWS = ["cards", "list"];

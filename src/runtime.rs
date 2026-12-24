@@ -122,6 +122,11 @@ pub trait Runtime: Send + Sync {
     async fn stats(&self, _id: &str) -> Result<Option<Stats>, RuntimeError> {
         Ok(None)
     }
+    /// When a running job last printed something, in Unix seconds. None: it
+    /// printed nothing yet, or this runtime does not see it (Docker).
+    fn last_output_at(&self, _id: &str) -> Option<i64> {
+        None
+    }
     /// What a stopped container wrote to its own layer (`SizeRw`), read
     /// just before it is removed. None where the daemon does not say.
     async fn disk_written(&self, _id: &str) -> Result<Option<u64>, RuntimeError> {
