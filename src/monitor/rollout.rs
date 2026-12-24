@@ -196,7 +196,7 @@ impl Monitor {
             return Found::Nothing;
         }
         if step.phase == Phase::Emptying {
-            if let Some(h) = step.paused_at.and_then(&after) {
+            if let Some(h) = step.paused_at.and_then(after) {
                 if h["draining"] == false {
                     return Found::Ended(Phase::Cancelled, Some("RESUMED".into()));
                 }
