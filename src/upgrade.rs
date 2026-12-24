@@ -16,7 +16,6 @@
 
 use std::process::{Command, ExitCode, Stdio};
 
-const REPO: &str = "nailtongomes/shutup-and-run";
 const SCRIPT_URL: &str =
     "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.sh";
 const WINDOWS_LINE: &str =
@@ -69,6 +68,14 @@ fn newer(latest: &str, this: &str) -> bool {
     }
 }
 
+/// Where GitHub answers with a redirect to the newest release.
+pub const LATEST_URL: &str = "https://github.com/nailtongomes/shutup-and-run/releases/latest";
+
+/// The newest release after this one that a redirect of `LATEST_URL` names.
+pub fn newer_release(location: &str) -> Option<String> {
+    tag_of(location).filter(|tag| newer(tag, env!("CARGO_PKG_VERSION")))
+}
+
 /// The newest release, asked of GitHub's redirect (no API, no token).
 fn latest() -> Result<String, String> {
     let out = Command::new("curl")
@@ -81,7 +88,7 @@ fn latest() -> Result<String, String> {
             "-w",
             "%{redirect_url}",
         ])
-        .arg(format!("https://github.com/{REPO}/releases/latest"))
+        .arg(LATEST_URL)
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     let url = String::from_utf8_lossy(&out.stdout);
@@ -324,35 +331,127 @@ impl Running {
             .map_err(|e| format!("systemd-run: {e}"))
     }
 
-    /// Waits for it, and says how it ended. One that goes well ends this
+    /// Waits for it, and says why it failed: one that goes well ends this
     /// process first. Blocking, `REMOTE_HOLD_SECS` at most on Windows.
     pub fn wait(self) -> String {
         match self.0 {
             Some(mut child) => match child.wait() {
-                Ok(status) => format!("{status}: journalctl -u {REMOTE_UNIT} says why"),
+                Ok(_) => linux_said(),
                 Err(e) => e.to_string(),
             },
             None => match windows::run().and_then(|()| windows::wait()) {
-                Ok(code) => format!("exit code {code}: {} says why", windows::log().display()),
+                Ok(_) => windows::said(),
                 Err(e) => e,
             },
         }
     }
 }
 
-/// A Windows server that starts while its update has not ended: it is the
-/// new release, or the one before, put back. How it ended when it failed, so
-/// that `/health` says so without anybody at the machine. Blocking.
+/// The last lines that say why, of what an update printed, for `/health`
+/// and the panel (0.3.15): nobody has to enter the machine to read them.
+/// Without what PowerShell and systemd put around them, the person's name in
+/// a path, or a line that speaks of a token.
+fn reason(text: &str) -> String {
+    const AROUND: &[&str] = &[
+        "At ",
+        "+ ",
+        "Started ",
+        "Starting ",
+        "Finished ",
+        "Running as unit",
+        "shutup-and-run-upgrade.service: ",
+    ];
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        let line = line.trim();
+        if line.is_empty()
+            || AROUND.iter().any(|start| line.starts_with(start))
+            || line.to_ascii_lowercase().contains("token")
+        {
+            continue;
+        }
+        lines.push(without_home(line));
+    }
+    let last = lines.split_off(lines.len().saturating_sub(3)).join(" · ");
+    let from = last.chars().count().saturating_sub(300);
+    last.chars().skip(from).collect()
+}
+
+/// `C:\Users\NAME\...` and `/home/NAME/...` without the name.
+fn without_home(line: &str) -> String {
+    let mut out = line.to_string();
+    for root in [r"\Users\", "/home/"] {
+        if let Some(at) = out.find(root).map(|i| i + root.len()) {
+            let end = out[at..].find(['\\', '/']).map_or(out.len(), |i| at + i);
+            out.replace_range(at..end, "...");
+        }
+    }
+    out
+}
+
+/// What systemd kept of the last update: from its start on.
+fn linux_journal() -> String {
+    let text = Command::new("journalctl")
+        .args(["-u", REMOTE_UNIT, "-o", "cat", "--no-pager", "-n", "200"])
+        .args(["--since", "-30min"])
+        .stdin(Stdio::null())
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default();
+    last_run(&text).to_string()
+}
+
+fn last_run(journal: &str) -> &str {
+    journal
+        .rfind("\nStarted ")
+        .map_or(journal, |at| &journal[at..])
+}
+
+fn linux_said() -> String {
+    reason(&linux_journal())
+}
+
+fn linux_active() -> bool {
+    Command::new("systemctl")
+        .args(["is-active", "--quiet", REMOTE_UNIT])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// A Linux server that starts while its update runs waits for its end, and
+/// says why when systemd marks it failed.
+fn linux_failed_since() -> Option<String> {
+    if linux_unavailable().is_some() || !linux_active() {
+        return None;
+    }
+    for _ in 0..REMOTE_HOLD_SECS / 2 {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if !linux_active() {
+            let journal = linux_journal();
+            return journal
+                .contains("Failed with result")
+                .then(|| reason(&journal));
+        }
+    }
+    Some("the update did not end in time".into())
+}
+
+/// A server that starts while its update has not ended: it is the new
+/// release, or the one before, put back. Why it failed, when it did, so that
+/// `/health` says so without anybody at the machine. Blocking.
 pub fn failed_since() -> Option<String> {
-    if !cfg!(windows) || !windows::pending() {
+    if !cfg!(windows) {
+        return linux_failed_since();
+    }
+    if !windows::pending() {
         return None;
     }
     match windows::wait() {
         Ok(code) if code == "0" => None,
-        Ok(code) => Some(format!(
-            "exit code {code}: {} says why",
-            windows::log().display()
-        )),
+        Ok(_) => Some(windows::said()),
         Err(e) => Some(e),
     }
 }
@@ -436,6 +535,11 @@ mod windows {
     /// What the last update printed. No secret: `install.ps1` prints none.
     pub fn log() -> PathBuf {
         dir().join("upgrade.log")
+    }
+
+    pub fn said() -> String {
+        let text = std::fs::read(log()).unwrap_or_default();
+        reason(&String::from_utf8_lossy(&text))
     }
 
     pub fn unavailable() -> Option<&'static str> {
@@ -616,6 +720,40 @@ mod tests {
         assert!(remote_unavailable(true, true, true, || false)
             .unwrap()
             .contains("systemd-run"));
+    }
+
+    #[test]
+    fn why_an_update_failed_is_its_last_lines_with_no_token_nor_name() {
+        // As install.ps1 left it on a Windows runner.
+        let windows = "installed C:\\ProgramData\\shutup-and-run\\shutup-and-run.exe\r\n\
+            the token is in C:\\Users\\Maria\\x\r\n\
+            putting back the previous C:\\Users\\Maria Silva\\a.exe\r\n\
+            started the previous version of the server again\r\n\
+            the server did not answer /health\r\n\
+            At C:\\Users\\Maria\\install.ps1:539 char:9\r\n\
+            + throw $why\r\n    + CategoryInfo          : OperationStopped\r\n\r\n";
+        assert_eq!(
+            reason(windows),
+            "putting back the previous C:\\Users\\...\\a.exe · started the previous version of the server again · the server did not answer /health"
+        );
+        let journal = "SHA256SUMS does not match\nshutup-and-run-upgrade.service: Failed with result 'exit-code'.\n\
+            Started shutup-and-run-upgrade.service.\ncurl: (6) Could not resolve host: github.com\n\
+            shutup-and-run-upgrade.service: Main process exited, code=exited, status=1/FAILURE\n";
+        assert_eq!(
+            reason(last_run(journal)),
+            "curl: (6) Could not resolve host: github.com"
+        );
+        assert_eq!(reason(""), "");
+        assert_eq!(reason(&"é".repeat(900)).chars().count(), 300);
+    }
+
+    #[test]
+    fn a_release_is_new_only_when_it_is_after_this_one() {
+        let at = |v: &str| LATEST_URL.replace("latest", &format!("tag/v{v}"));
+        assert_eq!(newer_release(&at("99.0.1")).as_deref(), Some("99.0.1"));
+        assert_eq!(newer_release(&at(env!("CARGO_PKG_VERSION"))), None);
+        assert_eq!(newer_release(&at("0.1.0")), None);
+        assert_eq!(newer_release("https://example.com/"), None);
     }
 
     #[test]

@@ -475,7 +475,7 @@ pub fn observation(
                 "since": f.since,
                 "acknowledged": f.acknowledged,
                 "evidence": f.evidence,
-                "hint": crate::hints::hint_in(f.code, crate::hints::Lang::En),
+                "hint": f.hint(crate::hints::Lang::En),
             })
         })
         .collect();
@@ -686,6 +686,7 @@ mod tests {
             evidence: json!({"cores": 2.0}),
             detail: json!({"process": "xmrig-acme", "image": "ghcr.io/acme/robot:3"}),
             acknowledged: true,
+            windows: false,
         };
         let findings = vec![
             finding(

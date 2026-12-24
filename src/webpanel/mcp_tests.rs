@@ -999,6 +999,22 @@ fn a_desktop_is_said_by_its_code_and_never_by_the_servers_text() {
     assert_eq!(said(odd), json!({}));
 }
 
+/// 0.3.15: why an update asked from the monitor failed.
+#[test]
+fn a_failed_update_is_said_with_its_reason() {
+    let said = |health: Value| {
+        one_server(&json!({}), &json!({"name": "s1", "health": health}), 0)["update_failed"].clone()
+    };
+    assert_eq!(said(json!({"upgrade_failed_at": null})), json!(null));
+    let failed =
+        said(json!({"upgrade_failed_at": 1_800_000_000, "upgrade_failed_why": "a\u{7} b"}));
+    assert_eq!(failed["why"], "a b");
+    assert!(failed["at"].is_string());
+    // A server before 0.3.15 says only when.
+    let old = said(json!({"upgrade_failed_at": 1_800_000_000}));
+    assert_eq!(old.as_object().unwrap().len(), 1);
+}
+
 #[test]
 fn a_log_is_cut_by_size_and_a_line_by_its_length() {
     let big = "é".repeat(LINE_CHARS + 50);

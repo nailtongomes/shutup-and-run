@@ -1804,3 +1804,20 @@ They hold reasons nobody wrote elsewhere, so they moved with a line on top that
 says so, instead of being cut or deleted. Nobody updates them. The list of what
 to test on a real Windows is now by kind of machine, the server first; no item
 was dropped, since none was reported as passed.
+
+## What an update says, and who hears of a release (0.3.15)
+
+- **Why an update failed reaches the panel.** The card named a log on the server,
+  so somebody had to enter it, which the remote update was meant to avoid. The
+  last three lines of the install script go in `/health`, at most 300 characters,
+  without lines that speak of a token and without the person's name in a path.
+  The agent over MCP gets them too: they are the project's own script's words,
+  not a host's or a job's. A Linux server that comes back after a rollback now
+  says so as well; before, the process that knew had been restarted.
+- **The monitor asks github.com once a day** which release is the newest. It is
+  the first request to anything but the servers and relays listed. It holds
+  nothing of the machine, and an environment variable turns it off. Without it
+  a fleet all on one old release looked up to date.
+- **An update asked on a monitor is no finding there.** Asked on another monitor,
+  or by who holds the token, it is still said: that is the case the finding
+  exists for.

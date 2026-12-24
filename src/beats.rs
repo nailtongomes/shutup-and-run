@@ -558,6 +558,7 @@ impl Beats {
                     evidence: json!({"silent_secs": now - s.last, "usual_secs": usual}),
                     detail: json!({"script": s.script, "machine": s.machine}),
                     acknowledged: false,
+                    windows: false,
                 })
             })
             .collect()

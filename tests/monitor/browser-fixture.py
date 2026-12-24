@@ -9,6 +9,9 @@ import tempfile
 import time
 import urllib.request
 
+# The tests ask nothing of github.com.
+os.environ['SHUTUP_AND_RUN_NO_RELEASE_CHECK'] = '1'
+
 root = pathlib.Path(__file__).resolve().parents[2]
 binary = str(pathlib.Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory(prefix='sar-browser-') as tmp:

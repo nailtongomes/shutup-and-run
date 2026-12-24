@@ -400,13 +400,15 @@ async fn serve() -> ExitCode {
             &s.scripts_dir,
             &shutup_and_run::native::data_dir(),
         ]));
+    }
+    if launcher.settings().server {
         let updated = launcher.clone();
         tokio::task::spawn_blocking(move || {
             if let Some(why) = shutup_and_run::upgrade::failed_since() {
                 tracing::warn!(
                     "the update did not complete, and this is the release before it: {why}"
                 );
-                updated.release_upgrade(true);
+                updated.release_upgrade(&why);
             }
         });
     }

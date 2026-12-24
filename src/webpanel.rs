@@ -3623,6 +3623,7 @@ pub async fn serve(
     });
     let last = web.clone();
     tokio::spawn(monitor.clone().run());
+    tokio::spawn(monitor.clone().watch_releases());
     let served = axum::serve(
         listener,
         router(web).into_make_service_with_connect_info::<SocketAddr>(),

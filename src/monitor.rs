@@ -550,6 +550,26 @@ fn client(
     builder.build().map_err(|e| e.to_string())
 }
 
+/// Where GitHub sends `upgrade::LATEST_URL`. Not through `client`, whose
+/// certificates are the servers': public authorities, and the proxy of the
+/// environment, when there is one.
+async fn newest_release() -> Option<String> {
+    let config = crate::tls::client_config(None).ok()?;
+    let answer = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(REQUEST_TIMEOUT)
+        .user_agent("shutup-and-run")
+        .use_preconfigured_tls((*config).clone())
+        .build()
+        .ok()?
+        .head(crate::upgrade::LATEST_URL)
+        .send()
+        .await
+        .ok()?;
+    let location = answer.headers().get(header::LOCATION)?;
+    location.to_str().ok().map(str::to_string)
+}
+
 /// Why a read failed, and whether to keep reading.
 #[derive(Clone, Debug, PartialEq)]
 enum Fail {
@@ -1010,6 +1030,8 @@ pub struct Monitor {
     pub(crate) own: std::sync::OnceLock<SocketAddr>,
     /// What it notices in what it reads (`src/observe.rs`, 0.2.59).
     observe: Mutex<crate::observe::Observer>,
+    /// The newest release, when it is after this one (0.3.15).
+    latest: Mutex<Option<String>>,
     /// The bursts this monitor sent, newest last (`SENT_FILE`).
     sent: Mutex<Vec<Sent>>,
     probes: Mutex<HashMap<String, env_check::Pending>>,
@@ -1056,6 +1078,7 @@ impl Monitor {
             web: std::sync::atomic::AtomicBool::new(false),
             web_screen: std::sync::atomic::AtomicBool::new(false),
             desktops: Mutex::new(Vec::new()),
+            latest: Mutex::new(None),
             links: std::sync::OnceLock::new(),
             own: std::sync::OnceLock::new(),
             observe: Mutex::new(crate::observe::Observer::open(dir)),
@@ -1263,6 +1286,26 @@ impl Monitor {
         }
     }
 
+    /// Asks github.com once a day which release is the newest (0.3.15), for
+    /// a line on the page: nothing of this machine or its servers goes with
+    /// it. `SHUTUP_AND_RUN_NO_RELEASE_CHECK=1` turns it off.
+    pub async fn watch_releases(self: Arc<Self>) {
+        if std::env::var_os("SHUTUP_AND_RUN_NO_RELEASE_CHECK").is_some_and(|v| v == "1") {
+            return;
+        }
+        loop {
+            let known = newest_release().await;
+            let wait = match &known {
+                Some(_) => 86_400,
+                None => 3_600,
+            };
+            if let Some(location) = known {
+                *self.latest.lock().expect("latest") = crate::upgrade::newer_release(&location);
+            }
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+        }
+    }
+
     fn state(&self, lang: crate::hints::Lang) -> Value {
         let mut state = self.state_core(lang);
         state["observe"] = self.observation(lang);
@@ -1346,6 +1389,7 @@ impl Monitor {
             .collect();
         json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "latest": *self.latest.lock().expect("latest"),
             "now": crate::status::now_unix(),
             "poll_secs": POLL_SECS,
             "history_secs": HISTORY_SECS,
@@ -2813,6 +2857,11 @@ async fn relay(
     answer
 }
 
+/// The status the server itself answered, for who asked through
+/// `relay_server`: the page's answer is always `200`.
+#[derive(Clone, PartialEq)]
+struct Answered(u16);
+
 async fn relay_server(
     monitor: &Monitor,
     server: Server,
@@ -2840,7 +2889,7 @@ async fn relay_server(
             if let Some(code) = code {
                 monitor.mark(&server.name, code, path.to_string());
             }
-            Json(json!({
+            let mut answer = Json(json!({
                 "ok": (200..300).contains(&status),
                 "status": status,
                 "answer": body,
@@ -2848,7 +2897,9 @@ async fn relay_server(
                 "code": code,
                 "hint": code.map(crate::hints::hint),
             }))
-            .into_response()
+            .into_response();
+            answer.extensions_mut().insert(Answered(status));
+            answer
         }
         Err(Fail::Stop(code, detail)) | Err(Fail::Keep(code, detail)) => (
             StatusCode::BAD_GATEWAY,
@@ -2998,7 +3049,6 @@ async fn ended_jobs(State(monitor): State<Arc<Monitor>>, Json(form): Json<EndedF
     relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
 }
 
-/// `POST /v1/drain`: pause new jobs, or take them again. Running ones finish.
 /// `POST /api/upgrade` (0.2.68): `POST /v1/upgrade` on the server, its
 /// own update to the newest release, after a confirmation. The server
 /// refuses while a job runs and says when it cannot update itself.
@@ -3006,16 +3056,23 @@ async fn upgrade_server(
     State(monitor): State<Arc<Monitor>>,
     Json(form): Json<NameForm>,
 ) -> Response {
-    relay(
-        &monitor,
-        &form.name,
-        reqwest::Method::POST,
-        "/v1/upgrade",
-        None,
-    )
-    .await
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no server named {:?}", form.name),
+        );
+    };
+    let answer = relay_server(&monitor, server, reqwest::Method::POST, "/v1/upgrade", None).await;
+    if answer.extensions().get::<Answered>() == Some(&Answered(202)) {
+        let now = crate::status::now_unix();
+        let mut observe = monitor.observe.lock().expect("observe");
+        observe.update_asked(&form.name, now);
+    }
+    monitor.wake.notify_one();
+    answer
 }
 
+/// `POST /v1/drain`: pause new jobs, or take them again. Running ones finish.
 async fn set_drain(State(monitor): State<Arc<Monitor>>, Json(form): Json<DrainForm>) -> Response {
     relay(
         &monitor,
@@ -3037,7 +3094,8 @@ shutup-and-run monitor [serve] [--port N] [--background]
     (resource_profile = server) through their API: slots, memory, disk,
     the running jobs, a button to cancel one, and a burst of jobs to push,
     from a request or a managed container of this PC. It talks to the
-    servers you add on the page and to nothing else. Ctrl+C stops it.
+    servers you add on the page and, once a day, to github.com for the
+    newest release (SHUTUP_AND_RUN_NO_RELEASE_CHECK=1: never). Ctrl+C stops it.
 
 shutup-and-run monitor web [--listen ADDRESS:PORT] [--dir DIR] [--trust LIST]
 shutup-and-run monitor web-credential [--dir DIR]
@@ -3148,6 +3206,7 @@ pub async fn serve(dir: &Path, port: u16, background: bool) -> Result<ExitCode, 
         )),
     }
     tokio::spawn(monitor.clone().run());
+    tokio::spawn(monitor.clone().watch_releases());
     axum::serve(
         listener,
         router(monitor).into_make_service_with_connect_info::<SocketAddr>(),

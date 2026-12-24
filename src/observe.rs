@@ -62,6 +62,9 @@ pub const LEARNING_SECS: i64 = 86_400;
 const NEW_FAMILY_SECS: i64 = 86_400;
 const VERSION_SECS: i64 = 86_400;
 const RESTART_SECS: i64 = 3_600;
+/// 0.3.15: a new version, and its restart, this long after the update was
+/// asked on this monitor are what the person asked for.
+const UPDATE_SECS: i64 = 20 * 60;
 /// 0.3.0: a family's image counts on a server while it ran there in this,
 /// and two versions are said once they have lasted this (an update goes
 /// server by server).
@@ -124,6 +127,15 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Value::is_null")]
     pub detail: Value,
     pub acknowledged: bool,
+    /// Its server is a Windows one: its next step is another (0.3.15).
+    #[serde(skip)]
+    pub windows: bool,
+}
+
+impl Finding {
+    pub fn hint(&self, lang: crate::hints::Lang) -> &'static str {
+        crate::hints::hint_on(self.windows, self.code, lang)
+    }
 }
 
 /// What a rule found in one reading, before `delay` says it.
@@ -150,6 +162,7 @@ fn candidate(code: &'static str, severity: &'static str, evidence: Value) -> Can
             evidence,
             detail: Value::Null,
             acknowledged: false,
+            windows: false,
         },
         delay: 0,
         at: None,
@@ -233,6 +246,8 @@ struct KeptServer {
     /// The version before the last change, and when it changed.
     previous_version: Option<String>,
     version_changed_at: Option<i64>,
+    /// When this monitor asked it to update itself (0.3.15).
+    update_asked_at: Option<i64>,
     hours: Vec<Hour>,
     families: BTreeMap<String, Family>,
     /// The newest `ended_at` already taken into the families.
@@ -387,6 +402,14 @@ impl Observer {
                 .cmp(&rank(b.severity))
                 .then(a.key.cmp(&b.key))
         });
+        let windows: BTreeSet<&str> = servers
+            .iter()
+            .filter(|s| s["health"]["machine"]["os"] == "windows")
+            .filter_map(|s| s["name"].as_str())
+            .collect();
+        for f in &mut findings {
+            f.windows = f.server.as_deref().is_some_and(|s| windows.contains(s));
+        }
         self.findings = findings;
         if dirty {
             if let Err(e) = self.save() {
@@ -531,9 +554,14 @@ impl Observer {
         hour.busy_idle += u32::from(busy_now);
 
         // A version, and a restart: the counters of /metrics start over.
+        let asked = kept
+            .update_asked_at
+            .is_some_and(|at| now - at < UPDATE_SECS);
         if let Some(version) = health["version"].as_str() {
             if kept.version.as_deref() != Some(version) {
-                if kept.version.is_some() {
+                if asked {
+                    kept.version_changed_at = None;
+                } else if kept.version.is_some() {
                     kept.previous_version = kept.version.clone();
                     kept.version_changed_at = Some(now);
                 }
@@ -546,7 +574,7 @@ impl Observer {
             s["metrics"]["pulls"].as_f64().unwrap_or(0.0),
         );
         if let Some(before) = live.counters {
-            if counters.0 < before.0 || counters.1 < before.1 {
+            if !asked && (counters.0 < before.0 || counters.1 < before.1) {
                 live.restarted_at = Some(now);
             }
         }
@@ -643,7 +671,7 @@ impl Observer {
             .iter()
             .map(|f| {
                 let mut v = serde_json::to_value(f).unwrap_or_default();
-                v["hint"] = json!(crate::hints::hint_in(f.code, lang));
+                v["hint"] = json!(f.hint(lang));
                 v
             })
             .collect();
@@ -702,6 +730,16 @@ impl Observer {
                 )
             })
             .collect()
+    }
+
+    /// The person asked a server to update itself here, and it began.
+    pub fn update_asked(&mut self, server: &str, now: i64) {
+        if let Some(kept) = self.kept.servers.get_mut(server) {
+            kept.update_asked_at = Some(now);
+            if let Err(e) = self.save() {
+                tracing::warn!("{e}");
+            }
+        }
     }
 
     /// The person says a finding is known: it shows as acknowledged until
@@ -1243,6 +1281,7 @@ pub fn panel(entries: &[Value], now: i64) -> Vec<Finding> {
         evidence,
         detail: Value::Null,
         acknowledged: false,
+        windows: false,
     };
     if refused + blocked >= PANEL_WRONG_MIN {
         out.push(finding(
@@ -1412,6 +1451,34 @@ mod tests {
                 assert!(v.is_number(), "{}: {v}", f.code);
             }
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_update_asked_here_is_no_news_but_the_next_version_is() {
+        let d = dir("asked");
+        let t0 = 1_800_000_000;
+        let mut s = server(0.1, json!([]), json!([]));
+        s["health"]["machine"]["os"] = json!("windows");
+        let mut o = Observer::open(&d);
+        o.tick(&state(vec![s.clone()]), t0);
+        let name = s["name"].as_str().unwrap().to_string();
+        o.update_asked(&name, t0 + 5);
+        o.update_asked("nope", t0 + 5);
+        // Kept across a restart of the monitor.
+        let mut o = Observer::open(&d);
+        o.tick(&state(vec![s.clone()]), t0 + 15);
+        s["health"]["version"] = json!("0.2.60");
+        s["metrics"]["starts"] = json!(0.0);
+        o.tick(&state(vec![s.clone()]), t0 + 60);
+        assert!(codes(&o).is_empty(), "{:?}", codes(&o));
+        // Long after, a version nobody asked for here.
+        s["health"]["version"] = json!("0.2.61");
+        o.tick(&state(vec![s.clone()]), t0 + UPDATE_SECS + 60);
+        let found = o.findings();
+        assert_eq!(found[0].code, VERSION_CHANGED);
+        assert_eq!(found[0].evidence, json!({"from": "0.2.60", "to": "0.2.61"}));
+        assert!(found[0].hint(crate::hints::Lang::En).contains(".exe"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

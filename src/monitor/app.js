@@ -69,6 +69,10 @@ async function takeScreen(server, id, el, desktop) {
 const onWindows = (s) => s?.health?.machine?.os === "windows" || !!s?.health?.desktop;
 const WINDOWS_LINE = "irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex";
 
+// What a server should run: the newest release when the monitor knows of one
+// after its own (`latest`, 0.3.15), else the monitor's own.
+const newest = () => state.latest || state.version;
+
 // An answer to what the person did: a notice in the corner (ui/core.js).
 const flash = (text, cls) => notify(text, cls || "ok");
 
@@ -219,7 +223,7 @@ function serverItem({ server, tone, label, rank }) {
   const facts = [
     failed ? `<span class="bad">${hourPartial(server) ? "≥ " : ""}${esc(counted("card_failed", failed))}</span>` : "",
     ...(live ? lowRoom(h.machine || {}) : []).map((text) => `<span class="warn">${esc(text)}</span>`),
-    live && h.machine?.profile === "server" && !atLeast(h.version, state.version) ? `<span class="warn" title="${esc(fmt(T.card_update_title, h.version ?? "–", state.version))}">${esc(T.card_update)}</span>` : "",
+    live && h.machine?.profile === "server" && !atLeast(h.version, newest()) ? `<span class="warn" title="${esc(fmt(T.card_update_title, h.version ?? "–", newest()))}">${esc(T.card_update)}</span>` : "",
     jobs[0]?.started_at ? esc(fmt(T.card_longest, span(state.now - jobs[0].started_at))) : "",
     next ? esc(fmt(T.card_next, clock(next))) : "",
   ].filter(Boolean);
@@ -287,6 +291,9 @@ function renderServers(servers) {
   return cards;
 }
 
+// A server that cleans up when asked, from a line about its disk.
+const cleanupButton = (server) => server?.health?.machine?.profile === "server" && !server.stopped
+  ? `<button type="button" data-cleanup="${esc(server.name)}">${esc(T.admin_clean)}</button>` : "";
 const ATTENTION_TOP = 5;
 function renderAttention(cards) {
   // One line per server and cause: a server that stopped answering is not
@@ -294,7 +301,7 @@ function renderAttention(cards) {
   const said = new Set();
   const items = cards.filter(({ server, rank }) => rank === 0 && (server.health || server.code)).map(({ server, label, tone }) => {
     said.add(server.name + "\0" + (server.code || label));
-    return [serverName(server), label, tone, `<button type="button" data-select="${esc(server.name)}">${esc(T.open_server)}</button>`, server.failing_since];
+    return [serverName(server), label, tone, label === T.disk_minimum && cleanupButton(server) || `<button type="button" data-select="${esc(server.name)}">${esc(T.open_server)}</button>`, server.failing_since];
   });
   for (const {server} of cards) {
     const codes = server.health?.machine?.maintenance?.findings;
@@ -323,7 +330,7 @@ function renderAttention(cards) {
     const key = finding.server + "\0" + finding.code;
     if (server && said.has(key)) continue;
     said.add(key);
-    items.push([findingWhere(finding), codeTitle(finding.code), SEV[finding.severity], `<button type="button" data-open-observation>${esc(T.observe_title)}</button>`, finding.since]);
+    items.push([findingWhere(finding), codeTitle(finding.code), SEV[finding.severity], finding.code === DISK_CODE && cleanupButton(server) || `<button type="button" data-open-observation>${esc(T.observe_title)}</button>`, finding.since]);
   }
   const priority = {bad:0, warn:1};
   items.sort((a,b) => (priority[a[2]] ?? 2) - (priority[b[2]] ?? 2) || (a[4] ?? Infinity) - (b[4] ?? Infinity));
@@ -445,6 +452,8 @@ function render() {
   const restoreFocus = keepFocus();
   const sc = state.screen;
   $("screen-bar").hidden = !sc;
+  $("monitor-update").hidden = !state.latest;
+  if (state.latest) $("monitor-update").innerHTML = `${esc(fmt(state.web ? T.latest_web : T.latest_pc, state.latest, state.version))} <a href="https://github.com/nailtongomes/shutup-and-run/releases/tag/v${esc(state.latest)}" rel="noreferrer" target="_blank">${esc(T.latest_news)}</a>`;
   $("screen-bar").innerHTML = sc ? `${esc(fmt(T.screen_bar, String(sc.id).slice(0, 12), sc.name))}
     <button type="button" class="small" data-screen-open="1">${esc(T.screen_open)}</button>
     <button type="button" class="small danger" data-screen-close="1">${esc(T.screen_close)}</button>` : "";
@@ -549,7 +558,7 @@ function detail(s) {
   const name = esc(serverName(s));
   const h = s.health;
   const admin = h?.machine?.profile === "server";
-  const old = admin && !atLeast(h.version, state.version);
+  const old = admin && !atLeast(h.version, newest());
   // A panel of this card (its fields stay across the readings, below).
   const panel = (card, text) => `<button type="button" data-panel="${card}" aria-controls="${card}" aria-expanded="${$(card).open}">${esc(text)}</button>`;
   return `<div class="selected-server">
@@ -563,7 +572,7 @@ function detail(s) {
     <button type="button" data-desktop="control">${esc(T.desktop_control)}</button>` : ""}
     ${s.stopped ? `<button type="button" data-retry="${id}">${esc(T.retry)}</button>` : ""}
     ${h ? `<button type="button" data-drain="${h.draining ? "false" : "true"}" data-machine="${id}">${esc(h.draining ? T.resume : T.pause)}</button>` : ""}
-    ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, state.version) : T.upgrade)}</button>` : ""}
+    ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, newest()) : T.upgrade)}</button>` : ""}
     ${panel("tools-card", T.image_pull)}
     ${admin ? panel("server-admin-card", T.server_admin) : ""}
     <button type="button" data-edit="${id}">${esc(T.edit_server)}</button>
@@ -1144,7 +1153,7 @@ function serverCard(s) {
     <dt>${esc(T.ok_at)}</dt><dd>${s.ok_at ? esc(clock(s.ok_at)) : "–"}</dd>
     ${s.health ? `<dt>${esc(T.server_version)}</dt><dd>${serverVersion(s.health.version)}</dd>
     <dt>${esc(T.state)}</dt><dd>${esc(`${fmt(T.profile, s.health.machine?.profile ?? "–")} · ${fmt(T.mode, s.health.mode ?? "–")}`)}</dd>` : ""}
-    ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(onWindows(s) ? T.upgrade_failed_windows : T.upgrade_failed, clock(s.health.upgrade_failed_at)))}</dd>` : ""}
+    ${s.health?.upgrade_failed_at ? `<dt>${esc(T.upgrade)}</dt><dd class="warn small">${esc(fmt(onWindows(s) ? T.upgrade_failed_windows : T.upgrade_failed, clock(s.health.upgrade_failed_at)))}${s.health.upgrade_failed_why ? `<br><span class="mono wrap" id="upgrade-why">${esc(s.health.upgrade_failed_why)}</span>` : ""}</dd>` : ""}
     ${s.health ? hostLines(s.diagnostics, s.diagnostics_failed) : ""}</dl></div>`;
 }
 
@@ -1174,6 +1183,11 @@ document.addEventListener("click", async (event) => {
     openPanel("server-admin-card");
     moveTo($("server-admin-card").querySelector("summary"));
     await runServerAdmin("checks");
+  } else if (d.cleanup && selectServer(d.cleanup)) {
+    // From a line about its disk (0.3.15): its panel, and the same question.
+    openPanel("server-admin-card");
+    moveTo($("server-admin-card").querySelector("summary"));
+    await runServerAdmin("cleanup");
   } else if (d.panel) {
     const open = !$(d.panel).open;
     openPanel(d.panel, open);
@@ -2015,6 +2029,7 @@ function alerts() {
 
 // ---- what the monitor noticed (src/observe.rs): advice, never an action
 
+const DISK_CODE = "OBSERVE_DISK_RUNNING_OUT";
 const SEV = { critical: "bad", warning: "warn", notice: "muted" };
 function evidenceText(e) {
   if (!e || typeof e !== "object") return "";
@@ -2052,7 +2067,7 @@ function renderObserve() {
       <td class="mono small" data-label="${esc(T.observe_where)}"><div>${esc(findingWhere(f))}</div></td>
       <td class="small" data-label="${esc(T.observe_when)}"><div>${esc(fmt(T.observe_since, span(Math.max(0, state.now - f.since))))}</div></td>
       <td class="small wrap evidence"><div>${esc(evidenceText(f.evidence))}${detailText(f.detail) ? `<br><span class="mono" title="${esc(T.observe_names)}">${esc(detailText(f.detail))}</span>` : ""}<br><span class="muted">${esc(f.hint || "")}</span></div></td>
-      <td class="actions">${f.acknowledged ? `<span class="small muted">${esc(T.observe_acked)}</span>` : f.ackable === false ? "" : `<button type="button" class="small" data-ack="${esc(f.key)}">${esc(T.observe_ack)}</button>`}</td></tr>`).join("");
+      <td class="actions">${f.code === DISK_CODE ? cleanupButton(state.servers.find((s) => s.name === f.server)) : ""}${f.acknowledged ? `<span class="small muted">${esc(T.observe_acked)}</span>` : f.ackable === false ? "" : `<button type="button" class="small" data-ack="${esc(f.key)}">${esc(T.observe_ack)}</button>`}</td></tr>`).join("");
   // 0.3.0: a server's open findings at once, but a critical one.
   const bulk = {};
   for (const f of open) if (f.server && f.severity !== "critical" && f.ackable !== false) bulk[f.server] = (bulk[f.server] || 0) + 1;
