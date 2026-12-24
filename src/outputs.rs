@@ -66,8 +66,30 @@ fn parts(name: &str) -> Option<Vec<&str>> {
         .then_some(parts)
 }
 
-/// The file of `name`, if it is one and is in the folder.
-fn resolve(folder: &Path, name: &str) -> Option<PathBuf> {
+/// Where the server keeps its config, tokens, history and jobs' secrets, as
+/// they really are: nothing in them is listed or given.
+fn own_folders(settings: &crate::config::Settings) -> Vec<PathBuf> {
+    let beside = |file: &Path| file.parent().map(Path::to_path_buf);
+    [
+        beside(Path::new(&settings.history_path)),
+        settings.config_json.as_deref().and_then(beside),
+        Some(settings.secrets_dir.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|dir| dir.canonicalize().ok())
+    .collect()
+}
+
+fn is_own(own: &[PathBuf], path: &Path) -> bool {
+    match path.canonicalize() {
+        Ok(real) => own.iter().any(|dir| real.starts_with(dir)),
+        Err(_) => true,
+    }
+}
+
+/// The file of `name`, if it is one, is in the folder and is not the server's.
+fn resolve(folder: &Path, name: &str, own: &[PathBuf]) -> Option<PathBuf> {
     let path = parts(name)?
         .iter()
         .fold(folder.to_path_buf(), |at, part| at.join(part));
@@ -75,7 +97,7 @@ fn resolve(folder: &Path, name: &str) -> Option<PathBuf> {
     let inside = folder
         .canonicalize()
         .is_ok_and(|folder| real.starts_with(folder));
-    (inside && real.is_file()).then_some(real)
+    (inside && real.is_file() && !is_own(own, &real)).then_some(real)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -95,12 +117,19 @@ pub struct Listing {
 }
 
 /// The newest files of the folder. Links are not followed.
-pub fn list(folder: &Path) -> std::io::Result<Listing> {
+pub fn list(folder: &Path, settings: &crate::config::Settings) -> std::io::Result<Listing> {
+    list_but(folder, &own_folders(settings))
+}
+
+fn list_but(folder: &Path, own: &[PathBuf]) -> std::io::Result<Listing> {
     let mut out = Listing::default();
     let mut looked = 0usize;
     let mut left = vec![(folder.to_path_buf(), String::new(), 1usize)];
     std::fs::read_dir(folder)?;
     'folders: while let Some((dir, prefix, depth)) = left.pop() {
+        if is_own(own, &dir) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -168,7 +197,7 @@ async fn outputs(State(launcher): State<Arc<Launcher>>) -> Response {
         return off();
     };
     let shown = folder.display().to_string();
-    match tokio::task::spawn_blocking(move || list(&folder)).await {
+    match tokio::task::spawn_blocking(move || list(&folder, launcher.settings())).await {
         Ok(Ok(found)) => Json(json!({
             "folder": shown,
             "files": found.files,
@@ -197,7 +226,7 @@ async fn file(State(launcher): State<Arc<Launcher>>, Query(which): Query<Which>)
     // Opened and measured here, read by a thread of its own: a large file
     // is never whole in memory.
     let opened = tokio::task::spawn_blocking(move || {
-        let path = resolve(&folder, &which.name).ok_or(None)?;
+        let path = resolve(&folder, &which.name, &own_folders(launcher.settings())).ok_or(None)?;
         let file = std::fs::File::open(path).map_err(Some)?;
         let bytes = file.metadata().map_err(Some)?.len();
         Ok::<_, Option<std::io::Error>>((file, bytes))
@@ -328,16 +357,25 @@ mod tests {
         {
             std::os::unix::fs::symlink(base.join("secret.txt"), folder.join("link.txt")).unwrap();
             std::os::unix::fs::symlink(&base, folder.join("up")).unwrap();
-            assert!(resolve(&folder, "link.txt").is_none());
-            assert!(resolve(&folder, "up/secret.txt").is_none());
+            assert!(resolve(&folder, "link.txt", &[]).is_none());
+            assert!(resolve(&folder, "up/secret.txt", &[]).is_none());
         }
-        let found = list(&folder).unwrap();
+        let found = list_but(&folder, &[]).unwrap();
         let names: Vec<&str> = found.files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["fiscal/new one.pdf", "old.csv"]);
         assert_eq!((found.files[0].bytes, found.truncated), (2, false));
-        assert!(resolve(&folder, "fiscal/new one.pdf").is_some());
-        assert!(resolve(&folder, "fiscal").is_none(), "a folder is no file");
-        assert!(list(&base.join("none")).is_err());
+        assert!(resolve(&folder, "fiscal/new one.pdf", &[]).is_some());
+        assert!(
+            resolve(&folder, "fiscal", &[]).is_none(),
+            "a folder is no file"
+        );
+        assert!(list_but(&base.join("none"), &[]).is_err());
+        // The server's own folder, however the config led to it.
+        let own = [folder.join("fiscal").canonicalize().unwrap()];
+        let found = list_but(&folder, &own).unwrap();
+        assert_eq!(found.files.len(), 1, "{:?}", found.files);
+        assert!(resolve(&folder, "fiscal/new one.pdf", &own).is_none());
+        assert!(resolve(&folder, "old.csv", &own).is_some());
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

@@ -1652,7 +1652,7 @@ pub async fn base_checks() -> (Found, Option<Settings>) {
         }
         if let Some(folder) = &settings.local_outputs {
             let shown = folder.display();
-            checks.push(match crate::outputs::list(folder) {
+            checks.push(match crate::outputs::list(folder, settings) {
                 Ok(_) => check(
                     "local-outputs",
                     true,

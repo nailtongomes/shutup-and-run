@@ -898,14 +898,18 @@ impl Settings {
             .map(|text| crate::local::folder_of("local_outputs", &text))
             .transpose()
             .map_err(ConfigError)?;
-        // The token and the jobs' history are never a file to download.
+        // The token and the jobs' history are never a file to download:
+        // neither from above the server's folder nor from inside it. A link,
+        // or a config kept elsewhere, is seen when a file is asked for.
         let within = |folder: &Path| {
             let text = |path: &Path| path.to_string_lossy().replace('\\', "/").to_lowercase();
-            Path::new(&text(&history_dir)).starts_with(text(folder))
+            let (own, folder) = (text(&history_dir), text(folder));
+            !own.is_empty()
+                && (Path::new(&own).starts_with(&folder) || Path::new(&folder).starts_with(&own))
         };
         if local_outputs.as_deref().is_some_and(within) {
             return Err(ConfigError(
-                "local_outputs holds the server's own files: name a folder with only what the scripts leave".into(),
+                "local_outputs holds the server's own files, or is inside their folder: name one with only what the scripts leave".into(),
             ));
         }
         let desktop_view = file.desktop_view.unwrap_or(false);
@@ -2272,6 +2276,24 @@ mod tests {
         for bad in ["local_outputs = 'C:/'", "local_outputs = '//nas/x'"] {
             let text = format!("{base}{list}\n{bad}");
             assert!(Settings::from_toml_and_env(&text, &env(&[])).is_err());
+        }
+        // The server's own folder, one above it and one inside it.
+        for (folder, taken) in [
+            ("C:/Users/rpa", false),
+            ("c:/users/RPA/sar", false),
+            ("C:/Users/rpa/sar/job-secrets", false),
+            ("C:/Users/rpa/sar-out", true),
+        ] {
+            let text = format!("{base}{list}\nlocal_outputs = '{folder}'");
+            let at = env(&[(
+                "SHUTUP_AND_RUN_HISTORY_PATH",
+                "C:/Users/rpa/sar/jobs.sqlite",
+            )]);
+            assert_eq!(
+                Settings::from_toml_and_env(&text, &at).is_ok(),
+                taken,
+                "{folder}"
+            );
         }
         assert!(Settings::from_toml_and_env(
             &format!("{base}{list}\nlocal_scripts = 'C:/'"),

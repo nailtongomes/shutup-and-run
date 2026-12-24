@@ -660,7 +660,7 @@ A report or a spreadsheet a script wrote can be downloaded from the monitor, wit
 shutup-and-run config set local_outputs C:\robos\output --apply
 ```
 
-- **Off until you set it, and set only there.** Whoever holds the server's token then reads every file in that folder, so have the scripts write in it only what may leave the machine: these files often carry a client's data. It cannot be a drive's root, a network share, or a folder that holds the server's own config and history.
+- **Off until you set it, and set only there.** Whoever holds the server's token then reads every file in that folder, so have the scripts write in it only what may leave the machine: these files often carry a client's data. It cannot be a drive's root, a network share, or a folder that holds, or is inside, the one of the server's own config and history.
 - **Read only.** `GET /v1/outputs` lists the 200 newest files, four folders deep; `GET /v1/outputs/file?name=fiscal/report.xlsx` gives one, up to 100 MiB. Nothing deletes, renames or writes there. A name that leaves the folder, a link that does, hidden files and Windows' device names are not found.
 - **Where:** **Scripts** on the server's card, **Files its scripts left**. The web panel keeps no copy. The log says a file was given and its size, never its name. Client links and AI agents see none of this.
 
