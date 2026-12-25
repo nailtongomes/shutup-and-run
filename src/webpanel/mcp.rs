@@ -66,7 +66,7 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 pub(super) struct Agent {
     pub(super) id: String,
     label: String,
-    sha256: String,
+    pub(super) sha256: String,
     created: i64,
     #[serde(default)]
     rotated: Option<i64>,
@@ -124,6 +124,12 @@ impl Web {
         if key.is_empty() || key.len() > 128 {
             return None;
         }
+        self.agent_of_key(key, now)
+            .or_else(|| self.agent_of_token(&sha256_hex(key), now))
+    }
+
+    /// The agent whose own key it is.
+    pub(super) fn agent_of_key(&self, key: &str, now: i64) -> Option<Agent> {
         let hash = sha256_hex(key);
         let agents = self.mcp.agents.lock().expect("agents");
         agents
@@ -188,6 +194,7 @@ impl Web {
                 let shares = self.shares.lock().expect("shares");
                 shares.iter().find(|s| s.id == *link).map(|s| s.label.clone())
             }),
+            "apps": self.apps_of(a),
             "seen": self.mcp.seen.lock().expect("agents seen").get(&a.id),
         })
     }
@@ -743,7 +750,8 @@ pub(super) async fn serve(
 /// No key, or not one of these. Without any it is a client finding out that
 /// it needs one: nothing was guessed, so nothing is counted or written.
 fn no_key(web: &Web, ip: IpAddr, headers: &HeaderMap, key: &str, now: i64) -> Response {
-    if !key.is_empty() {
+    // A token that ran out is its app's to renew, not a guess.
+    if !key.is_empty() && !web.token_ran_out(key) {
         if let Some(left) = web.waiting(ip, now) {
             if let Some(what) = web.blocked_line(ip, "mcp_blocked") {
                 web.note(ip, headers, "agent", &what);
@@ -760,7 +768,10 @@ fn no_key(web: &Web, ip: IpAddr, headers: &HeaderMap, key: &str, now: i64) -> Re
     }
     (
         StatusCode::UNAUTHORIZED,
-        [(header::WWW_AUTHENTICATE, "Bearer")],
+        [(
+            header::WWW_AUTHENTICATE,
+            super::oauth::challenge(headers, !key.is_empty()),
+        )],
         Json(json!({"ok": false, "error": "an agent key, made on the panel's /web page, as Authorization: Bearer"})),
     )
         .into_response()

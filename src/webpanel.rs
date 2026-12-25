@@ -54,6 +54,7 @@ mod actions;
 mod desktop;
 mod mcp;
 mod novnc;
+mod oauth;
 mod scope;
 
 /// Where the image listens; the compose file publishes it on loopback only.
@@ -509,6 +510,8 @@ pub struct Web {
     mcp: mcp::Mcp,
     /// What agents did lately (`actions`, 0.4.3).
     done: actions::Done,
+    /// Apps that signed in to `/mcp` (`oauth`, 0.4.3).
+    oauth: oauth::Oauth,
 }
 
 /// Who a request is, once the gate let it through.
@@ -570,6 +573,7 @@ impl Web {
             watching: Mutex::new(HashMap::new()),
             mcp: mcp::Mcp::open(dir),
             done: actions::Done::default(),
+            oauth: oauth::Oauth::open(dir),
         });
         if bound {
             let shares = web.shares.lock().expect("shares").clone();
@@ -1643,6 +1647,35 @@ pub fn router(web: Arc<Web>) -> Router {
             "/mcp",
             post(mcp::serve).layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
         )
+        // OAuth for an agent that takes no key by hand (0.4.3).
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(oauth::resource),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(oauth::resource),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth::server),
+        )
+        .route("/oauth/authorize", get(oauth::page))
+        .route(
+            "/oauth.js",
+            get(|h: HeaderMap| async move {
+                monitor::static_file(&h, JS, include_str!("monitor/web/oauth.js"))
+            }),
+        )
+        .route("/api/oauth/ask", post(oauth::ask))
+        .route(
+            "/oauth/register",
+            post(oauth::register).layer(axum::extract::DefaultBodyLimit::max(oauth::MAX_BODY)),
+        )
+        .route(
+            "/oauth/token",
+            post(oauth::token).layer(axum::extract::DefaultBodyLimit::max(oauth::MAX_BODY)),
+        )
         .route("/api/web/agents", get(mcp::list).post(mcp::create))
         .route("/api/web/agents/rotate", post(mcp::rotate))
         .route("/api/web/agents/revoke", post(mcp::revoke))
@@ -1673,9 +1706,17 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         // held by its own limits (`crate::beats`), never logged in.
         return next.run(request).await;
     }
-    if path == "/mcp" {
+    if matches!(
+        path.as_str(),
+        "/mcp"
+            | "/oauth/register"
+            | "/oauth/token"
+            | "/.well-known/oauth-protected-resource"
+            | "/.well-known/oauth-protected-resource/mcp"
+            | "/.well-known/oauth-authorization-server"
+    ) {
         // An AI agent (0.3.10): its own key, asked by the route itself,
-        // never a cookie; it sends no origin.
+        // never a cookie; it sends no origin. And its app's sign-in.
         return next.run(request).await;
     }
     if method == Method::POST && !own_origin(request.headers()) {
@@ -1683,7 +1724,13 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
     }
     let public = matches!(
         path.as_str(),
-        "/login" | "/login.js" | "/view.js" | "/api/web/login"
+        "/login"
+            | "/login.js"
+            | "/view.js"
+            | "/api/web/login"
+            | "/oauth/authorize"
+            | "/oauth.js"
+            | "/api/oauth/ask"
     ) || monitor::ASSETS.contains(&path.as_str())
         || path.starts_with("/v/")
         || path.starts_with("/a/")

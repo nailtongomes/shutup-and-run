@@ -1,6 +1,6 @@
 // The web panel's AI agents (0.3.10), in a real browser, in both languages, on
 // a desktop and a phone: a key made, shown once, used at /mcp, its logs tick,
-// its rotation and its end; what it may do, and a client's key (0.4.3); and Copy for AI in a job's log.
+// its rotation and its end; what it may do, a client's key and an app's sign-in (0.4.3); and Copy for AI in a job's log.
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
 const {URL, CREDENTIAL, TOKEN} = process.env;
@@ -122,6 +122,31 @@ async function check(browser, lang, width) {
   await page.reload();
   await page.locator('[data-agent-rotate]').waitFor();
 
+  // An app that takes no key by hand (0.4.3): it registers, the page says who
+  // asks and where it goes back to, and the key pasted there allows it.
+  const back = 'https://app.example.com/callback';
+  const {client_id} = await (await fetch(URL + '/oauth/register', {method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({client_name:'Agent <i>app</i>', redirect_uris:[back]})})).json();
+  const verifier = 'v'.repeat(43), {createHash} = require('node:crypto');
+  const query = new URLSearchParams({response_type:'code', client_id, redirect_uri:back, state:'s1', resource:URL + '/mcp',
+    code_challenge:createHash('sha256').update(verifier).digest('base64url'), code_challenge_method:'S256'});
+  await page.route(back + '*', route => route.fulfill({body:'back'}));
+  await page.goto(`${URL}/oauth/authorize?${query}`);
+  await page.locator('#allow').waitFor();
+  assert(await page.locator('#who').textContent().then(t => t.includes('Agent <i>app</i>')), 'the name as sent, not as HTML');
+  assert.equal(await page.locator('#host').textContent(), 'app.example.com');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  await page.locator('#key').fill(first);
+  await page.locator('#yes').click();
+  await page.waitForURL(back + '*');
+  const went = new URLSearchParams(page.url().split('?')[1]);
+  assert.deepEqual([went.get('state'), went.get('iss')], ['s1', URL]);
+  const tokens = await (await fetch(URL + '/oauth/token', {method:'POST', body:new URLSearchParams({grant_type:'authorization_code',
+    client_id, code:went.get('code'), redirect_uri:back, code_verifier:verifier})})).json();
+  assert.deepEqual(await names(tokens.access_token), await names(first), 'the rights of the key');
+  await page.goto(URL + '/web');
+  await page.waitForFunction(() => document.getElementById('agents').textContent.includes('app.example.com'));
+
   // Rotated, then revoked: each stops the key at once. Not shown after a reload.
   await page.locator('[data-agent-rotate]').click();
   await page.locator('dialog.ask button[type=submit]').click();
@@ -129,6 +154,7 @@ async function check(browser, lang, width) {
   const second = await page.locator('#agent-key').inputValue();
   assert.equal((await mcp(first, 'ping')).status, 401);
   assert.equal((await mcp(second, 'ping')).status, 200);
+  await page.waitForFunction(() => !document.getElementById('agents').textContent.includes('app.example.com'));
   await page.reload();
   await page.locator('[data-agent-revoke]').waitFor();
   assert(!(await page.content()).includes(second));

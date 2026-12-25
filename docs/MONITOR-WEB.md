@@ -146,11 +146,12 @@ The analysis link is a JSON you paste, with pseudonyms. An agent connected to `h
 
 **Make a key.** On `/web`, **AI agents (MCP)**: give the agent a name, a number of days (`0` lasts until you rotate or revoke it), tick what else it may do, and press **Make key**. The key is shown once; only its SHA-256 is kept, in `web-agents.json` (at most 100 keys; 20 until 0.4.3). **Rotate** makes a new one and the old stops at once; **Revoke** ends it. A tick changes at any time and holds from the next call. A new administrator's credential does not end the agents' keys: revoke them here.
 
-**Connect it.** Every client sends the key as `Authorization: Bearer KEY`:
+**Connect it.** A client that takes a key sends it as `Authorization: Bearer KEY`; one that asks you to sign in instead gets the address only ([below](#an-agent-that-signs-in-oauth-043)):
 
 - **Claude Code:** **Copy command for Claude Code** gives the line, `claude mcp add --transport http shutup-and-run https://monitor.example.com/mcp --header "Authorization: Bearer KEY"`.
 - **Claude (web, desktop, phone):** add a custom connector with the address, choose **API key** as the sign-in and send it as `Authorization` (Bearer), or add the request header `Authorization` with the value `Bearer KEY` ([Claude's page on it](https://claude.com/docs/connectors/custom/add-unlisted#authenticate-with-request-headers)). Claude connects from Anthropic's servers, so the panel's name must be reachable from the Internet.
 - **n8n:** the MCP Client Tool node of an AI Agent, transport HTTP Streamable, authentication Bearer.
+- **ChatGPT, and others that take no key** (0.4.3): give the address, `https://monitor.example.com/mcp`, choose OAuth, and paste the key in the page of the panel that opens.
 
 | Tool | What it answers |
 |---|---|
@@ -183,6 +184,20 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 - **The screen's link ends** with the job, when you end it on `/web` (**Watch links of one run**), or when the key loses the tick.
 - **Limits.** 30 actions an hour per key; the same request at most once a minute, so a call sent twice is one run.
 - **Never:** the values under Secrets, scripts, a server's files, a Windows desktop, restart, update or pause.
+
+#### An agent that signs in: OAuth (0.4.3)
+
+Some agents take no key by hand: they open a page of the server, where you allow them. The panel has that page, and it asks for one thing: **the agent's key**, yours or a client's, made as above.
+
+1. In the agent, add an MCP server (a connector) with the address `https://monitor.example.com/mcp`, and OAuth where it asks. Leave the client ID and secret empty.
+2. The panel's page says who asks and where you go back to after. Go on only if you started it yourself, and paste the key (`sara_...`).
+3. The agent is connected. **AI agents (MCP)** shows the app under the key's name.
+
+- **The app may do what the key may**, no more: the ticks, or the client's link, are read at each call. The app never gets the key; it gets tokens that stand for it, good for an hour and renewed by the app.
+- **To disconnect it**, rotate or revoke the key: every app connected with it stops at once. Make one key for each agent, so that one ends without the others. An app that stays 90 days without a sign connects again.
+- **The panel needs its public name** with `https`, and your proxy must pass `/.well-known/oauth-*`, `/oauth/*` and `/mcp` as the rest (with the Caddyfile above it does), with the name in `Host` or `X-Forwarded-Host`.
+- **For whoever writes a client:** OAuth 2.1 with PKCE (`S256`), public clients only, no scopes; the panel is the resource (RFC 9728) and the authorization server (RFC 8414, RFC 9207's `iss`). A client is known by its document (`client_id` is an `https` URL) or registers itself (RFC 7591). It returns to `https`, or to `http` on the same PC, any port.
+- **Not tried with the real ChatGPT**: it was built from the specification and OpenAI's page on it, and tested with a client of our own.
 
 #### A client's agent (0.4.3)
 
@@ -357,6 +372,7 @@ A [Windows server](SERVER.md#its-desktop-on-the-web-panel-0312) with `desktop_vi
 - **Observation reads, never writes.** It is made from the readings the panel already takes; it adds no call to a server or relay and changes nothing on them. Its evidence is numbers, versions and the relay's own flag names: no process name, log line or other text a host or a job wrote, so nothing in it can be read as an instruction by the AI you give it to.
 - **`/beat` is public.** It takes only names of a few plain characters, a number and true or false, never text a script wrote, and it changes nothing but its own list. Its limits are per address; the page shows each line's address. A sign never acts: no cancel, no push, no call anywhere. The beats link is off until you turn it on.
 - **An agent's key works only at `/mcp`, and reads unless you tick more.** What it may do is limited to the ticks, to what a person pushed or saved here, and to 30 actions an hour; a client's reaches what its link does. It is 256 random bits, opens no page and no other route, and the panel's cookies do not open `/mcp`. A request with another site's `Origin` is refused. Whoever has a key may do the same: revoke it on `/web` if it leaked.
+- **An app that signs in gets a key's rights, never the key.** The page needs a key of an agent; the administrator's credential does not work there. It goes back only to an address the app registered, it shows that address, and a code is used once, within five minutes. `web-oauth.json` keeps the SHA-256 of the tokens. A refresh token used twice ends the connection. To know an app by its document, the panel makes one `GET` to an `https` name that must be on the Internet, never of your network, with no redirect, 64 KiB at most and 20 a minute: whoever opens the page chooses that name.
 - **A watch link is a secret of one run.** It opens one job's screen, to watch, while that job runs, and nothing of the panel; it ends with the job. It lives in that job's env.
 - **The analysis link is public for its day.** Whoever has it reads the counts above, and nothing of a name, an address or a client. Today's secret is the HMAC-SHA256 of the date under a 256-bit key, so a link of one day says nothing of the next. **Rotate now** if one went where it should not; every visit is in the access log.
 - **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.

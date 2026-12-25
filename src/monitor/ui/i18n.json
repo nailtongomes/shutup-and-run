@@ -1110,14 +1110,16 @@
    "ap_rerun": "run a request again",
    "agent_of_link": "What the link of {} allows, for their jobs only",
    "agent_copy_invite": "Copy with a message for the client",
-   "agent_invite": "{}, this connects your AI agent to your jobs.\nAddress (MCP server): {}\nHeader: Authorization: Bearer {}\nThe key is yours alone: keep it like a password and do not paste it in a chat.",
+   "agent_invite": "{}, this connects your AI agent to your jobs.\nAddress (MCP server): {}\nHeader: Authorization: Bearer {}\nIf the agent opens a page to sign in instead, paste there only what comes after Bearer.\nThe key is yours alone: keep it like a password and do not paste it in a chat.",
    "confirm_agent_rerun": "Let {} run again the requests pushed or saved on this monitor? A job that runs twice may file or send the same document twice.",
    "confirm_agent_cancel": "Let {} cancel any running job, on every server?",
    "p_rerun": "their AI: run a saved request",
    "rerun_note": "A saved request is a client's when its job_key starts as the link does and it was saved for a server. The client's page has no button for it: only their AI agent uses it.",
    "link_agent": "Key for their AI",
    "link_agent_label": "AI of {}",
-   "confirm_link_agent": "Make a key for the AI agent of {}? It reaches this client's jobs only and may do what the link allows now or later: {}. It ends with the link."
+   "confirm_link_agent": "Make a key for the AI agent of {}? It reaches this client's jobs only and may do what the link allows now or later: {}. It ends with the link.",
+   "agent_connect_note": "Does the agent ask you to sign in instead of asking for a key (ChatGPT)? Give it the address only: the page that opens asks for this key.",
+   "agent_apps": "Connected: {}"
   },
   "view": {
    "jobs": "Running jobs",
@@ -1292,6 +1294,22 @@
    "text_put": "Put in its clipboard",
    "text_type": "Type it",
    "watch_title": "{}: your mouse and keyboard do not reach it"
+  },
+  "oauth": {
+   "who": "{} wants to connect to this panel",
+   "unnamed": "An app",
+   "said_by": "The name comes from {}.",
+   "said_itself": "The app gave this name itself: nobody checked it.",
+   "goes_back": "After you allow it, you go back to:",
+   "here": "That is this same PC: go on only if you started this from an app that is open on it now.",
+   "lead": "Go on only if you started this from your AI agent just now. Paste the agent's key, made on the panel under AI agents (MCP): the app may do what that key may, and nothing else.",
+   "key": "Agent's key",
+   "yes": "Allow",
+   "no": "Do not allow",
+   "after": "The app does not get the key. Rotating or revoking the key disconnects it.",
+   "wrong": "This is not a key of this panel. It starts with sara_ and is shown once, when it is made.",
+   "wait": "Too many wrong keys from here: wait {} min.",
+   "cannot": "It cannot connect: {}."
   }
  },
  "pt": {
@@ -2405,14 +2423,16 @@
    "ap_rerun": "rodar um pedido de novo",
    "agent_of_link": "O que o link de {} permite, só nas tarefas dele",
    "agent_copy_invite": "Copiar com mensagem para o cliente",
-   "agent_invite": "{}, isto conecta o seu agente de IA às suas tarefas.\nEndereço (servidor MCP): {}\nCabeçalho: Authorization: Bearer {}\nA chave é só sua: guarde como uma senha e não cole em uma conversa.",
+   "agent_invite": "{}, isto conecta o seu agente de IA às suas tarefas.\nEndereço (servidor MCP): {}\nCabeçalho: Authorization: Bearer {}\nSe o agente abrir uma página para entrar, cole nela só o que vem depois de Bearer.\nA chave é só sua: guarde como uma senha e não cole em uma conversa.",
    "confirm_agent_rerun": "Deixar {} rodar de novo os pedidos enviados ou salvos neste monitor? Uma tarefa que roda duas vezes pode entregar ou enviar o mesmo documento duas vezes.",
    "confirm_agent_cancel": "Deixar {} cancelar qualquer tarefa em andamento, em todos os servidores?",
    "p_rerun": "a IA dele: rodar um pedido salvo",
    "rerun_note": "Um pedido salvo é do cliente quando o job_key dele começa como o link e ele foi salvo para um servidor. A página do cliente não tem botão para isso: só o agente de IA dele usa.",
    "link_agent": "Chave para a IA dele",
    "link_agent_label": "IA de {}",
-   "confirm_link_agent": "Criar uma chave para o agente de IA de {}? Ela alcança só as tarefas deste cliente e pode o que o link permitir, agora ou depois: {}. Ela acaba junto com o link."
+   "confirm_link_agent": "Criar uma chave para o agente de IA de {}? Ela alcança só as tarefas deste cliente e pode o que o link permitir, agora ou depois: {}. Ela acaba junto com o link.",
+   "agent_connect_note": "O agente pede para você entrar, em vez de pedir uma chave (ChatGPT)? Dê a ele só o endereço: a página que abre pede esta chave.",
+   "agent_apps": "Conectado: {}"
   },
   "view": {
    "jobs": "Tarefas em execução",
@@ -2587,6 +2607,22 @@
    "text_put": "Pôr na área de transferência",
    "text_type": "Digitar",
    "watch_title": "{}: seu mouse e teclado não chegam a ela"
+  },
+  "oauth": {
+   "who": "{} quer se conectar a este painel",
+   "unnamed": "Um aplicativo",
+   "said_by": "O nome vem de {}.",
+   "said_itself": "O próprio aplicativo deu este nome: ninguém conferiu.",
+   "goes_back": "Depois de permitir, você volta para:",
+   "here": "É este mesmo PC: siga só se você começou isto por um aplicativo que está aberto nele agora.",
+   "lead": "Siga só se você começou isto agora, pelo seu agente de IA. Cole a chave do agente, criada no painel em Agentes de IA (MCP): o aplicativo pode o que essa chave pode, e nada mais.",
+   "key": "Chave do agente",
+   "yes": "Permitir",
+   "no": "Não permitir",
+   "after": "O aplicativo não recebe a chave. Girar ou revogar a chave desconecta o aplicativo.",
+   "wrong": "Esta não é uma chave deste painel. Ela começa com sara_ e aparece uma vez, quando é criada.",
+   "wait": "Chaves erradas demais daqui: espere {} min.",
+   "cannot": "Não dá para conectar: {}."
   }
  }
 }
