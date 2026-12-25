@@ -1940,3 +1940,24 @@ wrong start is seen by the wrong client, and nothing here can know. The match co
 capitals, so a slip hides a job from its client rather than showing it to another. A link
 by name is not bound to a machine, so it does not pause when a server's address or token
 changes: the names decide there too.
+
+## An agent acts on what a person already wrote (0.4.3)
+
+**Context.** Since 0.3.10 an AI agent reads the panel and answers, and the person then
+clicks. The owner asked for the click too: start a repeat early, run something again, get
+the link to a robot's screen, for their own agent and for each client's.
+
+**Decision.** Four actions, each a tick on the key and off by default. The agent names a
+job, a repeat or a saved request; it never writes one. So a log line that fools it can at
+most repeat what a person already sent, start a repeat before its time or stop a job, 30
+times an hour, all in the access log, and cannot make a server run something new. Running
+again always makes a new job (the time goes at the end of the `job_key`): with the old key
+the server would answer with the job that ran, and the person would be told it ran again.
+A client's key has no permissions of its own; it reads its link's at each call, so there
+is one place to change and one to revoke.
+
+**What it costs.** A second run may file the same document twice, and nothing here can
+know: the tool tells the agent, and the tick asks first. A job pushed by n8n cannot run
+again from here, since its env is kept nowhere. Whether the person confirms each action is
+the choice of the client they talk to; the tools say honestly which of them change
+something.

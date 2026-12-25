@@ -16,7 +16,7 @@ $("login").addEventListener("submit", async (e) => {
   $("enter").disabled = true;
   const r = await request("/api/web/login", { body: { credential } });
   $("enter").disabled = false;
-  if (r.ok) { location.href = "/"; return; }
+  if (r.ok) { location.href = "/" + location.hash; return; }
   if (r.status === 429) say(fmt(T.wait, Math.ceil((Number(r.response.headers.get("retry-after")) || 900) / 60)), "bad");
   else if (r.status === 401) say(T.wrong, "bad");
   else say(r.data.error, "bad");

@@ -4,7 +4,7 @@ import { $, ask, esc, every, fill, fmt, notify, onUnauthorized, request, texts, 
 const T = texts("web");
 fill(T);
 onUnauthorized(() => location.assign("/login"));
-const PERMS = ["logs", "screen", "control", "cancel", "upcoming", "advance"];
+const PERMS = ["logs", "screen", "control", "cancel", "upcoming", "advance", "rerun"];
 const newCan = () => Object.fromEntries(PERMS.map((p) => [p, document.querySelector(`[data-new="${p}"]`).checked]));
 
 /** The answer's body, or null after saying what went wrong. */
@@ -46,6 +46,7 @@ async function links() {
       <td class="small">${s.seen ? `${esc(when(s.seen.at))}<br><span class="muted">${esc(s.seen.phone ? T.seen_phone : T.seen_computer)}</span>` : `<span class="muted">${esc(T.seen_none)}</span>`}</td>
       <td class="small">${PERMS.map((p) => `<label><input type="checkbox" data-perm="${p}" data-id="${id}"${s.can?.[p] ? " checked" : ""}> ${esc(T["p_" + p])}</label>`).join("<br>")}</td>
       <td class="actions">${s.state === "paused" ? `<button type="button" class="small primary" data-confirm="${id}" data-label="${esc(s.label || s.id)}" data-server="${esc(s.server)}">${esc(T.confirm)}</button> ` : ""}<button type="button" class="small" data-rotate="${id}">${esc(T.rotate)}</button>
+      ${s.state === "live" ? `<button type="button" class="small" data-link-agent="${id}">${esc(T.link_agent)}</button>` : ""}
       <button type="button" class="small danger" data-revoke="${id}">${esc(T.revoke)}</button></td></tr>`;
   }
   $("links").innerHTML = out + "</tbody></table></div>";
@@ -92,7 +93,12 @@ $("analysis-on-btn").addEventListener("click", () => analysis({ on: true }));
 
 // AI agents (0.3.10): a key each for /mcp, shown once.
 let agentKeys = [];
+const ACTS = ["screen", "advance", "rerun", "cancel"];
+let agentFor = "";
 function showKey(d) {
+  // A client's: with the words to send them.
+  agentFor = d.agent.client || "";
+  $("agent-copy-invite").hidden = !d.agent.link;
   $("agent-made").hidden = false;
   $("agent-url").value = location.origin + "/mcp";
   $("agent-key").value = d.key;
@@ -109,20 +115,22 @@ async function agents() {
     out += `<tr><td>${esc(a.label)} <span class="muted mono">${id}</span></td><td>${esc(when(a.rotated || a.created))}</td>
       <td>${a.expires ? esc(when(a.expires)) : esc(T.never)}${a.expired ? `<br><span class="small bad">${esc(T.s_expired)}</span>` : ""}</td>
       <td class="small">${a.seen ? esc(when(a.seen)) : `<span class="muted">${esc(T.seen_none)}</span>`}</td>
-      <td class="small"><label><input type="checkbox" data-agent-logs="${id}"${a.logs ? " checked" : ""}> ${esc(T.agent_logs)}</label></td>
+      <td class="small">${a.link ? esc(fmt(T.agent_of_link, a.client || a.link))
+    : [["logs", T.p_logs], ...ACTS.map((p) => [p, T[p === "rerun" ? "ap_rerun" : "p_" + p]])].map(([p, text]) => `<label><input type="checkbox" data-agent-can="${p}" data-id="${id}"${(p === "logs" ? a.logs : a.acts[p]) ? " checked" : ""}> ${esc(text)}</label>`).join("<br>")}</td>
       <td class="actions">${a.expired ? "" : `<button type="button" class="small" data-agent-rotate="${id}">${esc(T.rotate)}</button> `}<button type="button" class="small danger" data-agent-revoke="${id}">${esc(T.revoke)}</button></td></tr>`;
   }
   $("agents").innerHTML = out + "</tbody></table></div>";
 }
 const agentName = (id) => agentKeys.find((a) => a.id === id)?.label || id;
+const ticked = (one) => ({ logs: one("logs"), acts: Object.fromEntries(ACTS.map((p) => [p, one(p)])) });
 $("agent-create").addEventListener("click", async () => {
   const label = $("agent-label").value.trim();
   if (!label) { notify(T.no_agent_label, "warn"); $("agent-label").focus(); return; }
-  const d = await call("/api/web/agents", { label, days: Number($("agent-days").value) || 0, logs: $("agent-logs").checked });
+  const d = await call("/api/web/agents", { label, days: Number($("agent-days").value) || 0, ...ticked((p) => document.querySelector(`[data-agent-new="${p}"]`).checked) });
   if (!d) return;
   showKey(d);
   $("agent-label").value = "";
-  $("agent-logs").checked = false;
+  for (const box of document.querySelectorAll("[data-agent-new]")) box.checked = false;
   agents();
 });
 $("agents").addEventListener("click", async (e) => {
@@ -139,14 +147,21 @@ $("agents").addEventListener("click", async (e) => {
   agents();
 });
 $("agents").addEventListener("change", async (e) => {
-  const id = e.target.dataset.agentLogs;
-  if (!id) return;
-  const logs = e.target.checked;
-  if (!logs || (await ask({ text: fmt(T.confirm_agent_logs, agentName(id)), ok: T.do_allow, danger: true }))) await call("/api/web/agents/permissions", { id, logs });
+  const { agentCan: what, id } = e.target.dataset;
+  if (!what) return;
+  // What costs something when it goes wrong asks first.
+  const text = T["confirm_agent_" + what];
+  if (!e.target.checked || !text || (await ask({ text: fmt(text, agentName(id)), ok: T.do_allow, danger: true }))) {
+    await call("/api/web/agents/permissions", { id, ...ticked((p) => document.querySelector(`[data-agent-can="${p}"][data-id="${CSS.escape(id)}"]`).checked) });
+  }
   agents();
 });
 $("agent-copy-key").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("agent-key").value); notify(T.copied); } catch { $("agent-key").select(); }
+});
+$("agent-copy-invite").addEventListener("click", async () => {
+  const text = fmt(T.agent_invite, agentFor, $("agent-url").value, $("agent-key").value).replace(/^, /, "");
+  try { await navigator.clipboard.writeText(text); notify(T.copied); } catch { $("agent-key").select(); }
 });
 $("agent-copy-cli").addEventListener("click", async () => {
   const line = `claude mcp add --transport http shutup-and-run ${$("agent-url").value} --header "Authorization: Bearer ${$("agent-key").value}"`;
@@ -271,6 +286,18 @@ $("links").addEventListener("click", async (e) => {
   const revoke = e.target.closest("[data-revoke]")?.dataset.revoke;
   const confirmed = e.target.closest("[data-confirm]");
   const names = e.target.closest("[data-names]")?.dataset.names;
+  const forAgent = e.target.closest("[data-link-agent]")?.dataset.linkAgent;
+  if (forAgent) {
+    const s = shares.find((x) => x.id === forAgent);
+    const allows = ["logs", "screen", "cancel", "upcoming", "advance", "rerun"].filter((p) => s.can?.[p]).map((p) => T["p_" + p]).join(", ");
+    if (!(await ask({ text: fmt(T.confirm_link_agent, s.label, allows || "–"), ok: T.agent_create }))) return;
+    const d = await call("/api/web/agents", { label: fmt(T.link_agent_label, s.label).slice(0, 60), link: forAgent });
+    if (!d) return;
+    showKey(d);
+    $("agent-made").scrollIntoView({ block: "center" });
+    agents();
+    return;
+  }
   if (names) {
     const s = shares.find((x) => x.id === names);
     const text = await ask({ text: fmt(T.ask_names, s.label), ok: T.change_names, input: { label: T.prefixes, value: s.prefixes.join(", ") } });

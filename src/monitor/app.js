@@ -27,7 +27,11 @@ function csv(rows, cols) {
 let state = null;
 let stateReceivedAt = performance.now();
 function stale(s) { return !s.ok_at || !s.health || s.stale || (state.now + (performance.now() - stateReceivedAt) / 1000 - s.ok_at > 45); }
-let selected = store.get("monitor.selected");
+// A link to one server (0.4.3): an agent's answer gives it, `#server=NAME`,
+// which a sign-in on the way keeps.
+const asked = new URLSearchParams(location.hash.slice(1)).get("server");
+if (asked) { store.set("monitor.selected", asked); history.replaceState(null, "", location.pathname + location.search); }
+let selected = asked || store.get("monitor.selected");
 let editing = null;
 const serverName = (server) => server.display_name || server.name;
 // The name the cards show, for a server known here by its name.

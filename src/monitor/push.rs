@@ -18,6 +18,34 @@ pub(super) struct PushForm {
     alone: bool,
 }
 
+impl Monitor {
+    /// The same push for an AI agent of the web panel (0.4.3): a request a
+    /// person wrote on this monitor, pushed or saved, never the agent's own.
+    /// `origin` is the panel's, for a `{watch}` in it.
+    pub(crate) async fn push_again(
+        self: &Arc<Self>,
+        name: &str,
+        request: Value,
+        required_env: RequiredEnv,
+        count: u32,
+        alone: bool,
+        origin: &str,
+    ) -> Response {
+        let mut headers = HeaderMap::new();
+        if let Ok(origin) = origin.parse() {
+            headers.insert(header::ORIGIN, origin);
+        }
+        let form = PushForm {
+            required_env,
+            name: name.to_string(),
+            request,
+            count,
+            alone,
+        };
+        push(State(self.clone()), headers, Json(form)).await
+    }
+}
+
 /// This monitor asks for one script of one server at a time: two clicks, or
 /// two tabs, do not both find it at rest.
 struct Asking<'a>(&'a Monitor, (String, String));
@@ -65,7 +93,7 @@ pub(super) fn one() -> u32 {
 /// Every `{i}` in every string of the request becomes `i`, and every
 /// `{run}` the burst's own value: a `job_key` with it is a new job on every
 /// push, where one without it answers `200` with the job that already ran.
-pub(super) fn numbered(request: &Value, i: u32, run: &str) -> Value {
+pub(crate) fn numbered(request: &Value, i: u32, run: &str) -> Value {
     match request {
         Value::String(text) => {
             Value::String(text.replace("{i}", &i.to_string()).replace("{run}", run))

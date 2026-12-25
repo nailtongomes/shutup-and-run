@@ -108,6 +108,15 @@ impl Share {
         self.server.is_empty()
     }
 
+    /// Whether a job of this `job_key` on `server` would be this link's.
+    pub(super) fn takes(&self, server: &str, job_key: &Value) -> bool {
+        if self.by_name() {
+            self.names().key(job_key)
+        } else {
+            self.server == server
+        }
+    }
+
     fn names(&self) -> Names {
         Names {
             prefixes: self.prefixes.clone(),
@@ -185,16 +194,23 @@ impl Web {
 
     /// The server and the repeat this link names `key`.
     pub(super) fn repeat_of(&self, share: &Share, key: &str) -> Option<(String, Value)> {
-        self.reached(share)
+        self.repeats_of(share)
             .into_iter()
-            .find_map(|(server, reading)| {
-                let repeat = share
-                    .repeats(&reading)
-                    .into_iter()
-                    .find(|r| share.reference(&server, r).as_deref() == Some(key))?
-                    .clone();
-                Some((server, repeat))
-            })
+            .find(|(_, reference, _)| reference == key)
+            .map(|(server, _, repeat)| (server, repeat))
+    }
+
+    /// Every repeat a link shows: its server, its reference and itself.
+    pub(super) fn repeats_of(&self, share: &Share) -> Vec<(String, String, Value)> {
+        let mut out = Vec::new();
+        for (server, reading) in self.reached(share) {
+            for r in share.repeats(&reading) {
+                if let Some(reference) = share.reference(&server, r) {
+                    out.push((server.clone(), reference, r.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// What a client sees: its running jobs, and when they were read. Built

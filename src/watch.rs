@@ -35,6 +35,13 @@ pub struct Watch {
     /// The server's identity when the link was made (`Server::identity`).
     pub bound: String,
     pub job_key: String,
+    /// One made for a job that runs already (0.4.3): its id, which decides
+    /// instead of the `job_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    /// And the agent's key that asked for it: it lasts while that key may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     pub made: i64,
     /// When its job was last seen running.
     #[serde(default)]
@@ -64,6 +71,15 @@ impl Watch {
             "state": self.state(),
         })
     }
+}
+
+/// What a link of a job that runs already is of.
+pub struct Of<'a> {
+    pub server: &'a str,
+    pub bound: &'a str,
+    pub job: &'a str,
+    pub job_key: &'a str,
+    pub by: &'a str,
 }
 
 pub struct Watches {
@@ -124,11 +140,24 @@ impl Watches {
             server: server.to_string(),
             bound: bound.to_string(),
             job_key: job_key.to_string(),
+            job: None,
+            by: None,
             made: now,
             seen: None,
             ended: None,
         });
         self.dirty = true;
+        Ok(())
+    }
+
+    /// A new link for one job that runs already.
+    pub fn make_for(&mut self, of: Of, id: String, secret: &str, now: i64) -> Result<(), String> {
+        self.make(of.server, of.bound, of.job_key, id, secret, now)?;
+        let made = self.list.last_mut().expect("just made");
+        made.job = Some(of.job.to_string());
+        made.by = Some(of.by.to_string());
+        // It runs: gone from the list, it ended.
+        made.seen = Some(now);
         Ok(())
     }
 

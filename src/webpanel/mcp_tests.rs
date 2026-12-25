@@ -51,14 +51,24 @@ async fn raw(
 }
 
 /// A call as a client of the 2025 revisions makes it.
-async fn legacy(web: &Arc<Web>, key: &str, method: &str, params: Value) -> (StatusCode, Value) {
+pub(crate) async fn legacy(
+    web: &Arc<Web>,
+    key: &str,
+    method: &str,
+    params: Value,
+) -> (StatusCode, Value) {
     let body = json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params});
     let (status, _, answer) = post(web, Some(key), &[], &body.to_string()).await;
     (status, answer)
 }
 
 /// A tool's answer: its JSON, or the words of its error.
-async fn tool(web: &Arc<Web>, key: &str, name: &str, arguments: Value) -> Result<Value, String> {
+pub(crate) async fn tool(
+    web: &Arc<Web>,
+    key: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, String> {
     let (status, answer) = legacy(
         web,
         key,
@@ -119,7 +129,7 @@ async fn made(web: &Arc<Web>, session: &str, logs: bool) -> (String, String) {
     )
 }
 
-fn access(dir: &Path) -> String {
+pub(crate) fn access(dir: &Path) -> String {
     std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap_or_default()
 }
 
@@ -788,7 +798,7 @@ fn ended_jobs_are_grouped_by_robot_and_by_how_they_ended() {
         ),
         ("s3".to_string(), None),
     ];
-    let out = ended(&reads, 24, true, now);
+    let out = ended(&reads, None, 24, true, now);
     assert_eq!(
         out["totals"],
         json!({"ended": 7, "succeeded": 1, "cancelled": 1, "failed": 5})
@@ -810,16 +820,25 @@ fn ended_jobs_are_grouped_by_robot_and_by_how_they_ended() {
     assert_eq!(out["servers_not_read"], json!(["s3"]));
     assert_eq!(out["servers_with_more"], json!([]));
 
-    let all = ended(&reads, 24, false, now);
+    let all = ended(&reads, None, 24, false, now);
     assert_eq!(all["groups"].as_array().unwrap().len(), 5);
-    assert_eq!(ended(&reads, 168, true, now)["totals"]["ended"], 8);
+    assert_eq!(ended(&reads, None, 168, true, now)["totals"]["ended"], 8);
     // A server that ended more than was read is a minimum, and says so.
     let many: Vec<Value> = (0..ENDED_READ)
         .map(|i| job(&i.to_string(), 5, "exited", Some(1), json!({})))
         .collect();
-    let out = ended(&[("s1".into(), Some(json!({"jobs": many})))], 1, true, now);
+    let full = [("s1".to_string(), Some(json!({"jobs": many})))];
+    let out = ended(&full, None, 1, true, now);
     assert_eq!(out["servers_with_more"], json!(["s1"]));
     assert_eq!(out["groups"][0]["newest"].as_array().unwrap().len(), 3);
+    // One client's work only (0.4.3): still a minimum there.
+    let out = ended(&full, Some("nf-49"), 1, true, now);
+    assert_eq!(out["totals"]["ended"], 11);
+    assert_eq!(out["servers_with_more"], json!(["s1"]));
+    assert_eq!(
+        ended(&reads, Some("queue-"), 24, true, now)["totals"]["ended"],
+        1
+    );
 }
 
 /// Every reason the server gives has the page's next step here too.
