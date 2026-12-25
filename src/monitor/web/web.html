@@ -26,15 +26,22 @@
   <div class="row">
     <label class="small"><span data-t="agent_label"></span> <input id="agent-label" maxlength="60"></label>
     <label class="small"><span data-t="days"></span> <input id="agent-days" type="number" min="0" max="3650" value="0"></label>
-    <label class="small"><input id="agent-logs" type="checkbox"> <span data-t="agent_logs"></span></label>
     <button id="agent-create" type="button" class="primary" data-t="agent_create"></button>
   </div>
-  <p class="small muted" data-t="agent_logs_note"></p>
+  <div class="row small" id="agent-can">
+    <span class="muted" data-t="agent_can"></span>
+    <label><input type="checkbox" data-agent-new="logs"> <span data-t="p_logs"></span></label>
+    <label><input type="checkbox" data-agent-new="screen"> <span data-t="p_screen"></span></label>
+    <label><input type="checkbox" data-agent-new="advance"> <span data-t="p_advance"></span></label>
+    <label><input type="checkbox" data-agent-new="rerun"> <span data-t="ap_rerun"></span></label>
+    <label><input type="checkbox" data-agent-new="cancel"> <span data-t="p_cancel"></span></label>
+  </div>
+  <p class="small muted" data-t="agent_can_note"></p>
   <div id="agent-made" class="flash ok" hidden>
     <p class="small" data-t="agent_made"></p>
     <p><label class="small"><span data-t="agent_url"></span> <input id="agent-url" class="mono wide" readonly></label></p>
     <p><label class="small"><span data-t="agent_key"></span> <input id="agent-key" class="mono wide" readonly></label></p>
-    <p><button id="agent-copy-key" type="button" class="small primary" data-t="agent_copy_key"></button> <button id="agent-copy-cli" type="button" class="small" data-t="agent_copy_cli"></button></p>
+    <p><button id="agent-copy-key" type="button" class="small primary" data-t="agent_copy_key"></button> <button id="agent-copy-cli" type="button" class="small" data-t="agent_copy_cli"></button> <button id="agent-copy-invite" type="button" class="small" data-t="agent_copy_invite" hidden></button></p>
   </div>
   <div id="agents"></div>
 </section>
@@ -61,8 +68,10 @@
     <label><input type="checkbox" data-new="cancel"> <span data-t="p_cancel"></span></label>
     <label><input type="checkbox" data-new="upcoming" checked> <span data-t="p_upcoming"></span></label>
     <label><input type="checkbox" data-new="advance"> <span data-t="p_advance"></span></label>
+    <label><input type="checkbox" data-new="rerun"> <span data-t="p_rerun"></span></label>
   </div>
   <p class="small muted" data-t="logs_note"></p>
+  <p class="small muted" data-t="rerun_note"></p>
   <div id="preview-box" class="flash" hidden></div>
   <p id="no-screen" class="small warn" data-t="no_screen" hidden></p>
   <div id="made" class="flash ok" hidden>

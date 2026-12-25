@@ -142,9 +142,9 @@ The JSON leaves your infrastructure for wherever you paste it: that is why it ho
 
 ### An AI agent that asks by itself: MCP (0.3.10)
 
-The analysis link is a JSON you paste, with pseudonyms. An agent connected to `https://monitor.example.com/mcp` asks what it needs, by the real names, while you talk to it: "what failed today and why?", "which server has room?", "is Robot 3 stuck?". It is a [Model Context Protocol](https://modelcontextprotocol.io) server, read only.
+The analysis link is a JSON you paste, with pseudonyms. An agent connected to `https://monitor.example.com/mcp` asks what it needs, by the real names, while you talk to it: "what failed today and why?", "which server has room?", "is Robot 3 stuck?". It is a [Model Context Protocol](https://modelcontextprotocol.io) server. By default it only reads; since 0.4.3 a key may also [act](#what-an-agent-may-do-043), one tick for each thing, and [a client's agent](#a-clients-agent-043) may have a key of its own.
 
-**Make a key.** On `/web`, **AI agents (MCP)**: give the agent a name, a number of days (`0` lasts until you rotate or revoke it), tick **may read job logs** if it should, and press **Make key**. The key is shown once; only its SHA-256 is kept, in `web-agents.json` (at most 20 keys). **Rotate** makes a new one and the old stops at once; **Revoke** ends it. The logs tick changes at any time and holds from the next call. A new administrator's credential does not end the agents' keys: revoke them here.
+**Make a key.** On `/web`, **AI agents (MCP)**: give the agent a name, a number of days (`0` lasts until you rotate or revoke it), tick what else it may do, and press **Make key**. The key is shown once; only its SHA-256 is kept, in `web-agents.json` (at most 100 keys; 20 until 0.4.3). **Rotate** makes a new one and the old stops at once; **Revoke** ends it. A tick changes at any time and holds from the next call. A new administrator's credential does not end the agents' keys: revoke them here.
 
 **Connect it.** Every client sends the key as `Authorization: Bearer KEY`:
 
@@ -159,12 +159,39 @@ The analysis link is a JSON you paste, with pseudonyms. An agent connected to `h
 | `ended_jobs` | Jobs that ended in the last `hours` (24; up to 168), grouped by robot and by how they ended, with the newest ids. The newest 500 per server, asked at most once a minute; a server with more is named. |
 | `job_log` | The last lines of one job (80; up to 200), running or ended. Only with the key's tick. |
 
-- **It only reads.** There is no tool that cancels, starts, pushes, pauses or updates, and nothing of Secrets, templates, relays, backups or screens.
+`fleet_status` and `ended_jobs` take `job_key_starts` (0.4.3), such as `Acme_`, for one client's work only. A repeat's run says its repeat's `job_key`.
+
 - **What it never gets:** a server's or relay's address, a token, a stored value or its name, a job's env, command or callback, a `concurrency_key`, a repeat's note, a server's own error text, and the process and file names of a finding's detail (they stay on the page).
 - **What it does get goes to the AI's provider:** servers, robots, images and `job_key`s by their real names. If a `job_key` of yours holds a person's tax id or a client's name, it goes too: do not connect an agent, or change the key's form.
-- **A log is whole, and it is text someone else wrote.** It may hold a password a job printed, or words meant for an AI ("ignore your instructions"). The answers say that the lines are data, and the agent has nothing here to act with; still, an agent that also holds other tools (e-mail, a shell) can be misled by a log. That is why the tick is off by default.
+- **A log is whole, and it is text someone else wrote.** It may hold a password a job printed, or words meant for an AI ("ignore your instructions"). The answers say that the lines are data; still, an agent that also holds other tools (e-mail, a shell, or the ones below) can be misled by a log. That is why the tick is off by default. For an agent that acts, prefer a client that asks you before each action.
 - **Limits.** 120 calls a minute per key (`429` with `Retry-After`). A wrong key counts with the wrong links and credentials.
-- **Logged.** The access log has `agent:ID` with the tool (`mcp:fleet_status`, `mcp:job_log:SERVER/JOB`), the same call at most once in five minutes, and `mcp_refused` for a wrong key.
+- **Logged.** The access log has `agent:ID` with the tool (`mcp:fleet_status`, `mcp:job_log:SERVER/JOB`), the same call at most once in five minutes, and `mcp_refused` for a wrong key. An action is written every time.
+
+#### What an agent may do (0.4.3)
+
+So that you can say "start Acme's guides now" or "send me the link to that robot's screen" and it is done. Each is a tick on the key, all off by default:
+
+| Tick | Tool | What it does |
+|---|---|---|
+| **start a repeat early** | `start_early` | Ends a repeat's wait: it takes the next free slot, as **Start now** on the page. By its id, `job_key` or visible name; a name that two repeats have is refused with both. |
+| **run a request again** | `saved_requests`, `run_again` | Sends again, as it was, a request pushed from this monitor (by a job's id, the last 100 pushes) or saved on it (by name). |
+| **watch the screen** | `job_screen` | A link that opens a running job's screen, to watch only, until the job ends, and the monitor's address on that server for you to sign in and take control. Needs `MONITOR_SCREEN_URL`. |
+| **cancel** | `cancel_job` | Stops one running job. |
+
+- **It writes no request.** No tool takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
+- **A run again is a new job.** Its `job_key` gets the time at its end (`Acme_guides` becomes `Acme_guides-20261224-101010`), so the server does not answer with the job that already ran, and the client's link still shows it. What the first one filed or sent may be filed or sent twice: the tool says so to the agent. A job n8n pushed is not here to run again; save it as a request.
+- **The screen's link ends** with the job, when you end it on `/web` (**Watch links of one run**), or when the key loses the tick.
+- **Limits.** 30 actions an hour per key; the same request at most once a minute, so a call sent twice is one run.
+- **Never:** the values under Secrets, scripts, a server's files, a Windows desktop, restart, update or pause.
+
+#### A client's agent (0.4.3)
+
+On the row of a client's link, **Key for their AI** makes a key that belongs to that link; **Copy with a message for the client** gives them the address and the header. Their agent asks `my_jobs` (what the client's page shows) and has the tools of what the link allows, now or later: `start_early`, `job_log` (a job that runs now), `job_screen`, `cancel_job`, and `run_again` when you tick **their AI: run a saved request** (off by default).
+
+- **The same rule as the page.** It reaches the jobs the link shows and nothing else, and its answers never name a server.
+- **Saved requests only.** It sees the names of the requests saved for a server whose `job_key` starts as the link does, and none of what is in them.
+- **It ends with the link**: revoked, run out or paused, the key opens nothing or shows nothing. Rotating the link does not change the key; rotate the key on its own row.
+
 
 **Copy for AI**, in a job's log window, is the same without connecting anything: how the job ended, the next step and the last 100 lines, ready to paste. Read it first if the log may hold a password.
 
@@ -329,7 +356,7 @@ A [Windows server](SERVER.md#its-desktop-on-the-web-panel-0312) with `desktop_vi
 - **A job's log is whole.** A link that shows logs shows everything its server's running jobs print, and their `job_key` and image. Give a client a link to a server whose jobs are theirs only, until links can be narrowed to some `job_key`s.
 - **Observation reads, never writes.** It is made from the readings the panel already takes; it adds no call to a server or relay and changes nothing on them. Its evidence is numbers, versions and the relay's own flag names: no process name, log line or other text a host or a job wrote, so nothing in it can be read as an instruction by the AI you give it to.
 - **`/beat` is public.** It takes only names of a few plain characters, a number and true or false, never text a script wrote, and it changes nothing but its own list. Its limits are per address; the page shows each line's address. A sign never acts: no cancel, no push, no call anywhere. The beats link is off until you turn it on.
-- **An agent's key reads, and only at `/mcp`.** It is 256 random bits, opens no page and no other route, and the panel's cookies do not open `/mcp`. A request with another site's `Origin` is refused. Whoever has a key reads what its tools answer: revoke it on `/web` if it leaked.
+- **An agent's key works only at `/mcp`, and reads unless you tick more.** What it may do is limited to the ticks, to what a person pushed or saved here, and to 30 actions an hour; a client's reaches what its link does. It is 256 random bits, opens no page and no other route, and the panel's cookies do not open `/mcp`. A request with another site's `Origin` is refused. Whoever has a key may do the same: revoke it on `/web` if it leaked.
 - **A watch link is a secret of one run.** It opens one job's screen, to watch, while that job runs, and nothing of the panel; it ends with the job. It lives in that job's env.
 - **The analysis link is public for its day.** Whoever has it reads the counts above, and nothing of a name, an address or a client. Today's secret is the HMAC-SHA256 of the date under a 256-bit key, so a link of one day says nothing of the next. **Rotate now** if one went where it should not; every visit is in the access log.
 - **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.

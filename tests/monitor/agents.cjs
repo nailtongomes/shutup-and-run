@@ -1,6 +1,6 @@
 // The web panel's AI agents (0.3.10), in a real browser, in both languages, on
 // a desktop and a phone: a key made, shown once, used at /mcp, its logs tick,
-// its rotation and its end; and Copy for AI in a job's log.
+// its rotation and its end; what it may do, and a client's key (0.4.3); and Copy for AI in a job's log.
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
 const {URL, CREDENTIAL, TOKEN} = process.env;
@@ -64,10 +64,10 @@ async function check(browser, lang, width) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
 
   // The logs tick asks first; refused, it stays off.
-  const tick = page.locator('[data-agent-logs]');
+  const tick = page.locator('[data-agent-can="logs"]');
   await tick.click();
   await page.locator('dialog.ask button[type=button]').first().click();
-  await page.waitForFunction(() => !document.querySelector('[data-agent-logs]').checked);
+  await page.waitForFunction(() => !document.querySelector('[data-agent-can="logs"]').checked);
   assert.equal((await names(first)).length, 3);
   await tick.click();
   await page.locator('dialog.ask button[type=submit]').click();
@@ -85,10 +85,47 @@ async function check(browser, lang, width) {
   assert(ended.totals.ended > 0 && ended.groups.length > 0, JSON.stringify(ended));
   assert.match((await tool(first, 'job_log', {server:'rpa-server', id:fleet.running[0].id})).log, /signed in/);
 
+  // What it may do (0.4.3): a tick gives its tool; what may cost asks first.
+  await page.locator('[data-agent-can="advance"]').click();
+  for (let i = 0; i < 50 && !(await names(first)).includes('start_early'); i++) await page.waitForTimeout(100);
+  await page.waitForFunction(() => document.querySelector('[data-agent-can="advance"]').checked);
+  await page.locator('[data-agent-can="cancel"]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  for (let i = 0; i < 50 && !(await names(first)).includes('cancel_job'); i++) await page.waitForTimeout(100);
+  assert.deepEqual((await names(first)).slice(3), ['job_log', 'start_early', 'cancel_job']);
+  const early = await mcp(first, 'tools/call', {name:'cancel_job', arguments:{id:'no-such-job'}});
+  assert.equal(early.body.result.isError, true);
+
+  // A client's agent: a key from their link's row, with the words to send it.
+  await page.locator('#label').fill(`Acme ${lang} ${width}`);
+  await page.locator('#prefixes').fill('invoice-');
+  await page.locator('#create').click();
+  await Promise.race([page.locator('#made').waitFor(), page.locator('dialog.ask').waitFor()]);
+  if (await page.locator('dialog.ask').count()) await page.locator('dialog.ask button[type=submit]').click();
+  await page.locator('[data-link-agent]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  await page.waitForFunction(old => document.getElementById('agent-key').value !== old, first);
+  const theirs = await page.locator('#agent-key').inputValue();
+  await page.locator('#agent-copy-invite').click();
+  const invite = await page.evaluate(() => navigator.clipboard.readText());
+  assert(invite.startsWith(`Acme ${lang} ${width}, `) && invite.includes(theirs) && invite.includes(URL + '/mcp'), invite);
+  assert.deepEqual(await names(theirs), ['my_jobs', 'job_log']);
+  const mine = await tool(theirs, 'my_jobs');
+  assert.equal(mine.client, `Acme ${lang} ${width}`);
+  assert(!JSON.stringify(mine).includes('rpa-server'), 'no server in a client\'s answer');
+  await page.locator('[data-revoke]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  await page.locator('#links p').waitFor();
+  // Their key went with the link (that it opens nothing is a unit test's: a wrong key counts here).
+  await page.waitForFunction(() => document.querySelectorAll('[data-agent-revoke]').length === 1);
+  assert.equal((await mcp(first, 'ping')).status, 200);
+  await page.reload();
+  await page.locator('[data-agent-rotate]').waitFor();
+
   // Rotated, then revoked: each stops the key at once. Not shown after a reload.
   await page.locator('[data-agent-rotate]').click();
   await page.locator('dialog.ask button[type=submit]').click();
-  await page.waitForFunction(old => document.getElementById('agent-key').value !== old, first);
+  await page.waitForFunction(() => document.getElementById('agent-key').value);
   const second = await page.locator('#agent-key').inputValue();
   assert.equal((await mcp(first, 'ping')).status, 401);
   assert.equal((await mcp(second, 'ping')).status, 200);

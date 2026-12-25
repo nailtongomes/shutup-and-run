@@ -32,6 +32,7 @@ mod rollout;
 mod screens;
 mod snapshot;
 
+pub(crate) use push::numbered;
 use push::*;
 use relays::*;
 pub use relays::{RelayServer, MAX_RELAYS, RELAY_PROXY_DEFAULT};
@@ -1542,6 +1543,25 @@ impl Monitor {
         s.repeats = Some(repeats);
     }
 
+    /// A burst as if it had been pushed, for a test.
+    #[cfg(test)]
+    pub(crate) fn note_sent_for_test(
+        &self,
+        server: &str,
+        ids: &[&str],
+        count: u32,
+        request: Value,
+    ) {
+        self.note_sent(Sent {
+            required_env: RequiredEnv::new(),
+            server: server.into(),
+            at: 0,
+            request,
+            count,
+            ids: ids.iter().map(|id| id.to_string()).collect(),
+        });
+    }
+
     /// A test's list of repeats that did not read, after one that did.
     #[cfg(test)]
     pub(crate) fn fail_repeats(&self, name: &str) {
@@ -2376,11 +2396,21 @@ impl Monitor {
     /// The request of the newest burst that started job or repeat `id` on
     /// `server`.
     fn sent_with(&self, server: &str, id: &str) -> Option<Sent> {
+        self.sent_as(Some(server), id)
+    }
+
+    /// The same, on any server for `None`.
+    pub(crate) fn sent_as(&self, server: Option<&str>, id: &str) -> Option<Sent> {
         let all = self.sent.lock().expect("sent");
         all.iter()
             .rev()
-            .find(|s| s.server == server && s.ids.iter().any(|x| x == id))
+            .find(|s| server.is_none_or(|n| s.server == n) && s.ids.iter().any(|x| x == id))
             .cloned()
+    }
+
+    /// The requests saved by name.
+    pub(crate) fn templates(&self) -> Vec<Template> {
+        self.book.lock().expect("book").templates.clone()
     }
 }
 

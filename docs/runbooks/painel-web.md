@@ -48,7 +48,26 @@ Vazou, ou acabou o contrato? **Girar** faz um link novo e para o antigo; **Revog
 
 ## Ligar uma IA
 
-Na mesma página, em **Agentes de IA (MCP)**, crie uma chave e use **Copiar comando do Claude Code**. A IA só lê: não cancela, não inicia e não muda nada.
+Na mesma página, em **Agentes de IA (MCP)**, dê um nome, marque o que ela pode fazer e use **Criar chave** e **Copiar comando do Claude Code**. Sem nada marcado, a IA só lê.
+
+| Você marca | Você pede à IA |
+|---|---|
+| **antecipar uma repetição** | "Antecipa as guias da Acme" |
+| **rodar um pedido de novo** | "Roda de novo aquela tarefa que falhou" |
+| **ver a tela** | "Me manda o link da tela do Robô 3" |
+| **ver o log** | "O que esse robô imprimiu no fim?" |
+| **cancelar** | "Cancela a tarefa que travou" |
+
+- Rodar de novo vale para o que foi enviado ou salvo neste monitor. O que o n8n enviou precisa ser salvo como pedido antes.
+- Uma tarefa que roda duas vezes pode entregar o mesmo documento duas vezes. A IA é avisada disso; confira o que ela propõe.
+- Cada ação fica no registro de acessos, no fim da página. São no máximo 30 por hora por chave.
+
+### Para a IA de um cliente
+
+1. Crie o link do cliente (acima) e marque nele o que a IA também pode fazer.
+2. Na linha do link, **Chave para a IA dele**, e **Copiar com mensagem para o cliente**.
+
+Ela alcança só as tarefas daquele link e acaba junto com ele. Para ela rodar pedidos salvos, marque **a IA dele: rodar um pedido salvo** e salve o pedido com um servidor e um `job_key` que comece com o nome do cliente.
 
 ## Saber se um script de fora rodou
 

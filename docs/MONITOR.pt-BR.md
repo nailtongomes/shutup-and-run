@@ -59,7 +59,7 @@ O monitor num servidor seu, para abrir de qualquer lugar ([montagem](runbooks/pa
 
 - **Um link para o cliente**: as tarefas dele em execução, em todos os servidores, pelo começo do `job_key`, ou tudo de um servidor, com o que você marcar: próximas execuções, antecipar uma repetição, o log, ver ou controlar a tela, cancelar. Sem instalar nada e sem token na mão dele.
 - **A área de trabalho de um servidor Windows**: ver ou controlar, só para o administrador.
-- **Agentes de IA**: um servidor MCP só de leitura em `/mcp`, para o Claude, o Claude Code ou o n8n responder "o que falhou hoje e por quê?".
+- **Agentes de IA**: um servidor MCP em `/mcp`, para o Claude, o Claude Code ou o n8n responder "o que falhou hoje e por quê?" e, com as permissões que você der à chave, antecipar uma repetição, rodar um pedido de novo, entregar o link da tela de uma tarefa ou cancelar uma tarefa. O agente de um cliente recebe uma chave que alcança só as tarefas dele.
 - **Sinais de vida**: scripts em máquinas que você não controla avisam que rodaram com uma linha.
 - **Um link para acompanhar uma execução**: `{watch}` no env de um envio vira um link só daquela tarefa.
 - **Um link de análise**: um novo por dia, com contagens e pseudônimos, para uma ferramenta ou uma IA.

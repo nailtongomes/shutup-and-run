@@ -18,8 +18,8 @@
 //!   address, token, metrics, other jobs or anything of the monitor. Rotating the link, revoking it or
 //!   taking a tick away holds at the next request.
 //!
-//! And an AI agent, with a key of its own made on `/web`: `/mcp`, read only
-//! (`mcp`, 0.3.10).
+//! And an AI agent, with a key of its own made on `/web`: `/mcp` (`mcp`,
+//! 0.3.10), read only unless the key's ticks let it act (`actions`, 0.4.3).
 //!
 //! A job's screen is served only on a second name (`--screen-url`), by a
 //! listener of its own (`screen_router`), never on the panel's origin.
@@ -50,6 +50,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod actions;
 mod desktop;
 mod mcp;
 mod novnc;
@@ -250,6 +251,10 @@ pub struct Can {
     /// the one write of a link besides its cancel. Off unless the owner
     /// ticks it; implies `upcoming`, where its button is.
     pub advance: bool,
+    /// Run a request saved for them again (0.4.3, `actions`): their AI
+    /// agent's only, the page has no button. Off unless the owner ticks it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rerun: bool,
 }
 
 impl Default for Can {
@@ -261,6 +266,7 @@ impl Default for Can {
             cancel: false,
             upcoming: true,
             advance: false,
+            rerun: false,
         }
     }
 }
@@ -501,6 +507,8 @@ pub struct Web {
     watching: Mutex<HashMap<String, usize>>,
     /// AI agents (`mcp`, 0.3.10): their keys, and what `/mcp` counts.
     mcp: mcp::Mcp,
+    /// What agents did lately (`actions`, 0.4.3).
+    done: actions::Done,
 }
 
 /// Who a request is, once the gate let it through.
@@ -561,6 +569,7 @@ impl Web {
             watch_seen: Mutex::new(HashMap::new()),
             watching: Mutex::new(HashMap::new()),
             mcp: mcp::Mcp::open(dir),
+            done: actions::Done::default(),
         });
         if bound {
             let shares = web.shares.lock().expect("shares").clone();
@@ -1265,11 +1274,13 @@ enum WatchAt {
 }
 
 impl Web {
-    /// Whether the link's server is still the machine it was made for.
+    /// Whether the link's server is still the machine it was made for, and
+    /// the agent that asked for it, if one did, still may.
     fn watch_bound(&self, watch: &crate::watch::Watch) -> bool {
         self.monitor
             .server_identity(&watch.server)
             .is_some_and(|identity| same_hash(&identity, &watch.bound))
+            && self.agent_watch_ok(watch, crate::status::now_unix())
     }
 
     /// The job of a link in the last reading of its server: `None` when
@@ -1288,7 +1299,10 @@ impl Web {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|j| j["job_key"].as_str() == Some(watch.job_key.as_str()))
+                .find(|j| match &watch.job {
+                    Some(id) => j["id"] == *id,
+                    None => j["job_key"].as_str() == Some(watch.job_key.as_str()),
+                })
                 .and_then(|j| j["id"].as_str())
                 .map(String::from),
         )
@@ -2442,6 +2456,7 @@ async fn revoke_server_shares(
     }
     drop(shares);
     if revoked > 0 {
+        web.drop_client_agents();
         web.screens_moved();
         web.note(
             ip,
@@ -2469,6 +2484,7 @@ async fn revoke_share(
     }
     *shares = next;
     drop(shares);
+    web.drop_client_agents();
     web.screens_moved();
     web.note(ip, &headers, "admin", &format!("link_revoked:{}", form.id));
     Json(json!({"ok": true})).into_response()
@@ -2512,6 +2528,7 @@ async fn share_permissions(
         ("cancel", can.cancel),
         ("upcoming", can.upcoming),
         ("advance", can.advance),
+        ("rerun", can.rerun),
     ]
     .iter()
     .filter(|(_, on)| *on)

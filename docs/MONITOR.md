@@ -59,7 +59,7 @@ The monitor on a server of yours, to open from anywhere ([MONITOR-WEB.md](MONITO
 
 - **A link for a client**: their running jobs on every server, by how the `job_key` starts, or all of one server, with what you tick for it: next runs, starting one early, the log, watching or controlling the screen, cancelling. No install and no token in their hands.
 - **A Windows server's desktop**: watch it or control it, for the administrator only.
-- **AI agents**: a read-only MCP server at `/mcp`, so Claude, Claude Code or n8n answers "what failed today and why?".
+- **AI agents**: an MCP server at `/mcp`, so Claude, Claude Code or n8n answers "what failed today and why?" and, with the ticks you give its key, starts a repeat early, runs a request again, gives you the link to a job's screen or cancels a job. A client's agent gets a key that reaches their jobs only.
 - **Signs of life**: scripts on machines you do not run say they are alive with one line.
 - **A link to watch one run**: `{watch}` in a push's env becomes a link of that job alone.
 - **An analysis link**: a new one each day, with counts and pseudonyms, for a tool or an AI.
