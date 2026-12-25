@@ -43,9 +43,13 @@
   <p class="small muted" data-t="links_lead"></p>
   <p id="paused-n" class="flash warn small" hidden></p>
   <div class="row">
-    <label class="small"><span data-t="server"></span> <select id="server"></select></label>
     <label class="small"><span data-t="label"></span> <input id="label" maxlength="60" required></label>
+    <label class="small"><span data-t="shows"></span> <select id="kind"><option value="names" data-t="shows_names"></option><option value="server" data-t="shows_server"></option></select></label>
+    <label class="small" id="prefixes-field"><span data-t="prefixes"></span> <input id="prefixes" class="mono" maxlength="600" placeholder="Acme_" autocomplete="off" spellcheck="false"></label>
+    <label class="small" id="client-field"><span data-t="client"></span> <input id="client" maxlength="100" autocomplete="off"></label>
+    <label class="small" id="server-field" hidden><span data-t="server"></span> <select id="server"></select></label>
     <label class="small"><span data-t="days"></span> <input id="days" type="number" min="0" max="3650" value="0"></label>
+    <button id="preview" type="button" data-t="preview"></button>
     <button id="create" type="button" class="primary" data-t="create"></button>
     <button id="revoke-server" type="button" class="danger" hidden></button>
   </div>
@@ -59,6 +63,7 @@
     <label><input type="checkbox" data-new="advance"> <span data-t="p_advance"></span></label>
   </div>
   <p class="small muted" data-t="logs_note"></p>
+  <div id="preview-box" class="flash" hidden></div>
   <p id="no-screen" class="small warn" data-t="no_screen" hidden></p>
   <div id="made" class="flash ok" hidden>
     <p class="small" data-t="made"></p>

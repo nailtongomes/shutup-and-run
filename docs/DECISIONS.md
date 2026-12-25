@@ -1921,3 +1921,22 @@ itself after. The monitor drives the restart with the list it already had for up
 **What it costs.** With the first, a token reads files that may hold a client's data, so
 the folder must hold nothing else. With the second, a token can close whatever a person
 left open on that machine. A shutdown was left out: nothing here could turn it on again.
+
+## A client is a name, not a server (0.4.3)
+
+**Context.** A client's link showed one server whole, so a client needed a server of
+their own. The owner's jobs already start with the client's name (`Acme_...`), and
+several clients share servers.
+
+**Decision.** A link may be by name: the start of the `job_key`, exactly as written, or a
+repeat's `metadata.client`. The panel filters, with what the servers already list, so no
+server needs an update. One module decides and every action asks it. The preview shows,
+before the link exists, what it would show, what almost matches and what meets another
+client's. The visible name (`COMPUTERNAME`) was left out of the rule: it is free text for
+people, and two robots may share it.
+
+**What it costs.** What keeps two clients apart is a naming habit. A job pushed with the
+wrong start is seen by the wrong client, and nothing here can know. The match counts
+capitals, so a slip hides a job from its client rather than showing it to another. A link
+by name is not bound to a machine, so it does not pause when a server's address or token
+changes: the names decide there too.

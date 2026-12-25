@@ -57,7 +57,7 @@ A página também lista os PCs que emprestam a conexão: de onde cada um conecta
 
 O monitor num servidor seu, para abrir de qualquer lugar ([montagem](runbooks/painel-web.md), [todos os detalhes](MONITOR-WEB.md)). Você entra com uma credencial de administrador, e cada acesso fica registrado por 30 dias. Ele acrescenta:
 
-- **Um link para o cliente**: as tarefas em execução de um servidor, com o que você marcar: próximas execuções, antecipar uma repetição, o log, ver ou controlar a tela, cancelar. Sem instalar nada e sem token na mão dele.
+- **Um link para o cliente**: as tarefas dele em execução, em todos os servidores, pelo começo do `job_key`, ou tudo de um servidor, com o que você marcar: próximas execuções, antecipar uma repetição, o log, ver ou controlar a tela, cancelar. Sem instalar nada e sem token na mão dele.
 - **A área de trabalho de um servidor Windows**: ver ou controlar, só para o administrador.
 - **Agentes de IA**: um servidor MCP só de leitura em `/mcp`, para o Claude, o Claude Code ou o n8n responder "o que falhou hoje e por quê?".
 - **Sinais de vida**: scripts em máquinas que você não controla avisam que rodaram com uma linha.

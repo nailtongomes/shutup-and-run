@@ -57,7 +57,7 @@ The page also lists the PCs that lend their connection: where each connects from
 
 The monitor on a server of yours, to open from anywhere ([MONITOR-WEB.md](MONITOR-WEB.md)). You sign in with one administrator's credential, and every visit is kept 30 days. It adds:
 
-- **A link for a client**: the running jobs of one server, with what you tick for it: next runs, starting one early, the log, watching or controlling the screen, cancelling. No install and no token in their hands.
+- **A link for a client**: their running jobs on every server, by how the `job_key` starts, or all of one server, with what you tick for it: next runs, starting one early, the log, watching or controlling the screen, cancelling. No install and no token in their hands.
 - **A Windows server's desktop**: watch it or control it, for the administrator only.
 - **AI agents**: a read-only MCP server at `/mcp`, so Claude, Claude Code or n8n answers "what failed today and why?".
 - **Signs of life**: scripts on machines you do not run say they are alive with one line.
