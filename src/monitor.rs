@@ -1019,9 +1019,12 @@ pub(crate) struct Reading {
     /// `GET /v1/jobs?state=running` as the server answered it.
     pub jobs: Option<Value>,
     /// `/health`, and `GET /v1/repeats` when it counts some (0.2.68: for a
-    /// client's link, `webpanel::client_upcoming`).
+    /// client's link, `webpanel::scope`).
     pub health: Option<Value>,
     pub repeats: Option<Value>,
+    /// The last list of repeats that was read, `repeats` or an older one:
+    /// whose run a job is does not change (0.4.3).
+    pub known_repeats: Option<Value>,
 }
 
 pub struct Monitor {
@@ -1467,7 +1470,12 @@ impl Monitor {
             answers: s.code.is_none() && s.ok_at.is_some(),
             jobs: s.jobs,
             health: s.health,
-            repeats: if s.repeats_failed { None } else { s.repeats },
+            repeats: if s.repeats_failed {
+                None
+            } else {
+                s.repeats.clone()
+            },
+            known_repeats: s.repeats,
         })
     }
 
@@ -1532,6 +1540,13 @@ impl Monitor {
         let s = seen.entry(name.to_string()).or_default();
         s.health = Some(health);
         s.repeats = Some(repeats);
+    }
+
+    /// A test's list of repeats that did not read, after one that did.
+    #[cfg(test)]
+    pub(crate) fn fail_repeats(&self, name: &str) {
+        let mut seen = self.seen.lock().expect("seen");
+        seen.entry(name.to_string()).or_default().repeats_failed = true;
     }
 
     fn server(&self, name: &str) -> Option<Server> {

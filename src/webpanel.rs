@@ -10,12 +10,12 @@
 //!   hours) on the whole monitor page, the same routes as on the PC
 //!   (`monitor::routes`) less this machine's tasks. A new credential ends
 //!   every session.
-//! - A client: a link `/v/SECRET`, one per client and server, made on
-//!   `/web`; only its SHA-256 is kept (`web-shares.json`), with what it
-//!   allows (`Can`, 0.2.57): the running jobs of that one server and, as
-//!   ticked, what they print, their screens to watch or to control, and
-//!   their cancel; never the server's address, token, metrics, other
-//!   servers or anything of the monitor. Rotating the link, revoking it or
+//! - A client: a link `/v/SECRET`, one per client, made on `/web`; only its
+//!   SHA-256 is kept (`web-shares.json`), with what it allows (`Can`,
+//!   0.2.57): the running jobs of one server, or its own by name on every
+//!   server (`scope`, 0.4.3), and, as ticked, what they print, their
+//!   screens to watch or to control, and their cancel; never a server's
+//!   address, token, metrics, other jobs or anything of the monitor. Rotating the link, revoking it or
 //!   taking a tick away holds at the next request.
 //!
 //! And an AI agent, with a key of its own made on `/web`: `/mcp`, read only
@@ -53,6 +53,7 @@ use std::time::{Duration, Instant};
 mod desktop;
 mod mcp;
 mod novnc;
+mod scope;
 
 /// Where the image listens; the compose file publishes it on loopback only.
 pub const LISTEN: &str = "127.0.0.1:8789";
@@ -191,12 +192,21 @@ fn read_beats_link(dir: &Path) -> BeatsLink {
     }
 }
 
-/// One client's link: the server it shows, and the SHA-256 of its secret.
+/// One client's link: the server it shows, or the names (0.4.3), and the
+/// SHA-256 of its secret.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Share {
     pub id: String,
+    /// Empty: a link by name (0.4.3, `scope`), on every server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub server: String,
+    /// Of a link by name: how its client's `job_key`s start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    prefixes: Vec<String>,
+    /// And its repeats' `metadata.client`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    client: String,
     #[serde(default)]
     pub label: String,
     sha256: String,
@@ -593,6 +603,10 @@ impl Web {
         if share.expires.is_some_and(|at| at <= now) {
             return "expired";
         }
+        // By name: it follows the names, not a machine.
+        if share.by_name() {
+            return "live";
+        }
         match self.monitor.server_identity(&share.server) {
             None => "removed",
             Some(identity) if !share.bound.is_empty() && same_hash(&identity, &share.bound) => {
@@ -831,7 +845,8 @@ impl Web {
                     .find(|s| &s.id == id)
                     .cloned();
                 share.is_some_and(|s| {
-                    s.server == grant.server
+                    // Its server, and by name its job there, still the link's.
+                    matches!(&grant.shown, Shown::Job(id) if self.job_of(&s, id).as_ref() == Some(&grant.server))
                         && self.state_of(&s, now) == "live"
                         && s.can.screen
                         && (s.can.control || !grant.control)
@@ -932,50 +947,13 @@ impl Web {
         write_private(&self.dir, SHARES_FILE, &text)
     }
 
-    /// What a client sees of its server: the running jobs, and when they
-    /// were read. Built field by field: nothing else of the monitor.
-    fn client_state(&self, share: &Share) -> Value {
-        let now = crate::status::now_unix();
-        let Some(reading) = self.monitor.last_reading(&share.server) else {
-            return json!({"now": now, "server": share.label_or_server(), "known": false, "can": share.can, "jobs": []});
-        };
-        let jobs: Vec<Value> = reading
-            .jobs
-            .as_ref()
-            .and_then(|j| j["jobs"].as_array())
-            .into_iter()
-            .flatten()
-            .map(client_job)
-            .collect();
-        let mut state = json!({
-            "now": now,
-            "server": share.label_or_server(),
-            "known": true,
-            "answers": reading.answers,
-            "checked_at": reading.checked_at,
-            "ok_at": reading.ok_at,
-            "poll_secs": monitor::POLL_SECS,
-            "expires": share.expires,
-            "can": share.can,
-            "screen": self.screens.is_some(),
-            "jobs": jobs,
-        });
-        if share.can.upcoming {
-            state["upcoming"] = client_upcoming(&reading);
-        }
-        state
-    }
-
-    /// What one running job printed, for a client of its server: only a job
-    /// the last reading lists as running there, and only its lines.
+    /// What one running job printed, for a client: only a job the last
+    /// reading lists as running and its link shows, and only its lines.
     async fn client_log(&self, share: &Share, id: &str) -> Result<Value, (StatusCode, String)> {
-        if !self.running(&share.server, id) {
-            return Err((
-                StatusCode::NOT_FOUND,
-                "this job is not running on this server".into(),
-            ));
-        }
-        let key = (share.server.clone(), id.to_string());
+        let Some(server) = self.job_of(share, id) else {
+            return Err((StatusCode::NOT_FOUND, "this job is not running now".into()));
+        };
+        let key = (server.clone(), id.to_string());
         if let Some((at, value)) = self.logs.lock().expect("logs").get(&key) {
             if at.elapsed() < LOG_CACHE {
                 return Ok(value.clone());
@@ -983,7 +961,7 @@ impl Web {
         }
         let (status, answer) = self
             .monitor
-            .get_json(&share.server, &format!("/v1/jobs/{id}?logs=true"))
+            .get_json(&server, &format!("/v1/jobs/{id}?logs=true"))
             .await
             .map_err(|_| {
                 (
@@ -1031,6 +1009,8 @@ impl Share {
             "state": state,
             "id": self.id,
             "server": self.server,
+            "prefixes": self.prefixes,
+            "client": self.client,
             "label": self.label,
             "created": self.created,
             "rotated": self.rotated,
@@ -1045,61 +1025,6 @@ impl Share {
 /// link can ask to start it early without the id.
 fn repeat_ref(id: &str) -> String {
     sha256_hex(&format!("repeat:{id}"))[..16].to_string()
-}
-
-/// What comes next on a client's server (0.2.68), field by field from the
-/// last reading: its slots and a pause from `/health`, and each repeat's
-/// name, state and next start from `/v1/repeats`. Never a repeat's id
-/// (`ref` is a hash of it, 0.3.0),
-/// `concurrency_key`, note, failures or how its runs ended: a client sees
-/// no ended job. `backoff` (a start that failed) shows as its wait.
-fn client_upcoming(reading: &monitor::Reading) -> Value {
-    let health = reading.health.as_ref();
-    let n = |key: &str| health.and_then(|h| h.get(key)).and_then(Value::as_u64);
-    let mut place = 0;
-    let repeats: Vec<Value> = reading
-        .repeats
-        .as_ref()
-        .and_then(|r| r["repeats"].as_array())
-        .into_iter()
-        .flatten()
-        .map(|r| {
-            let state = match r["state"].as_str().unwrap_or("") {
-                "backoff" => "interval",
-                s @ ("running" | "ended" | "interval" | "waiting" | "yielding" | "lent") => s,
-                _ => "unknown",
-            };
-            // New workers report the priority. Older ones list in priority order.
-            let place = (state == "waiting").then(|| {
-                place += 1;
-                r["waiting_place"].as_u64().unwrap_or(place)
-            });
-            let plan = &r["repeat"];
-            json!({
-                "ref": r["id"].as_str().map(repeat_ref),
-                "job_key": r["job_key"],
-                "label": r["label"],
-                "state": state,
-                "place": place,
-                "next_at": if state == "running" { Value::Null } else { r["next_at"].clone() },
-                // 0.3.0: today's, back to 0 at midnight on the server.
-                "runs_today": r["runs_today"],
-                "job": if state == "running" { r["job"].clone() } else { Value::Null },
-                "after_secs": plan["after_secs"],
-                "night_hours": plan["night_hours"],
-                "night_after_secs": plan["night_after_secs"],
-                // 0.3.1: a schedule, read on the server's clock.
-                "cron": plan["cron"],
-            })
-        })
-        .collect();
-    json!({
-        "slots_total": n("slots_total"),
-        "slots_used": n("slots_used"),
-        "repeats_waiting": n("repeats_waiting"),
-        "draining": health.and_then(|h| h.get("draining")).and_then(Value::as_bool),
-        "repeats": repeats,
-    })
 }
 
 /// The fields of a running job a client sees; never its env, command,
@@ -1667,6 +1592,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/web/shares/rotate", post(rotate_share))
         .route("/api/web/shares/revoke", post(revoke_share))
         .route("/api/web/shares/revoke-server", post(revoke_server_shares))
+        .route("/api/web/shares/preview", post(scope::preview))
+        .route("/api/web/shares/names", post(scope::rename))
         .route("/api/web/shares/confirm", post(confirm_share))
         .route("/api/web/shares/permissions", post(share_permissions))
         .route("/api/web/access", get(access_log))
@@ -2089,15 +2016,15 @@ struct JobId {
     id: String,
 }
 
-/// A client's job of its own server, running now, that its link may
-/// `act` on; or the refusal.
+/// A client's own job, running now, that its link may `act` on: the link
+/// and the job's server; or the refusal.
 fn client_job_of(
     web: &Web,
     visitor: Visitor,
     id: &str,
     allowed: impl Fn(&Can) -> bool,
     act: &str,
-) -> Result<Share, Box<Response>> {
+) -> Result<(Share, String), Box<Response>> {
     let Visitor::Client(share) = visitor else {
         return Err(Box::new(refused(
             StatusCode::UNAUTHORIZED,
@@ -2113,13 +2040,13 @@ fn client_job_of(
     if !job_id_ok(id) {
         return Err(Box::new(refused(StatusCode::BAD_REQUEST, "not a job id")));
     }
-    if !web.running(&share.server, id) {
-        return Err(Box::new(refused(
+    match web.job_of(&share, id) {
+        Some(server) => Ok((share, server)),
+        None => Err(Box::new(refused(
             StatusCode::NOT_FOUND,
-            "this job is not running on this server",
-        )));
+            "this job is not running now",
+        ))),
     }
-    Ok(share)
 }
 
 /// `POST /view/api/screen`: a ticket to the job's screen, watched or with
@@ -2131,8 +2058,8 @@ async fn view_screen(
     headers: HeaderMap,
     Json(form): Json<JobId>,
 ) -> Response {
-    let share = match client_job_of(&web, visitor, &form.id, |c| c.screen, "the screen") {
-        Ok(share) => share,
+    let (share, server) = match client_job_of(&web, visitor, &form.id, |c| c.screen, "the screen") {
+        Ok(found) => found,
         Err(answer) => return *answer,
     };
     if web.screens.is_none() {
@@ -2140,14 +2067,14 @@ async fn view_screen(
     }
     if let Err(answer) = web
         .monitor
-        .probe_screen(&share.server, &Shown::Job(form.id.clone()))
+        .probe_screen(&server, &Shown::Job(form.id.clone()))
         .await
     {
         return *answer;
     }
     let grant = Grant {
         who: Who::Link(share.id.clone()),
-        server: share.server.clone(),
+        server,
         shown: Shown::Job(form.id.clone()),
         identity: String::new(),
         control: share.can.control,
@@ -2173,9 +2100,9 @@ struct RepeatRef {
     key: String,
 }
 
-/// `POST /view/api/advance` (0.3.0): `POST /v1/repeats/{id}/run` on the
-/// link's server, when the link allows it, for a repeat the last reading
-/// lists there and that is not running: its wait ends and it is owed the
+/// `POST /view/api/advance` (0.3.0): `POST /v1/repeats/{id}/run` when
+/// the link allows it, for a repeat the last reading lists, the link shows
+/// and that is not running: its wait ends and it is owed the
 /// next slot. Nothing that runs is stopped.
 async fn view_advance(
     State(web): State<Arc<Web>>,
@@ -2193,16 +2120,8 @@ async fn view_advance(
             "this link does not allow starting a repeat early",
         );
     }
-    let found = web
-        .monitor
-        .last_reading(&share.server)
-        .and_then(|r| r.repeats)
-        .and_then(|r| r["repeats"].as_array().cloned())
-        .unwrap_or_default()
-        .into_iter()
-        .find(|r| r["id"].as_str().map(repeat_ref).as_deref() == Some(form.key.as_str()));
-    let Some(repeat) = found else {
-        return refused(StatusCode::NOT_FOUND, "no such repeat on this server");
+    let Some((server, repeat)) = web.repeat_of(&share, &form.key) else {
+        return refused(StatusCode::NOT_FOUND, "no such repeat");
     };
     if matches!(repeat["state"].as_str(), Some("running" | "ended")) {
         return refused(StatusCode::CONFLICT, "it is running now");
@@ -2214,7 +2133,7 @@ async fn view_advance(
         &format!("link:{}", share.id),
         &format!("advance:{}", form.key),
     );
-    let status = web.monitor.run_repeat_now(&share.server, id).await;
+    let status = web.monitor.run_repeat_now(&server, id).await;
     if (200..300).contains(&status) {
         Json(json!({"ok": true})).into_response()
     } else {
@@ -2236,8 +2155,8 @@ async fn view_cancel(
     headers: HeaderMap,
     Json(form): Json<JobId>,
 ) -> Response {
-    let share = match client_job_of(&web, visitor, &form.id, |c| c.cancel, "cancelling") {
-        Ok(share) => share,
+    let (share, server) = match client_job_of(&web, visitor, &form.id, |c| c.cancel, "cancelling") {
+        Ok(found) => found,
         Err(answer) => return *answer,
     };
     web.note(
@@ -2246,7 +2165,7 @@ async fn view_cancel(
         &format!("link:{}", share.id),
         &format!("cancel:{}", form.id),
     );
-    let answer = web.monitor.cancel_job(&share.server, &form.id).await;
+    let answer = web.monitor.cancel_job(&server, &form.id).await;
     if answer.status().is_success() {
         Json(json!({"ok": true})).into_response()
     } else {
@@ -2319,7 +2238,13 @@ async fn list_shares(State(web): State<Arc<Web>>) -> Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewShare {
+    /// One server, whole; or none and `prefixes` or `client` (0.4.3).
+    #[serde(default)]
     server: String,
+    #[serde(default)]
+    prefixes: Vec<String>,
+    #[serde(default)]
+    client: String,
     #[serde(default)]
     label: String,
     /// 0: until rotated or revoked.
@@ -2339,11 +2264,26 @@ async fn new_share(
     headers: HeaderMap,
     Json(form): Json<NewShare>,
 ) -> Response {
-    let Some(bound) = web.monitor.server_identity(&form.server) else {
-        return refused(
-            StatusCode::NOT_FOUND,
-            format!("no server named {:?}", form.server),
-        );
+    let names = scope::Names {
+        prefixes: form.prefixes,
+        client: form.client,
+    };
+    let (names, bound) = if !form.server.is_empty() {
+        if names != scope::Names::default() {
+            return refused(StatusCode::BAD_REQUEST, "a server or names, not both");
+        }
+        let Some(bound) = web.monitor.server_identity(&form.server) else {
+            return refused(
+                StatusCode::NOT_FOUND,
+                format!("no server named {:?}", form.server),
+            );
+        };
+        (names, bound)
+    } else {
+        match names.checked() {
+            Ok(names) => (names, String::new()),
+            Err(e) => return refused(StatusCode::BAD_REQUEST, e),
+        }
     };
     // The client's name is what the client sees as the title: without it
     // the view would show the server's own name (0.2.58).
@@ -2361,6 +2301,8 @@ async fn new_share(
     let share = Share {
         id: id.clone(),
         server: form.server,
+        prefixes: names.prefixes,
+        client: names.client,
         label,
         sha256: sha256_hex(&secret),
         created: now,
@@ -2488,7 +2430,7 @@ async fn revoke_server_shares(
     let mut shares = web.shares.lock().expect("shares");
     let next: Vec<Share> = shares
         .iter()
-        .filter(|s| s.server != form.server)
+        .filter(|s| s.by_name() || s.server != form.server)
         .cloned()
         .collect();
     let revoked = shares.len() - next.len();

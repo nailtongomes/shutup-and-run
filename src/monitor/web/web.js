@@ -38,10 +38,10 @@ async function links() {
   $("paused-n").hidden = !paused;
   $("paused-n").textContent = fmt(T.paused_n, paused);
   if (!d.shares.length) { $("links").innerHTML = `<p class="muted">${esc(T.none)}</p>`; return; }
-  let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_label)}</th><th>${esc(T.c_server)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_expires)}</th><th>${esc(T.c_seen)}</th><th>${esc(T.c_can)}</th><th></th></tr></thead><tbody>`;
+  let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_label)}</th><th>${esc(T.c_shows)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_expires)}</th><th>${esc(T.c_seen)}</th><th>${esc(T.c_can)}</th><th></th></tr></thead><tbody>`;
   for (const s of d.shares) {
     const id = esc(s.id);
-    out += `<tr><td>${esc(s.label || "–")} <span class="muted mono">${id}</span></td><td>${esc(s.server)}</td><td>${esc(when(s.rotated || s.created))}</td>
+    out += `<tr><td>${esc(s.label || "–")} <span class="muted mono">${id}</span></td><td>${s.server ? esc(s.server) : `${namesOf(s)}<br><button type="button" class="small" data-names="${id}">${esc(T.change_names)}</button>`}</td><td>${esc(when(s.rotated || s.created))}</td>
       <td>${s.expires ? esc(when(s.expires)) : esc(T.never)}<br>${stateOf(s)}</td>
       <td class="small">${s.seen ? `${esc(when(s.seen.at))}<br><span class="muted">${esc(s.seen.phone ? T.seen_phone : T.seen_computer)}</span>` : `<span class="muted">${esc(T.seen_none)}</span>`}</td>
       <td class="small">${PERMS.map((p) => `<label><input type="checkbox" data-perm="${p}" data-id="${id}"${s.can?.[p] ? " checked" : ""}> ${esc(T["p_" + p])}</label>`).join("<br>")}</td>
@@ -194,7 +194,7 @@ let shares = [];
 function paintRevokeServer() {
   const server = $("server").value;
   const n = shares.filter((s) => s.server === server).length;
-  $("revoke-server").hidden = !n;
+  $("revoke-server").hidden = !n || $("kind").value !== "server";
   $("revoke-server").textContent = fmt(T.revoke_server, server);
 }
 $("server").addEventListener("change", paintRevokeServer);
@@ -207,12 +207,55 @@ $("revoke-server").addEventListener("click", async () => {
   reload();
 });
 
+// A link by name (0.4.3): one client's jobs, on every server.
+const namesOf = (s) => [...(s.prefixes || []).map((p) => `<span class="mono">${esc(p)}…</span>`), s.client ? esc(fmt(T.client_is, s.client)) : ""].filter(Boolean).join(", ");
+const split = (text) => text.split(/[\s,;]+/).filter(Boolean);
+const typedNames = () => ({ prefixes: split($("prefixes").value), client: $("client").value.trim() });
+function paintKind() {
+  const server = $("kind").value === "server";
+  $("server-field").hidden = !server;
+  for (const id of ["prefixes-field", "client-field", "preview"]) $(id).hidden = server;
+  $("preview-box").hidden = true;
+  paintRevokeServer();
+}
+$("kind").addEventListener("change", paintKind);
+for (const id of ["prefixes", "client"]) $(id).addEventListener("input", () => { $("preview-box").hidden = true; });
+
+/** What a preview found, as lines: what the link shows, then what to look at. */
+function previewHtml(d) {
+  const line = (r) => `<li><span class="mono">${esc(r.job_key || r.label)}</span>${r.job_key && r.label ? ` ${esc(r.label)}` : ""} <span class="muted">${esc(r.server)} · ${esc(T["kind_" + r.kind])}</span></li>`;
+  const list = (title, rows, kind = "") => rows.length ? `<details${kind ? " open" : ""}><summary class="${kind}">${esc(fmt(title, rows.length))}</summary><ul class="small">${rows.map(line).join("")}</ul></details>` : "";
+  return (d.count ? list(T.pv_shown, d.shown, "ok") : `<p class="warn">${esc(T.pv_empty)}</p>`)
+    + d.clashes.map((c) => `<p class="bad">${esc(fmt(T.pv_clash, c.label, [...c.prefixes, c.client].filter(Boolean).join(", ")))}</p>`).join("")
+    + d.open.map((p) => `<p class="warn">${esc(fmt(T.pv_open, p, p))}</p>`).join("")
+    + (d.silent.length ? `<p class="warn">${esc(fmt(T.pv_silent, d.silent.join(", ")))}</p>` : "")
+    + list(T.pv_close, d.close, "warn") + list(T.pv_nobody, d.nobody);
+}
+$("preview").addEventListener("click", async () => {
+  if (!$("prefixes").value.trim() && !$("client").value.trim()) { notify(T.no_prefix, "warn"); $("prefixes").focus(); return; }
+  const d = await call("/api/web/shares/preview", typedNames());
+  if (!d) return;
+  $("preview-box").innerHTML = previewHtml(d);
+  $("preview-box").hidden = false;
+});
+
 $("create").addEventListener("click", async () => {
   if (!$("label").value.trim()) { notify(T.no_label, "warn"); $("label").focus(); return; }
-  const d = await call("/api/web/shares", { server: $("server").value, label: $("label").value, days: Number($("days").value) || 0, can: newCan() });
+  const byName = $("kind").value === "names";
+  let whose = { server: $("server").value };
+  if (byName) {
+    whose = typedNames();
+    if (!whose.prefixes.length && !whose.client) { notify(T.no_prefix, "warn"); $("prefixes").focus(); return; }
+    // Another client's link that would show the same jobs: asked first.
+    const seen = await call("/api/web/shares/preview", whose);
+    if (!seen) return;
+    if (seen.clashes.length && !(await ask({ text: fmt(T.confirm_clash, seen.clashes.map((c) => c.label).join(", ")), ok: T.create, danger: true }))) return;
+  }
+  const d = await call("/api/web/shares", { ...whose, label: $("label").value, days: Number($("days").value) || 0, can: newCan() });
   if (!d) return;
   showLink(d.path, $("label").value.trim());
-  $("label").value = "";
+  for (const id of ["label", "prefixes", "client"]) $(id).value = "";
+  $("preview-box").hidden = true;
   reload();
 });
 $("copy").addEventListener("click", async () => {
@@ -227,7 +270,18 @@ $("links").addEventListener("click", async (e) => {
   const rotate = e.target.closest("[data-rotate]")?.dataset.rotate;
   const revoke = e.target.closest("[data-revoke]")?.dataset.revoke;
   const confirmed = e.target.closest("[data-confirm]");
-  if (confirmed) {
+  const names = e.target.closest("[data-names]")?.dataset.names;
+  if (names) {
+    const s = shares.find((x) => x.id === names);
+    const text = await ask({ text: fmt(T.ask_names, s.label), ok: T.change_names, input: { label: T.prefixes, value: s.prefixes.join(", ") } });
+    if (!text) return;
+    const whose = { id: names, prefixes: split(text), client: s.client };
+    const seen = await call("/api/web/shares/preview", whose);
+    if (!seen) return;
+    const clash = seen.clashes.length ? "\n\n" + fmt(T.pv_clash, seen.clashes[0].label, seen.clashes[0].prefixes.join(", ")) : "";
+    if (!(await ask({ title: fmt(T.confirm_names, s.label, seen.count), text: clash.trim(), details: seen.shown.map((x) => x.job_key || x.label).join("\n"), ok: T.change_names, danger: Boolean(clash) }))) return;
+    if (await call("/api/web/shares/names", whose)) notify(T.names_changed);
+  } else if (confirmed) {
     const { confirm: id, label, server } = confirmed.dataset;
     if (!(await ask({ text: fmt(T.confirm_confirm, label, server), ok: T.do_confirm, danger: true }))) return;
     if (await call("/api/web/shares/confirm", { id })) notify(fmt(T.s_live + ": {}", label));
@@ -257,4 +311,5 @@ $("links").addEventListener("change", async (e) => {
   reload();
 });
 $("logout").addEventListener("click", async () => { await request("/api/web/logout", { body: {} }); location.assign("/login"); });
+paintKind();
 reload();

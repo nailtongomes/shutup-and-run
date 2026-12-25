@@ -7,7 +7,7 @@
 The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on your PC at `127.0.0.1:8789`. The web panel is the same monitor on a server of yours, behind your reverse proxy, so you open it from anywhere. You can also give a client a link that shows the jobs running on their one server, with what you allow: their logs, watching their screens, controlling them, cancelling.
 
 - **You** sign in with one administrator's credential. You then get the whole monitor page: servers, relays, values, templates, push, cancel, snapshot and restore, and **Take control** of a job's screen (on the screens' name, below). The managed containers of your PC are left out, because a browser elsewhere cannot reach them.
-- **A client** opens a link that you make on `/web`. It shows one server's running jobs (name, key, phase, how long it has run, CPU, memory; since 0.3.9 not the image), refreshed every few seconds, and what you ticked for that link:
+- **A client** opens a link that you make on `/web`. It shows their running jobs, by name on every server (0.4.3) or all of one server (name, key, phase, how long it has run, CPU, memory; since 0.3.9 not the image), refreshed every few seconds, and what you ticked for that link:
   - **see the log** (on by default): what a running job prints, whole. A job that prints a token or a password shows it to the client: make that link without the log;
   - **watch the screen**: the job's screen, pictures only. The panel drops the mouse, the keyboard and the clipboard before they reach the job, whatever the browser sends;
   - **control the screen**: the same screen with the mouse and the keyboard (it includes watching);
@@ -84,7 +84,7 @@ Or point the tunnel straight at `:8789` and `:8790`. With Cloudflare's proxy on 
 
 On `/web` (the **Client links and access** link at the top of the page):
 
-1. Choose the server, write the client's name (required: it is the title the client sees, instead of your name for the server), set how many days the link lasts (`0` lasts until you rotate or revoke it), and tick what it allows.
+1. Write the client's name (required: it is the title the client sees) and say what the link shows: **the client's jobs, on every server** ([by name](#a-link-by-name-one-client-on-every-server-043)) or **everything on one server**. Set how many days the link lasts (`0` lasts until you rotate or revoke it), and tick what it allows.
 2. Press **Make link**. Copy the link right away, because it is shown once: only its SHA-256 is kept, in `web-shares.json`.
 3. Send it to the client. **Copy with a message for the client** (0.2.62) copies the link with two lines: open it in the browser itself, and do not pass it on.
 
@@ -101,11 +101,24 @@ When the client opens `https://monitor.example.com/v/SECRET`:
 - If the client opens the link again later, from another device for example, it still works while it is valid.
 - After a rotation, the client's open page says that the link is no longer valid.
 
-If a server's jobs should be seen by only one client, that server gets one link. Showing only some `job_key`s is a later step.
+A link of one server shows all of it, so it is for a server with one client. Clients that share servers get a link by name.
+
+### A link by name: one client, on every server (0.4.3)
+
+Give each client's jobs a `job_key` that starts the same way, such as `Acme_`, and write that start in **Their job_keys start with** (several, with a comma). The link shows the jobs and repeats whose `job_key` starts so, on every server, now and later: moved to another machine, they are still there.
+
+- **What decides.** The start of the `job_key`, as written: `Acme_` is not `acme_`. A repeat may be the client's by its `metadata.client` instead (**Or their repeats' client is**, the whole value). A repeat's run is the client's when its repeat is. A job with no `job_key` is in no link by name, and a visible name (`COMPUTERNAME`) decides nothing.
+- **Every action asks the same rule**: the log, the screen, the cancel, the early start, and a screen already open.
+- **What the client does not see**: a server's name, that there are several, their slots, a place in line, or that another client exists. A repeat on a paused server is shown as paused.
+- **Preview**, before you make it: what runs, repeats or ended lately that the link would show; what looks like the client's but stays out (another case, or only the visible name starts so); a start that another client's link also has; a start with no separator (`Acme` also takes `Acmeother`); and what no link by name shows.
+- **Change names** on a link's row changes its starts without a new link: it holds from the client's next request.
+- **It is not bound to a machine** (below), so it never pauses. What keeps clients apart is the name you give: whoever pushes a job as `Acme_...` puts it in that client's page.
+
+A panel older than 0.4.3 does not open a `web-shares.json` that has a link by name.
 
 ### A link is bound to its server, not to its name (0.2.58)
 
-A link remembers the server's address and token as they were when it was made (their SHA-256, `bound` in `web-shares.json`). When they change under the same name, the link **pauses**: the client's page says so and shows nothing, and the log, the screen and cancel answer `409`, until you press **Confirm** on `/web`. It covers:
+A link of one server remembers its address and token as they were when it was made (their SHA-256, `bound` in `web-shares.json`). When they change under the same name, the link **pauses**: the client's page says so and shows nothing, and the log, the screen and cancel answer `409`, until you press **Confirm** on `/web`. It covers:
 
 - a server saved with another address or token (a new machine, a rotated token);
 - a restore that points a name at another machine (the restore's preview names the addresses that change and the links that would pause, and asks before it does);

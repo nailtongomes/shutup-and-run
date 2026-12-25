@@ -759,7 +759,7 @@ impl Web {
 
     /// The ended jobs of one server, from the cache while they are fresh.
     /// `None` when it does not say.
-    async fn agent_ended(&self, name: &str) -> Option<Value> {
+    pub(super) async fn agent_ended(&self, name: &str) -> Option<Value> {
         // By its identity too: a name given to another machine is not read
         // from the one before.
         let key = format!("{name}|{}", self.monitor.server_identity(name)?);

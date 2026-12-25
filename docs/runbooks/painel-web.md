@@ -38,11 +38,11 @@
 ## Dar um link a um cliente
 
 1. No topo do painel, abra **Links de clientes e acessos**.
-2. Escolha o servidor, escreva o nome do cliente e por quantos dias o link vale.
+2. Escreva o nome do cliente. Em **Mostra**, deixe **as tarefas do cliente, em todos os servidores** e escreva como começam os `job_key` dele, por exemplo `Acme_`. Clique em **Prévia** e confira a lista. Por fim, diga por quantos dias o link vale.
 3. Marque o que ele pode: ver as próximas execuções, antecipar uma repetição, ver o log, ver a tela, controlar a tela, cancelar.
 4. **Criar link** e copie na hora: ele não aparece de novo.
 
-O link mostra **todas** as tarefas daquele servidor. Use um servidor por cliente. O log vai inteiro: não marque **ver o log** se o robô imprime senhas.
+O cliente vê só as tarefas que começam com o nome dele, sem o nome do servidor e sem saber de outros clientes. `Acme_` e `acme_` são diferentes. Uma tarefa sem `job_key` não aparece para ninguém. Se um servidor é de um cliente só, você pode escolher **tudo de um servidor**. O log vai inteiro: não marque **ver o log** se o robô imprime senhas.
 
 Vazou, ou acabou o contrato? **Girar** faz um link novo e para o antigo; **Revogar** encerra.
 
