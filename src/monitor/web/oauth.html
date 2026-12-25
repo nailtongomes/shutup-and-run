@@ -1,0 +1,17 @@
+<header class="top">
+  <h1>shutup-and-run <span class="muted">monitor</span></h1>
+  <nav><span class="prefs" data-prefs></span> <span class="version">v{{VERSION}}</span></nav>
+</header>
+<main class="card narrow">
+  <form id="allow" hidden>
+    <h2 id="who"></h2>
+    <p id="said" class="small muted"></p>
+    <p><span data-t="goes_back"></span> <strong id="host" class="mono"></strong></p>
+    <p id="here" class="flash warn small" data-t="here" hidden></p>
+    <p class="small" data-t="lead"></p>
+    <p><label class="small"><span data-t="key"></span> <input id="key" class="mono wide" type="password" autocomplete="off" spellcheck="false" placeholder="sara_" required></label></p>
+    <p><button id="yes" type="submit" class="primary" data-t="yes"></button> <button id="no" type="button" data-t="no"></button></p>
+    <p class="small muted" data-t="after"></p>
+  </form>
+  <p id="flash" class="flash" role="alert" hidden></p>
+</main>

@@ -112,7 +112,7 @@ async function agents() {
   let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_agent)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_expires)}</th><th>${esc(T.c_used)}</th><th>${esc(T.c_can)}</th><th></th></tr></thead><tbody>`;
   for (const a of d.agents) {
     const id = esc(a.id);
-    out += `<tr><td>${esc(a.label)} <span class="muted mono">${id}</span></td><td>${esc(when(a.rotated || a.created))}</td>
+    out += `<tr><td>${esc(a.label)} <span class="muted mono">${id}</span>${a.apps?.length ? `<br><span class="small muted">${esc(fmt(T.agent_apps, [...new Set(a.apps.map((x) => `${x.app || "?"} (${x.host})`))].join(", ")))}</span>` : ""}</td><td>${esc(when(a.rotated || a.created))}</td>
       <td>${a.expires ? esc(when(a.expires)) : esc(T.never)}${a.expired ? `<br><span class="small bad">${esc(T.s_expired)}</span>` : ""}</td>
       <td class="small">${a.seen ? esc(when(a.seen)) : `<span class="muted">${esc(T.seen_none)}</span>`}</td>
       <td class="small">${a.link ? esc(fmt(T.agent_of_link, a.client || a.link))

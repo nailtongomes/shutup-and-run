@@ -342,7 +342,10 @@ async fn only_a_key_opens_mcp_and_a_key_opens_nothing_else() {
     for _ in 0..MAX_FAILURES + 5 {
         let (status, headers, _) = post(&web, None, &[], &ping).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(headers[header::WWW_AUTHENTICATE], "Bearer");
+        assert!(headers[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .starts_with("Bearer resource_metadata="));
     }
     assert!(!access(&dir).contains("mcp_"));
     // The administrator's session is not a key, whatever its origin.

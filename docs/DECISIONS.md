@@ -1961,3 +1961,20 @@ know: the tool tells the agent, and the tick asks first. A job pushed by n8n can
 again from here, since its env is kept nowhere. Whether the person confirms each action is
 the choice of the client they talk to; the tools say honestly which of them change
 something.
+
+## An app signs in with an agent's key (0.4.3)
+
+**Context.** ChatGPT connects to an MCP server by OAuth and takes no key typed by hand;
+other agents do the same. The panel has one administrator and no accounts, on purpose.
+
+**Decision.** The panel is its own authorization server, and what a person proves on its
+page is that they hold an agent's key. So the owner and each client connect the same way,
+with no sign-in of the administrator on a client's screen, and there is one list of
+permissions and one place to end them. The app's tokens stand for the key and die with it.
+Registration is open, as the protocol needs, so it stores nothing: the `client_id` is what
+the app said, signed. An app known by its document makes the panel fetch an address a
+stranger chose; the fetch goes only to the Internet and is small and rare.
+
+**What it costs.** The person pastes a long key once per app. An app that registers itself
+gives itself a name, and the page says nobody checked it; what protects is the address
+shown and the question whether you started this. Apps of one key end together.

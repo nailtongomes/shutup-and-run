@@ -270,16 +270,8 @@ async fn told(answer: Response) -> (StatusCode, Value) {
 /// The panel's address as this caller reached it. It only goes back to the
 /// caller, or in the env of the job it runs.
 fn origin(headers: &HeaderMap) -> Result<String, String> {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let fits = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']');
-    if host.is_empty() || !host.chars().all(fits) {
-        return Err("the panel does not know its own address: open the job on the page".into());
-    }
-    let near = host.starts_with("127.0.0.1") || host.starts_with("localhost");
-    Ok(format!("{}://{host}", if near { "http" } else { "https" }))
+    super::oauth::origin(headers)
+        .ok_or_else(|| "the panel does not know its own address: open the job on the page".into())
 }
 
 impl Web {

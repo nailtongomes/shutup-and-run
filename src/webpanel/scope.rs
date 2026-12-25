@@ -343,7 +343,7 @@ impl Web {
             })
             .map(|(label, o)| json!({"label": label, "prefixes": o.prefixes, "client": o.client}))
             .collect();
-        // `N3W` also takes `N3Wtest`: said unless it ends in a separator.
+        // `Acme` also takes `Acmeother`: said unless it ends in a separator.
         let open: Vec<&String> = names
             .prefixes
             .iter()

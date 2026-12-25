@@ -62,6 +62,14 @@ Na mesma página, em **Agentes de IA (MCP)**, dê um nome, marque o que ela pode
 - Uma tarefa que roda duas vezes pode entregar o mesmo documento duas vezes. A IA é avisada disso; confira o que ela propõe.
 - Cada ação fica no registro de acessos, no fim da página. São no máximo 30 por hora por chave.
 
+### Se a IA pede para entrar, em vez de pedir uma chave (ChatGPT)
+
+1. Crie a chave como acima.
+2. No aplicativo da IA, adicione um conector MCP com o endereço `https://SEU-PAINEL/mcp` e escolha OAuth. Deixe o ID e o segredo do cliente vazios.
+3. Abre uma página do painel. Confira para onde ela diz que você volta e cole a chave.
+
+Para desconectar, gire ou revogue a chave. Use uma chave para cada IA.
+
 ### Para a IA de um cliente
 
 1. Crie o link do cliente (acima) e marque nele o que a IA também pode fazer.

@@ -553,6 +553,8 @@ On the web panel, `POST https://PANEL/mcp` is an MCP server
 that client's jobs only. `tools/list` says what a key has.
 [What each answers](MONITOR-WEB.md#an-ai-agent-that-asks-by-itself-mcp-0310).
 
+- No key, and your client signs in with OAuth (0.4.3)? Give it the address
+  only; the page that opens asks the person for the key.
 - Times are UTC. `left_out`, `servers_with_more` and `servers_not_read` say
   what an answer lacks: do not read a missing server as a healthy one.
 - `401`: the key is wrong, expired or revoked; ask the owner for another, do
