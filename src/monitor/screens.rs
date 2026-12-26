@@ -161,24 +161,11 @@ impl Monitor {
             None => format!("{route}{path}"),
         };
         if crate::screen::is_websocket(request.headers()) {
-            let address = address_of(&server.url).to_string();
-            // Through a relay, the server's route comes first.
-            let target = format!("{}{target}", route_of(&server.url).unwrap_or_default());
-            let pin = (!server.fingerprint.is_empty()).then_some(server.fingerprint.as_str());
-            let Ok(Ok(tcp)) =
-                tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&address))
-                    .await
-            else {
+            let Some((stream, address)) = dial(&server).await else {
                 return StatusCode::BAD_GATEWAY.into_response();
             };
-            let stream: crate::tls::Stream = if server.url.starts_with("https://") {
-                match crate::tls::connect(tcp, &address, pin).await {
-                    Ok(stream) => stream,
-                    Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
-                }
-            } else {
-                Box::new(tcp)
-            };
+            // Through a relay, the server's route comes first.
+            let target = format!("{}{target}", route_of(&server.url).unwrap_or_default());
             let token = format!("Authorization: Bearer {}\r\n", server.token);
             return crate::screen::join(
                 stream, &address, &target, &token, request, until, view_only,
@@ -209,6 +196,45 @@ impl Monitor {
             Err(_) => StatusCode::BAD_GATEWAY.into_response(),
         }
     }
+
+    /// What a screen shows now, once (0.4.5, `crate::rfb`): whoever calls
+    /// has checked who may, and that it answers (`probe_screen`).
+    pub(crate) async fn picture(
+        &self,
+        name: &str,
+        shown: &Shown,
+    ) -> Result<crate::rfb::Picture, &'static str> {
+        let (Some(server), Some(route)) = (self.server(name), shown.route()) else {
+            return Err("the server is gone");
+        };
+        if self.stopped(&server.name).is_some() {
+            return Err("the monitor stopped asking this server");
+        }
+        let (stream, address) = dial(&server).await.ok_or("the server does not answer")?;
+        let target = format!(
+            "{}{route}/websockify",
+            route_of(&server.url).unwrap_or_default()
+        );
+        let token = format!("Authorization: Bearer {}\r\n", server.token);
+        crate::rfb::picture(stream, &address, &target, &token).await
+    }
+}
+
+/// A connection to a server, over its pinned certificate when it has one,
+/// and the address it went to.
+async fn dial(server: &Server) -> Option<(crate::tls::Stream, String)> {
+    let address = address_of(&server.url).to_string();
+    let pin = (!server.fingerprint.is_empty()).then_some(server.fingerprint.as_str());
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&address))
+        .await
+        .ok()?
+        .ok()?;
+    let stream: crate::tls::Stream = if server.url.starts_with("https://") {
+        crate::tls::connect(tcp, &address, pin).await.ok()?
+    } else {
+        Box::new(tcp)
+    };
+    Some((stream, address))
 }
 
 /// `POST /api/screen`: asks the server whether the job's screen answers

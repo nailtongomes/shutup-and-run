@@ -14,7 +14,7 @@ The rules of one area are in its own file. They bind as much as the ones here: r
 | [docs/agents/server.md](docs/agents/server.md) | `src/repeat*.rs`, `src/cron.rs`, `src/diagnostics.rs`, `src/upgrade.rs`, `src/capacity.rs`, `src/native.rs`, `src/desktop.rs`, `src/reach.rs`, `src/usage.rs`, `scripts/install.*` |
 | [docs/agents/internet.md](docs/agents/internet.md) | `src/internet.rs`, `src/relay.rs`, `src/tls.rs`, `src/android.rs`, `examples/relay/` |
 | [docs/agents/monitor.md](docs/agents/monitor.md) | `src/monitor.rs`, `src/monitor/`, `src/observe.rs` |
-| [docs/agents/web-panel.md](docs/agents/web-panel.md) | `src/webpanel.rs`, `src/webpanel/`, `src/monitor/web/`, `src/beats.rs`, `src/watch.rs`, `src/analysis.rs`, `src/viewonly.rs` |
+| [docs/agents/web-panel.md](docs/agents/web-panel.md) | `src/webpanel.rs`, `src/webpanel/`, `src/monitor/web/`, `src/beats.rs`, `src/watch.rs`, `src/analysis.rs`, `src/viewonly.rs`, `src/rfb.rs` |
 
 ## Build and test
 

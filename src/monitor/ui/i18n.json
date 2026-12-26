@@ -982,6 +982,7 @@
    "can": "The link allows:",
    "p_logs": "see the log",
    "p_screen": "watch the screen",
+   "p_print": "send a screenshot",
    "p_control": "control the screen",
    "p_cancel": "cancel",
    "c_can": "Allows",
@@ -1041,7 +1042,7 @@
    "confirm_analysis_rotate": "Make a new key? Today's link stops now, and the pseudonyms of servers and images change: a comparison with earlier analyses starts over.",
    "analysis_rotated": "New key: copy the new link.",
    "agents": "AI agents (MCP)",
-   "agents_lead": "Connect Claude, Claude Code, n8n or another agent to this panel: it sees what is running, what failed and why and, with the ticks you give it, starts a repeat early, runs a request again, gives you a link to a job's screen or cancels a job. It never gets an address, a token, a stored value, a job's env, a script or a command of its own. It reads the real names of servers, robots, images and job keys, and those go to the AI's provider. Each agent has a key of its own; revoking it stops it at once.",
+   "agents_lead": "Connect Claude, Claude Code, n8n or another agent to this panel: it sees what is running, what failed and why and, with the ticks you give it, starts a repeat early, runs a request again, gives you a screenshot or a link to a job's screen, or cancels a job. It never gets an address, a token, a stored value, a job's env, a script or a command of its own. It reads the real names of servers, robots, images and job keys, and those go to the AI's provider. Each agent has a key of its own; revoking it stops it at once.",
    "agent_label": "Agent's name",
    "no_agent_label": "Give the agent's name: it is how you tell the keys apart.",
    "agent_create": "Make key",
@@ -1106,7 +1107,7 @@
    "pv_open": "{} has no separator at its end: it also takes {}other. End it with _ or - if your names have one.",
    "pv_silent": "Not answering now, so this list may lack what is there: {}.",
    "agent_can": "It may also:",
-   "agent_can_note": "Without a tick it only reads. With the log, the AI reads all that a job prints, a password included if it prints one. Running again repeats what a person pushed or saved here, as it was. At most 30 actions an hour for a key, each written in the access log below.",
+   "agent_can_note": "Without a tick it only reads. A screenshot comes as a link that shows the picture once, for 10 minutes; the AI does not see it. With the log, the AI reads all that a job prints, a password included if it prints one. Running again repeats what a person pushed or saved here, as it was. At most 30 actions and 30 screenshots an hour for a key, each written in the access log below.",
    "ap_rerun": "run a request again",
    "agent_of_link": "What the link of {} allows, for their jobs only",
    "agent_copy_invite": "Copy with a message for the client",
@@ -1294,6 +1295,15 @@
    "text_put": "Put in its clipboard",
    "text_type": "Type it",
    "watch_title": "{}: your mouse and keyboard do not reach it"
+  },
+  "print": {
+   "lead": "A screenshot is ready. It is shown once: save it if you want to keep it.",
+   "show": "Show the screenshot",
+   "save": "Save the picture",
+   "once": "This was the only time it opens. The panel no longer has it.",
+   "alt": "The screen as it was then",
+   "gone": "This screenshot was already seen, or its 10 minutes are over. Ask for another.",
+   "wrong": "It did not come. Try again, or ask for another."
   },
   "oauth": {
    "who": "{} wants to connect to this panel",
@@ -2295,6 +2305,7 @@
    "can": "O link permite:",
    "p_logs": "ver o log",
    "p_screen": "ver a tela",
+   "p_print": "mandar um print da tela",
    "p_control": "controlar a tela",
    "p_cancel": "cancelar",
    "c_can": "Permite",
@@ -2354,7 +2365,7 @@
    "confirm_analysis_rotate": "Gerar uma chave nova? O link de hoje para agora, e os pseudônimos de servidores e imagens mudam: a comparação com análises anteriores recomeça.",
    "analysis_rotated": "Chave nova: copie o novo link.",
    "agents": "Agentes de IA (MCP)",
-   "agents_lead": "Conecte o Claude, o Claude Code, o n8n ou outro agente a este painel: ele vê o que está rodando, o que falhou e por quê e, com as permissões que você marcar, antecipa uma repetição, roda um pedido de novo, entrega o link da tela de uma tarefa ou cancela uma tarefa. Ele nunca recebe endereço, token, valor guardado, o env de uma tarefa, script nem comando próprio. Ele lê os nomes reais de servidores, robôs, imagens e job keys, e isso vai para o provedor da IA. Cada agente tem a própria chave; revogar corta o acesso na hora.",
+   "agents_lead": "Conecte o Claude, o Claude Code, o n8n ou outro agente a este painel: ele vê o que está rodando, o que falhou e por quê e, com as permissões que você marcar, antecipa uma repetição, roda um pedido de novo, manda um print ou o link da tela de uma tarefa, ou cancela uma tarefa. Ele nunca recebe endereço, token, valor guardado, o env de uma tarefa, script nem comando próprio. Ele lê os nomes reais de servidores, robôs, imagens e job keys, e isso vai para o provedor da IA. Cada agente tem a própria chave; revogar corta o acesso na hora.",
    "agent_label": "Nome do agente",
    "no_agent_label": "Dê o nome do agente: é como você distingue as chaves.",
    "agent_create": "Criar chave",
@@ -2419,7 +2430,7 @@
    "pv_open": "{} não termina com separador: também pega {}outro. Termine com _ ou - se os seus nomes têm um.",
    "pv_silent": "Não respondem agora, então a lista pode não ter o que está lá: {}.",
    "agent_can": "Ele também pode:",
-   "agent_can_note": "Sem nada marcado, ele só lê. Com o log, a IA lê tudo o que uma tarefa imprime, inclusive uma senha, se ela imprimir. Rodar de novo repete o que uma pessoa enviou ou salvou aqui, como estava. No máximo 30 ações por hora por chave, cada uma escrita no registro de acessos abaixo.",
+   "agent_can_note": "Sem nada marcado, ele só lê. O print vem num link que mostra a imagem uma vez, por 10 minutos; a IA não vê a imagem. Com o log, a IA lê tudo o que uma tarefa imprime, inclusive uma senha, se ela imprimir. Rodar de novo repete o que uma pessoa enviou ou salvou aqui, como estava. No máximo 30 ações e 30 prints por hora por chave, cada um escrito no registro de acessos abaixo.",
    "ap_rerun": "rodar um pedido de novo",
    "agent_of_link": "O que o link de {} permite, só nas tarefas dele",
    "agent_copy_invite": "Copiar com mensagem para o cliente",
@@ -2607,6 +2618,15 @@
    "text_put": "Pôr na área de transferência",
    "text_type": "Digitar",
    "watch_title": "{}: seu mouse e teclado não chegam a ela"
+  },
+  "print": {
+   "lead": "Um print está pronto. Ele aparece uma vez: salve se quiser guardar.",
+   "show": "Ver o print",
+   "save": "Salvar a imagem",
+   "once": "Esta foi a única vez que ele abre. O painel não tem mais a imagem.",
+   "alt": "A tela como estava na hora",
+   "gone": "Este print já foi visto, ou os 10 minutos dele acabaram. Peça outro.",
+   "wrong": "O print não veio. Tente de novo ou peça outro."
   },
   "oauth": {
    "who": "{} quer se conectar a este painel",

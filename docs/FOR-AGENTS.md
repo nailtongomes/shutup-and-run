@@ -549,7 +549,7 @@ On the web panel, `POST https://PANEL/mcp` is an MCP server
 `Authorization: Bearer KEY`. Tools: `fleet_status` (start here),
 `server_status`, `ended_jobs` and, when the key allows it, `job_log`,
 `start_early`, `saved_requests` with `run_again`, `job_screen` and
-`cancel_job` (0.4.3). A client's key starts with `my_jobs` instead and reaches
+`cancel_job` (0.4.3), and `screenshot` (0.4.5). A client's key starts with `my_jobs` instead and reaches
 that client's jobs only. `tools/list` says what a key has.
 [What each answers](MONITOR-WEB.md#an-ai-agent-that-asks-by-itself-mcp-0310).
 
@@ -567,6 +567,10 @@ that client's jobs only. `tools/list` says what a key has.
   have started, look before you ask again.
 - A `job_screen` link opens the screen for whoever has it: give it to the
   person who asked only.
+- `screenshot` (0.4.5; the owner's keys) takes a running job's `id`, or a
+  Windows server's name for its desktop, and answers with a link that shows the
+  picture once, for 10 minutes. Pass the link on as it is and do not open it:
+  you do not get the picture, so ask the person what it shows.
 - What a key has no tool for (a pause, an update, a new request), tell the
   owner where on the monitor.
 

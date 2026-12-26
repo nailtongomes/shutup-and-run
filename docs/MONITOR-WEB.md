@@ -142,7 +142,7 @@ The JSON leaves your infrastructure for wherever you paste it: that is why it ho
 
 ### An AI agent that asks by itself: MCP (0.3.10)
 
-The analysis link is a JSON you paste, with pseudonyms. An agent connected to `https://monitor.example.com/mcp` asks what it needs, by the real names, while you talk to it: "what failed today and why?", "which server has room?", "is Robot 3 stuck?". It is a [Model Context Protocol](https://modelcontextprotocol.io) server. By default it only reads; since 0.4.3 a key may also [act](#what-an-agent-may-do-043), one tick for each thing, and [a client's agent](#a-clients-agent-043) may have a key of its own.
+The analysis link is a JSON you paste, with pseudonyms. An agent connected to `https://monitor.example.com/mcp` asks what it needs, by the real names, while you talk to it: "what failed today and why?", "which server has room?", "is Robot 3 stuck?". It is a [Model Context Protocol](https://modelcontextprotocol.io) server. By default it only reads and [takes screenshots](#a-screenshot-045); since 0.4.3 a key may also [act](#what-an-agent-may-do-043), one tick for each thing, and [a client's agent](#a-clients-agent-043) may have a key of its own.
 
 **Make a key.** On `/web`, **AI agents (MCP)**: give the agent a name, a number of days (`0` lasts until you rotate or revoke it), tick what else it may do, and press **Make key**. The key is shown once; only its SHA-256 is kept, in `web-agents.json` (at most 100 keys; 20 until 0.4.3). **Rotate** makes a new one and the old stops at once; **Revoke** ends it. A tick changes at any time and holds from the next call. A new administrator's credential does not end the agents' keys: revoke them here.
 
@@ -183,7 +183,19 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 - **A run again is a new job.** Its `job_key` gets the time at its end (`Acme_guides` becomes `Acme_guides-20261224-101010`), so the server does not answer with the job that already ran, and the client's link still shows it. What the first one filed or sent may be filed or sent twice: the tool says so to the agent. A job n8n pushed is not here to run again; save it as a request.
 - **The screen's link ends** with the job, when you end it on `/web` (**Watch links of one run**), or when the key loses the tick.
 - **Limits.** 30 actions an hour per key; the same request at most once a minute, so a call sent twice is one run.
-- **Never:** the values under Secrets, scripts, a server's files, a Windows desktop, restart, update or pause.
+- **Never:** the values under Secrets, scripts, a server's files, control of a Windows desktop, restart, update or pause.
+
+#### A screenshot (0.4.5)
+
+To ask "send me a print of Robot 3" and see on your phone whether a window stopped it. The tool is `screenshot`, and its tick, **send a screenshot**, is on by default for your keys, the ones made before 0.4.5 too; untick it to take it off.
+
+- **What it shows.** With a running job's `id`, that job's screen (the image serves noVNC, as for **Take control**). With a Windows server's name, or a job on one, the server's whole desktop, which needs [the desktop on](SERVER.md#its-desktop-on-the-web-panel-0312). `MONITOR_SCREEN_URL` is not needed.
+- **You get a link**, `https://monitor.example.com/p/...`. It opens a page with a button, and the button shows the picture, once. A chat app that opens the link for a preview does not use it up. **Save the picture** keeps it; otherwise ask for another.
+- **It lasts 10 minutes**, in the panel's memory only, never on the disk. It goes when it was seen, when the panel restarts, and when the key is revoked or loses the tick.
+- **The AI does not see the picture**, so what is on the screen does not go to its provider: it passes the link on, and you say what it shows. Whoever opens the link first sees the screen, with whatever it has at that moment.
+- **It only looks**: no click and no key is sent, and whoever has the screen open stays. It takes about 2 seconds, and a screen of 1920x1080 is 8 MB from the server to the panel.
+- **Limits.** 30 an hour per key, counted apart from the actions. Each is in the access log (`mcp:screenshot:...`, `print_seen`).
+- **Not for a client's key**, whatever their link allows. **Not read:** a VNC server that asks for a password of its own in the job's image.
 
 #### An agent that signs in: OAuth (0.4.3)
 

@@ -209,7 +209,7 @@ pub(crate) fn parse_frame(buf: &[u8]) -> Result<Option<Frame>, &'static str> {
 
 /// A frame to the job: final, masked as a client's must be (with a key of
 /// zeros: the connection is the proxy's own, nothing in between to fool).
-fn frame(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
+pub(crate) fn frame(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
     out.push(0x80 | opcode);
     match payload.len() {
         n if n < 126 => out.push(0x80 | n as u8),
