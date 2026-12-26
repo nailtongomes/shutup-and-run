@@ -1978,3 +1978,21 @@ stranger chose; the fetch goes only to the Internet and is small and rare.
 **What it costs.** The person pastes a long key once per app. An app that registers itself
 gives itself a name, and the page says nobody checked it; what protects is the address
 shown and the question whether you started this. Apps of one key end together.
+
+## A limit by address counts an IPv6 network as one
+
+**Context.** Attacking 0.4.3 on a local panel found two limits that did not hold. Ten wrong
+tries made an IPv4 address wait, but a machine with IPv6 has a whole `/64` and never waited:
+200 wrong keys from one network all got `401`, and the list of addresses grew with them. And
+20 made-up app documents asked for by a stranger refused the sign-in of every other app for
+a minute.
+
+**Decision.** Tries are counted by IPv4 address or by IPv6 `/64`, in the sign-in, the links,
+the keys and the signs of life. The lists hold 10,000 addresses; a full one drops what is
+over, and starts again when that is not enough. An app's document has a quota by address
+under the one in all. The wait still never holds a right secret (issue #100), so one
+counter for the sign-in and the agents is enough: nobody is locked out by another's wrong key.
+
+**What it costs.** Neighbors in one `/64` share a wait, for wrong tries only. A flood from
+over 5,000 networks in 15 minutes makes the panel forget the counts; each try is still a
+guess at 256 random bits. Someone with 8 networks can still use up the documents of a minute.

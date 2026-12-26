@@ -524,3 +524,22 @@ async fn an_apps_document_is_its_own_and_of_the_internet() {
         .unwrap_err()
         .contains("not of the Internet"));
 }
+
+#[tokio::test]
+async fn a_stranger_does_not_use_up_the_documents_of_others() {
+    let (web, _) = panel("oauth-docs");
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    let oauth = &web.oauth;
+    for i in 0..DOCS_PER_ADDRESS {
+        assert!(oauth.may_ask(ip(&format!("2001:db8:1:1::{}", i + 1)), 1000));
+    }
+    assert!(!oauth.may_ask(ip("2001:db8:1:1::99"), 1000));
+    assert!(oauth.may_ask(ip("198.51.100.9"), 1000));
+    assert!(oauth.may_ask(ip("2001:db8:1:1::99"), 1060));
+    // In all, whoever they are.
+    let mut may = 1;
+    for i in 0..DOCS_PER_MINUTE {
+        may += usize::from(oauth.may_ask(ip(&format!("203.0.113.{i}")), 1060));
+    }
+    assert_eq!(may, DOCS_PER_MINUTE);
+}

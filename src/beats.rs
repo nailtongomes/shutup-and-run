@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+use crate::webpanel::{counted, make_room};
+
 /// The file, next to `monitor.json`, mode 600.
 pub const FILE: &str = "beats.json";
 /// A script and machine not heard for this long is forgotten.
@@ -341,11 +343,10 @@ impl Beats {
     /// Counts one request from `ip`, valid or not: `Err` with the seconds
     /// to wait past `PER_MINUTE`.
     pub fn admit(&mut self, ip: IpAddr, now: i64) -> Result<(), Refused> {
-        if self.rate.len() > 10_000 {
-            self.rate
-                .retain(|_, r| r.minute + 60 > now || r.hour + 3600 > now);
-        }
-        let rate = self.rate.entry(ip).or_default();
+        make_room(&mut self.rate, |r| {
+            r.minute + 60 > now || r.hour + 3600 > now
+        });
+        let rate = self.rate.entry(counted(ip)).or_default();
         if rate.in_minute == 0 || rate.minute + 60 <= now {
             rate.minute = now;
             rate.in_minute = 0;
@@ -361,7 +362,7 @@ impl Beats {
     /// the access log writes.
     pub fn first_refusal(&self, ip: IpAddr) -> bool {
         self.rate
-            .get(&ip)
+            .get(&counted(ip))
             .is_some_and(|r| r.in_minute == PER_MINUTE + 1)
     }
 
@@ -383,7 +384,7 @@ impl Beats {
                 if self.sources.len() >= MAX_SOURCES {
                     return Err(Refused::Full);
                 }
-                let rate = self.rate.entry(ip).or_default();
+                let rate = self.rate.entry(counted(ip)).or_default();
                 if rate.new_in_hour == 0 || rate.hour + 3600 <= now {
                     rate.hour = now;
                     rate.new_in_hour = 0;
@@ -645,6 +646,31 @@ mod tests {
         let other: IpAddr = "198.51.100.4".parse().unwrap();
         assert_eq!(beats.take(other, &beat("one-more", "m"), 1030), Ok(true));
         assert_eq!(beats.take(IP, &beat("late", "m"), 1000 + 3600), Ok(true));
+    }
+
+    #[test]
+    fn an_ipv6_network_is_one_address() {
+        let mut beats = Beats::in_memory();
+        let at = |i: usize| {
+            format!("2001:db8:1:1::{:x}", i + 1)
+                .parse::<IpAddr>()
+                .unwrap()
+        };
+        for i in 0..PER_MINUTE as usize {
+            assert_eq!(beats.admit(at(i), 1000), Ok(()));
+        }
+        assert!(beats.admit(at(900), 1000).is_err());
+        assert!(beats.first_refusal(at(901)));
+        for i in 0..NEW_PER_HOUR as usize {
+            let new = beat(&format!("s{i}"), "m");
+            assert_eq!(beats.take(at(i), &new, 1000), Ok(true));
+        }
+        assert!(matches!(
+            beats.take(at(900), &beat("more", "m"), 1000),
+            Err(Refused::TooManyNew(_))
+        ));
+        // The page shows the address as it came.
+        assert_eq!(beats.sources[3].from, "2001:db8:1:1::4");
     }
 
     #[test]

@@ -73,6 +73,8 @@ pub const ACCESS_DAYS: i64 = 30;
 /// Wrong credentials or links from one address before it waits.
 const MAX_FAILURES: u32 = 10;
 const FAILURE_WINDOW_SECS: i64 = 15 * 60;
+/// Addresses a list of tries keeps, here and in `beats`.
+pub(crate) const MAX_COUNTED: usize = 10_000;
 const MAX_SHARES: usize = 200;
 const MAX_SESSIONS: usize = 64;
 /// A job's output read for clients is kept this long, so ten clients
@@ -660,17 +662,17 @@ impl Web {
 
     fn waiting(&self, ip: IpAddr, now: i64) -> Option<i64> {
         let failures = self.failures.lock().expect("failures");
-        let (count, since, _) = failures.get(&ip).copied()?;
+        let (count, since, _) = failures.get(&counted(ip)).copied()?;
         let left = since + FAILURE_WINDOW_SECS - now;
         (count >= MAX_FAILURES && left > 0).then_some(left)
     }
 
     fn failed(&self, ip: IpAddr, now: i64) {
         let mut failures = self.failures.lock().expect("failures");
-        if failures.len() > 10_000 {
-            failures.retain(|_, (_, since, _)| *since + FAILURE_WINDOW_SECS > now);
-        }
-        let entry = failures.entry(ip).or_insert((0, now, 0));
+        make_room(&mut failures, |(_, since, _)| {
+            *since + FAILURE_WINDOW_SECS > now
+        });
+        let entry = failures.entry(counted(ip)).or_insert((0, now, 0));
         if entry.1 + FAILURE_WINDOW_SECS <= now {
             *entry = (0, now, 0);
         }
@@ -683,7 +685,7 @@ impl Web {
     /// (issue #106), and the log still says it happened and how much.
     fn blocked_line(&self, ip: IpAddr, what: &str) -> Option<String> {
         let mut failures = self.failures.lock().expect("failures");
-        let entry = failures.get_mut(&ip)?;
+        let entry = failures.get_mut(&counted(ip))?;
         entry.2 += 1;
         let n = entry.2;
         if n == 1 {
@@ -1067,6 +1069,28 @@ fn canonical(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
         v4 => v4,
+    }
+}
+
+/// What tries are counted by: an IPv4 address, or the /64 of an IPv6 one.
+/// One machine has a whole /64, and would never wait with each address of
+/// it counted apart. What is shown and logged is the address as it came.
+pub(crate) fn counted(ip: IpAddr) -> IpAddr {
+    match canonical(ip) {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+        v4 => v4,
+    }
+}
+
+/// Before one more is counted: a full list loses what is over, and all of
+/// it when that leaves it half full. So a flood from many networks neither
+/// grows it nor makes every try read it whole.
+pub(crate) fn make_room<T>(list: &mut HashMap<IpAddr, T>, holds: impl Fn(&T) -> bool) {
+    if list.len() >= MAX_COUNTED {
+        list.retain(|_, one| holds(one));
+        if list.len() > MAX_COUNTED / 2 {
+            list.clear();
+        }
     }
 }
 
@@ -3746,7 +3770,7 @@ mod tests {
             None => Body::empty(),
         };
         let mut request = request.body(body).unwrap();
-        let peer: SocketAddr = format!("{}:50000", c.peer).parse().unwrap();
+        let peer = SocketAddr::new(c.peer.parse().unwrap(), 50000);
         request.extensions_mut().insert(ConnectInfo(peer));
         let response = router(web.clone()).oneshot(request).await.unwrap();
         let status = response.status();
@@ -4149,6 +4173,56 @@ mod tests {
         }
         link.path = "/v/1111";
         assert_eq!(call(&web, link).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn an_ipv6_network_waits_as_one_address() {
+        let (web, dir) = panel("wait-v6");
+        let credential = new_credential(&dir).unwrap();
+        let from = |peer: &'static str, credential: &str| Call {
+            peer,
+            ..Call::post("/api/web/login", json!({"credential": credential}))
+        };
+        let one = [
+            "2001:db8:1:1::1",
+            "2001:db8:1:1::2",
+            "2001:db8:1:1:ffff::3",
+            "2001:db8:1:1:a:b:c:d",
+            "2001:db8:1:1:8000::",
+        ];
+        for i in 0..MAX_FAILURES as usize {
+            let (status, ..) = call(&web, from(one[i % one.len()], "sarw_wrong")).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        // A new address of the same /64 is no new start.
+        let (status, ..) = call(&web, from("2001:db8:1:1:9::9", "sarw_wrong")).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        // The right one still opens there, and the next network is not held.
+        let (status, ..) = call(&web, from("2001:db8:1:1:9::9", &credential)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, ..) = call(&web, from("2001:db8:1:2::1", "sarw_wrong")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // The log keeps the address as it came.
+        let log = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
+        assert!(log.contains("2001:db8:1:1:a:b:c:d"));
+    }
+
+    #[test]
+    fn what_counts_as_one_address() {
+        let of = |s: &str| counted(s.parse().unwrap()).to_string();
+        assert_eq!(of("203.0.113.7"), "203.0.113.7");
+        assert_eq!(of("::ffff:203.0.113.7"), "203.0.113.7");
+        assert_eq!(of("2001:db8:1:1:a:b:c:d"), "2001:db8:1:1::");
+        assert_eq!(of("2001:db8:1:2:a:b:c:d"), "2001:db8:1:2::");
+    }
+
+    #[test]
+    fn a_flood_from_many_networks_keeps_a_short_list() {
+        let (web, _) = panel("wait-many");
+        for i in 0..(MAX_COUNTED as u32 * 2 + 10) {
+            web.failed(IpAddr::V4(std::net::Ipv4Addr::from(i)), 1000);
+            assert!(web.failures.lock().unwrap().len() <= MAX_COUNTED);
+        }
     }
 
     #[tokio::test]
