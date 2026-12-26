@@ -108,7 +108,29 @@ def free_port():
         return s.getsockname()[1]
 
 
+HELD = {}
+
+
+def hold(pids):
+    """Segura cada processo enquanto vive. O Windows dá logo a outro o número de
+    um que acabou, até ao tasklist que pergunta por ele; o de um seguro, não."""
+    if WIN:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = ctypes.c_void_p
+        k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        for pid in pids:
+            handle = k.OpenProcess(0x100000, 0, pid)  # SYNCHRONIZE
+            if handle:
+                HELD[pid] = handle
+    return pids
+
+
 def alive(pid):
+    if pid in HELD:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.WaitForSingleObject.restype = ctypes.c_uint32
+        k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        return k.WaitForSingleObject(HELD[pid], 0) != 0  # 0: acabou
     if WIN:
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True, errors="replace").stdout
         return f'"{pid}"' in out
@@ -236,7 +258,7 @@ class Bench:
             logs = (self.api("GET", f"/v1/jobs/{job}?logs=true")[1] or {}).get("logs") or ""
             for line in logs.splitlines():
                 if line.startswith("FILHOS "):
-                    return [int(p) for p in line.split()[1:]]
+                    return hold([int(p) for p in line.split()[1:]])
             time.sleep(0.25)
         return []
 
@@ -344,7 +366,8 @@ class Bench:
             self.api("DELETE", f"/v1/jobs/{seen['id']}")
         self.idle()
         time.sleep(3)
-        self.rule(health == 200 and not [p for p in kids if alive(p)], "o cancelamento encerra todos")
+        left = [p for p in kids if alive(p)]
+        self.rule(health == 200 and len(kids) == self.a.procs and not left, "o cancelamento encerra todos", f"/health {health}, {len(kids)} filhos, vivos {left}")
 
     def log(self):
         """Um script que imprime sem parar."""
