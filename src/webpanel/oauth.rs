@@ -37,8 +37,10 @@ const MAX_REDIRECT: usize = 300;
 const DOC_BYTES: usize = 64 * 1024;
 const DOC_SECS: i64 = 3600;
 const MAX_DOCS: usize = 50;
-/// Documents asked for in a minute, by anyone: the page is public.
-const DOCS_PER_MINUTE: usize = 20;
+/// Documents asked for in a minute, in all and by one address: the page is
+/// public, and a stranger there must not use up everybody's.
+const DOCS_PER_MINUTE: usize = 40;
+const DOCS_PER_ADDRESS: usize = 5;
 pub(super) const MAX_BODY: usize = 16 * 1024;
 
 /// What an app holds of one key.
@@ -93,7 +95,7 @@ pub(super) struct Oauth {
     book: Mutex<Book>,
     codes: Mutex<HashMap<String, Code>>,
     docs: Mutex<HashMap<String, (i64, App)>>,
-    asked: Mutex<Vec<i64>>,
+    asked: Mutex<Vec<(IpAddr, i64)>>,
 }
 
 impl Oauth {
@@ -122,6 +124,19 @@ impl Oauth {
             docs: Default::default(),
             asked: Default::default(),
         }
+    }
+
+    /// Whether one more document may be fetched for `ip`, and counts it.
+    fn may_ask(&self, ip: IpAddr, now: i64) -> bool {
+        let ip = counted(ip);
+        let mut asked = self.asked.lock().expect("asked");
+        asked.retain(|(_, at)| *at + 60 > now);
+        let own = asked.iter().filter(|(by, _)| *by == ip).count();
+        let may = asked.len() < DOCS_PER_MINUTE && own < DOCS_PER_ADDRESS;
+        if may {
+            asked.push((ip, now));
+        }
+        may
     }
 }
 
@@ -380,7 +395,7 @@ fn app_of_document(client: &str, body: &Value) -> Result<App, String> {
 }
 
 impl Web {
-    async fn app_of(&self, client: &str, now: i64) -> Result<App, String> {
+    async fn app_of(&self, client: &str, ip: IpAddr, now: i64) -> Result<App, String> {
         if client.starts_with(SIGNED) {
             let key = self.oauth.book.lock().expect("oauth").sign.clone();
             return registered(&key, client)
@@ -392,13 +407,8 @@ impl Web {
                 return Ok(app.clone());
             }
         }
-        {
-            let mut asked = self.oauth.asked.lock().expect("asked");
-            asked.retain(|at| *at + 60 > now);
-            if asked.len() >= DOCS_PER_MINUTE {
-                return Err("too many apps ask at once: try again in a minute".into());
-            }
-            asked.push(now);
+        if !self.oauth.may_ask(ip, now) {
+            return Err("too many apps ask at once: try again in a minute".into());
         }
         let app = match document(&url).await {
             Ok(body) => app_of_document(client, &body),
@@ -528,7 +538,7 @@ pub(super) async fn ask(
     let Ok(asked) = serde_urlencoded::from_str::<Asked>(form.query.trim_start_matches('?')) else {
         return bad("this address is not complete: start again from the app");
     };
-    let app = match web.app_of(&asked.client_id, now).await {
+    let app = match web.app_of(&asked.client_id, ip, now).await {
         Ok(app) => app,
         Err(e) => return bad(&e),
     };
