@@ -500,7 +500,10 @@ async fn a_client_of_the_earlier_revisions_opens_with_initialize() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["fleet_status", "server_status", "ended_jobs"]);
+    assert_eq!(
+        names,
+        ["fleet_status", "server_status", "ended_jobs", "screenshot"]
+    );
     assert!(answer["result"].get("resultType").is_none());
     let (status, answer) = legacy(&web, &key, "resources/list", json!({})).await;
     assert_eq!(
@@ -531,7 +534,7 @@ async fn a_client_of_the_sessionless_revision_needs_no_opening() {
     let (headers, body) = modern("tools/list", json!({}));
     let (_, answer) = send_modern(&web, &key, &headers, &body).await;
     let tools = answer["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 5);
     assert_eq!(answer["result"]["cacheScope"], "private");
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");

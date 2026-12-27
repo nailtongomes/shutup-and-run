@@ -164,7 +164,9 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
     let (web, dir, asked, session) = fleet("acts-ticks").await;
     let reads = ["fleet_status", "server_status", "ended_jobs"];
     let (id, plain_key) = key(&web, &session, json!({"label": "Reads"})).await;
-    assert_eq!(names(&web, &plain_key).await, reads);
+    // The screenshot is on by default, and changes nothing.
+    assert_eq!(names(&web, &plain_key).await[..3], reads);
+    assert_eq!(names(&web, &plain_key).await[3..], ["screenshot"]);
     let (_, hello) = legacy(&web, &plain_key, "initialize", json!({})).await;
     assert!(hello.to_string().contains("Nothing here can cancel"));
     for (name, arguments) in [
@@ -189,7 +191,7 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         ("screen", &["job_screen"][..]),
         ("cancel", &["cancel_job"][..]),
     ] {
-        let form = json!({"id": id, "logs": false, "acts": {tick: true}});
+        let form = json!({"id": id, "logs": false, "acts": {tick: true, "print": false}});
         let (status, _) = posted(&web, &session, "/api/web/agents/permissions", form).await;
         assert_eq!(status, StatusCode::OK);
         let has = names(&web, &plain_key).await;
@@ -209,7 +211,11 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         let name = t["name"].as_str().unwrap();
         let hints = &t["annotations"];
         let acts = super::super::mcp::ACTS.contains(&name);
-        assert_eq!(hints["readOnlyHint"], !acts, "{name}");
+        assert_eq!(
+            hints["readOnlyHint"],
+            !acts || name == "screenshot",
+            "{name}"
+        );
         assert_eq!(hints["destructiveHint"], name == "cancel_job", "{name}");
         assert_eq!(t["inputSchema"]["additionalProperties"], false, "{name}");
     }
@@ -221,7 +227,7 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         None,
     )
     .unwrap();
-    assert_eq!(names(&again, &key).await.len(), 8);
+    assert_eq!(names(&again, &key).await.len(), 9);
 }
 
 #[tokio::test]

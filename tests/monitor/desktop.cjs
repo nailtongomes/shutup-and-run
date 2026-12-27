@@ -155,6 +155,48 @@ async function check(browser, lang, width) {
   await fetch(SENT.replace('/sent', '/say/ready'));
   await page.locator('#desktop-problem').waitFor({state:'detached', timeout:30000});
 
+  // A screenshot an agent asked for (0.4.5): a link that a preview does not
+  // use up, and whose button shows the picture once, on a page with no session.
+  const made = await page.evaluate(label => fetch('/api/web/agents', {method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({label})}).then(r => r.json()), `Print ${lang} ${width}`);
+  const answer = await (await fetch(PANEL + '/mcp', {method:'POST', headers:{'content-type':'application/json', authorization:`Bearer ${made.key}`},
+    body:JSON.stringify({jsonrpc:'2.0', id:1, method:'tools/call', params:{name:'screenshot', arguments:{server:'win-box'}}})})).json();
+  assert.equal(answer.result.isError, false, JSON.stringify(answer));
+  const print = JSON.parse(answer.result.content[0].text);
+  assert.equal(print.size, '400x300');
+  assert(!(await (await fetch(print.link)).text()).includes('win-box'), 'a preview reads the server\'s name');
+  const P = TEXTS[lang].print;
+  const phone = await browser.newContext({locale:lang === 'pt' ? 'pt-BR' : 'en-US', viewport:{width, height:800}});
+  const shown = await phone.newPage();
+  const wrong = [];
+  shown.on('pageerror', e => wrong.push(String(e)));
+  shown.on('console', m => { if (m.type() === 'error') wrong.push(m.text()); });
+  await shown.goto(print.link);
+  assert.equal(await shown.locator('#show').textContent(), P.show);
+  assert.equal(await shown.locator('#picture').isVisible(), false);
+  if (SHOTS) await shown.screenshot({path:`${SHOTS}/print-button-${lang}-${width}.png`});
+  await shown.locator('#show').click();
+  await until('the screenshot', () => shown.evaluate(() => {
+    const i = document.getElementById('picture');
+    if (i.naturalWidth !== 400) return false;
+    const c = document.createElement('canvas');
+    c.width = 400; c.height = 300;
+    c.getContext('2d').drawImage(i, 0, 0);
+    return String([...c.getContext('2d').getImageData(200, 150, 1, 1).data].slice(0, 3)) === '30,120,200';
+  }));
+  assert.equal(await shown.locator('#what').textContent(), 'win-box');
+  assert.equal(await shown.locator('#show').isVisible(), false);
+  assert(await shown.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `the screenshot fits at ${width}`);
+  const [saved] = await Promise.all([shown.waitForEvent('download'), shown.locator('#save').click()]);
+  assert.match(saved.suggestedFilename(), /^print-\d{14}\.png$/);
+  if (SHOTS) await shown.screenshot({path:`${SHOTS}/print-${lang}-${width}.png`});
+  assert.deepEqual(wrong, []);
+  assert.equal((await shown.reload()).status(), 410);
+  assert.equal(await shown.locator('#show').count(), 0);
+  await phone.close();
+  await page.evaluate(id => fetch('/api/web/agents/revoke', {method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({id})}), made.agent.id);
+
   // + New server: a Windows one is asked for addresses of scripts.
   await page.evaluate(() => document.getElementById('ns-dialog').showModal());
   const allow = page.locator('#ns-allow');

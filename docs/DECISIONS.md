@@ -1996,3 +1996,23 @@ counter for the sign-in and the agents is enough: nobody is locked out by anothe
 **What it costs.** Neighbors in one `/64` share a wait, for wrong tries only. A flood from
 over 5,000 networks in 15 minutes makes the panel forget the counts; each try is still a
 guess at 256 random bits. Someone with 8 networks can still use up the documents of a minute.
+
+## A screenshot is a link seen once, not a picture for the AI (0.4.5)
+
+**Context.** A robot stops because a window opened, and the owner is on the phone. They
+asked to tell their agent "send me a print" and see it, for a container on Linux and for a
+Windows VM: short-lived, simple, on by default.
+
+**Decision.** The panel joins the screen as a browser would, takes one picture and answers
+with a link. MCP could carry the picture itself, but then all that is on a client's screen
+goes to the AI's provider at each request; the link shows it to the person alone. It opens
+once, for 10 minutes, and the picture is never on the disk. The page has a button because
+a chat app fetches every link for its preview, and that would be the one time. The tick is
+on by default, unlike the ones that act, by the owner's word; a client's key does not
+have it. The reader asks for raw pixels only, which every VNC server must speak, so it is
+one small file and no new crate.
+
+**What it costs.** The AI cannot say what is on the screen; the person tells it. A key made
+before this gets the tool on the update. Raw pixels are 8 MB for a 1920x1080 screen, a wait
+behind a slow link. The picture may come about 1.5 seconds late on purpose, in case the VNC
+server begins with an old one.

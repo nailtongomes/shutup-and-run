@@ -55,6 +55,7 @@ mod desktop;
 mod mcp;
 mod novnc;
 mod oauth;
+mod prints;
 mod scope;
 
 /// Where the image listens; the compose file publishes it on loopback only.
@@ -512,6 +513,7 @@ pub struct Web {
     mcp: mcp::Mcp,
     /// What agents did lately (`actions`, 0.4.3).
     done: actions::Done,
+    prints: prints::Prints,
     /// Apps that signed in to `/mcp` (`oauth`, 0.4.3).
     oauth: oauth::Oauth,
 }
@@ -575,6 +577,7 @@ impl Web {
             watching: Mutex::new(HashMap::new()),
             mcp: mcp::Mcp::open(dir),
             done: actions::Done::default(),
+            prints: prints::Prints::default(),
             oauth: oauth::Oauth::open(dir),
         });
         if bound {
@@ -1363,11 +1366,11 @@ impl Web {
         }
     }
 
-    /// A wrong watch link: it counts with the wrong links.
-    fn watch_wrong(&self, ip: IpAddr, headers: &HeaderMap, now: i64) -> Response {
+    /// A wrong watch link, or a screenshot's: it counts with the wrong links.
+    fn link_wrong(&self, ip: IpAddr, headers: &HeaderMap, now: i64, of: &str) -> Response {
         if self.waiting(ip, now).is_some() {
-            if let Some(what) = self.blocked_line(ip, "watch_blocked") {
-                self.note(ip, headers, "watch", &what);
+            if let Some(what) = self.blocked_line(ip, &format!("{of}_blocked")) {
+                self.note(ip, headers, of, &what);
             }
             return (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -1379,7 +1382,7 @@ impl Web {
                 .into_response();
         }
         self.failed(ip, now);
-        self.note(ip, headers, "watch", "watch_refused");
+        self.note(ip, headers, of, &format!("{of}_refused"));
         (
             StatusCode::NOT_FOUND,
             Html(message_page(
@@ -1457,7 +1460,7 @@ async fn open_watch(
 ) -> Response {
     let now = crate::status::now_unix();
     match web.watch_at(&secret) {
-        WatchAt::Wrong => web.watch_wrong(ip, &headers, now),
+        WatchAt::Wrong => web.link_wrong(ip, &headers, now, "watch"),
         WatchAt::Ended(w) => {
             web.note(ip, &headers, &format!("watch:{}", w.id), "watch_ended");
             watch_ended_page()
@@ -1491,7 +1494,7 @@ async fn open_watch_screen(
 ) -> Response {
     let now = crate::status::now_unix();
     let (watch, job) = match web.watch_at(&secret) {
-        WatchAt::Wrong => return web.watch_wrong(ip, &headers, now),
+        WatchAt::Wrong => return web.link_wrong(ip, &headers, now, "watch"),
         WatchAt::Ended(_) => return watch_ended_page(),
         WatchAt::Waiting(_) => return Redirect::to(&format!("/w/{secret}")).into_response(),
         WatchAt::Running(watch, job) => (watch, job),
@@ -1665,6 +1668,13 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/b/{secret}", get(open_beats))
         .route("/w/{secret}", get(open_watch))
         .route("/w/{secret}/open", get(open_watch_screen))
+        .route("/p/{secret}", get(prints::page).post(prints::show))
+        .route(
+            "/print.js",
+            get(|h: HeaderMap| async move {
+                monitor::static_file(&h, JS, include_str!("monitor/web/print.js"))
+            }),
+        )
         .route("/api/web/watches", get(list_watches))
         .route("/api/web/watches/end", post(end_watch))
         .route(
@@ -1755,11 +1765,13 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             | "/oauth/authorize"
             | "/oauth.js"
             | "/api/oauth/ask"
+            | "/print.js"
     ) || monitor::ASSETS.contains(&path.as_str())
         || path.starts_with("/v/")
         || path.starts_with("/a/")
         || path.starts_with("/b/")
-        || path.starts_with("/w/");
+        || path.starts_with("/w/")
+        || path.starts_with("/p/");
     if public {
         return next.run(request).await;
     }
@@ -3648,7 +3660,9 @@ pub async fn serve(
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(monitor::POLL_SECS)).await;
-            sweeper.sweep_watches(crate::status::now_unix());
+            let now = crate::status::now_unix();
+            sweeper.sweep_watches(now);
+            sweeper.prints.sweep(now);
         }
     });
     let last = web.clone();
@@ -3708,7 +3722,7 @@ mod tests {
         path: &'a str,
         cookie: Option<String>,
         body: Option<Value>,
-        origin: bool,
+        pub(super) origin: bool,
         peer: &'a str,
         forwarded: Option<&'a str>,
     }

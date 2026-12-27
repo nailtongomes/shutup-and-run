@@ -85,6 +85,21 @@ These stand-in servers answer plain HTTP on the same machine. Real servers reach
 
 32 is the monitor's limit of servers. Reserve **256 MiB and one CPU** (`examples/monitor/compose.yml`). That is several times the peak above, and leaves room for a large snapshot restore (up to 24 MiB) and for the access log, which is read whole when `/web` opens. A kvm8 with the relay, Caddy and cloudflared on it has room for this many times over. What grows with clients is the number of requests and the bandwidth: a client with a log open receives about 20 KB every 5 seconds.
 
+### Far above the use it is for (0.4.4)
+
+The same tool on the release binary of 0.4.4, 32 servers × 30 running jobs each, half of the clients with a log open, to see where it gives in. Local test: panel, stand-in servers and the clients' simulator share one 4-core machine, and the panel had no CPU limit.
+
+| Clients | Run | Requests to the panel | Memory, end (peak) | CPU, average | Slowest answer | Errors |
+| --- | --- | --- | --- | --- | --- | --- |
+| 200 | 40 s | 32 a second | 18.5 MiB (23.5) | 5.1% of one core | 26 ms | 0 |
+| 1,000 | 40 s | 153 a second | 27.1 MiB (32.0) | 22.6% | 60 ms | 0 |
+| 3,000 | 35 s | 473 a second | 38.1 MiB (45.4) | 87.6% | 258 ms | 0 |
+| 6,000 | 35 s | 766 a second | 44.2 MiB (108.6) | 123.7% | 4.8 s | 0 |
+
+A client is an open page, not a request in flight: it asks every 15 seconds, and every 5 with a log open. At 3,000 the panel uses nearly the one CPU of the compose file. At 6,000 it needs more than that, answers late, and still answers all. The 4.8 seconds include the simulator's own wait for the same cores, so they say that it is past the knee, not how slow it would be on a machine of its own. No network, TLS or proxy is in these figures.
+
+With 32 servers whose jobs had names of 400 characters, right-to-left text, HTML and scripts in their names and logs, the pages ran none of it and kept their width at 1440 and 390 pixels. A name that long does push the other columns of a list out of sight.
+
 ### Screens through the panel (0.2.57)
 
 A job's screen goes through the panel, from the server to the browser, and on a link that may only watch, the browser's half goes through the view-only filter (`src/viewonly.rs`). `tests/monitor/web-load.py --screens N --kbps K` opens N screens the way a browser does (ticket, screens' name, cookie, WebSocket), each fed K KB/s by its stand-in server and asking for a picture, with a mouse move the filter drops, every second. Every screen was a watch-only one, the filter's worst case. Measured for 60 seconds each (0.2.57, the release binary, a 4-core machine), with the administrator and the clients of the table above still at work:

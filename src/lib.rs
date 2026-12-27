@@ -46,6 +46,7 @@ pub mod repeat_env;
 pub mod request_id;
 pub mod resources;
 pub mod restart;
+pub(crate) mod rfb;
 pub mod runtime;
 pub mod safety;
 pub mod screen;

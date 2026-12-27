@@ -93,7 +93,7 @@ $("analysis-on-btn").addEventListener("click", () => analysis({ on: true }));
 
 // AI agents (0.3.10): a key each for /mcp, shown once.
 let agentKeys = [];
-const ACTS = ["screen", "advance", "rerun", "cancel"];
+const ACTS = ["print", "screen", "advance", "rerun", "cancel"];
 let agentFor = "";
 function showKey(d) {
   // A client's: with the words to send them.
@@ -130,7 +130,7 @@ $("agent-create").addEventListener("click", async () => {
   if (!d) return;
   showKey(d);
   $("agent-label").value = "";
-  for (const box of document.querySelectorAll("[data-agent-new]")) box.checked = false;
+  for (const box of document.querySelectorAll("[data-agent-new]")) box.checked = box.defaultChecked;
   agents();
 });
 $("agents").addEventListener("click", async (e) => {

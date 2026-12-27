@@ -31,8 +31,9 @@ sudo shutup-and-run jobs logs ID --tail 100
 ## 3. Está travado agora
 
 1. Na tarefa, clique em **Assumir controle**: a tela abre com o seu mouse e teclado. Resolva o captcha, o segundo fator ou a janela.
-2. Num servidor Windows, use **Ver tela** ou **Controlar tela**, na página do servidor.
-3. Não resolveu? **Cancelar**. Uma repetição volta sozinha depois do intervalo.
+2. De longe, peça à sua IA "me manda um print do robô" ([como ligar](painel-web.md#ligar-uma-ia)): o link mostra se há uma janela aberta.
+3. Num servidor Windows, use **Ver tela** ou **Controlar tela**, na página do servidor.
+4. Não resolveu? **Cancelar**. Uma repetição volta sozinha depois do intervalo.
 
 A tela de uma tarefa só existe se a imagem serve noVNC. Na `rpa-worker-selenium`, ponha no `env`: `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1`.
 

@@ -60,7 +60,12 @@ async function check(browser, lang, width) {
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
     `claude mcp add --transport http shutup-and-run ${URL}/mcp --header "Authorization: Bearer ${first}"`);
   assert(await page.locator('#agents').textContent().then(t => t.includes(label)), 'the name as typed, not as HTML');
+  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs', 'screenshot']);
+  // The screenshot is ticked from the start (0.4.5): taken off, its tool goes.
+  await page.locator('[data-agent-can="print"]').uncheck();
+  for (let i = 0; i < 50 && (await names(first)).length > 3; i++) await page.waitForTimeout(100);
   assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs']);
+  assert(await page.locator('[data-agent-new="print"]').isChecked(), 'ticked again for the next key');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
 
   // The logs tick asks first; refused, it stays off.

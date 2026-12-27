@@ -48,8 +48,14 @@ const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_SERVER: &str = "io.modelcontextprotocol/serverInfo";
 
 const INVALID_REQUEST: i64 = -32600;
-/// The tools that change something, or make a link to a screen.
-pub(super) const ACTS: [&str; 4] = ["start_early", "run_again", "job_screen", "cancel_job"];
+/// The tools that change something, or make a link to a screen or a picture.
+pub(super) const ACTS: [&str; 5] = [
+    "start_early",
+    "run_again",
+    "job_screen",
+    "screenshot",
+    "cancel_job",
+];
 
 const NO_METHOD: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
@@ -76,7 +82,7 @@ pub(super) struct Agent {
     #[serde(default)]
     pub(super) logs: bool,
     /// What it may do besides read (0.4.3).
-    #[serde(default, skip_serializing_if = "Acts::none")]
+    #[serde(default, skip_serializing_if = "Acts::usual")]
     pub(super) acts: Acts,
     /// A client's key: the id of their link, which says what it reaches and
     /// may do; `logs` and `acts` then say nothing.
@@ -413,6 +419,7 @@ pub(super) async fn permissions(
                 ("advance", form.acts.advance),
                 ("rerun", form.acts.rerun),
                 ("screen", form.acts.screen),
+                ("print", form.acts.print),
                 ("cancel", form.acts.cancel),
             ]
             .iter()

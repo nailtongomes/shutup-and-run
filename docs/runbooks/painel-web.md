@@ -48,10 +48,11 @@ Vazou, ou acabou o contrato? **Girar** faz um link novo e para o antigo; **Revog
 
 ## Ligar uma IA
 
-Na mesma página, em **Agentes de IA (MCP)**, dê um nome, marque o que ela pode fazer e use **Criar chave** e **Copiar comando do Claude Code**. Sem nada marcado, a IA só lê.
+Na mesma página, em **Agentes de IA (MCP)**, dê um nome, marque o que ela pode fazer e use **Criar chave** e **Copiar comando do Claude Code**. **Mandar um print da tela** já vem marcado. Sem mais nada, a IA só lê.
 
 | Você marca | Você pede à IA |
 |---|---|
+| **mandar um print da tela** | "Me manda um print do Robô 3" ou "um print da VM" |
 | **antecipar uma repetição** | "Antecipa as guias da Acme" |
 | **rodar um pedido de novo** | "Roda de novo aquela tarefa que falhou" |
 | **ver a tela** | "Me manda o link da tela do Robô 3" |
@@ -61,6 +62,7 @@ Na mesma página, em **Agentes de IA (MCP)**, dê um nome, marque o que ela pode
 - Rodar de novo vale para o que foi enviado ou salvo neste monitor. O que o n8n enviou precisa ser salvo como pedido antes.
 - Uma tarefa que roda duas vezes pode entregar o mesmo documento duas vezes. A IA é avisada disso; confira o que ela propõe.
 - Cada ação fica no registro de acessos, no fim da página. São no máximo 30 por hora por chave.
+- O print vem num link. Abra e clique em **Ver o print**: ele aparece uma vez, e o link vale 10 minutos. **Salvar a imagem** guarda no celular; se perdeu, peça outro. A IA não vê a imagem: conte a ela o que apareceu.
 
 ### Se a IA pede para entrar, em vez de pedir uma chave (ChatGPT)
 
