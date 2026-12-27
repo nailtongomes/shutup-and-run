@@ -782,6 +782,8 @@ cat >"$UNIT" <<EOF
 Description=shutup-and-run — on-demand container slots
 After=docker.service
 Requires=docker.service
+# However often it falls, it is started again.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

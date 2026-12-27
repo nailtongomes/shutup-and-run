@@ -1,7 +1,7 @@
 import { environmentDelta, editOutcome, requestDelta, rowMode, shownValue, SHOWN_FIELDS } from "/ui/repeat-env.js";
 // shutup-and-run monitor: the page. It talks only to this process
 // (/api/...), which talks to the servers. No library, nothing from outside.
-import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, openDialog, request, span, stamp, store, texts, when } from "/ui/core.js";
+import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, openDialog, pauseFor, pauseSecs, request, span, stamp, store, texts, when } from "/ui/core.js";
 
 const T = texts("monitor");
 
@@ -41,7 +41,7 @@ let adminBusy = false;
 
 // Every action is a POST to this process. On the web panel a session that
 // ended sends the page to the sign-in.
-if (document.querySelector("#web-link")) onUnauthorized(() => location.assign("/login"));
+if (document.querySelector("#web-link")) onUnauthorized(() => location.assign("/login?to=" + encodeURIComponent("/" + location.hash)));
 async function call(path, body) {
   const r = await request(path, { method: "POST", body });
   if (r.status === 0) r.data.error = T.local_down;
@@ -237,7 +237,7 @@ function serverStatus(server) {
   if (stale(server)) return { rank: 0, tone: "warn", label: T.stale_data };
   const problem = machineProblem(h.machine);
   if (problem) return { rank: 0, tone: "bad", label: problem };
-  if (h.upgrading || h.draining) return { rank: 0, tone: "warn", label: h.upgrading ? T.upgrading : T.draining };
+  if (h.upgrading || h.draining) return { rank: 0, tone: "warn", label: h.upgrading ? T.upgrading : h.draining_until ? fmt(T.draining_until, stamp(h.draining_until)) : T.draining };
   const partial = partialReadings(server);
   if (partial.length) return { rank: 0, tone: "warn", label: partial[0] };
   if (h.slots_free === 0 || h.slots_used >= h.slots_total) return { rank: 1, tone: "warn", label: T.full };
@@ -388,7 +388,7 @@ function renderAttention(cards) {
   const said = new Set();
   const items = cards.filter(({ server, rank }) => rank === 0 && (server.health || server.code)).map(({ server, label, tone }) => {
     said.add(server.name + "\0" + (server.code || label));
-    return [serverName(server), label, tone, label === T.disk_minimum && cleanupButton(server) || `<button type="button" data-select="${esc(server.name)}">${esc(T.open_server)}</button>`, server.failing_since];
+    return [serverName(server), label, tone, label === T.disk_minimum && cleanupButton(server) || `<button type="button" data-select="${esc(server.name)}">${esc(T.open_server)}</button>`, server.failing_since ?? (server.health?.draining ? server.health.draining_since : null)];
   });
   for (const {server} of cards) {
     const codes = server.health?.machine?.maintenance?.findings;
@@ -532,6 +532,70 @@ function keepFocus() {
 }
 
 let renderedServer = null;
+// The panel's own update, for the folder of its compose.yml (0.4.8): the
+// version it names is changed, and a `latest` is only pulled.
+const panelUpdate = () => `sed -i 's/shutup-and-run-monitor:${state.version}/shutup-and-run-monitor:${state.latest}/' compose.yml && docker compose pull && docker compose up -d`;
+
+// What the person should know once, in a line each (0.4.8): a file that was
+// damaged and what stands in its place, and a snapshot that got old.
+function renderNotices() {
+  const lines = [];
+  for (const r of state.recovered || []) {
+    const key = `monitor.seen.${r.file}`;
+    if (store.get(key) === String(r.at)) continue;
+    const text = r.file === "monitor.json" ? (r.copy_at ? fmt(T.recovered_copy, stamp(r.at), stamp(r.copy_at)) : fmt(T.recovered_empty, stamp(r.at))) : fmt(T.recovered_links, stamp(r.at));
+    lines.push(`<p class="flash warn">${esc(text)} <button type="button" class="small" data-seen="${esc(key)}" data-value="${esc(r.at)}">${esc(T.understood)}</button></p>`);
+  }
+  if (state.snapshot?.due && !(Number(store.get("monitor.snapshot.later")) > state.now)) {
+    const at = state.snapshot.at;
+    lines.push(`<p class="flash small">${esc(at ? fmt(T.snapshot_old, Math.floor((state.now - at) / 86400)) : T.snapshot_none)}
+      <button type="button" class="small" data-snapshot-now="1">${esc(T.export)}</button>
+      <button type="button" class="small" data-seen="monitor.snapshot.later" data-value="${state.now + 7 * 86400}">${esc(T.snapshot_later)}</button></p>`);
+  }
+  const html = lines.join("");
+  if ($("notices").dataset.html !== html) { $("notices").dataset.html = html; $("notices").innerHTML = html; }
+}
+
+// The push form through a reload or a sign-in (0.4.8), in this tab only:
+// never a value whose name or text looks like a secret, or a callback.
+const DRAFT = "monitor.draft";
+const SECRETISH = /pass|senha|secret|segredo|token|key|chave|cred|auth|cookie|pwd|\bpin\b|cert|private|session|login|user|cpf|cnpj|bearer|:\/\/[^/\s]*@/i;
+function keepDraft() {
+  let kept = null;
+  const request = pushRequest();
+  if (selected && request && typeof request === "object" && Object.keys(request).length) {
+    const left = [];
+    if (request.env && typeof request.env === "object") {
+      for (const [name, value] of Object.entries(request.env)) {
+        const text = typeof value === "string" ? value : JSON.stringify(value);
+        if (/^\{\{kv\.[^}]+\}\}$/.test(text) || !text || !(SECRETISH.test(name) || SECRETISH.test(text))) continue;
+        request.env[name] = "";
+        left.push(name);
+      }
+    }
+    for (const what of ["callback_url", "command"]) {
+      if (request[what] == null || (what === "command" && !SECRETISH.test(JSON.stringify(request[what])))) continue;
+      delete request[what];
+      left.push(what);
+    }
+    kept = JSON.stringify({ server: selected, request, count: $("push-count").value, left });
+  }
+  try { if (kept) sessionStorage.setItem(DRAFT, kept); else sessionStorage.removeItem(DRAFT); } catch { /* not kept */ }
+}
+addEventListener("pagehide", keepDraft);
+let draftRead = false;
+function restoreDraft() {
+  if (draftRead || !selected) return;
+  draftRead = true;
+  let draft = null;
+  try { draft = JSON.parse(sessionStorage.getItem(DRAFT)); sessionStorage.removeItem(DRAFT); } catch { /* none */ }
+  if (!draft?.request || draft.server !== selected) return;
+  setRequest(draft.request);
+  $("push-count").value = draft.count || "1";
+  $("push-card").open = true;
+  note("tpl-note", draft.left?.length ? fmt(T.draft_left, draft.left.join(", ")) : T.draft_back, draft.left?.length ? "warn" : "muted");
+}
+
 let selectionEpoch = 0;
 
 function render() {
@@ -541,7 +605,9 @@ function render() {
   $("screen-bar").hidden = !sc;
   renderRollout();
   $("monitor-update").hidden = !state.latest;
-  if (state.latest) $("monitor-update").innerHTML = `${esc(fmt(state.web ? T.latest_web : T.latest_pc, state.latest, state.version))} <a href="https://github.com/nailtongomes/shutup-and-run/releases/tag/v${esc(state.latest)}" rel="noreferrer" target="_blank">${esc(T.latest_news)}</a>`;
+  if (state.latest) $("monitor-update").innerHTML = `${esc(fmt(state.web ? T.latest_web : T.latest_pc, state.latest, state.version))} <a href="https://github.com/nailtongomes/shutup-and-run/releases/tag/v${esc(state.latest)}" rel="noreferrer" target="_blank">${esc(T.latest_news)}</a>${state.web ? `
+    <span class="copy-line"><code>${esc(panelUpdate())}</code> <button type="button" class="small" data-copy-update="1">${esc(T.copy_command)}</button></span>` : ""}`;
+  renderNotices();
   $("screen-bar").innerHTML = sc ? `${esc(fmt(T.screen_bar, String(sc.id).slice(0, 12), sc.name))}
     <button type="button" class="small" data-screen-open="1">${esc(T.screen_open)}</button>
     <button type="button" class="small danger" data-screen-close="1">${esc(T.screen_close)}</button>` : "";
@@ -567,6 +633,7 @@ function render() {
     $("copy-box").hidden = $("cron-box").hidden = true;
     repeatSearch = "";
     repeatButton();
+    restoreDraft();
   }
   const cards = renderServers(servers);
   const search = sameServer ? $("repeat-search") : null;
@@ -786,8 +853,9 @@ function repeatsCard(s) {
       <div><span class="${failed ? (r.stats?.consecutive_failures >= 3 ? "bad" : "warn") : ""}">${esc(status)}${failed && !r.failures ? " · " + esc(r.stats?.consecutive_failures >= 3 ? T.task_failing : T.recent_failure) : ""}${r.failures ? " · " + esc(fmt(T.repeat_failures, r.failures)) : ""}</span>
       <div class="small muted">${esc(next)}${r.note ? `<span class="work-debug">${next ? " · " : ""}${esc(r.note)}</span>` : ""}</div></div>
       <div class="work-actions">
-        ${r.stats ? `<button type="button" data-manage="${id}">${esc(T.edit)}</button>` : ""}
-        ${r.revision !== undefined ? `<button type="button" data-edit-repeat="${id}" title="${esc(T.fix_repeat_title)}">${esc(T.fix_repeat)}</button>` : ""}
+        ${r.stats ? `<button type="button" data-manage="${id}" title="${esc(T.edit_repeat_title)}">${esc(T.edit)}</button>
+        <button type="button" data-pause-repeat="${id}">${esc(r.state === "paused" ? T.task_resume : T.task_pause)}</button>`
+    : r.revision !== undefined ? `<button type="button" data-edit-repeat="${id}" title="${esc(T.edit_repeat_title)}">${esc(T.edit)}</button>` : ""}
         <button type="button" data-run-repeat="${id}" data-name="${esc(r.label || r.job_key || r.image || "")}"${whyNot ? ` disabled title="${esc(whyNot)}"` : ""}>${esc(T.run_repeat)}</button>
         <button type="button" class="danger" data-stop-repeat="${id}" data-name="${esc(r.label || r.job_key || r.image || r.id)}">${esc(T.stop_repeat)}</button>
       </div></li>`;
@@ -1374,6 +1442,15 @@ document.addEventListener("click", async (event) => {
     recoverFrom(d.recover);
   } else if (d.manage) {
     await manageTask(selected,d.manage);
+  } else if (d.pauseRepeat) {
+    await pauseRepeat(selected, d.pauseRepeat);
+  } else if (d.copyUpdate) {
+    try { await navigator.clipboard.writeText(panelUpdate()); flash(T.env_copied); } catch { flash(panelUpdate(), "warn"); }
+  } else if (d.seen) {
+    store.set(d.seen, d.value);
+    renderNotices();
+  } else if (d.snapshotNow) {
+    $("export").click();
   } else if (d.editRepeat) {
     await openRepeatEnvironment(selected, d.editRepeat);
   } else if (d.runRepeat) {
@@ -1477,9 +1554,13 @@ document.addEventListener("click", async (event) => {
   } else if (d.drain) {
     const draining = d.drain === "true";
     const server = d.machine || selected;
-    if (!(await ask({ text: fmt(draining ? T.confirm_pause : T.confirm_resume, server), ok: draining ? T.pause : T.resume }))) return;
-    const r = await call("/api/drain", { name: server, draining });
-    flash(r.ok ? fmt(draining ? T.paused_ok : T.resumed_ok, server) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
+    // 0.4.8: a pause that ends by itself, on a server that knows how.
+    const timed = draining && state.servers.find((s) => s.name === server)?.health?.draining_until !== undefined;
+    const answer = await ask({ text: fmt(draining ? T.confirm_pause : T.confirm_resume, server), ok: draining ? T.pause : T.resume, choices: timed ? pauseFor() : undefined });
+    if (!answer) return;
+    const secs = timed ? pauseSecs(answer) : null;
+    const r = await call("/api/drain", { name: server, draining, ...(secs ? { for_secs: secs } : {}) });
+    flash(r.ok ? secs ? fmt(T.paused_until_ok, server, stamp(state.now + secs)) : fmt(draining ? T.paused_ok : T.resumed_ok, server) : [r.data.error, r.data.hint].filter(Boolean).join(" — "), r.ok ? "ok" : "bad");
     setTimeout(refresh, 800);
   } else if (d.restart) {
     // 0.4.1: the machine, when it empties; the same list as the updates.
@@ -3342,6 +3423,8 @@ async function loadRepeatEditor(e) {
 }
 async function openRepeatEnvironment(name,id) {
   const e = {name,id,binding:null,pending:null,busy:false}; repeatEditor = e;
+  // Its other half, on a server that has it.
+  $("env-tabs").hidden = !state.servers.find((s) => s.name === name)?.repeats?.repeats?.find((r) => r.id === id)?.stats;
   $("repeat-env-rows").replaceChildren(); $("repeat-env-name").value = "";
   $("repeat-env-target").textContent = `${shownName(name)} · ${id}`;
   $("repeat-env-note").textContent = $("repeat-env-help").textContent = "";
@@ -3528,8 +3611,29 @@ async function manageTask(name,id) {
   $("until-label").hidden=paused;
   $("auto-until").value="";
 }
+// Pause or resume from the list (0.4.8), by the revision read just now.
+async function pauseRepeat(name,id) {
+  const s=state.servers.find(s=>s.name===name);
+  const r=s?.repeats?.repeats.find(r=>r.id===id);
+  if (!r) return;
+  const target={name,id,binding:s.binding};
+  const read=await call("/api/automations/manage",target);
+  const current=read.data?.data;
+  if (!read.ok || current?.revision===undefined) {flash(T.task_error,"warn");refresh();return;}
+  const paused=current.paused ?? (r.state==="paused");
+  const label=r.label||r.job_key||r.image||r.id;
+  const answer=await ask({text:fmt(paused?T.confirm_resume_repeat:T.confirm_pause_repeat,label),ok:paused?T.task_resume:T.task_pause,choices:paused?undefined:pauseFor()});
+  if (!answer) return;
+  const secs=paused?null:pauseSecs(answer);
+  const edit={revision:current.revision,paused:!paused,...(secs?{until:state.now+secs}:{})};
+  const result=await call("/api/automations/manage",{...target,edit});
+  if (result.ok && result.data.data?.revision===current.revision+1) flash(paused?fmt(T.repeat_resumed,label):secs?fmt(T.repeat_paused_until,label,stamp(edit.until)):fmt(T.repeat_paused,label),"ok");
+  else flash(result.status>=400 && result.status<500 ? T.task_error:T.task_unknown,"warn");
+  refresh();
+}
 $("automation-dialog").onclose=()=>{task=null;};
 $("auto-env").onclick=()=>{const a=task;if (!a?.id) return;$("automation-dialog").close();openRepeatEnvironment(a.name,a.id);};
+$("env-auto").onclick=async()=>{const e=repeatEditor;if (!e || e.busy) return;$("repeat-env-dialog").close();await manageTask(e.name,e.id);};
 async function changeTask(pause) {
   const a=task;
   if (!a || a.busy) return;

@@ -99,6 +99,18 @@ Invoke-RestMethod -TimeoutSec 10 "https://painel.example.com/beat?script=importa
 
 **Sinais de vida**, no topo do painel, mostra quem rodou e quem calou. O endereço é público: não ponha dado de cliente no nome do script.
 
+## Receber avisos no WhatsApp ou no e-mail
+
+O painel avisa um endereço seu, e o n8n repassa. Funciona com a página fechada.
+
+1. No n8n, crie um fluxo com um nó **Webhook** (método `POST`) e, depois dele, o nó que manda a mensagem. O texto pronto está em `{{ $json.body.text }}`.
+2. Ative o fluxo e copie o endereço de **produção** do Webhook.
+3. No painel, em **Links de clientes e acessos**, cole em **Avisos fora do painel** e clique em **Salvar e testar**.
+
+**Confira:** a mensagem de teste chega, e a página mostra a hora do último recebido.
+
+Ele avisa quando um servidor não responde há 3 minutos, o disco está acabando, uma repetição falha 3 vezes seguidas ou uma pausa sem hora para acabar passa de um dia. E avisa de novo quando volta ao normal. Vão só nomes e o motivo. Se o próprio painel cair, ele não tem como avisar.
+
 ## Se falhar
 
 | O que aparece | Faça |
@@ -106,6 +118,8 @@ Invoke-RestMethod -TimeoutSec 10 "https://painel.example.com/beat?script=importa
 | Sem botões de tela | Falta `MONITOR_SCREEN_URL` no `.env`. Acrescente e rode `docker compose up -d`. |
 | Um servidor não responde só no painel | Ele está num endereço da sua rede local. Dê a ele um relay com **+ Novo servidor**. |
 | O link do cliente está pausado | O endereço ou o token do servidor mudou. Confira que é o mesmo cliente e clique em **Confirmar o link**. |
+| **não recebeu o aviso**, em Avisos fora do painel | O fluxo do n8n está desligado, ou o endereço é o de teste. O painel tenta de novo a cada minuto. |
+| Atualizou e pediu a credencial | É a mesma de antes: ela não muda com a atualização. |
 | Perdeu a credencial | Rode o `web-credential` de novo. As sessões abertas se encerram. |
 
 Detalhes: [MONITOR-WEB.md](../MONITOR-WEB.md).

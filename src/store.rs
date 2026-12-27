@@ -1896,12 +1896,33 @@ impl Store {
         self.write_drain(&until.to_string())
     }
 
+    /// When the pause there is now began: `None` with no pause, and for one
+    /// of a release before 0.4.8.
+    pub fn paused_since(&self, now: i64) -> Result<Option<i64>, StoreError> {
+        if !self.draining_at(now)? {
+            return Ok(None);
+        }
+        let kept = self.meta("draining_since")?;
+        Ok(kept.and_then(|at| at.parse().ok()).filter(|at| *at > 0))
+    }
+
     fn write_drain(&self, value: &str) -> Result<(), StoreError> {
+        // A pause made longer is the same pause.
+        let now = crate::status::now_unix();
+        if value == "0" {
+            self.set_meta("draining_since", "0")?;
+        } else if !self.draining_at(now)? {
+            self.set_meta("draining_since", &now.to_string())?;
+        }
+        self.set_meta("draining", value)
+    }
+
+    fn set_meta(&self, key: &str, value: &str) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.execute(
-            "INSERT INTO meta (key, value) VALUES ('draining', ?1)
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [value],
+            [key, value],
         )
         .map_err(sql)?;
         Ok(())

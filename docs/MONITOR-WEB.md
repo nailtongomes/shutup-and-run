@@ -18,6 +18,7 @@ The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on yo
   - Tries answered `429` (an address that got 10 wrong ones in 15 minutes) are written once, then at the 10th, the 100th and so on, as `link_blocked x100`: a flood cannot fill the disk.
   - Past 32 MiB the file keeps its newest half, whatever the days.
   - **Wrong tries, last 24 hours, by address** on `/web` sums them. Nothing is banned: you decide, and block an address at your proxy if you want.
+  - **Actions only** (0.4.8) hides the visits and the lookups, and leaves who signed in and what was changed.
 
 A link's permissions live on the panel, never in the link: the link is a random secret that names its record. Nothing in it can be edited to get more. Change the ticks on `/web` and they hold from the client's next request; a screen open on a link that lost the permission closes within seconds.
 
@@ -312,6 +313,30 @@ A server's jobs pushed with `repeat` come back by themselves after each run ([SE
 
 It guards against a mistake, not against a person: whoever holds the credential, or the machine, can do all of it on purpose.
 
+### What the panel does by itself (0.4.8)
+
+- **A process that got stuck ends itself**, so that Docker, systemd or the Windows task starts it again: when nothing in it moves for three minutes, or when a part of it broke in a way that leaves every answer an error. A background loop that breaks is started again alone. Jobs in containers go on; on a Windows server, the scripts running then end as `interrupted`.
+- **A damaged file does not keep it from opening.** A `monitor.json` cut short, by a full disk for instance, is put aside as `monitor.json.bad` and the newest copy of **Recover** that reads takes its place; the page says so, and from when the copy is. Without a copy it opens empty. A damaged `web-shares.json` opens with no client link: make them again. A file that is whole and that this version does not accept is still refused (`MONITOR_FILE_INVALID`), and left alone.
+- **It says when the last snapshot is over 15 days old**, or was never saved, while there are servers. **Remind me in 7 days** holds it.
+
+### Notices outside the panel (0.4.8)
+
+On `/web`, **Notices outside the panel** takes an address of yours, such as an n8n webhook, and sends it one `POST` when something starts to be wrong and one when it is over. It is off until you save an address, and works with the page closed.
+
+| `kind` | When |
+| --- | --- |
+| `server_down` | A server has not answered for 3 minutes. |
+| `disk_low` | Its free disk is under twice the minimum it keeps. |
+| `repeat_failing` | A repeat failed 3 times in a row. |
+| `paused` | A pause with no end is over a day old. |
+| `test` | **Send a test**. |
+
+```json
+{"event":"problem","kind":"server_down","server":"vm-1","task":null,"code":"MONITOR_UNREACHABLE","since":1700000000,"at":1700000200,"text":"vm-1 has not answered for 3 min"}
+```
+
+`event` is `problem`, `resolved` or `test`; `text` is ready for a chat, in the language the page was in when you saved. Only names and the reason go: no address, token, environment, command or log. An address that does not answer `2xx` is tried again every minute, and **resolved** is given up after an hour. The address must be `https`, or `http` on your own network. It is a secret, since whoever has it can write there: the page never shows it again, only the host. It cannot say that the panel itself is down: for that, have something outside open `/login` now and then.
+
 ### Secrets (0.2.61)
 
 **Secrets**, in the monitor's header, is a page of its own with every Value of the store (`{{kv.NAME}}`) and every server's token, hidden. **Show** asks once per visit and shows one; it hides again after a minute. **Copy** copies one; **Copy all as JSON** copies every server (URL and token) and every Value, for n8n or another orchestrator. Without showing anything, each value says its length and is marked when it has a space at an end or a line break: the usual paste gone wrong, the reason a job got a value you did not mean. Each one shown is a line in the monitor's log with its name, never its value; on the web panel the access log has each request too. It is the administrator's: a client's link never reaches it.
@@ -395,7 +420,7 @@ A [Windows server](SERVER.md#its-desktop-on-the-web-panel-0312) with `desktop_vi
 
 - **Plain HTTP, never public.** The panel listens on plain HTTP and the compose file publishes it on `127.0.0.1` only. TLS is your proxy's job. Never publish the port on a public address.
 - **Cookies.** Both cookies are `__Host-`, `Secure`, `HttpOnly` and `SameSite=Strict`.
-  - The administrator's session is kept in memory. It lasts 12 hours, and a restart of the panel ends it.
+  - The administrator's session lasts 12 hours. Since 0.4.8 it goes on after a restart or an update of the panel: `web-sessions.json` keeps the SHA-256 of its secret and when it ends, so the file opens nothing. Signing out, and a new credential, end it there too.
   - A client's cookie is the link itself. Rotating or revoking the link ends it at the next request.
 - **Writes come from the panel's own page only.** A POST is refused unless the browser says so with `Sec-Fetch-Site`, and its `Origin` names the host.
 - **Locked page.** The page loads only its own scripts (CSP `'self'`, no CDN), and is never framed. The sign-in and a client's view load, without a session, the stylesheet and three shared scripts (`/style.css`, `/ui/core.js`, `/ui/i18n.js`, `/ui/theme.js`): the same for everyone, nothing of a server in them. The pages need a browser of 2024 or later (Chrome or Edge 123, Firefox 120, Safari 17.5).
@@ -413,6 +438,7 @@ A [Windows server](SERVER.md#its-desktop-on-the-web-panel-0312) with `desktop_vi
 - **An app that signs in gets a key's rights, never the key.** The page needs a key of an agent; the administrator's credential does not work there. It goes back only to an address the app registered, it shows that address, and a code is used once, within five minutes. `web-oauth.json` keeps the SHA-256 of the tokens. A refresh token used twice ends the connection. To know an app by its document, the panel makes one `GET` to an `https` name that must be on the Internet, never of your network, with no redirect, 64 KiB at most and 20 a minute: whoever opens the page chooses that name.
 - **A watch link is a secret of one run.** It opens one job's screen, to watch, while that job runs, and nothing of the panel; it ends with the job. It lives in that job's env.
 - **The analysis link is public for its day.** Whoever has it reads the counts above, and nothing of a name, an address or a client. Today's secret is the HMAC-SHA256 of the date under a 256-bit key, so a link of one day says nothing of the next. **Rotate now** if one went where it should not; every visit is in the access log.
+- **The notices are the only thing the panel sends on its own**, and only to the address you saved (`web-alerts.json`, mode 600, not in the snapshot). It follows no redirect.
 - **`/data` holds secrets.** It is mode 600 and holds `monitor.json` with your servers' tokens. Back it up like any secret. If someone took the volume, they would have what your PC's `monitor.json` gives: control of every server on the list. If someone got only the credential, they would get the same through the page. A client's link gives no more than its ticks, on its one server. Keep the credential in a password manager, and make a new one if you suspect it leaked.
 
 ## How big
@@ -431,7 +457,7 @@ Without Docker, the same binary runs it: `shutup-and-run monitor web --dir /var/
 
 ## Editing recurring environment variables (0.3.3)
 
-In a server's repeats table, **Fix** works for intervals and cron. Since 0.3.11 it
+In a server's repeats table, **Edit** (**Fix** until 0.4.7) works for intervals and cron. Since 0.3.11 it
 shows each variable with its value, from a server of 0.3.11 or later: change the
 text, **Remove** a line (and **Undo** it), or add a name; only what changed is sent, and
 the confirmation says old and new. A value that is in **Values** shows as

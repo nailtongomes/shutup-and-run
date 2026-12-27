@@ -144,6 +144,7 @@ curl -s -H "$AUTH" -X DELETE $SAR/v1/jobs/ID                    # cancel
 curl -s -H "$AUTH" $SAR/v1/repeats                              # repeats and schedules
 curl -s -H "$AUTH" -X POST $SAR/v1/repeats/ID/run               # start a repeat now
 curl -s -H "$AUTH" -X POST -d '{"draining":true}'  $SAR/v1/drain   # pause (false resumes)
+curl -s -H "$AUTH" -X POST -d '{"draining":true,"for_secs":3600}' $SAR/v1/drain   # for 1 hour, then it resumes by itself (0.4.8)
 curl -s -H "$AUTH" -X POST $SAR/v1/upgrade                      # update an empty server
 ```
 

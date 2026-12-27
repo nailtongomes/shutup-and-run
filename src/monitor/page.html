@@ -21,6 +21,7 @@
 </header>
 <p id="screen-bar" class="flash warn" hidden></p>
 <p id="monitor-update" class="flash" hidden></p>
+<div id="notices"></div>
 <section class="card" id="updates" aria-labelledby="updates-title" hidden>
   <h2 id="updates-title" data-t="rollout_title"></h2>
   <ul id="updates-list"></ul>
@@ -411,6 +412,7 @@
 
 <dialog id="repeat-env-dialog" class="wide">
   <h2 data-t="repeat_edit"></h2>
+  <div class="view-toggle" id="env-tabs"><button type="button" id="env-auto" aria-pressed="false" data-t="edit_when"></button><button type="button" aria-pressed="true" data-t="edit_what"></button></div>
   <p id="repeat-env-target" class="mono"></p>
   <p id="repeat-env-help" class="small muted"></p>
   <h3 data-t="repeat_env_title"></h3>
@@ -449,6 +451,7 @@
  <h2 id="auto-title"></h2>
  <p id="auto-info" class="small"></p>
  <div id="auto-editor">
+ <div class="view-toggle"><button type="button" aria-pressed="true" data-t="edit_when"></button><button type="button" id="auto-env" aria-pressed="false" data-t="edit_what"></button></div>
  <div class="row"><label><span data-t="client_name"></span><input id="auto-client"></label>
  <label><span data-t="tags"></span><input id="auto-tags"></label></div>
  <label><span data-t="description_task"></span><input id="auto-description"></label>
@@ -458,8 +461,7 @@
  <label><span data-t="night_s"></span><input type="number" id="auto-night-secs"></label>
  <label><input type="checkbox" id="auto-yield"><span data-t="yield_slot"></span></label></div>
  <label id="cron-fields">Cron <input id="auto-cron"></label>
- <div class="row"><button class="primary" id="auto-save" data-t="save"></button>
- <button id="auto-env" data-t="repeat_edit"></button></div>
+ <div class="row"><button class="primary" id="auto-save" data-t="save"></button></div>
  <div class="row"><label id="until-label"><span data-t="until_time"></span><input type="datetime-local" id="auto-until"></label>
  <button id="auto-pause"></button></div>
  <details><summary data-t="history_task"></summary><div class="table-wrap" id="auto-history"></div></details>

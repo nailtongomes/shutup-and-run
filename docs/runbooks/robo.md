@@ -28,17 +28,19 @@ A página mostra os próximos horários no relógio do servidor. Muitos servidor
 
 ## Mudar sem parar
 
-1. Em **Repetições**, clique em **Corrigir** na linha do robô.
+1. Em **Repetições**, clique em **Editar** na linha do robô. A primeira aba tem horário e cliente; a segunda, **Imagem, comando e variáveis**.
 2. Mude a imagem, o comando, os limites ou uma variável. Só o que você mudar é enviado.
 3. Escolha se vale na próxima execução ou agora.
 
-Mudou uma senha em **Valores**? A repetição continua com a antiga: em **Corrigir**, ponha `{{kv.NOME}}` no lugar do valor.
+Para segurar um robô por um tempo, use **Pausar** na mesma linha: por 1 hora, 4 horas, até amanhã ou até você retomar.
+
+Mudou uma senha em **Valores**? A repetição continua com a antiga: em **Editar**, ponha `{{kv.NOME}}` no lugar do valor.
 
 ## Publicar uma versão nova
 
 1. Envie a imagem ao registry com uma **tag nova** (`:1.1`).
 2. No servidor, **Preparar imagem** com ela.
-3. Na repetição, **Corrigir** e troque a imagem.
+3. Na repetição, **Editar** e troque a imagem.
 
 Para voltar atrás, faça o mesmo com a tag anterior.
 

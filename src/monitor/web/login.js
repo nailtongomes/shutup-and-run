@@ -9,6 +9,12 @@ const say = (text, kind) => { const f = $("flash"); f.hidden = !text; f.classNam
 const plain = location.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 if (plain) say(T.plain, "warn");
 
+/** The page that sent here, when it is one of the panel's own. */
+function back() {
+  const to = new URLSearchParams(location.search).get("to") || "/";
+  return /^\/(web|beats|secrets)?(#.*)?$/.test(to) ? to : "/";
+}
+
 $("login").addEventListener("submit", async (e) => {
   e.preventDefault();
   const credential = $("credential").value.trim();
@@ -16,7 +22,7 @@ $("login").addEventListener("submit", async (e) => {
   $("enter").disabled = true;
   const r = await request("/api/web/login", { body: { credential } });
   $("enter").disabled = false;
-  if (r.ok) { location.href = "/" + location.hash; return; }
+  if (r.ok) { location.href = back(); return; }
   if (r.status === 429) say(fmt(T.wait, Math.ceil((Number(r.response.headers.get("retry-after")) || 900) / 60)), "bad");
   else if (r.status === 401) say(T.wrong, "bad");
   else say(r.data.error, "bad");

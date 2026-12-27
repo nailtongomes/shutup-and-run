@@ -3908,32 +3908,41 @@ pub fn spawn(launcher: Arc<Launcher>) -> StatusTask {
         stop: stop.clone(),
         lock: lock.clone(),
     };
-    tokio::spawn(async move {
-        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut since = REWRITE_EVERY;
-        let mut previous = String::new();
-        loop {
-            ticks.tick().await;
-            if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
-            let _guard = lock.lock().await;
-            if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
-            since += std::time::Duration::from_secs(1);
-            let live = launcher.live_status().await;
-            let signature = live.signature();
-            if signature == previous && since < REWRITE_EVERY {
-                continue;
-            }
-            since = std::time::Duration::ZERO;
-            previous = signature;
-            publish(&path, &live, false, None);
-        }
+    crate::alive::keep("status file", move || {
+        rewrite(launcher.clone(), path.clone(), stop.clone(), lock.clone())
     });
     task
+}
+
+async fn rewrite(
+    launcher: Arc<Launcher>,
+    path: std::path::PathBuf,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    lock: Arc<tokio::sync::Mutex<()>>,
+) {
+    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut since = REWRITE_EVERY;
+    let mut previous = String::new();
+    loop {
+        ticks.tick().await;
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        let _guard = lock.lock().await;
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        since += std::time::Duration::from_secs(1);
+        let live = launcher.live_status().await;
+        let signature = live.signature();
+        if signature == previous && since < REWRITE_EVERY {
+            continue;
+        }
+        since = std::time::Duration::ZERO;
+        previous = signature;
+        publish(&path, &live, false, None);
+    }
 }
 
 impl StatusTask {

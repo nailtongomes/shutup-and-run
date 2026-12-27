@@ -281,6 +281,22 @@ pub(super) fn shared_book(book: &Book, name: &str) -> Option<Book> {
 /// The snapshot to keep and to restore on another PC: the servers, their
 /// tokens, the values, the templates and the page's preferences. The one
 /// way a token leaves `monitor.json`.
+/// When the last whole snapshot was saved from here (0.4.8).
+const SAVED_FILE: &str = "snapshot-saved.json";
+/// One older than this no longer has what changed since.
+const SAVED_DAYS: i64 = 15;
+
+/// `at` of the last snapshot and whether the page reminds of a new one: a
+/// machine that is lost takes its copies with it.
+pub(super) fn reminder(monitor: &Monitor) -> Value {
+    let kept = std::fs::read(monitor.dir.join(SAVED_FILE)).ok();
+    let kept = kept.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let at = kept.and_then(|v| v["at"].as_i64());
+    let old = at.is_none_or(|at| crate::status::now_unix() - at > SAVED_DAYS * 86_400);
+    let any = !monitor.book.lock().expect("book").servers.is_empty();
+    json!({"at": at, "due": any && old})
+}
+
 pub(super) async fn export(
     State(monitor): State<Arc<Monitor>>,
     form: Option<Json<ExportForm>>,
@@ -311,6 +327,7 @@ pub(super) async fn export(
         }
     };
     let shared = !share.is_empty();
+    let sealed = !form.password.is_empty();
     let file = tokio::task::spawn_blocking(move || {
         snapshot(&book, page, &form.password).map(|mut file| {
             if shared {
@@ -325,6 +342,13 @@ pub(super) async fn export(
         Ok(Err(e)) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => return refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
+    if !shared {
+        let now = crate::status::now_unix();
+        let text = json!({"at": now, "sealed": sealed}).to_string() + "\n";
+        if let Err(e) = write_private(&monitor.dir, SAVED_FILE, &text) {
+            tracing::warn!("monitor: {e}");
+        }
+    }
     let name = format!(
         "attachment; filename=\"shutup-and-run-{}-{}.json\"",
         if share.is_empty() {

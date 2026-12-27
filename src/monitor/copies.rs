@@ -10,6 +10,7 @@ pub(super) const MAX_COPIES: usize = 200;
 /// All the copies together: a list is a few KiB, the Values may be 13 MiB.
 const MAX_COPIES_BYTES: u64 = 128 * 1024 * 1024;
 pub(super) const STOPPED_FILE: &str = "stopped.json";
+const RECOVERED_FILE: &str = "recovered.json";
 const MAX_STOPPED: usize = 100;
 
 /// Each thing of the list by kind and name, without what the monitor itself
@@ -158,7 +159,81 @@ pub(super) fn before_change(dir: &Path, old: &Book, next: &Book) -> Result<(), S
     write_copy(dir, old, "change").map_err(|e| format!("nothing was changed: no copy: {e}"))
 }
 
+/// What was put aside because it was damaged (0.4.8), for the page to say.
+#[derive(Serialize, Deserialize)]
+struct Recovered {
+    file: String,
+    at: i64,
+    /// The copy it opened from; without one it opened empty.
+    copy_at: Option<i64>,
+}
+
+/// Damaged, a file a write or a disk left in pieces: not JSON at all. One
+/// that is JSON and is not accepted was written by a newer version or by
+/// hand: nothing is lost in it, and it stays where it is, refused.
+fn damaged(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_err()
+}
+
+/// Puts a damaged `name` aside as `name.bad`: whether it was.
+pub(crate) fn aside_if_damaged(dir: &Path, name: &str) -> bool {
+    let path = dir.join(name);
+    let bad = std::fs::read(&path).is_ok_and(|bytes| damaged(&bytes));
+    bad && std::fs::rename(&path, dir.join(format!("{name}.bad"))).is_ok()
+}
+
+/// Writes down that `file` was put aside and what stands in its place.
+pub(crate) fn note_recovered(dir: &Path, file: &str, copy_at: Option<i64>) {
+    let now = crate::status::now_unix();
+    let mut all = read_recovered(dir);
+    all.retain(|r| r.file != file && r.at > now - KEEP_DAYS * 86_400);
+    all.push(Recovered {
+        file: file.into(),
+        at: now,
+        copy_at,
+    });
+    let text = serde_json::to_string_pretty(&all).unwrap_or_default() + "\n";
+    if let Err(e) = write_private(dir, RECOVERED_FILE, &text) {
+        tracing::warn!("monitor: {e}");
+    }
+    tracing::warn!(
+        "monitor: {file} was damaged: kept as {file}.bad, a copy in its place: {copy_at:?}"
+    );
+}
+
+fn read_recovered(dir: &Path) -> Vec<Recovered> {
+    std::fs::read(dir.join(RECOVERED_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// The list as a start finds it: a damaged one is put aside, and the newest
+/// copy that reads takes its place.
+pub(super) fn open_book(dir: &Path) -> Result<Book, String> {
+    if !aside_if_damaged(dir, FILE) {
+        return read_book(dir);
+    }
+    let copy = listed(dir)
+        .iter()
+        .rev()
+        .find_map(|c| Some((read_copy(dir, &c.id).ok()?, c.at)));
+    let (book, at) = copy.unzip();
+    let book = book.unwrap_or_default();
+    write_book(dir, &book)?;
+    note_recovered(dir, FILE, at);
+    Ok(book)
+}
+
 impl Monitor {
+    /// What was put aside in the last week, for a line on the page.
+    pub(super) fn recovered(&self) -> Value {
+        let since = crate::status::now_unix() - 7 * 86_400;
+        let mut all = read_recovered(&self.dir);
+        all.retain(|r| r.at > since);
+        json!(all)
+    }
+
     /// One copy a day of a list that is not the newest copy's.
     pub(super) fn daily_copy(&self, now: i64) {
         let all = listed(&self.dir);

@@ -1165,7 +1165,7 @@ Cost:
 - **Load is not CPU.** A host waiting on its disk shows load too; the threshold (half the CPUs, at least 1, for 10 minutes) and Acknowledge keep that quiet, and a short peak says nothing.
 - **A miner inside a new image is found as a new image**, not by its CPU: a family needs 5 ended jobs before its jobs are compared.
 - **The baseline knows only what the monitor saw.** Hours it was off are missing; the ended jobs it learns from are the 20 it reads each time.
-- **No webhook.** The monitor connects to nothing but its servers and relays; outside the page there is a browser notice and the daily analysis link. A push to n8n or a chat is a later decision.
+- **No webhook.** The monitor connects to nothing but its servers and relays; outside the page there is a browser notice and the daily analysis link. A push to n8n or a chat is a later decision (taken in 0.4.8, below).
 
 
 ## A job pushed to a server may come back by itself (repeat)
@@ -1271,7 +1271,7 @@ Decision:
 - **What holds it is limits and shape, not trust.** 60 requests a minute per address, one sign every 10 seconds per script and machine, 20 new names an hour per address, 1000 lines, 2 KiB; names of letters, digits, spaces, `.`, `_` and `-`, a number, true or false, and no other field: no log line, message or free text, so nothing in it can carry a script's output or be read as an instruction by an AI. The access log has new names and an address's first refusal of a minute, never each sign.
 - **The usual interval is learned, not configured.** The median gap between run starts (signs a minute or more apart), once there are three; late past 3 of them and a minute, silent past 10 and an hour, or a week while still learning. One setting less per script, and a script that runs at 08:00 and 17:00 still reads right after a few days.
 - **It shows and tells, never acts.** `/beats` for the administrator, with each line's address; silent, late and failed lines in the Observation card (`OBSERVE_BEAT_*`, the names in `detail`, on the panel only) and the browser's notices. A line not heard for 45 days is forgotten.
-- **For n8n or an AI, a link to read, not a webhook.** `/b/SECRET` (256 bits, off until turned on, rotated or turned off on `/beats`) answers every line by name, without addresses; the analysis link only counts them by state. The monitor still opens no connection but to its servers and relays: a webhook would be its first, with a retry policy to choose, and an n8n Schedule Trigger on the link does the same.
+- **For n8n or an AI, a link to read, not a webhook.** `/b/SECRET` (256 bits, off until turned on, rotated or turned off on `/beats`) answers every line by name, without addresses; the analysis link only counts them by state. The monitor still opens no connection but to its servers and relays: a webhook would be its first, with a retry policy to choose, and an n8n Schedule Trigger on the link does the same. (0.4.8 sends notices of the servers to one address, below; a sign of life still sends nothing.)
 
 Cost:
 - **Anyone who knows the panel's address can send signs under any name**, and fill the list up to its limit from many addresses. The addresses on the page tell them apart, **Remove** takes a line away, and the purge clears the rest; a sign is a report, not proof.
@@ -2061,3 +2061,37 @@ disk that already held it. The copies share the panel's disk, so they are no bac
 repeat pushed from elsewhere cannot be made again from here. And none of it stops someone
 who holds the credential and means harm: that needs a login per person with less power,
 which is not in this version, and a snapshot kept out of their reach.
+
+## It recovers by itself, and says so outside the page (0.4.8)
+
+**Context.** One person runs everything, and is not at the page most of the day. A lock left
+broken by a panic made every answer an error with the process alive, so nothing restarted it;
+a loop that panicked was gone without a word; a `monitor.json` cut short kept the panel from
+opening at all. A pause was forgotten for days. And everything the monitor noticed was on a
+page nobody had open. The records of 0.2.59 and 0.2.65 left a webhook for later: this is later.
+
+**Decision.**
+
+- **Ending is the repair.** Docker, systemd and the Windows task already start the process
+  again, and what matters is on disk, so a stuck process exits with code 70 instead of trying
+  to mend itself in memory: at once on a broken lock, after three minutes with no turn of the
+  runtime. A loop that panics is started again alone, a second later, then slower. The jobs'
+  containers do not depend on it. systemd's limit of starts is off for the unit, so a bad
+  minute does not leave the service down for good.
+- **Only a file that is not JSON is replaced**, by the newest copy that reads. A whole file
+  this version does not accept is another version's or a hand's: writing over it would lose
+  it, so it is still refused. A client link is never guessed: without its file, no link opens.
+- **A pause may have an end**, sent by the owner on `POST /v1/drain` (`for_secs`). It is the
+  row `pause --for` already wrote. Still no schedule of pauses.
+- **One address, one `POST`, two events.** Fixed fields and a ready sentence; names and the
+  reason only. What was told is kept, so a restart does not repeat it, and an address that
+  refuses is tried each minute. No template, no channel of our own, no list of addresses: n8n
+  does that. It is the panel's only, never the PC's monitor, which is off half the time.
+- **The session is on disk by its hash.** An update of the panel used to ask for the
+  credential, which read as if the credential had changed. It did not and does not.
+
+**What it costs.** On a Windows server the scripts are children of the process, so ending it
+ends them; it was not answering anyway. A session outlives a restart, so ending every one now
+takes a new credential, not a restart. The panel opens a connection of its own for the first
+time, to an address the administrator typed: whoever holds the credential can make it `POST`
+those fixed fields to a machine of its network. And it cannot tell of its own end.

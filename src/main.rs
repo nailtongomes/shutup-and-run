@@ -412,6 +412,7 @@ async fn serve() -> ExitCode {
             }
         });
     }
+    shutup_and_run::alive::guard(|text| tracing::error!("{text}"));
     spawn_maintenance(launcher.clone());
     spawn_poller(launcher.clone());
     shutup_and_run::managed::spawn(launcher.clone());

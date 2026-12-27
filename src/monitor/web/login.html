@@ -6,8 +6,11 @@
   <form id="login">
     <h2 data-t="title"></h2>
     <p class="muted small" data-t="lead"></p>
+    <!-- A name for the browser's password manager to keep the credential under. -->
+    <input name="username" type="text" autocomplete="username" value="ShuR" hidden>
     <p><input id="credential" name="credential" class="mono wide" type="password" autocomplete="current-password" spellcheck="false" required></p>
     <p><button id="enter" type="submit" class="primary" data-t="enter"></button></p>
+    <p class="muted small" data-t="keeps"></p>
     <p id="flash" class="flash" role="alert" hidden></p>
   </form>
 </main>

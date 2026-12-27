@@ -745,6 +745,11 @@ impl Launcher {
             .flatten()
     }
 
+    /// When the pause there is now began (0.4.8).
+    pub fn paused_since(&self) -> Option<i64> {
+        self.store.paused_since(self.now()).ok().flatten()
+    }
+
     /// Local policy wins when an existing override exceeds the current ceiling.
     pub fn effective_slots(&self) -> Result<usize, LaunchError> {
         let Some(ceiling) = self.settings.remote_max_slots else {
@@ -2722,83 +2727,98 @@ pub fn spawn_maintenance(launcher: Arc<Launcher>) {
     let prune = launcher.settings.prune_interval;
     // A loop of its own: a receiver that hangs must not delay the reaper.
     let callbacks = launcher.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            if let Err(err) = callbacks.retry_callbacks().await {
-                tracing::warn!(error = %err, "callbacks");
+    crate::alive::keep("callbacks", move || {
+        let callbacks = callbacks.clone();
+        async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                if let Err(err) = callbacks.retry_callbacks().await {
+                    tracing::warn!(error = %err, "callbacks");
+                }
             }
         }
     });
     // Also apart: a Docker that is slow to answer about one job's CPU must
     // not hold the reaper either.
     let throttling = launcher.clone();
-    tokio::spawn(async move {
-        if throttling.settings.server {
-            throttling.usage.load(&throttling.store);
-            throttling.usage.tick();
-        }
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(THROTTLE_SAMPLE_SECS)).await;
+    crate::alive::keep("usage", move || {
+        let throttling = throttling.clone();
+        async move {
             if throttling.settings.server {
+                throttling.usage.load(&throttling.store);
                 throttling.usage.tick();
             }
-            throttling.sample_throttling().await;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(THROTTLE_SAMPLE_SECS)).await;
+                if throttling.settings.server {
+                    throttling.usage.tick();
+                }
+                throttling.sample_throttling().await;
+            }
         }
     });
-    tokio::spawn(async move {
-        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut since_reap = std::time::Duration::ZERO;
-        let mut since_purge = std::time::Duration::ZERO;
-        let mut since_prune = std::time::Duration::ZERO;
-        // The first look ten minutes after a start, then every hour; the
-        // pass itself runs once a day.
-        let mut since_cleanup = std::time::Duration::from_secs(50 * 60);
-        loop {
-            ticks.tick().await;
-            let step = std::time::Duration::from_secs(1);
-            since_reap += step;
-            since_purge += step;
-            since_prune += step;
-            since_cleanup += step;
-            if launcher.settings.server {
-                // A server cleans in its own window, when idle.
-                if since_cleanup >= std::time::Duration::from_secs(CLEANUP_LOOK_SECS) {
-                    since_cleanup = std::time::Duration::ZERO;
-                    if let Err(err) = launcher.cleanup_if_due().await {
-                        tracing::warn!(error = %err, "cleanup");
-                    }
-                }
-            } else if since_cleanup >= std::time::Duration::from_secs(3600) {
+    crate::alive::keep("maintenance", move || {
+        maintain(launcher.clone(), reaper, purge, prune)
+    });
+}
+
+async fn maintain(
+    launcher: Arc<Launcher>,
+    reaper: std::time::Duration,
+    purge: std::time::Duration,
+    prune: std::time::Duration,
+) {
+    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut since_reap = std::time::Duration::ZERO;
+    let mut since_purge = std::time::Duration::ZERO;
+    let mut since_prune = std::time::Duration::ZERO;
+    // The first look ten minutes after a start, then every hour; the
+    // pass itself runs once a day.
+    let mut since_cleanup = std::time::Duration::from_secs(50 * 60);
+    loop {
+        ticks.tick().await;
+        let step = std::time::Duration::from_secs(1);
+        since_reap += step;
+        since_purge += step;
+        since_prune += step;
+        since_cleanup += step;
+        if launcher.settings.server {
+            // A server cleans in its own window, when idle.
+            if since_cleanup >= std::time::Duration::from_secs(CLEANUP_LOOK_SECS) {
                 since_cleanup = std::time::Duration::ZERO;
-                if let Err(err) = launcher.clean_unused().await {
+                if let Err(err) = launcher.cleanup_if_due().await {
                     tracing::warn!(error = %err, "cleanup");
                 }
             }
-            if since_reap >= reaper {
-                since_reap = std::time::Duration::ZERO;
-                if let Err(err) = launcher.reap_once().await {
-                    tracing::warn!(error = %err, "reaper");
-                }
-            }
-            if since_purge >= purge {
-                since_purge = std::time::Duration::ZERO;
-                if launcher.settings.server {
-                    let _ = launcher.light_sweep().await;
-                }
-                if let Err(err) = launcher.purge_once() {
-                    tracing::warn!(error = %err, "purge");
-                }
-            }
-            if !prune.is_zero() && since_prune >= prune {
-                since_prune = std::time::Duration::ZERO;
-                if let Err(err) = launcher.prune_once().await {
-                    tracing::warn!(error = %err, "prune");
-                }
+        } else if since_cleanup >= std::time::Duration::from_secs(3600) {
+            since_cleanup = std::time::Duration::ZERO;
+            if let Err(err) = launcher.clean_unused().await {
+                tracing::warn!(error = %err, "cleanup");
             }
         }
-    });
+        if since_reap >= reaper {
+            since_reap = std::time::Duration::ZERO;
+            if let Err(err) = launcher.reap_once().await {
+                tracing::warn!(error = %err, "reaper");
+            }
+        }
+        if since_purge >= purge {
+            since_purge = std::time::Duration::ZERO;
+            if launcher.settings.server {
+                let _ = launcher.light_sweep().await;
+            }
+            if let Err(err) = launcher.purge_once() {
+                tracing::warn!(error = %err, "purge");
+            }
+        }
+        if !prune.is_zero() && since_prune >= prune {
+            since_prune = std::time::Duration::ZERO;
+            if let Err(err) = launcher.prune_once().await {
+                tracing::warn!(error = %err, "prune");
+            }
+        }
+    }
 }
 
 /// How a job that held a container ended. A timeout the worker itself

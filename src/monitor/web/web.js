@@ -1,9 +1,9 @@
 // The administrator's page of client links and of the access log.
-import { $, ask, esc, every, fill, fmt, notify, onUnauthorized, request, texts, when } from "/ui/core.js";
+import { $, LANG, ask, esc, every, fill, fmt, notify, onUnauthorized, request, store, texts, when } from "/ui/core.js";
 
 const T = texts("web");
 fill(T);
-onUnauthorized(() => location.assign("/login"));
+onUnauthorized(() => location.assign("/login?to=/web"));
 const PERMS = ["logs", "screen", "control", "cancel", "upcoming", "advance", "rerun"];
 const newCan = () => Object.fromEntries(PERMS.map((p) => [p, document.querySelector(`[data-new="${p}"]`).checked]));
 
@@ -57,8 +57,11 @@ function accessWhat(e) {
   const did = T.did?.[String(e.what).replace(/^POST /, "")];
   return `${did ? `<span title="${esc(e.what)}">${esc(did)}</span>` : `<span class="mono">${esc(e.what)}</span>`}${e.target ? `<br><span class="mono small">${esc(e.target)}</span>` : ""}`;
 }
+const ONLY_ACTIONS = "web.access.actions";
+$("access-actions").checked = store.get(ONLY_ACTIONS) === "1";
+$("access-actions").addEventListener("change", (e) => { store.set(ONLY_ACTIONS, e.target.checked ? "1" : null); access(); });
 async function access() {
-  const d = await call("/api/web/access");
+  const d = await call("/api/web/access" + ($("access-actions").checked ? "?only=actions" : ""));
   if (!d) return;
   $("access-lead").textContent = fmt(T.access_lead, d.days);
   const wrong = d.wrong || [];
@@ -67,8 +70,8 @@ async function access() {
     ? `<div class="table-wrap"><table><thead><tr><th>${esc(T.a_ip)}</th><th>${esc(T.w_refused)}</th><th>${esc(T.w_blocked)}</th><th>${esc(T.w_last)}</th></tr></thead><tbody>${wrong.map((w) => `<tr><td class="mono">${esc(w.ip)}</td><td>${esc(w.refused)}</td><td>${esc(w.blocked)}</td><td>${esc(when(w.last))}</td></tr>`).join("")}</tbody></table></div>`
     : "";
   if (!d.entries.length) { $("access").innerHTML = `<p class="muted">${esc(T.empty)}</p>`; return; }
-  let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.a_at)}</th><th>${esc(T.a_ip)}</th><th>${esc(T.a_who)}</th><th>${esc(T.a_what)}</th><th>${esc(T.a_agent)}</th></tr></thead><tbody>`;
-  for (const e of d.entries) out += `<tr><td>${esc(when(e.at))}</td><td class="mono">${esc(e.ip)}</td><td class="mono">${esc(e.who)}</td><td>${accessWhat(e)}</td><td class="small muted">${esc(e.agent)}</td></tr>`;
+  let out = `<div class="table-wrap"><table class="cards"><thead><tr><th>${esc(T.a_at)}</th><th>${esc(T.a_who)}</th><th>${esc(T.a_what)}</th><th>${esc(T.a_ip)}</th><th>${esc(T.a_agent)}</th></tr></thead><tbody>`;
+  for (const e of d.entries) out += `<tr><td data-label="${esc(T.a_at)}">${esc(when(e.at))}</td><td class="mono" data-label="${esc(T.a_who)}">${esc(e.who)}</td><td data-label="${esc(T.a_what)}"><div>${accessWhat(e)}</div></td><td class="mono" data-label="${esc(T.a_ip)}">${esc(e.ip)}</td><td class="small muted agent">${esc(e.agent)}</td></tr>`;
   $("access").innerHTML = out + "</tbody></table></div>";
 }
 // The daily analysis link (0.2.58): on by default, a new one every day.
@@ -95,6 +98,35 @@ $("analysis-off").addEventListener("click", async () => {
   await analysis({ on: false });
 });
 $("analysis-on-btn").addEventListener("click", () => analysis({ on: true }));
+
+// Notices outside the panel (0.4.8): to an address of the owner's, which
+// the panel never shows again.
+$("alerts-url").setAttribute("aria-label", T.alerts_url);
+function paintAlerts(d) {
+  if (!d) return;
+  $("alerts-off").hidden = $("alerts-test").hidden = !d.on;
+  $("alerts-url").value = "";
+  $("alerts-url").placeholder = d.on ? `https://${d.host}/…` : "https://n8n.example.com/webhook/…";
+  $("alerts-state").className = "small " + (d.on ? d.last_failed > (d.last_ok || 0) ? "bad" : "ok" : "muted");
+  $("alerts-state").textContent = !d.on ? T.alerts_is_off
+    : d.last_failed > (d.last_ok || 0) ? fmt(T.alerts_failed, d.host, when(d.last_failed))
+      : fmt(T.alerts_on, d.host, d.last_ok ? when(d.last_ok) : T.never);
+}
+const alerts = async () => paintAlerts(await call("/api/web/alerts"));
+$("alerts-save").addEventListener("click", async () => {
+  const url = $("alerts-url").value.trim();
+  if (!url) { $("alerts-url").focus(); return; }
+  const d = await call("/api/web/alerts", { url, pt: LANG === "pt" });
+  paintAlerts(d);
+  if (d) $("alerts-test").click();
+});
+$("alerts-test").addEventListener("click", async () => {
+  if (await call("/api/web/alerts/test", {})) notify(T.alerts_tested);
+  alerts();
+});
+$("alerts-off").addEventListener("click", async () => {
+  if (await ask({ text: T.confirm_alerts_off, ok: T.alerts_turn_off, danger: true })) paintAlerts(await call("/api/web/alerts", { url: "" }));
+});
 
 // AI agents (0.3.10): a key each for /mcp, shown once.
 let agentKeys = [];
@@ -200,7 +232,7 @@ $("watches").addEventListener("click", async (e) => {
   watches();
 });
 
-const reload = () => { links(); access(); analysis(); agents(); watches(); };
+const reload = () => { links(); access(); analysis(); alerts(); agents(); watches(); };
 // Who is watching changes by itself: the card is read again while shown.
 every(watches, 15);
 

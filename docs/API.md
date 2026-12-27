@@ -16,7 +16,7 @@ Every route needs `Authorization: Bearer <token>`. The one exception is the loca
 | `GET /v1/jobs?state=running` | What runs now. `?state=ended&limit=20`: what ended last. |
 | `GET /health` | `{"status":"ok","version":"0.3.13","draining":false,"slots_total":2,"slots_used":1,"slots_free":1}` |
 | `GET /metrics` | Prometheus text. |
-| `POST /v1/drain` | `{"draining": true}` refuses new jobs and lets running ones finish; `false` takes them again. |
+| `POST /v1/drain` | `{"draining": true}` refuses new jobs and lets running ones finish; `false` takes them again. `{"draining": true, "for_secs": 3600}` (0.4.8, 60 to 604800) resumes by itself. |
 | `POST /v1/images/pull` | Prepare an image. `GET /v1/images/pull?image=NAME` says whether it is ready. |
 
 On a server (`resource_profile = "server"`) also:

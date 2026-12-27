@@ -20,6 +20,17 @@
     <button id="analysis-on-btn" type="button" class="small primary" data-t="analysis_turn_on"></button>
   </div>
 </section>
+<section class="card" id="alerts-card">
+  <h2 data-t="alerts"></h2>
+  <p class="small muted" data-t="alerts_lead"></p>
+  <p id="alerts-state" class="small" role="status"></p>
+  <div class="row">
+    <input id="alerts-url" type="url" class="mono wide" autocomplete="off" spellcheck="false">
+    <button id="alerts-save" type="button" class="small primary" data-t="alerts_save"></button>
+    <button id="alerts-test" type="button" class="small" data-t="alerts_test" hidden></button>
+    <button id="alerts-off" type="button" class="small" data-t="alerts_turn_off" hidden></button>
+  </div>
+</section>
 <section class="card" id="agents-card">
   <h2 data-t="agents"></h2>
   <p class="small muted" data-t="agents_lead"></p>
@@ -100,6 +111,7 @@
 <section class="card">
   <h2 data-t="access"></h2>
   <p id="access-lead" class="small muted"></p>
+  <p><label class="small"><input id="access-actions" type="checkbox"> <span data-t="access_actions"></span></label></p>
   <div id="access"></div>
 </section>
 </main>

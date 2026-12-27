@@ -2333,9 +2333,10 @@ async fn run(args: &[String]) -> Result<(), String> {
             _ => ", any PC",
         }
     );
+    crate::alive::guard(|text| eprintln!("relay: {text}"));
     tokio::spawn(summaries(relay.clone()));
     if let Some(server) = tls {
-        tokio::spawn(crate::tls::reloading(server));
+        crate::alive::keep("certificate", move || crate::tls::reloading(server.clone()));
     }
     for (port, id, secret) in open {
         let addr = SocketAddr::new(proxy_addr.ip(), port);

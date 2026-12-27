@@ -16,7 +16,7 @@ Toda rota exige `Authorization: Bearer <token>`. A única exceção é a página
 | `GET /v1/jobs?state=running` | O que roda agora. `?state=ended&limit=20`: o que terminou por último. |
 | `GET /health` | `{"status":"ok","version":"0.3.13","draining":false,"slots_total":2,"slots_used":1,"slots_free":1}` |
 | `GET /metrics` | Texto Prometheus. |
-| `POST /v1/drain` | `{"draining": true}` recusa jobs novos e deixa os que estão rodando terminarem; `false` volta a aceitar. |
+| `POST /v1/drain` | `{"draining": true}` recusa jobs novos e deixa os que estão rodando terminarem; `false` volta a aceitar. `{"draining": true, "for_secs": 3600}` (0.4.8, de 60 a 604800) volta sozinho. |
 | `POST /v1/images/pull` | Prepara uma imagem. `GET /v1/images/pull?image=NOME` diz se está pronta. |
 
 Num servidor (`resource_profile = "server"`), também:
