@@ -357,7 +357,11 @@ pub(super) async fn export(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ImportForm {
+    #[serde(default)]
     file: Value,
+    /// Instead of a file: one of this monitor's own copies (`copies`).
+    #[serde(default)]
+    copy: Option<String>,
     #[serde(default)]
     password: String,
     /// The monitor becomes the snapshot: what is not in it goes. Otherwise
@@ -376,11 +380,26 @@ pub(super) async fn import(
 ) -> Response {
     let ImportForm {
         file,
+        copy,
         password,
         replace,
         preview,
     } = form;
-    let opened = tokio::task::spawn_blocking(move || open_snapshot(file, &password)).await;
+    let own = monitor.clone();
+    let opened = tokio::task::spawn_blocking(move || match copy {
+        Some(id) => own
+            .open_copy(&id)
+            .map(|(book, at)| Opened {
+                book,
+                page: BTreeMap::new(),
+                sealed: false,
+                saved_at: Some(crate::status::unix_to_iso(at)),
+                version: None,
+            })
+            .map_err(NotOpened::Bad),
+        None => open_snapshot(file, &password),
+    })
+    .await;
     let opened = match opened {
         Ok(Ok(opened)) => opened,
         Ok(Err(NotOpened::NeedsPassword)) => {
@@ -438,7 +457,10 @@ pub(super) async fn import(
     let newer = version.as_deref().is_some_and(newer_than_this);
     let plan = {
         let book = monitor.book.lock().expect("book");
+        let same = copies::same(&book, &incoming);
         json!({
+            // Written over by themselves: nothing the person sees change.
+            "same": same,
             "servers": changes(
                 book.servers.iter().map(|s| &s.name),
                 incoming.servers.iter().map(|s| &s.name),

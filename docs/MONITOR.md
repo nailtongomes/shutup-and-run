@@ -25,6 +25,7 @@ shutup-and-run monitor off
 | Add a machine with no open port | **+ New server** on a relay's card gives the install line, Linux or Windows. |
 | Update a server | **Update** on its card, with no job running. A Windows server before 0.3.14 gets the line to run once at the machine. |
 | Keep secrets out of requests | **Values**: a request says `{{kv.NAME}}`. |
+| Undo a mistake | **Recover**, in **More**: a copy of the list before each removal or replacement, and one a day, for 30 days. A repeat stopped from here is under **Stopped repeats**. [What it keeps](MONITOR-WEB.md#undoing-a-mistake-047). |
 | Move to another PC | **Save snapshot**, with a password, and **Restore snapshot** there. |
 | Give a client their own monitor | **Share with its client**: one file with that server, its token and its templates, sealed with a password. |
 

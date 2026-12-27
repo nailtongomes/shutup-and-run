@@ -14,7 +14,7 @@ The [monitor](SERVER.md#watching-from-your-pc-shutup-and-run-monitor) runs on yo
   - **cancel**: stops a running job, after a confirmation.
 
   The link never shows the server's address or token, its metrics, the ended jobs, other servers, or anything else of the monitor. **Rotate** makes a new link, and the old one stops at the client's next request. **Revoke** ends the link.
-- **Every visit is kept for 30 days** in `web-access.jsonl`, and listed under **Access** on `/web`. A visit is a sign-in (right or wrong), a sign-out, the page opened, every action you take, and a link opened, refused or rotated. Each line has the time, the address, the browser, who it was (`admin` or `link:ID`) and what was done. Nothing in that file is a credential, a cookie or a link's secret.
+- **Every visit is kept for 30 days** in `web-access.jsonl`, and listed under **Access** on `/web`. A visit is a sign-in (right or wrong), a sign-out, the page opened, every action you take, and a link opened, refused or rotated. Each line has the time, the address, the browser, who it was (`admin` or `link:ID`) and what was done, on what (0.4.7: `target`, the server, the repeat's `job_key`, the value's name; never a value, an address or a request). Nothing in that file is a credential, a cookie or a link's secret.
   - Tries answered `429` (an address that got 10 wrong ones in 15 minutes) are written once, then at the 10th, the 100th and so on, as `link_blocked x100`: a flood cannot fill the disk.
   - Past 32 MiB the file keeps its newest half, whatever the days.
   - **Wrong tries, last 24 hours, by address** on `/web` sums them. Nothing is banned: you decide, and block an address at your proxy if you want.
@@ -300,6 +300,17 @@ A server's jobs pushed with `repeat` come back by themselves after each run ([SE
 **A new release** (0.3.15): once a day the monitor asks github.com which release is the newest and, when it is after its own, says so at the top of the page. Nothing of yours goes in that request. `SHUTUP_AND_RUN_NO_RELEASE_CHECK=1` in the monitor's environment (`environment:` in the compose file) turns it off.
 
 **Reuse**, on a running or ended job and on a repeat, puts back in the push form the request it was pushed with from this monitor, as written: `{{kv.NAME}}`, `{i}` and `{run}` unfilled. The last 100 bursts are kept in `pushed.json`, next to `monitor.json` (mode 600, out of the snapshot; a value of the store stays its name, but what was typed in the form as it is, a password included, is kept as typed: put a secret in Values); a server removed takes its bursts with it. For a job pushed by another caller it fills what the server's lists show (image, `concurrency_key`, `repeat`) and says that env and command are yours to write. The **Runs** column counts today's runs (0.3.0, `runs_today`), back to 0 at midnight on the server's clock. Neither goes in the analysis link, which only counts the repeats (`repeats`, `repeats_waiting` in a server's health).
+
+### Undoing a mistake (0.4.7)
+
+- **A copy before each loss.** Before a change that removes a server, a Value, a template or a relay, or writes over one, the monitor saves its list as it was in `copies/`, next to `monitor.json`. It also saves one a day, when the list changed. If the copy cannot be written, the change is not made.
+- **Recover**, in **More**, lists the copies with what each would bring back, by name only. **See and recover** opens the same question as a restore, on **Merge**: nothing changes before you confirm, and that recovery leaves a copy of its own.
+- **Kept for 30 days**, at most 200 copies and 128 MiB; the newest always stays. They hold your tokens and Values, as `monitor.json` does (mode 600). So a token you replaced because it leaked is still in them for that time: it opens nothing once replaced at the server. To drop them, delete the files in `copies/`.
+- **Not a backup.** They are on the same disk. Keep a sealed snapshot elsewhere. They do not have the repeats, the clients' links nor the agents' keys.
+- **A stopped repeat** is under **Stopped repeats**, on its server, for 30 days (the last 100, in `stopped.json`, mode 600). **Make again** loads its request into the push form, with `{{kv.NAME}}` unfilled, and starts nothing. One this monitor did not push has only what the server's list showed: the image, the `job_key` and the plan, not its env nor its command. The question says which of the two it is before you stop it.
+- **The name is typed** before what costs most: stopping a repeat, removing a server, restarting a machine, cancelling many jobs, and a restore that removes something.
+
+It guards against a mistake, not against a person: whoever holds the credential, or the machine, can do all of it on purpose.
 
 ### Secrets (0.2.61)
 

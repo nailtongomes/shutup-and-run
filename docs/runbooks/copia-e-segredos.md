@@ -8,6 +8,8 @@
 
 O que **não** está nele: as repetições. Elas ficam em cada servidor, no histórico dele.
 
+O monitor também guarda cópias sozinho, por 30 dias, para desfazer um engano: [Recuperar](desfazer.md#recuperar). Elas ficam na mesma máquina e não substituem o snapshot.
+
 ## Trocar o PC do monitor
 
 No PC novo, `shutup-and-run monitor on` e **Restaurar snapshot**. A página mostra o que muda antes de aplicar.
@@ -26,6 +28,8 @@ No PC novo, `shutup-and-run monitor on` e **Restaurar snapshot**. A página most
 4. Links de cliente desse servidor ficam pausados. Em **Links de clientes e acessos**, clique em **Confirmar o link**.
 
 Na instalação simples, com `config.toml`: [trocar o token](../RECIPES.md#rotate-the-token).
+
+O monitor ainda guarda o token antigo nas cópias do **Recuperar** por até 30 dias. Trocado no servidor, ele não abre mais nada. Um segredo que você **não** pode trocar sai de lá apagando os arquivos da pasta `copies`, ao lado do `monitor.json`.
 
 ## A senha de um PC que empresta a internet vazou
 

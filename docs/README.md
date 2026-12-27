@@ -2,7 +2,7 @@
 
 [Português](README.pt-BR.md)
 
-**Start here:** [Everyday commands](COMMANDS.md). The runbooks, one per use case, are in Portuguese: [runbooks/](runbooks/README.md).
+**Start here:** [Everyday commands](COMMANDS.md). The runbooks, one per use case, are in Portuguese: [runbooks/](runbooks/README.md), with one for [who takes over the operation](runbooks/assumir.md) and one for [undoing a mistake](runbooks/desfazer.md).
 
 ## Use it
 

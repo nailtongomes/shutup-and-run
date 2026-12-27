@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-**Comece por aqui:** [Comandos do dia a dia](COMMANDS.pt-BR.md) e [Runbooks](runbooks/README.md), um roteiro para cada caso.
+**Comece por aqui:** [Comandos do dia a dia](COMMANDS.pt-BR.md) e [Runbooks](runbooks/README.md), um roteiro para cada caso. Vai cuidar disto no lugar de alguém? [Assumir a operação](runbooks/assumir.md) e [Fiz besteira, e agora?](runbooks/desfazer.md)
 
 Os textos marcados com **(em inglês)** são a referência completa. Os outros estão em português.
 

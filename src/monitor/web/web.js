@@ -52,6 +52,11 @@ async function links() {
   $("links").innerHTML = out + "</tbody></table></div>";
 }
 
+// An action by its name, and on what (0.4.7); the rest as it is written.
+function accessWhat(e) {
+  const did = T.did?.[String(e.what).replace(/^POST /, "")];
+  return `${did ? `<span title="${esc(e.what)}">${esc(did)}</span>` : `<span class="mono">${esc(e.what)}</span>`}${e.target ? `<br><span class="mono small">${esc(e.target)}</span>` : ""}`;
+}
 async function access() {
   const d = await call("/api/web/access");
   if (!d) return;
@@ -63,7 +68,7 @@ async function access() {
     : "";
   if (!d.entries.length) { $("access").innerHTML = `<p class="muted">${esc(T.empty)}</p>`; return; }
   let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.a_at)}</th><th>${esc(T.a_ip)}</th><th>${esc(T.a_who)}</th><th>${esc(T.a_what)}</th><th>${esc(T.a_agent)}</th></tr></thead><tbody>`;
-  for (const e of d.entries) out += `<tr><td>${esc(when(e.at))}</td><td class="mono">${esc(e.ip)}</td><td class="mono">${esc(e.who)}</td><td class="mono">${esc(e.what)}</td><td class="small muted">${esc(e.agent)}</td></tr>`;
+  for (const e of d.entries) out += `<tr><td>${esc(when(e.at))}</td><td class="mono">${esc(e.ip)}</td><td class="mono">${esc(e.who)}</td><td>${accessWhat(e)}</td><td class="small muted">${esc(e.agent)}</td></tr>`;
   $("access").innerHTML = out + "</tbody></table></div>";
 }
 // The daily analysis link (0.2.58): on by default, a new one every day.

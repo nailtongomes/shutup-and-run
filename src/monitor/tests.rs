@@ -1063,6 +1063,136 @@ fn the_list_is_written_mode_600_and_a_damaged_one_is_not_read_as_empty() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 0.4.7: what a person removes or writes over by mistake comes back.
+#[tokio::test]
+async fn a_change_that_loses_something_leaves_a_copy_that_brings_it_back() {
+    let dir = temp_dir("copies");
+    let monitor = Monitor::open(&dir, None).unwrap();
+    let app = router(monitor.clone());
+    let ask = |path: &'static str, body: Value| {
+        let app = app.clone();
+        async move { answer(&app, local("POST", path, Some(body))).await }
+    };
+    let copies = || {
+        let app = app.clone();
+        async move {
+            let (_, out) = answer(&app, local("GET", "/api/copies", None)).await;
+            out["copies"].as_array().unwrap().clone()
+        }
+    };
+    let pin = "ab".repeat(32);
+    let add = json!({"name": "s1", "url": "https://203.0.113.10:8787", "token": TOKEN, "fingerprint": pin});
+    assert_eq!(ask("/api/servers", add).await.0, StatusCode::OK);
+    let kv = |value: &str| json!({"name": "PORTAL", "value": value});
+    assert_eq!(ask("/api/kv", kv("fake-first")).await.0, StatusCode::OK);
+    assert!(copies().await.is_empty(), "adding loses nothing");
+    let whole = monitor.book.lock().unwrap().clone();
+
+    // A value written over, then the server removed: a copy before each.
+    assert_eq!(ask("/api/kv", kv("fake-second")).await.0, StatusCode::OK);
+    let gone = ask("/api/servers/remove", json!({"name": "s1"})).await;
+    assert_eq!(gone.0, StatusCode::OK);
+    let all = copies().await;
+    assert_eq!(all.len(), 2, "{all:?}");
+    let first = &all[1];
+    assert_eq!(first["gone"], json!([{"kind": "servers", "name": "s1"}]));
+    assert_eq!(
+        first["changed"],
+        json!([{"kind": "values", "name": "PORTAL"}])
+    );
+    let said = json!(all).to_string();
+    assert!(!said.contains("fake-") && !said.contains(TOKEN), "{said}");
+    let folder = dir.join(copies::COPIES_DIR);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&folder), 0o700);
+        for file in std::fs::read_dir(&folder).unwrap() {
+            assert_eq!(mode(&file.unwrap().path()), 0o600);
+        }
+    }
+
+    // Looked at first, then back: the server with its token, the value.
+    let id = first["id"].as_str().unwrap();
+    let look = json!({"copy": id, "preview": true});
+    let (_, plan) = ask("/api/import", look).await;
+    assert_eq!(plan["changes"]["servers"]["add"], json!(["s1"]), "{plan}");
+    assert!(monitor.server("s1").is_none());
+    let (status, _) = ask("/api/import", json!({"copy": id})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(*monitor.book.lock().unwrap(), whole);
+    // The recovery wrote over the second value: it has its own way back.
+    assert_eq!(copies().await.len(), 3);
+
+    // An id is one of the list's, never a path.
+    std::fs::write(dir.join("1-x.json"), "{}").unwrap();
+    for bad in ["../monitor", "../1-x", "", "0-change"] {
+        let (status, _) = ask("/api/import", json!({"copy": bad})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Without a copy, no change.
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::write(&folder, "in the way").unwrap();
+    let (status, _) = ask("/api/servers/remove", json!({"name": "s1"})).await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(monitor.server("s1").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_daily_copy_is_kept_while_the_list_changes_and_old_ones_go() {
+    let dir = temp_dir("daily");
+    let monitor = Monitor::open(&dir, None).unwrap();
+    let folder = dir.join(copies::COPIES_DIR);
+    let names = || {
+        let mut all: Vec<String> = std::fs::read_dir(&folder)
+            .into_iter()
+            .flatten()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        all
+    };
+    let now = crate::status::now_unix();
+    monitor.daily_copy(now);
+    assert!(names().is_empty(), "nothing to copy yet");
+    let put = |value: &str| {
+        monitor
+            .change(|book| {
+                book.kv.insert("A".into(), value.into());
+                Ok(())
+            })
+            .unwrap()
+    };
+    put("fake-1");
+    monitor.daily_copy(now);
+    monitor.daily_copy(now + 3_600);
+    assert_eq!(names().len(), 1, "one a day");
+    monitor.daily_copy(now + 90_000);
+    assert_eq!(names().len(), 1, "the same list is not copied again");
+
+    // The newest stays however old; an older one goes after its days.
+    let day = 86_400;
+    let old = format!("{}-daily.json", now - 40 * day);
+    std::fs::copy(folder.join(&names()[0]), folder.join(&old)).unwrap();
+    assert_eq!(names()[0], old);
+    monitor.daily_copy(now + 90_000);
+    assert_eq!(names().len(), 1);
+    assert_ne!(names()[0], old);
+
+    // Many changes push out older changes, never the daily copies.
+    let daily = names()[0].clone();
+    for i in 0..copies::MAX_COPIES + 5 {
+        put(&format!("fake-{i}-x"));
+    }
+    let all = names();
+    assert_eq!(all.len(), copies::MAX_COPIES);
+    assert!(all.contains(&daily));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_metrics_the_page_shows_are_read_from_the_text() {
     let m = parse_metrics(
@@ -1986,6 +2116,61 @@ async fn a_repeat_is_shown_reused_as_written_and_stopped() {
     let bad = json!({"name": "s1", "id": "../jobs"});
     let (status, _) = answer(&app, local("POST", "/api/repeats/stop", Some(bad))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 0.4.7: listed once the server's own list no longer has it, with the
+    // request as it was written, and pushed again it is a repeat again.
+    let stopped = |state: &Value| state["servers"][0]["stopped_repeats"].clone();
+    let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+    assert_eq!(stopped(&state), json!([]), "still on the last list read");
+    monitor.poll_all().await;
+    let (_, state) = answer(&app, local("GET", "/api/state", None)).await;
+    let listed = stopped(&state);
+    assert_eq!(listed[0]["id"], repeat.as_str(), "{listed}");
+    assert_eq!(listed[0]["whole"], true);
+    let form = json!({"name": "s1", "id": repeat});
+    let (_, again) = answer(
+        &app,
+        local("POST", "/api/repeats/stopped", Some(form.clone())),
+    )
+    .await;
+    assert_eq!(
+        (&again["request"], &again["count"], &again["edited"]),
+        (&request, &json!(2), &json!(false)),
+        "{again}"
+    );
+    let file = std::fs::read_to_string(dir.join(copies::STOPPED_FILE)).unwrap();
+    assert!(file.contains("{{kv.PORTAL}}") && !file.contains("fake-portal-secret"));
+    // It outlives a restart of the monitor.
+    let later = router(Monitor::open(&dir, None).unwrap());
+    let (status, _) = answer(&later, local("POST", "/api/repeats/stopped", Some(form))).await;
+    assert_eq!(status, StatusCode::OK);
+    let burst = json!({"name": "s1", "request": again["request"], "count": 2});
+    let (_, body) = answer(&app, local("POST", "/api/push", Some(burst))).await;
+    assert_eq!(
+        (body["accepted"].clone(), body["already_there"].clone()),
+        (json!(1), json!(1)),
+        "the one stopped is made again, the other stays: {body}"
+    );
+    assert_eq!(launcher.store().repeat_count().unwrap(), 2);
+
+    // One this monitor did not push: what the list said, and it says so.
+    let mut foreign = json!({"id": "c0ffee", "job_key": "from-n8n", "image": "alpine",
+        "repeat": {"after_secs": 60}, "note": "x", "revision": 2});
+    monitor.set_upcoming("s1", json!({}), json!({"repeats": [foreign.clone()]}));
+    monitor.note_stopped("s1", "c0ffee");
+    let form = json!({"name": "s1", "id": "c0ffee"});
+    let (_, again) = answer(&app, local("POST", "/api/repeats/stopped", Some(form))).await;
+    assert_eq!(
+        (&again["whole"], &again["edited"]),
+        (&json!(false), &json!(true))
+    );
+    let known = foreign.as_object_mut().unwrap();
+    for left_out in ["id", "note", "revision"] {
+        known.remove(left_out);
+    }
+    known.insert("env".into(), json!({}));
+    assert_eq!(again["request"], foreign);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

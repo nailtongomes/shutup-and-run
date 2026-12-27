@@ -9,6 +9,7 @@
       <div class="menu-list">
         <button id="export" type="button"></button>
         <label class="button" id="import-label"><input id="import" type="file" accept="application/json,.json" hidden><span></span></label>
+        <button id="recover" type="button" data-t="recover"></button>
         <a id="docs-link" href="/docs"></a>
         <a id="source-link" href="https://github.com/nailtongomes/shutup-and-run" rel="noreferrer" target="_blank">GitHub</a>
         <button id="notify" type="button" class="small"></button>
@@ -382,9 +383,18 @@
   </form>
 </dialog>
 
+<dialog id="recover-dialog">
+  <form method="dialog">
+    <h2 data-t="recover_title"></h2>
+    <p class="muted small" id="recover-intro"></p>
+    <div id="recover-list"></div>
+    <div class="actions"><button type="button" id="recover-close" data-close data-t="recover_close"></button></div>
+  </form>
+</dialog>
+
 <dialog id="restore-dialog">
   <form id="restore-form" method="dialog">
-    <h2><span data-t="restore_title"></span> <span id="restore-file" class="mono muted"></span></h2>
+    <h2><span id="restore-title" data-t="restore_title"></span> <span id="restore-file" class="mono muted"></span></h2>
     <div id="restore-pw" class="row">
       <label class="grow"><span data-t="restore_password"></span><input name="password" type="password" autocomplete="off"></label>
       <button type="button" id="restore-open"></button>
