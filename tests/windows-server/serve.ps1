@@ -107,6 +107,11 @@ try {
   }
   if (-not $up) { throw "the server did not answer on $base" }
   Pass "the .exe serves as a server, with no WSL and no Docker"
+  # The web server of scripts too: Python may take longer to start than the .exe.
+  for ($i = 0; ; $i++) {
+    try { Invoke-WebRequest -Uri "http://127.0.0.1:$filesPort/rpa/hello.py" -TimeoutSec 5 | Out-Null; break }
+    catch { if ($i -ge 60 -or $files.HasExited) { throw "the web server of scripts did not answer on ${filesPort}: $_" }; Start-Sleep -Milliseconds 500 }
+  }
 
   $job = Api POST "/v1/jobs" @{ image = "http://127.0.0.1:$filesPort/rpa/hello.py"; command = @("a", "b"); env = @{ GREETING = "hi" } }
   if ($job.Status -ne 202) { throw "POST /v1/jobs answered $($job.Status): $($job.Json | ConvertTo-Json -Compress)" }
