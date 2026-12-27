@@ -2016,3 +2016,25 @@ one small file and no new crate.
 before this gets the tool on the update. Raw pixels are 8 MB for a 1920x1080 screen, a wait
 behind a slow link. The picture may come about 1.5 seconds late on purpose, in case the VNC
 server begins with an old one.
+
+## An agent pauses a server, says what comes next, and links to a file (0.4.6)
+
+**Context.** The owner operates from the phone through an AI agent, and asked for what
+took a sign-in on the page: holding a server while they work on it, "what runs tonight?"
+across the servers, and the spreadsheet a robot made. An agent that sees the screenshot
+was offered and declined.
+
+**Decision.** `coming_up` needs no tick: it is what `server_status` already says, put
+together. The pause has one tick for both ways, off: the same `POST /v1/drain` as the page's
+button. It is refused while the monitor updates that server, because the monitor would
+resume it at the end, whoever had asked for the pause. A file is a link that works once, as
+the screenshot is: what is in it does not go to the AI's provider. Unlike the picture, it is
+read when the button is pressed and not kept, since 100 MiB in the panel's memory is
+more than all the rest; so the link is used up only by a file the server gave. The files are
+the ones of the folder the machine's owner already chose to share (`local_outputs`), and
+no other. All of it is the owner's keys only: a server and its folder are not one client's.
+
+**What it costs.** A resume by the agent may undo a pause someone else made for a reason; the
+tool says so and nothing checks it. A paused server refuses the jobs an orchestrator sends,
+and nothing resumes it by itself. The names of the files go to the AI's provider. A download
+cut in the middle uses up the link.

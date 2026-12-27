@@ -547,9 +547,10 @@ On the web panel, `POST https://PANEL/mcp` is an MCP server
 (revision 2026-07-28, and 2025-11-25, 2025-06-18 and 2025-03-26 with
 `initialize`), with a key the owner makes on `/web`, sent as
 `Authorization: Bearer KEY`. Tools: `fleet_status` (start here),
-`server_status`, `ended_jobs` and, when the key allows it, `job_log`,
-`start_early`, `saved_requests` with `run_again`, `job_screen` and
-`cancel_job` (0.4.3), and `screenshot` (0.4.5). A client's key starts with `my_jobs` instead and reaches
+`server_status`, `ended_jobs`, `coming_up` (0.4.6) and, when the key allows
+it, `job_log`, `start_early`, `saved_requests` with `run_again`, `job_screen`
+and `cancel_job` (0.4.3), `screenshot` (0.4.5), `pause_server` with
+`resume_server`, and `output_files` with `file_link` (0.4.6). A client's key starts with `my_jobs` instead and reaches
 that client's jobs only. `tools/list` says what a key has.
 [What each answers](MONITOR-WEB.md#an-ai-agent-that-asks-by-itself-mcp-0310).
 
@@ -571,7 +572,15 @@ that client's jobs only. `tools/list` says what a key has.
   Windows server's name for its desktop, and answers with a link that shows the
   picture once, for 10 minutes. Pass the link on as it is and do not open it:
   you do not get the picture, so ask the person what it shows.
-- What a key has no tool for (a pause, an update, a new request), tell the
+- `coming_up` has each repeat once, at its next start; `every_secs` or `cron`
+  says whether it starts again in that time. Jobs an orchestrator sends are not
+  in it.
+- `pause_server` lasts until someone resumes the server, and jobs sent to it
+  meanwhile are refused: tell the person both. Resume only the server they
+  named: it may be paused for a reason you do not see.
+- `file_link` downloads one file, once, for 10 minutes. Pass it on as it is and
+  do not open it.
+- What a key has no tool for (an update, a restart, a new request), tell the
   owner where on the monitor.
 
 The routes below need the administrator's sign-in on the panel, which an agent

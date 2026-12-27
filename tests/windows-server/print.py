@@ -1,10 +1,11 @@
-"""A screenshot of a Windows server's desktop as an agent asks for it (0.4.5):
-the web panel, a key, the tool, and the link's one picture.
+"""What an agent asks a Windows server for, through the web panel: a screenshot
+of its desktop (0.4.5), a file its scripts left, and a pause (0.4.6).
 
-    python print.py EXE http://127.0.0.1:8787 TOKEN PNG
+    python print.py EXE http://127.0.0.1:8787 TOKEN PNG OUTPUTS
 
 EXE runs the panel, on this machine and in a folder of its own; the picture is
-left in PNG. No package, and nothing is clicked or typed.
+left in PNG; OUTPUTS is the server's `local_outputs`, where a file is made. No
+package, and nothing is clicked or typed.
 """
 
 import base64
@@ -55,7 +56,7 @@ def colours(png):
 
 
 def main():
-    exe, url, token, out = sys.argv[1:5]
+    exe, url, token, out, outputs = sys.argv[1:6]
     folder = tempfile.mkdtemp(prefix="sar-print-")
     with open(os.path.join(folder, "monitor.json"), "w", encoding="utf-8") as book:
         json.dump({"servers": [{"name": "win", "url": url, "token": token}]}, book)
@@ -73,12 +74,16 @@ def main():
         status, headers, _ = call("/api/web/login", {"credential": credential})
         assert status == 200, status
         session = {"cookie": headers["set-cookie"].split(";")[0]}
-        key = json.loads(call("/api/web/agents", {"label": "ci"}, session)[2])["key"]
-        ask = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "screenshot", "arguments": {"server": "win"}}}
+        key = json.loads(call("/api/web/agents", {"label": "ci", "acts": {"print": True, "files": True, "pause": True}}, session)[2])["key"]
+
+        def tool(name, **arguments):
+            ask = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {"server": "win", **arguments}}}
+            return json.loads(call("/mcp", ask, {"authorization": f"Bearer {key}"})[2])["result"]
+
         # The panel reads its servers every 15 s: the first may be to come.
         for _ in range(20):
             start = time.monotonic()
-            result = json.loads(call("/mcp", ask, {"authorization": f"Bearer {key}"})[2])["result"]
+            result = tool("screenshot")
             if not result["isError"]:
                 break
             time.sleep(2)
@@ -96,6 +101,35 @@ def main():
         assert f"{width}x{height}" == json.loads(text)["size"]
         assert found > 1, "a picture of one colour: nothing of the desktop came"
         assert call(path, {})[0] == 410, "the link showed the picture twice"
+
+        def told(name, **arguments):
+            result = tool(name, **arguments)
+            assert not result["isError"], result["content"][0]["text"]
+            return json.loads(result["content"][0]["text"])
+
+        content = os.urandom(3 << 20)
+        os.makedirs(os.path.join(outputs, "acme"), exist_ok=True)
+        with open(os.path.join(outputs, "acme", "relatório março.bin"), "wb") as report:
+            report.write(content)
+        listed = [f["file"] for f in told("output_files", name_has="março")["files"]]
+        assert listed == ["acme/relatório março.bin"], listed
+        path = told("file_link", file=listed[0])["link"][len(PANEL):]
+        status, headers, body = call(path, {})
+        assert (status, body == content) == (200, True), (status, len(body))
+        assert "relat%C3%B3rio%20mar%C3%A7o%2Ebin" in headers["content-disposition"], headers["content-disposition"]
+        assert call(path, {})[0] == 410, "the link gave the file twice"
+
+        def paused():
+            ask = urllib.request.Request(url + "/health", headers={"authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(ask, timeout=20) as answer:
+                return json.load(answer)["draining"]
+
+        told("pause_server")
+        assert paused(), "the server was not paused"
+        told("resume_server")
+        assert not paused(), "the server was not resumed"
+        assert told("coming_up")["servers_not_read"] == [], "the repeats were not read"
+        print("a file of 3 MiB came whole, once; the server was paused and resumed")
     finally:
         panel.terminate()
         panel.wait(timeout=20)

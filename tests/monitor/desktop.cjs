@@ -158,11 +158,14 @@ async function check(browser, lang, width) {
   // A screenshot an agent asked for (0.4.5): a link that a preview does not
   // use up, and whose button shows the picture once, on a page with no session.
   const made = await page.evaluate(label => fetch('/api/web/agents', {method:'POST', headers:{'content-type':'application/json'},
-    body:JSON.stringify({label})}).then(r => r.json()), `Print ${lang} ${width}`);
-  const answer = await (await fetch(PANEL + '/mcp', {method:'POST', headers:{'content-type':'application/json', authorization:`Bearer ${made.key}`},
-    body:JSON.stringify({jsonrpc:'2.0', id:1, method:'tools/call', params:{name:'screenshot', arguments:{server:'win-box'}}})})).json();
-  assert.equal(answer.result.isError, false, JSON.stringify(answer));
-  const print = JSON.parse(answer.result.content[0].text);
+    body:JSON.stringify({label, acts:{files:true}})}).then(r => r.json()), `Print ${lang} ${width}`);
+  const ask = async (name, args) => {
+    const answer = await (await fetch(PANEL + '/mcp', {method:'POST', headers:{'content-type':'application/json', authorization:`Bearer ${made.key}`},
+      body:JSON.stringify({jsonrpc:'2.0', id:1, method:'tools/call', params:{name, arguments:args}})})).json();
+    assert.equal(answer.result.isError, false, JSON.stringify(answer));
+    return JSON.parse(answer.result.content[0].text);
+  };
+  const print = await ask('screenshot', {server:'win-box'});
   assert.equal(print.size, '400x300');
   assert(!(await (await fetch(print.link)).text()).includes('win-box'), 'a preview reads the server\'s name');
   const P = TEXTS[lang].print;
@@ -193,6 +196,27 @@ async function check(browser, lang, width) {
   assert.deepEqual(wrong, []);
   assert.equal((await shown.reload()).status(), 410);
   assert.equal(await shown.locator('#show').count(), 0);
+
+  // A file of the machine's folder (0.4.6), the same way: whole, by its name.
+  wrong.length = 0;
+  const [listed] = (await ask('output_files', {server:'win-box'})).files;
+  const file = await ask('file_link', {server:'win-box', file:listed.file});
+  assert(!(await (await fetch(file.link)).text()).includes('relat'), 'a preview reads the file\'s name');
+  const F = TEXTS[lang].file;
+  await shown.goto(file.link);
+  assert.equal(await shown.locator('#get').textContent(), F.get);
+  if (SHOTS) await shown.screenshot({path:`${SHOTS}/file-button-${lang}-${width}.png`});
+  const [got] = await Promise.all([shown.waitForEvent('download'), shown.locator('#get').click()]);
+  assert.equal(got.suggestedFilename(), 'relatório março.csv');
+  assert.equal(require('node:fs').readFileSync(await got.path(), 'utf8'), 'a;b\n1;2\n');
+  assert.equal(await shown.locator('#name').textContent(), 'relatório março.csv');
+  assert.equal(await shown.locator('#flash').isVisible(), false);
+  const [again] = await Promise.all([shown.waitForEvent('download'), shown.locator('#save').click()]);
+  assert.equal(again.suggestedFilename(), 'relatório março.csv');
+  if (SHOTS) await shown.screenshot({path:`${SHOTS}/file-${lang}-${width}.png`});
+  assert(await shown.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `the file fits at ${width}`);
+  assert.deepEqual(wrong, []);
+  assert.equal((await shown.reload()).status(), 410);
   await phone.close();
   await page.evaluate(id => fetch('/api/web/agents/revoke', {method:'POST', headers:{'content-type':'application/json'},
     body:JSON.stringify({id})}), made.agent.id);
@@ -213,7 +237,9 @@ async function check(browser, lang, width) {
 }
 
 (async () => {
-  const browser = await chromium.launch(process.env.CHROMIUM ? {executablePath:process.env.CHROMIUM} : {});
+  const browser = await chromium.launch({...(process.env.CHROMIUM ? {executablePath:process.env.CHROMIUM} : {}),
+    // Without a UTF-8 locale Chromium saves a name with an accent as `download`.
+    env:{...process.env, LC_ALL:'C.UTF-8'}});
   try {
     for (const lang of ['en', 'pt']) for (const width of [1280, 390]) await check(browser, lang, width);
   } finally { await browser.close(); }

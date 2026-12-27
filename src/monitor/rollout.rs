@@ -117,6 +117,13 @@ impl Monitor {
             .collect()
     }
 
+    /// Whether the monitor is updating or restarting that server now, or
+    /// waits to: it pauses the server and resumes it by itself.
+    pub(crate) fn rollout_active(&self, server: &str) -> bool {
+        let steps = self.rollout.lock().expect("rollout");
+        steps.iter().any(|s| s.server == server && s.phase.active())
+    }
+
     fn rollout_change<T>(&self, change: impl FnOnce(&mut Vec<Step>) -> T) -> T {
         let mut steps = self.rollout.lock().expect("rollout");
         let out = change(&mut steps);

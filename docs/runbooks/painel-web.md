@@ -58,11 +58,17 @@ Na mesma página, em **Agentes de IA (MCP)**, dê um nome, marque o que ela pode
 | **ver a tela** | "Me manda o link da tela do Robô 3" |
 | **ver o log** | "O que esse robô imprimiu no fim?" |
 | **cancelar** | "Cancela a tarefa que travou" |
+| **pausar e retomar um servidor** | "Pausa a VM, vou mexer nela" e depois "pode retomar" |
+| **mandar um arquivo de um servidor Windows** | "Me manda a planilha que o robô gerou" |
+
+Sem marcar nada, ela também responde "o que roda hoje à noite?" e "o que falhou hoje?".
 
 - Rodar de novo vale para o que foi enviado ou salvo neste monitor. O que o n8n enviou precisa ser salvo como pedido antes.
 - Uma tarefa que roda duas vezes pode entregar o mesmo documento duas vezes. A IA é avisada disso; confira o que ela propõe.
 - Cada ação fica no registro de acessos, no fim da página. São no máximo 30 por hora por chave.
 - O print vem num link. Abra e clique em **Ver o print**: ele aparece uma vez, e o link vale 10 minutos. **Salvar a imagem** guarda no celular; se perdeu, peça outro. A IA não vê a imagem: conte a ela o que apareceu.
+- O arquivo também vem num link, com o botão **Baixar o arquivo**: uma vez, em até 10 minutos. Ele sai da pasta que a VM compartilha; se a IA disser que não há pasta, rode na VM `shutup-and-run config set local_outputs C:\robos\saida --apply`. A IA lê os nomes dos arquivos, não o conteúdo.
+- Um servidor pausado fica pausado até alguém retomar. Enquanto isso, as repetições dele esperam, e o que o n8n enviar é recusado, não guardado.
 
 ### Se a IA pede para entrar, em vez de pedir uma chave (ChatGPT)
 

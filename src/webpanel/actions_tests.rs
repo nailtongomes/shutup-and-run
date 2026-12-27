@@ -162,11 +162,11 @@ fn writes(asked: &Asked) -> Vec<(String, Value)> {
 #[tokio::test]
 async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
     let (web, dir, asked, session) = fleet("acts-ticks").await;
-    let reads = ["fleet_status", "server_status", "ended_jobs"];
+    let reads = ["fleet_status", "server_status", "ended_jobs", "coming_up"];
     let (id, plain_key) = key(&web, &session, json!({"label": "Reads"})).await;
     // The screenshot is on by default, and changes nothing.
-    assert_eq!(names(&web, &plain_key).await[..3], reads);
-    assert_eq!(names(&web, &plain_key).await[3..], ["screenshot"]);
+    assert_eq!(names(&web, &plain_key).await[..4], reads);
+    assert_eq!(names(&web, &plain_key).await[4..], ["screenshot"]);
     let (_, hello) = legacy(&web, &plain_key, "initialize", json!({})).await;
     assert!(hello.to_string().contains("Nothing here can cancel"));
     for (name, arguments) in [
@@ -175,6 +175,10 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         ("saved_requests", json!({})),
         ("job_screen", json!({"id": "a1"})),
         ("cancel_job", json!({"id": "a1"})),
+        ("pause_server", json!({"server": "s1"})),
+        ("resume_server", json!({"server": "s2"})),
+        ("output_files", json!({"server": "s1"})),
+        ("file_link", json!({"server": "s1", "file": "a.csv"})),
         // A client's alone.
         ("my_jobs", json!({})),
     ] {
@@ -190,13 +194,15 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         ("rerun", &["saved_requests", "run_again"][..]),
         ("screen", &["job_screen"][..]),
         ("cancel", &["cancel_job"][..]),
+        ("files", &["output_files", "file_link"][..]),
+        ("pause", &["pause_server", "resume_server"][..]),
     ] {
         let form = json!({"id": id, "logs": false, "acts": {tick: true, "print": false}});
         let (status, _) = posted(&web, &session, "/api/web/agents/permissions", form).await;
         assert_eq!(status, StatusCode::OK);
         let has = names(&web, &plain_key).await;
-        assert_eq!(has[..3], reads);
-        assert_eq!(has[3..], *tools, "{tick}");
+        assert_eq!(has[..4], reads);
+        assert_eq!(has[4..], *tools, "{tick}");
     }
     let (_, hello) = legacy(&web, &plain_key, "initialize", json!({})).await;
     assert!(hello.to_string().contains("Some tools act on real work"));
@@ -213,7 +219,7 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         let acts = super::super::mcp::ACTS.contains(&name);
         assert_eq!(
             hints["readOnlyHint"],
-            !acts || name == "screenshot",
+            !acts || matches!(name, "screenshot" | "file_link"),
             "{name}"
         );
         assert_eq!(hints["destructiveHint"], name == "cancel_job", "{name}");
@@ -227,7 +233,7 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         None,
     )
     .unwrap();
-    assert_eq!(names(&again, &key).await.len(), 9);
+    assert_eq!(names(&again, &key).await.len(), 10);
 }
 
 #[tokio::test]
@@ -443,6 +449,98 @@ async fn a_screen_is_a_link_to_watch_that_ends_with_the_job_or_the_right() {
         .await
         .unwrap_err();
     assert!(why.contains("MONITOR_SCREEN_URL"), "{why}");
+}
+
+#[tokio::test]
+async fn a_server_is_paused_and_resumed_by_a_key_that_may() {
+    let (web, dir, asked, session) = fleet("acts-pause").await;
+    let form = json!({"label": "Ops", "acts": {"pause": true}});
+    let (_, key) = key(&web, &session, form).await;
+    let (_, hello) = legacy(&web, &key, "initialize", json!({})).await;
+    assert!(hello.to_string().contains("Some tools act on real work"));
+    let out = tool(&web, &key, "pause_server", json!({"server": "S1"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&out["paused"], &out["still_running"]),
+        (&json!("s1"), &json!(3))
+    );
+    let out = tool(&web, &key, "resume_server", json!({"server": "s2"}))
+        .await
+        .unwrap();
+    assert_eq!(out["resumed"], "s2");
+    let line = |draining: bool| ("POST /v1/drain".to_string(), json!({"draining": draining}));
+    assert_eq!(writes(&asked), [line(true), line(false)]);
+    let log = access(&dir);
+    assert!(log.contains("mcp:pause_server:s1") && log.contains("mcp:resume_server:s2"));
+    for wrong in [json!({}), json!({"server": "s9"}), json!({"server": ""})] {
+        assert!(tool(&web, &key, "pause_server", wrong).await.is_err());
+    }
+    assert!(writes(&asked).is_empty());
+
+    // The monitor empties it for an update: it would resume it by itself.
+    let form = json!({"names": ["s1"]});
+    let (status, answer) = posted(&web, &session, "/api/rollout", form).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let ask = json!({"server": "s1"});
+    let why = tool(&web, &key, "pause_server", ask.clone())
+        .await
+        .unwrap_err();
+    assert!(why.contains("updating or restarting"), "{why}");
+    assert!(tool(&web, &key, "resume_server", ask).await.is_ok());
+}
+
+#[tokio::test]
+async fn what_starts_next_is_told_across_the_servers() {
+    let (web, _, _, session) = fleet("acts-next").await;
+    let (_, key) = key(&web, &session, json!({"label": "Reads"})).await;
+    let now = crate::status::now_unix();
+    web.monitor.set_upcoming(
+        "s2",
+        json!({"slots_total": 4, "slots_used": 0, "slots_free": 4, "draining": true}),
+        json!({"repeats": [
+            {"id": "p", "job_key": "Acme_waits", "state": "paused", "repeat": {"after_secs": 900}},
+            {"id": "soon", "job_key": "Acme_night", "state": "interval", "next_at": now + 300,
+             "repeat": {"cron": "0 23 * * *"}, "note": "NEVER", "concurrency_key": "NEVER"},
+            {"id": "far", "job_key": "Acme_month", "state": "interval", "next_at": now + 20 * 86_400, "repeat": {"cron": "0 8 1 * *"}},
+        ]}),
+    );
+    let ids = |v: &Value| -> Vec<String> {
+        let rows = v.as_array().unwrap().iter();
+        rows.map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let out = tool(&web, &key, "coming_up", json!({})).await.unwrap();
+    // The soonest first, whichever its server.
+    assert_eq!(ids(&out["starting"]), ["soon", "rep-w", "rep-b"]);
+    assert_eq!(ids(&out["running_now"]), ["rep-a"]);
+    assert_eq!(ids(&out["paused"]), ["p"]);
+    assert_eq!(out["after_that"], 1);
+    assert_eq!(out["servers_paused"], json!(["s2"]));
+    assert_eq!(out["servers_not_read"], json!([]));
+    let first = &out["starting"][0];
+    assert_eq!(first["cron"], "0 23 * * *");
+    assert!(first["waits_for"].as_str().unwrap().contains("paused"));
+    assert!(!out.to_string().contains("NEVER"));
+    assert_eq!(out["starting"][1]["every_secs"], 900);
+    assert!(out["starting"][1]["waits_for"].is_null());
+
+    let near = json!({"hours": 1, "server": "s1", "job_key_starts": "Beta_"});
+    let out = tool(&web, &key, "coming_up", near).await.unwrap();
+    assert_eq!(ids(&out["starting"]), ["rep-b"]);
+    assert_eq!(out["servers_paused"], json!([]));
+    for wrong in [
+        json!({"hours": 0}),
+        json!({"hours": 169}),
+        json!({"server": "s9"}),
+    ] {
+        assert!(tool(&web, &key, "coming_up", wrong).await.is_err());
+    }
+    // One whose repeats were not read is named, not left out in silence.
+    web.monitor.fail_repeats("s2");
+    let out = tool(&web, &key, "coming_up", json!({})).await.unwrap();
+    assert_eq!(out["servers_not_read"], json!(["s2"]));
+    assert_eq!(ids(&out["starting"]), ["rep-w", "rep-b"]);
 }
 
 #[tokio::test]

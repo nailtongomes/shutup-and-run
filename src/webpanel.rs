@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 
 mod actions;
 mod desktop;
+mod files;
 mod mcp;
 mod novnc;
 mod oauth;
@@ -514,6 +515,7 @@ pub struct Web {
     /// What agents did lately (`actions`, 0.4.3).
     done: actions::Done,
     prints: prints::Prints,
+    files: files::Files,
     /// Apps that signed in to `/mcp` (`oauth`, 0.4.3).
     oauth: oauth::Oauth,
 }
@@ -578,6 +580,7 @@ impl Web {
             mcp: mcp::Mcp::open(dir),
             done: actions::Done::default(),
             prints: prints::Prints::default(),
+            files: files::Files::default(),
             oauth: oauth::Oauth::open(dir),
         });
         if bound {
@@ -1669,6 +1672,13 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/w/{secret}", get(open_watch))
         .route("/w/{secret}/open", get(open_watch_screen))
         .route("/p/{secret}", get(prints::page).post(prints::show))
+        .route("/f/{secret}", get(files::page).post(files::take))
+        .route(
+            "/file.js",
+            get(|h: HeaderMap| async move {
+                monitor::static_file(&h, JS, include_str!("monitor/web/file.js"))
+            }),
+        )
         .route(
             "/print.js",
             get(|h: HeaderMap| async move {
@@ -1766,12 +1776,14 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             | "/oauth.js"
             | "/api/oauth/ask"
             | "/print.js"
+            | "/file.js"
     ) || monitor::ASSETS.contains(&path.as_str())
         || path.starts_with("/v/")
         || path.starts_with("/a/")
         || path.starts_with("/b/")
         || path.starts_with("/w/")
-        || path.starts_with("/p/");
+        || path.starts_with("/p/")
+        || path.starts_with("/f/");
     if public {
         return next.run(request).await;
     }
