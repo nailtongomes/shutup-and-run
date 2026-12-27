@@ -633,12 +633,17 @@ impl ProcessRuntime {
 
 /// The launcher hears of a script's end as it hears of a container's.
 pub fn spawn_exit_watcher(runtime: Arc<ProcessRuntime>, launcher: Arc<crate::launcher::Launcher>) {
-    let Some(mut exits) = runtime.take_exits() else {
+    let Some(exits) = runtime.take_exits() else {
         return;
     };
-    tokio::spawn(async move {
-        while let Some((id, code)) = exits.recv().await {
-            launcher.on_exit(&id, code).await;
+    let exits = Arc::new(tokio::sync::Mutex::new(exits));
+    crate::alive::keep("scripts' ends", move || {
+        let (exits, launcher) = (exits.clone(), launcher.clone());
+        async move {
+            let mut exits = exits.lock().await;
+            while let Some((id, code)) = exits.recv().await {
+                launcher.on_exit(&id, code).await;
+            }
         }
     });
 }

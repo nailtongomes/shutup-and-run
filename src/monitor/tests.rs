@@ -1060,6 +1060,76 @@ fn the_list_is_written_mode_600_and_a_damaged_one_is_not_read_as_empty() {
     assert!(read_book(&dir).is_err());
     std::fs::write(dir.join(FILE), "{\"servers\": [], \"extra\": 1}").unwrap();
     assert!(read_book(&dir).is_err());
+    // Whole, and not accepted: a newer version's, so it stays as it is.
+    assert!(Monitor::open(&dir, None).is_err());
+    assert!(dir.join(FILE).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The snapshot's reminder (0.4.8): never on a new monitor, and gone once one
+/// is saved.
+#[test]
+fn an_old_snapshot_is_reminded_and_a_new_monitor_is_let_be() {
+    let dir = temp_dir("reminder");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(FILE),
+        json!({"servers": [{"name": "s1", "url": "https://203.0.113.10:8787",
+            "token": "TOKEN-ONE-0123456789", "fingerprint": "AA".repeat(32)}]})
+        .to_string(),
+    )
+    .unwrap();
+    let monitor = Monitor::open(&dir, None).unwrap();
+    let now = crate::status::now_unix();
+    let saved = dir.join("snapshot-saved.json");
+    let due = |kept: Value| {
+        std::fs::write(&saved, kept.to_string()).unwrap();
+        snapshot::reminder(&monitor)["due"] == true
+    };
+    assert_eq!(
+        snapshot::reminder(&monitor),
+        json!({"at": null, "due": false})
+    );
+    assert!(saved.exists());
+    assert!(due(json!({"since": now - 16 * 86_400})));
+    assert!(due(json!({"at": now - 16 * 86_400})));
+    assert!(!due(
+        json!({"at": now - 86_400, "since": now - 90 * 86_400})
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A list left in pieces does not keep the monitor from opening (0.4.8).
+#[test]
+fn a_damaged_list_opens_from_the_newest_copy_and_says_so() {
+    let dir = temp_dir("damaged");
+    let one = |name: &str| {
+        json!({"servers": [{"name": name, "url": "https://203.0.113.10:8787",
+            "token": "TOKEN-ONE-0123456789", "fingerprint": "AA".repeat(32)}]})
+        .to_string()
+    };
+    let copies = dir.join(copies::COPIES_DIR);
+    std::fs::create_dir_all(&copies).unwrap();
+    std::fs::write(copies.join("100-daily.json"), one("older")).unwrap();
+    std::fs::write(copies.join("200-daily.json"), one("newer")).unwrap();
+    // The newest copy is damaged too: the one before it serves.
+    std::fs::write(copies.join("300-daily.json"), "{\"serv").unwrap();
+    std::fs::write(dir.join(FILE), "").unwrap();
+    let monitor = Monitor::open(&dir, None).unwrap();
+    assert_eq!(monitor.server_names(), ["newer"]);
+    assert_eq!(read_book(&dir).unwrap().servers[0].name, "newer");
+    assert!(dir.join(format!("{FILE}.bad")).exists());
+    let said = monitor.recovered();
+    assert_eq!(
+        (&said[0]["file"], &said[0]["copy_at"]),
+        (&json!(FILE), &json!(200))
+    );
+    // With no copy it opens empty, and what was there is still kept.
+    std::fs::remove_dir_all(&copies).unwrap();
+    std::fs::write(dir.join(FILE), "{\"servers\": [{").unwrap();
+    let monitor = Monitor::open(&dir, None).unwrap();
+    assert!(monitor.server_names().is_empty());
+    assert!(monitor.recovered()[0]["copy_at"].is_null());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

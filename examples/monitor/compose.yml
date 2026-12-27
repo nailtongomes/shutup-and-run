@@ -23,8 +23,9 @@
 # Sized in docs/SIZING.md ("The web panel").
 services:
   monitor:
-    # This release. To update: change the version, `docker compose up -d`.
-    image: ghcr.io/nailtongomes/shutup-and-run-monitor:0.4.7
+    # This release. To update: change the version, `docker compose up -d`. The
+    # credential stays the same: do not run web-credential again.
+    image: ghcr.io/nailtongomes/shutup-and-run-monitor:0.4.8
     command:
       - --listen=0.0.0.0:8789
       - --dir=/data

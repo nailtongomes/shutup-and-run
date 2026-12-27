@@ -753,19 +753,21 @@ async fn one(
 }
 
 pub fn spawn(launcher: Arc<Launcher>) {
-    tokio::spawn(async move {
-        loop {
-            pass(&launcher).await;
-            crate::repeat::pass(&launcher).await;
-            tokio::select! {
-                _ = tokio::time::sleep(std::time::Duration::from_secs(PASS_SECS)) => {}
-                _ = launcher.managed_changed.notified() => {
-                    // Never a spin, whatever keeps waking it.
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                }
+    crate::alive::keep("managed and repeats", move || turn(launcher.clone()));
+}
+
+async fn turn(launcher: Arc<Launcher>) {
+    loop {
+        pass(&launcher).await;
+        crate::repeat::pass(&launcher).await;
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs(PASS_SECS)) => {}
+            _ = launcher.managed_changed.notified() => {
+                // Never a spin, whatever keeps waking it.
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
         }
-    });
+    }
 }
 
 // ---------------------------------------------------------------------------

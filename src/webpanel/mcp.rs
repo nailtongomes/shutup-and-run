@@ -50,6 +50,11 @@ const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_SERVER: &str = "io.modelcontextprotocol/serverInfo";
 
 const INVALID_REQUEST: i64 = -32600;
+/// Whether a line of the access log is of a tool that acts.
+pub(super) fn acts(call: &str) -> bool {
+    ACTS.iter().any(|name| call.starts_with(name))
+}
+
 /// The tools that change something, or make a link to a screen, a picture or
 /// a file.
 pub(super) const ACTS: [&str; 8] = [

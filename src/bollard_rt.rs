@@ -655,12 +655,15 @@ impl Runtime for BollardRuntime {
 }
 
 pub fn spawn_exit_watcher(docker: Docker, launcher: Arc<Launcher>) {
-    tokio::spawn(async move {
-        loop {
-            if let Err(err) = watch_once(&docker, &launcher).await {
-                tracing::warn!(error = %err, "docker event stream ended");
+    crate::alive::keep("docker events", move || {
+        let (docker, launcher) = (docker.clone(), launcher.clone());
+        async move {
+            loop {
+                if let Err(err) = watch_once(&docker, &launcher).await {
+                    tracing::warn!(error = %err, "docker event stream ended");
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
 }

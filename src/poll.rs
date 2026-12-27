@@ -60,33 +60,37 @@ pub fn spawn_poller(launcher: Arc<Launcher>) {
         }
     };
     tracing::info!(%host, interval_secs = interval.as_secs(), "pull mode on");
-    tokio::spawn(async move {
-        // Double the wait up to 5 minutes. After a failure each machine adds
-        // up to a quarter more at random, so a fleet whose poll URL was down
-        // does not come back on the same second; once it succeeds, each
-        // keeps polling from where it landed, spread out.
-        let mut wait = interval;
-        loop {
-            let failed = match poll_once(&launcher, &client).await {
-                Ok(_) => {
-                    launcher.set_poll_error(None);
-                    false
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "poll");
-                    launcher.set_poll_error(Some(err.to_string()));
-                    true
-                }
-            };
-            wait = next_wait(wait, interval, failed);
-            let pause = if failed {
-                spread(wait, random_u64())
-            } else {
-                wait
-            };
-            rest(&launcher, pause, failed).await;
-        }
+    crate::alive::keep("polling", move || {
+        turns(launcher.clone(), client.clone(), interval)
     });
+}
+
+async fn turns(launcher: Arc<Launcher>, client: reqwest::Client, interval: Duration) {
+    // Double the wait up to 5 minutes. After a failure each machine adds
+    // up to a quarter more at random, so a fleet whose poll URL was down
+    // does not come back on the same second; once it succeeds, each
+    // keeps polling from where it landed, spread out.
+    let mut wait = interval;
+    loop {
+        let failed = match poll_once(&launcher, &client).await {
+            Ok(_) => {
+                launcher.set_poll_error(None);
+                false
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "poll");
+                launcher.set_poll_error(Some(err.to_string()));
+                true
+            }
+        };
+        wait = next_wait(wait, interval, failed);
+        let pause = if failed {
+            spread(wait, random_u64())
+        } else {
+            wait
+        };
+        rest(&launcher, pause, failed).await;
+    }
 }
 
 /// The pause between two polls: `wait`, cut short when a job ends, since

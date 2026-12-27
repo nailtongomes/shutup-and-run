@@ -161,10 +161,11 @@ export function openDialog(dialog) {
  * With `typed`, OK waits until that word or name is typed: for what cannot
  * be taken back, or takes many with it. Keep it for those, or it is typed
  * without being read.
+ * With `choices` (`[value, words]`), it answers the value of the one chosen.
  * Answers false when cancelled (the button, Esc or a click outside).
  * `danger` paints the action red and starts on Cancel.
  */
-export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, danger = false, input, typed } = {}) {
+export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, danger = false, input, typed, choices } = {}) {
   // The title ends at the first blank line, else after the first question.
   text = String(text);
   let cut = text.indexOf("\n\n"), skip = 2;
@@ -194,6 +195,22 @@ export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, d
     label.append(name, field);
     form.append(label);
   }
+  if (choices) {
+    const set = document.createElement("fieldset");
+    set.className = "choices";
+    set.setAttribute("aria-label", head);
+    for (const [value, words] of choices) {
+      const label = document.createElement("label");
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "choice";
+      radio.value = value;
+      radio.checked = value === choices[0][0];
+      label.append(radio, " " + words);
+      set.append(label);
+    }
+    form.append(set);
+  }
   const actions = document.createElement("div");
   actions.className = "actions";
   const no = document.createElement("button");
@@ -220,12 +237,25 @@ export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, d
     dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(""); });
     dialog.addEventListener("close", () => {
       const yesSaid = dialog.returnValue === "yes";
+      const chosen = form.querySelector("[name=choice]:checked")?.value;
       dialog.remove();
-      resolve(yesSaid ? (field ? field.value.trim() : true) : false);
+      resolve(yesSaid ? chosen ?? (field ? field.value.trim() : true) : false);
     });
     openDialog(dialog);
     (field ?? (danger ? no : yes)).focus();
   });
+}
+
+/** How long a pause lasts, for `ask`'s `choices` (0.4.8). */
+export const pauseFor = () => [["3600", C.for_1h], ["14400", C.for_4h], ["tomorrow", C.until_tomorrow], ["forever", C.until_resume]];
+/** The choice in seconds; `null` until someone resumes. */
+export function pauseSecs(choice) {
+  if (choice === "forever") return null;
+  if (choice !== "tomorrow") return Number(choice);
+  const at = new Date();
+  at.setDate(at.getDate() + 1);
+  at.setHours(7, 0, 0, 0);
+  return Math.round((at - Date.now()) / 1000);
 }
 
 const THEMES = ["system", "light", "dark"];

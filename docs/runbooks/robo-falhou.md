@@ -41,7 +41,7 @@ A tela de uma tarefa só existe se a imagem serve noVNC. Na `rpa-worker-selenium
 
 - **Repetição esperando vaga:** o servidor está cheio. Ela pega a próxima vaga que abrir.
 - **Servidor pausado:** clique em **Retomar servidor**.
-- **Falhas repetidas:** corrija a causa e use **Corrigir** na repetição, depois **Iniciar agora**.
+- **Falhas repetidas:** corrija a causa e use **Editar** na repetição, aba **Imagem, comando e variáveis**, depois **Iniciar agora**.
 - **Horário errado:** o relógio do servidor pode estar em UTC. Veja [servidor Linux novo](servidor-linux.md), passo 6.
 
 Se o servidor inteiro está ruim: [servidor com problema](servidor-com-problema.md).

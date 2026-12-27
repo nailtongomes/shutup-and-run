@@ -6,7 +6,7 @@ import { $, ask, esc, fill, fmt, notify, onUnauthorized, request, texts } from "
 
 const T = texts("secrets");
 fill(T);
-onUnauthorized(() => location.assign("/login"));
+onUnauthorized(() => location.assign("/login?to=/secrets"));
 const SHOWN_MS = 60_000;
 let agreed = false;
 const timers = new Map();

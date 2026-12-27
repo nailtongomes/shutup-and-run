@@ -36,7 +36,7 @@
 //! a POST needs its own origin.
 
 use crate::monitor::{self, Monitor, Shown};
-use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
+use axum::extract::{ConnectInfo, Path as UrlPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -51,6 +51,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod actions;
+mod alerts;
 mod desktop;
 mod files;
 mod mcp;
@@ -65,6 +66,7 @@ pub const LISTEN: &str = "127.0.0.1:8789";
 pub const SCREEN_LISTEN: &str = "127.0.0.1:8790";
 const ADMIN_FILE: &str = "web-admin.json";
 const SHARES_FILE: &str = "web-shares.json";
+const SESSIONS_FILE: &str = "web-sessions.json";
 const ACCESS_FILE: &str = "web-access.jsonl";
 const ADMIN_COOKIE: &str = "__Host-sar_admin";
 const VIEW_COOKIE: &str = "__Host-sar_view";
@@ -379,10 +381,22 @@ fn read_shares(dir: &Path) -> Result<Vec<Share>, String> {
 // ---------------------------------------------------------------------------
 // The panel
 
+#[derive(Clone, Serialize, Deserialize)]
 struct Session {
     /// The credential's hash when it opened: a new credential ends it.
     credential: String,
     until: i64,
+}
+
+/// The sessions still open when the panel stopped (0.4.8): an update does
+/// not ask for the credential again. By the SHA-256 of each cookie, so the
+/// file opens nothing; one that does not read is no session.
+fn read_sessions(dir: &Path, now: i64) -> HashMap<String, Session> {
+    let kept = std::fs::read(dir.join(SESSIONS_FILE)).ok();
+    let kept = kept.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let mut sessions: HashMap<String, Session> = kept.unwrap_or_default();
+    sessions.retain(|_, s| s.until > now);
+    sessions
 }
 
 /// The panel's second name, for screens only (`--screen-url`): noVNC's page
@@ -484,6 +498,7 @@ pub struct Web {
     screens: Option<Screens>,
     /// By the SHA-256 of the cookie.
     sessions: Mutex<HashMap<String, Session>>,
+    alerts: alerts::Alerts,
     /// By address: wrong tries in the window, its start, and the tries
     /// answered `429` in it.
     failures: Mutex<HashMap<IpAddr, (u32, i64, u64)>>,
@@ -541,6 +556,10 @@ impl Web {
         monitor
             .web_screen
             .store(screen.is_some(), std::sync::atomic::Ordering::Relaxed);
+        // Damaged, it opens with no link: none is let in by mistake (0.4.8).
+        if monitor::copies::aside_if_damaged(dir, SHARES_FILE) {
+            monitor::copies::note_recovered(dir, SHARES_FILE, None);
+        }
         // A link of 0.2.57 is bound to the server its name names today.
         let mut shares = read_shares(dir)?;
         let mut bound = false;
@@ -562,7 +581,8 @@ impl Web {
                 sessions: Mutex::new(HashMap::new()),
                 turn: tokio::sync::watch::channel(0).0,
             }),
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(read_sessions(dir, now)),
+            alerts: alerts::Alerts::open(dir),
             failures: Mutex::new(HashMap::new()),
             shares: Mutex::new(shares),
             access: Mutex::new(()),
@@ -820,13 +840,14 @@ impl Web {
     }
 
     /// The newest visits, newest first: only the end of the file is read.
-    fn access_page(&self) -> Vec<Value> {
+    fn access_page(&self, actions: bool) -> Vec<Value> {
         let _guard = self.access.lock().expect("access");
         let text = read_tail(&self.dir.join(ACCESS_FILE), ACCESS_TAIL_BYTES);
         text.lines()
             .rev()
-            .take(ACCESS_PAGE)
             .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|e| !actions || acted(e))
+            .take(ACCESS_PAGE)
             .collect()
     }
 
@@ -975,6 +996,17 @@ impl Web {
             seen.retain(|id, _| shares.iter().any(|s| &s.id == id));
         }
         seen.insert(id.to_string(), (now, phone));
+    }
+
+    /// Not written, a session only ends with this process.
+    fn keep_sessions(&self) {
+        let sessions = self.sessions.lock().expect("sessions");
+        let written = serde_json::to_string(&*sessions)
+            .map_err(|e| e.to_string())
+            .and_then(|text| write_private(&self.dir, SESSIONS_FILE, &text));
+        if let Err(e) = written {
+            tracing::warn!("web panel: {e}");
+        }
     }
 
     fn save_shares(&self, shares: &[Share]) -> Result<(), String> {
@@ -1659,6 +1691,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/web/shares/confirm", post(confirm_share))
         .route("/api/web/shares/permissions", post(share_permissions))
         .route("/api/web/access", get(access_log))
+        .route("/api/web/alerts", get(alerts::show).post(alerts::save))
+        .route("/api/web/alerts/test", post(alerts::test))
         .route("/a/{secret}", get(open_analysis))
         .route(
             "/api/web/analysis",
@@ -1802,6 +1836,9 @@ fn target_in(monitor: &Monitor, body: &Value) -> Option<String> {
     if let Some(on) = body["draining"].as_bool() {
         said.push(if on { "pause" } else { "resume" }.into());
     }
+    if body["edit"].is_object() {
+        said.push("edit".into());
+    }
     for flag in ["restart", "preview", "replace"] {
         if body[flag] == true {
             said.push(flag.into());
@@ -1891,7 +1928,12 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
     }
     let Some(key) = web.admin_session(request.headers(), now) else {
         if method == Method::GET && matches!(path.as_str(), "/" | "/web" | "/secrets" | "/beats") {
-            return Redirect::to("/login").into_response();
+            // Back to the page asked for once signed in (0.4.8).
+            let to = match path.as_str() {
+                "/" => "/login".to_string(),
+                page => format!("/login?to={page}"),
+            };
+            return Redirect::to(&to).into_response();
         }
         return refused(
             StatusCode::UNAUTHORIZED,
@@ -2030,6 +2072,7 @@ async fn login(
             },
         );
     }
+    web.keep_sessions();
     web.note(ip, &headers, "admin", "login");
     (
         [(
@@ -2051,6 +2094,7 @@ async fn logout(
             .lock()
             .expect("sessions")
             .remove(&sha256_hex(value));
+        web.keep_sessions();
         web.screens_moved();
     }
     web.note(ip, &headers, "admin", "logout");
@@ -2718,9 +2762,62 @@ async fn share_permissions(
     Json(json!({"ok": true, "share": public})).into_response()
 }
 
-async fn access_log(State(web): State<Arc<Web>>) -> Response {
-    let entries = web.access_page();
+/// A line of the access log that changed something or let someone in, and
+/// not one that only looked (0.4.8).
+fn acted(entry: &Value) -> bool {
+    const LOOKS: [&str; 20] = [
+        "/api/automations/validate",
+        "/api/cron",
+        "/api/ended",
+        "/api/env/check",
+        "/api/env/result",
+        "/api/fingerprint",
+        "/api/images/state",
+        "/api/log",
+        "/api/outputs",
+        "/api/repeats/check",
+        "/api/repeats/environment",
+        "/api/reuse",
+        "/api/scripts",
+        "/api/servers/retry",
+        "/api/web/shares/preview",
+        "view",
+        "link_opened",
+        "link_opened_paused",
+        "analysis_opened",
+        "beats_link_opened",
+    ];
+    let what = entry["what"].as_str().unwrap_or("");
+    let said = entry["target"].as_str().unwrap_or("");
+    if what.starts_with("GET ") || what.starts_with("watch_") {
+        return false;
+    }
+    if let Some(call) = what.strip_prefix("mcp:") {
+        return mcp::acts(call);
+    }
+    let path = what.strip_prefix("POST ").unwrap_or(what);
+    match path {
+        "/api/import" => !said.split(" · ").any(|s| s == "preview"),
+        // Opening one to edit it, and saving it, are the same route.
+        "/api/automations/manage" => said.split(" · ").any(|s| s == "edit"),
+        path => !LOOKS.contains(&path),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessQuery {
+    /// `actions`: without the pages and links opened, and what only read.
+    only: Option<String>,
+}
+
+async fn access_log(State(web): State<Arc<Web>>, Query(query): Query<AccessQuery>) -> Response {
+    let entries = web.access_page(false);
     let wrong = wrong_by_address(&entries, crate::status::now_unix() - 86_400);
+    let entries = match query.only.as_deref() {
+        Some("actions") => web.access_page(true),
+        _ => entries,
+    };
     Json(json!({"ok": true, "days": ACCESS_DAYS, "entries": entries, "wrong": wrong}))
         .into_response()
 }
@@ -3651,7 +3748,7 @@ pub async fn cli(args: &[String], credential: bool) -> Result<ExitCode, String> 
         let value = new_credential(&dir)?;
         println!("{value}");
         eprintln!(
-            "the administrator's credential of the web panel in {}: shown this once, only its hash is kept; every open session ended",
+            "the administrator's credential of the web panel in {}: shown this once, only its hash is kept; every open session ended. It stays the same when the panel is updated: keep it in your password manager and run this again only to change it",
             dir.display()
         );
         return Ok(ExitCode::SUCCESS);
@@ -3735,33 +3832,49 @@ pub async fn serve(
         log.raw("monitor web: no administrator's credential yet: run `shutup-and-run monitor web-credential` (in the image: docker compose exec monitor /shutup-and-run monitor web-credential --dir /data)");
     }
     let pruner = web.clone();
-    tokio::spawn(async move {
-        loop {
-            pruner.prune_access(crate::status::now_unix());
-            tokio::time::sleep(Duration::from_secs(3600)).await;
+    crate::alive::keep("access log", move || {
+        let web = pruner.clone();
+        async move {
+            loop {
+                web.prune_access(crate::status::now_unix());
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
         }
     });
     let saver = web.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(crate::beats::SAVE_SECS as u64)).await;
-            saver.keep_beats(crate::status::now_unix(), false);
+    crate::alive::keep("signs of life", move || {
+        let web = saver.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(crate::beats::SAVE_SECS as u64)).await;
+                web.keep_beats(crate::status::now_unix(), false);
+            }
         }
     });
     let sweeper = web.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(monitor::POLL_SECS)).await;
-            let now = crate::status::now_unix();
-            sweeper.sweep_watches(now);
-            sweeper.prints.sweep(now);
+    crate::alive::keep("links", move || {
+        let web = sweeper.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(monitor::POLL_SECS)).await;
+                let now = crate::status::now_unix();
+                web.sweep_watches(now);
+                web.prints.sweep(now);
+            }
+        }
+    });
+    let alerting = web.clone();
+    crate::alive::keep("notices", move || {
+        let web = alerting.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(monitor::POLL_SECS)).await;
+                web.look_for_alerts(crate::status::now_unix()).await;
+            }
         }
     });
     let last = web.clone();
-    tokio::spawn(monitor.clone().run());
-    tokio::spawn(monitor.clone().watch_releases());
-    tokio::spawn(monitor.clone().keep_copies());
-    tokio::spawn(monitor.clone().run_rollout());
+    monitor.start(&log);
     let served = axum::serve(
         listener,
         router(web).into_make_service_with_connect_info::<SocketAddr>(),
@@ -3992,7 +4105,7 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, headers, _, _) = call(&web, Call::get("/beats")).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers.get(header::LOCATION).unwrap(), "/login");
+        assert_eq!(headers.get(header::LOCATION).unwrap(), "/login?to=/beats");
 
         let cookie = admin(&web).await;
         let (status, _, page, _) = call(&web, Call::get("/api/web/beats").cookie(&cookie)).await;
@@ -4141,6 +4254,73 @@ mod tests {
         cookie_from(&headers)
     }
 
+    /// An update of the panel (0.4.8): the credential and who is signed in
+    /// stay; the file opens nothing, and a new credential still ends all.
+    #[tokio::test]
+    async fn a_session_goes_on_after_a_restart_and_ends_with_the_credential() {
+        let (web, dir) = panel("sessions");
+        let session = admin(&web).await;
+        let kept = std::fs::read_to_string(dir.join(SESSIONS_FILE)).unwrap();
+        assert!(!kept.contains(session.split('=').nth(1).unwrap()));
+        let again = |dir: &Path| {
+            let monitor = Monitor::open(dir, None).unwrap();
+            Web::open(monitor, dir, Vec::new(), None).unwrap()
+        };
+        let web = again(&dir);
+        let (status, ..) = call(&web, Call::get("/api/state").cookie(&session)).await;
+        assert_eq!(status, StatusCode::OK);
+        // Signed out stays signed out.
+        let other = {
+            let (_, headers, ..) = call(&web, Call::get("/web")).await;
+            headers[header::LOCATION].to_str().unwrap().to_string()
+        };
+        assert_eq!(other, "/login?to=/web");
+        call(
+            &web,
+            Call::post("/api/web/logout", json!({})).cookie(&session),
+        )
+        .await;
+        let (status, ..) = call(&again(&dir), Call::get("/api/state").cookie(&session)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // A new credential ends the ones that were kept, and a file in
+        // pieces is nobody signed in.
+        let session = admin(&web).await;
+        new_credential(&dir).unwrap();
+        let (status, ..) = call(&again(&dir), Call::get("/api/state").cookie(&session)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        std::fs::write(dir.join(SESSIONS_FILE), "{\"ab").unwrap();
+        assert!(again(&dir).sessions.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_access_log_tells_an_action_from_a_look() {
+        let line = |what: &str, target: &str| acted(&json!({"what": what, "target": target}));
+        for (what, target) in [
+            ("GET /", ""),
+            ("GET /web", ""),
+            ("POST /api/reuse", "s1"),
+            ("POST /api/import", "preview"),
+            ("POST /api/automations/manage", "s1 · Robot (ab)"),
+            ("view", ""),
+            ("mcp:fleet_status", ""),
+        ] {
+            assert!(!line(what, target), "{what}");
+        }
+        for (what, target) in [
+            ("login", ""),
+            ("login_refused", ""),
+            ("POST /api/cancel", "s1"),
+            ("POST /api/import", "replace"),
+            ("POST /api/automations/manage", "s1 · Robot (ab) · edit"),
+            ("POST /api/web/alerts", ""),
+            ("cancel:ab", ""),
+            ("mcp:pause_server:s1", ""),
+        ] {
+            assert!(line(what, target), "{what}");
+        }
+    }
+
     #[tokio::test]
     async fn the_administrator_signs_in_with_the_credential_and_nothing_else() {
         let (web, dir) = panel("admin");
@@ -4180,7 +4360,7 @@ mod tests {
         // The secrets page sends a stranger to the sign-in.
         let (status, headers, _, _) = call(&web, Call::get("/secrets")).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::LOCATION], "/login");
+        assert_eq!(headers[header::LOCATION], "/login?to=/secrets");
 
         let credential = new_credential(&dir).unwrap();
         let kept = std::fs::read_to_string(dir.join(ADMIN_FILE)).unwrap();
@@ -5563,7 +5743,7 @@ mod tests {
                 "link_blocked x1000"
             ]
         );
-        let wrong = wrong_by_address(&web.access_page(), 0);
+        let wrong = wrong_by_address(&web.access_page(false), 0);
         assert_eq!(wrong.len(), 1);
         assert_eq!(wrong[0]["refused"], MAX_FAILURES);
         assert_eq!(wrong[0]["blocked"], 1000);
@@ -5588,7 +5768,7 @@ mod tests {
             text.ends_with("\"login\",\"who\":\"admin\"}\n") || text.contains("\"what\":\"login\"")
         );
         // The page reads only the end: its newest line first.
-        let page = web.access_page();
+        let page = web.access_page(false);
         assert_eq!(page[0]["what"], "login");
         assert!(page.len() <= ACCESS_PAGE);
         assert!(read_tail(&dir.join(ACCESS_FILE), 1000).len() <= 1000);

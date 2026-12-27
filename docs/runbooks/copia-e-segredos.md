@@ -43,7 +43,7 @@ O monitor ainda guarda o token antigo nas cópias do **Recuperar** por até 30 d
 docker compose exec monitor /shutup-and-run monitor web-credential --dir /data
 ```
 
-Todas as sessões se encerram. As chaves dos agentes de IA continuam: revogue cada uma na página.
+Só para trocar ou se você perdeu: ela não muda quando o painel é atualizado. Todas as sessões se encerram. As chaves dos agentes de IA continuam: revogue cada uma na página.
 
 ## Um link de cliente
 

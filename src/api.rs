@@ -157,6 +157,9 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
             if launcher.settings().server {
                 let store = launcher.store();
                 body["capacity_admin"] = json!(true);
+                // 0.4.8: when the pause began, and when it ends by itself.
+                body["draining_since"] = json!(launcher.paused_since());
+                body["draining_until"] = json!(launcher.paused_until());
                 body["max_jobs_per_key"] = json!(launcher.settings().max_jobs_per_key);
                 body["repeats"] = json!(store.repeat_count().unwrap_or(0));
                 body["repeats_waiting"] = json!(slots.waiting);
@@ -1183,6 +1186,23 @@ async fn set_drain(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Respon
         Ok(value) => value,
         Err(_) => return error_body(StatusCode::BAD_REQUEST, "invalid JSON", None),
     };
+    if let Some(secs) = parsed.for_secs {
+        if !parsed.draining || !(60..=MAX_PAUSE_SECS).contains(&secs) {
+            return error_body(
+                StatusCode::BAD_REQUEST,
+                "for_secs goes with draining true, from 60 to 604800",
+                None,
+            );
+        }
+        return match launcher.pause_for(secs) {
+            Ok(until) => (
+                StatusCode::OK,
+                Json(json!({"draining": true, "draining_until": until})),
+            )
+                .into_response(),
+            Err(other) => error_body(StatusCode::BAD_GATEWAY, &other.to_string(), None),
+        };
+    }
     match launcher.set_draining(parsed.draining) {
         Ok(draining) => (StatusCode::OK, Json(json!({"draining": draining}))).into_response(),
         Err(LaunchError::Unavailable(msg)) => error_body(StatusCode::BAD_GATEWAY, &msg, None),
@@ -1287,7 +1307,13 @@ pub(crate) fn launch_request_from_value(value: Value) -> Result<LaunchRequest, s
 #[serde(deny_unknown_fields)]
 struct DrainBody {
     draining: bool,
+    /// 0.4.8: the pause ends by itself after this many seconds.
+    #[serde(default)]
+    for_secs: Option<u64>,
 }
+
+/// The longest pause that ends by itself, `POST /v1/drain`.
+const MAX_PAUSE_SECS: u64 = 7 * 86_400;
 
 #[derive(Debug, Deserialize, Default)]
 struct ListQuery {
@@ -3355,6 +3381,47 @@ pub(crate) mod tests {
             mock,
             clock,
         }
+    }
+
+    /// `for_secs` (0.4.8): the pause ends by itself, and `/health` says when
+    /// it began and when it ends.
+    #[tokio::test]
+    async fn a_pause_with_an_end_is_over_by_itself() {
+        let h = server_harness(1, "");
+        let start = 1_700_000_000;
+        let drain = |body: Value| {
+            let app = h.app.clone();
+            async move { send(&app, "POST", "/v1/drain", Some(&body.to_string())).await }
+        };
+        for bad in [
+            json!({"draining": true, "for_secs": 59}),
+            json!({"draining": true, "for_secs": 604_801}),
+            json!({"draining": false, "for_secs": 3600}),
+        ] {
+            assert_eq!(drain(bad).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert!(!h.launcher.draining().unwrap());
+        let (status, body) = drain(json!({"draining": true, "for_secs": 3600})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({"draining": true, "draining_until": start + 3600})
+        );
+        let (_, health) = send(&h.app, "GET", "/health", None).await;
+        assert_eq!(health["draining"], true);
+        assert_eq!(health["draining_until"], start + 3600);
+        assert!(health["draining_since"].is_i64());
+        h.clock.set(start as u64 + 3600);
+        let (_, health) = send(&h.app, "GET", "/health", None).await;
+        assert_eq!(health["draining"], false);
+        assert!(health["draining_since"].is_null() && health["draining_until"].is_null());
+        // Until someone resumes, as before.
+        assert_eq!(
+            drain(json!({"draining": true})).await.1,
+            json!({"draining": true})
+        );
+        let (_, health) = send(&h.app, "GET", "/health", None).await;
+        assert!(health["draining_since"].is_i64() && health["draining_until"].is_null());
     }
 
     #[tokio::test]

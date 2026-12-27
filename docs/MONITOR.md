@@ -19,7 +19,8 @@ shutup-and-run monitor off
 | See every server at once | No server chosen: what runs on all of them, and what failed in the last hour. A figure at the top filters the servers. |
 | Send a job, or many | **Push job** on a server's card. A template keeps a request for next time; **Reuse** brings back the one a job was pushed with. |
 | Keep a job coming back | **+ Repeat** (after each run) or **+ Schedule (cron)** (at set times) in the push form. |
-| Change a repeat | **Fix**: image, command, limits or environment, at its next run or now, without stopping it. |
+| Change a repeat | **Edit** (0.4.8, one button): times and client, or image, command, limits and environment, at its next run or now, without stopping it. **Pause**, beside it, holds it for an hour, four, until tomorrow or until you resume. |
+| Pause a server | **Pause server**, for 1 hour, 4 hours, until tomorrow or until someone resumes (0.4.8). With an end, it resumes by itself. |
 | Read what a job printed | **Log**, live while it runs, with **Copy for AI**. |
 | Pass a captcha, a second factor or a dialog | **Take control** of the job's screen. The image serves noVNC: `rpa-worker-selenium` with `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1` in its env. |
 | Add a machine with no open port | **+ New server** on a relay's card gives the install line, Linux or Windows. |

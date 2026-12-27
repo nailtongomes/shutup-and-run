@@ -12,7 +12,11 @@
    "theme_title": "Theme: {} (click to change; kept in this browser)",
    "lang_other": "PT",
    "lang_title": "Português (kept in this browser)",
-   "unknown": "Check the server state before trying again."
+   "unknown": "Check the server state before trying again.",
+   "for_1h": "For 1 hour",
+   "for_4h": "For 4 hours",
+   "until_tomorrow": "Until tomorrow at 7:00",
+   "until_resume": "Until someone resumes"
   },
   "monitor": {
    "add": "+ Add server",
@@ -765,7 +769,7 @@
    "repeat_removed_only": "Repeat removed. Its execution has not been confirmed ended; refresh before trying again.",
    "repeat_unknown": "Cancellation outcome unknown. Check the server state before trying again.",
    "env_check_read": "Check result again",
-   "repeat_edit": "Fix repeat",
+   "repeat_edit": "Edit repeat",
    "repeat_edit_help": "Change this repeat without stopping it: its id, history and statistics stay, and only what you change is sent. A value kept in Values shows as {{kv.NAME}}; one that shows as it is was typed so, or changed in Values since. The command and the callback are not shown: only Replace or Remove changes them.",
    "repeat_edit_help_old": "This server is older than 0.3.11 and gives only the names of the variables: update it to see their values. Change the request and the environment of this repeat without stopping it: its id, history and statistics stay. Fields shown as they are now are kept. Existing environment values, the command and the callback are never displayed: Keep preserves them; only an explicit Replace or Remove changes them. Text uses browser line endings; enable JSON string to preserve escapes such as \\r\\n.",
    "repeat_env_add": "Add variable",
@@ -970,8 +974,6 @@
    "sort_by": "Sort by",
    "kv_name": "Value name",
    "kv_value": "Value (not shown again)",
-   "fix_repeat": "Fix",
-   "fix_repeat_title": "Change its image, command, limits or environment, at the next run or now",
    "repeat_req_title": "Request",
    "repeat_req_image": "Image",
    "repeat_req_timeout": "Time limit (s)",
@@ -994,7 +996,27 @@
    "repeat_run_started": "Revision {} saved: nothing was running; the repeat starts with the new request at the next free slot.",
    "repeat_run_paused": "Revision {} saved: the repeat is paused and stays so; its next run reads the new request.",
    "repeat_run_not_stopped": "Revision {} saved, but the run going on was not stopped: cancel it from the running jobs if it must end now.",
-   "repeat_saved_unknown_run": "Revision {} saved. Whether the run going on was stopped is not known from a read: check the running jobs."
+   "repeat_saved_unknown_run": "Revision {} saved. Whether the run going on was stopped is not known from a read: check the running jobs.",
+   "draining_until": "Paused until {}",
+   "paused_until_ok": "{} is paused until {}, then resumes by itself.",
+   "copy_command": "Copy command",
+   "understood": "Got it",
+   "recovered_copy": "The list of servers was damaged on {}. The monitor opened from the copy of {}: check what changed after it. The damaged file is kept as monitor.json.bad.",
+   "recovered_empty": "The list of servers was damaged on {} and there was no copy: it opened empty. Restore a snapshot. The damaged file is kept as monitor.json.bad.",
+   "recovered_links": "The file of client links was damaged on {}: the links stopped working. Make new ones in Client links. The damaged file is kept as web-shares.json.bad.",
+   "snapshot_old": "The last snapshot is {} days old. Keep a new one outside this machine.",
+   "snapshot_none": "No snapshot was saved from here yet. Keep one outside this machine: if it is lost, the snapshot brings everything back.",
+   "snapshot_later": "Remind me in 7 days",
+   "draft_back": "Your request from before the page reloaded.",
+   "draft_left": "Your request from before the page reloaded. Not kept, as they may be secrets: {}. Fill them in again.",
+   "edit_when": "Times and client",
+   "edit_what": "Image, command and environment",
+   "edit_repeat_title": "Change its times, client, image, command, limits or environment",
+   "confirm_pause_repeat": "Pause {}?\n\nIt starts no new run meanwhile. One that is running finishes.",
+   "confirm_resume_repeat": "Resume {}?",
+   "repeat_paused": "{} is paused.",
+   "repeat_paused_until": "{} is paused until {}, then resumes by itself.",
+   "repeat_resumed": "{} runs again."
   },
   "web": {
    "back": "← Monitor",
@@ -1067,7 +1089,9 @@
     "/api/web/shares/revoke-server": "Revoked a server's client links",
     "/api/web/shares/rotate": "Rotated a client's link",
     "/api/web/agents/revoke": "Revoked an agent's key",
-    "/api/web/agents/rotate": "Rotated an agent's key"
+    "/api/web/agents/rotate": "Rotated an agent's key",
+    "/api/web/alerts": "Changed the notices",
+    "/api/web/alerts/test": "Sent a test notice"
    },
    "a_agent": "Browser",
    "empty": "Nothing yet.",
@@ -1179,7 +1203,19 @@
    "link_agent_label": "AI of {}",
    "confirm_link_agent": "Make a key for the AI agent of {}? It reaches this client's jobs only and may do what the link allows now or later: {}. It ends with the link.",
    "agent_connect_note": "Does the agent ask you to sign in instead of asking for a key (ChatGPT)? Give it the address only: the page that opens asks for this key.",
-   "agent_apps": "Connected: {}"
+   "agent_apps": "Connected: {}",
+   "access_actions": "Actions only (hides visits and lookups)",
+   "alerts": "Notices outside the panel",
+   "alerts_lead": "The panel sends a message to an address of yours, such as an n8n webhook that passes it on to WhatsApp or e-mail: a server that has not answered for 3 minutes, a disk running out, a repeat that keeps failing, a pause forgotten for a day, and when each is over. Only names and the reason go.",
+   "alerts_url": "Address that receives the notices",
+   "alerts_save": "Save and test",
+   "alerts_test": "Send a test",
+   "alerts_turn_off": "Turn off",
+   "alerts_is_off": "Off.",
+   "alerts_on": "On, to {}. Last one taken: {}.",
+   "alerts_failed": "{} did not take the notice of {}. The panel tries again every minute.",
+   "alerts_tested": "Test sent: see if it arrived.",
+   "confirm_alerts_off": "Turn the notices off? The address is forgotten."
   },
   "view": {
    "jobs": "Running jobs",
@@ -1263,7 +1299,8 @@
    "enter": "Sign in",
    "wrong": "Wrong credential.",
    "wait": "Too many wrong attempts from this address: wait {} min.",
-   "plain": "This page is not on HTTPS: the browser does not keep the session's cookie and the sign-in will not hold. Open it by your proxy's name (https://...)."
+   "plain": "This page is not on HTTPS: the browser does not keep the session's cookie and the sign-in will not hold. Open it by your proxy's name (https://...).",
+   "keeps": "It stays the same when the panel is updated: let the browser save it. Lost it? Make a new one with the same command."
   },
   "secrets": {
    "back": "← Monitor",
@@ -1404,7 +1441,11 @@
    "theme_title": "Tema: {} (clique para mudar; fica neste navegador)",
    "lang_other": "EN",
    "lang_title": "English (fica neste navegador)",
-   "unknown": "Consulte o estado do servidor antes de tentar de novo."
+   "unknown": "Consulte o estado do servidor antes de tentar de novo.",
+   "for_1h": "Por 1 hora",
+   "for_4h": "Por 4 horas",
+   "until_tomorrow": "Até amanhã às 7h",
+   "until_resume": "Até alguém retomar"
   },
   "monitor": {
    "add": "+ Adicionar servidor",
@@ -2157,7 +2198,7 @@
    "repeat_removed_only": "Repetição removida. O fim da execução ainda não foi confirmado; atualize antes de tentar de novo.",
    "repeat_unknown": "Resultado do cancelamento desconhecido. Consulte o estado do servidor antes de tentar de novo.",
    "env_check_read": "Consultar resultado novamente",
-   "repeat_edit": "Corrigir repetição",
+   "repeat_edit": "Editar repetição",
    "repeat_edit_help": "Mude esta repetição sem pará-la: id, histórico e estatísticas ficam, e só vai o que você mudar. Um valor guardado em Valores aparece como {{kv.NOME}}; um que aparece por extenso foi digitado assim, ou mudou em Valores depois. O comando e o callback não aparecem: só Substituir ou Remover os muda.",
    "repeat_edit_help_old": "Este servidor é anterior à 0.3.11 e só dá os nomes das variáveis: atualize-o para ver os valores. Corrija o pedido e o ambiente desta repetição sem pará-la: o ID, o histórico e as estatísticas continuam. Campos deixados como estão são mantidos. Valores do ambiente, o comando e o callback nunca são exibidos: Manter preserva; só Substituir ou Remover muda. Texto usa as quebras de linha do navegador; ative String JSON para preservar escapes como \\r\\n.",
    "repeat_env_add": "Adicionar variável",
@@ -2362,8 +2403,6 @@
    "sort_by": "Ordenar por",
    "kv_name": "Nome do valor",
    "kv_value": "Valor (não é mostrado de novo)",
-   "fix_repeat": "Corrigir",
-   "fix_repeat_title": "Mudar imagem, comando, limites ou ambiente, na próxima execução ou agora",
    "repeat_req_title": "Pedido",
    "repeat_req_image": "Imagem",
    "repeat_req_timeout": "Tempo limite (s)",
@@ -2386,7 +2425,27 @@
    "repeat_run_started": "Revisão {} salva: nada estava rodando; a repetição sobe com o pedido novo na próxima vaga livre.",
    "repeat_run_paused": "Revisão {} salva: a repetição está pausada e continua assim; a próxima execução lê o pedido novo.",
    "repeat_run_not_stopped": "Revisão {} salva, mas a execução atual não foi parada: cancele-a nas tarefas rodando se ela precisa terminar agora.",
-   "repeat_saved_unknown_run": "Revisão {} salva. Uma leitura não diz se a execução atual foi parada: confira as tarefas rodando."
+   "repeat_saved_unknown_run": "Revisão {} salva. Uma leitura não diz se a execução atual foi parada: confira as tarefas rodando.",
+   "draining_until": "Pausado até {}",
+   "paused_until_ok": "{} está pausado até {} e volta sozinho.",
+   "copy_command": "Copiar comando",
+   "understood": "Entendi",
+   "recovered_copy": "A lista de servidores estava estragada em {}. O monitor abriu com a cópia de {}: confira o que mudou depois dela. O arquivo estragado ficou guardado como monitor.json.bad.",
+   "recovered_empty": "A lista de servidores estava estragada em {} e não havia cópia: abriu vazia. Restaure um snapshot. O arquivo estragado ficou guardado como monitor.json.bad.",
+   "recovered_links": "O arquivo dos links de clientes estava estragado em {}: os links pararam de funcionar. Crie outros em Links de clientes. O arquivo estragado ficou guardado como web-shares.json.bad.",
+   "snapshot_old": "O último snapshot tem {} dias. Guarde um novo fora desta máquina.",
+   "snapshot_none": "Nenhum snapshot foi salvo por aqui ainda. Guarde um fora desta máquina: se ela se perder, ele traz tudo de volta.",
+   "snapshot_later": "Lembrar em 7 dias",
+   "draft_back": "O pedido de antes de a página recarregar.",
+   "draft_left": "O pedido de antes de a página recarregar. Não foram guardados, por poderem ser segredos: {}. Preencha de novo.",
+   "edit_when": "Horário e cliente",
+   "edit_what": "Imagem, comando e variáveis",
+   "edit_repeat_title": "Mudar horário, cliente, imagem, comando, limites ou variáveis",
+   "confirm_pause_repeat": "Pausar {}?\n\nEla não inicia execuções enquanto isso. A que estiver rodando termina.",
+   "confirm_resume_repeat": "Retomar {}?",
+   "repeat_paused": "{} está pausada.",
+   "repeat_paused_until": "{} está pausada até {} e volta sozinha.",
+   "repeat_resumed": "{} voltou a rodar."
   },
   "web": {
    "back": "← Monitor",
@@ -2459,7 +2518,9 @@
     "/api/web/shares/revoke-server": "Revogou os links de um servidor",
     "/api/web/shares/rotate": "Girou um link de cliente",
     "/api/web/agents/revoke": "Revogou a chave de um agente",
-    "/api/web/agents/rotate": "Girou a chave de um agente"
+    "/api/web/agents/rotate": "Girou a chave de um agente",
+    "/api/web/alerts": "Mudou os avisos",
+    "/api/web/alerts/test": "Enviou um aviso de teste"
    },
    "a_agent": "Navegador",
    "empty": "Nada ainda.",
@@ -2571,7 +2632,19 @@
    "link_agent_label": "IA de {}",
    "confirm_link_agent": "Criar uma chave para o agente de IA de {}? Ela alcança só as tarefas deste cliente e pode o que o link permitir, agora ou depois: {}. Ela acaba junto com o link.",
    "agent_connect_note": "O agente pede para você entrar, em vez de pedir uma chave (ChatGPT)? Dê a ele só o endereço: a página que abre pede esta chave.",
-   "agent_apps": "Conectado: {}"
+   "agent_apps": "Conectado: {}",
+   "access_actions": "Só ações (esconde visitas e consultas)",
+   "alerts": "Avisos fora do painel",
+   "alerts_lead": "O painel manda uma mensagem para um endereço seu, como um webhook do n8n que repassa ao WhatsApp ou e-mail: servidor sem responder há 3 minutos, disco acabando, repetição que falha seguido, pausa esquecida há um dia, e quando cada um volta ao normal. Vão só nomes e o motivo.",
+   "alerts_url": "Endereço que recebe os avisos",
+   "alerts_save": "Salvar e testar",
+   "alerts_test": "Enviar um teste",
+   "alerts_turn_off": "Desligar",
+   "alerts_is_off": "Desligado.",
+   "alerts_on": "Ligado, para {}. Último recebido: {}.",
+   "alerts_failed": "{} não recebeu o aviso de {}. O painel tenta de novo a cada minuto.",
+   "alerts_tested": "Teste enviado: veja se chegou.",
+   "confirm_alerts_off": "Desligar os avisos? O endereço é esquecido."
   },
   "view": {
    "jobs": "Tarefas em execução",
@@ -2655,7 +2728,8 @@
    "enter": "Entrar",
    "wrong": "Credencial errada.",
    "wait": "Muitas tentativas erradas deste endereço: espere {} min.",
-   "plain": "Esta página não está em HTTPS: o navegador não guarda o cookie da sessão e a entrada não fica. Abra pelo nome do seu proxy (https://...)."
+   "plain": "Esta página não está em HTTPS: o navegador não guarda o cookie da sessão e a entrada não fica. Abra pelo nome do seu proxy (https://...).",
+   "keeps": "Ela não muda quando o painel é atualizado: deixe o navegador salvar. Perdeu? Faça outra com o mesmo comando."
   },
   "secrets": {
    "back": "← Monitor",

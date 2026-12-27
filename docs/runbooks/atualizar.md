@@ -19,7 +19,9 @@ Os PCs reconectam sozinhos em segundos. Sem Docker: `sudo shutup-and-run upgrade
 
 ## 2. Painel web e monitor
 
-Painel: na pasta dele, troque a versão em `image:` e rode `docker compose up -d`. Os dados ficam no volume.
+Painel: o aviso no topo da página tem o comando pronto. Copie e rode na pasta do `compose.yml` dele. À mão é o mesmo: troque a versão em `image:` e rode `docker compose pull && docker compose up -d`. Os dados ficam no volume.
+
+**A credencial continua a mesma.** Não rode o `web-credential` depois de atualizar: ele cria outra e desconecta todo mundo. A partir da 0.4.8 você nem precisa entrar de novo; ao vir de uma versão anterior, entre uma vez com a credencial de sempre.
 
 Monitor no seu PC Windows: rode a linha de instalação de novo.
 

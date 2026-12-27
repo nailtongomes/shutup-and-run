@@ -15,7 +15,7 @@
 | Restaurei o snapshot errado | Sim, por 30 dias | [Recuperar](#recuperar), na cópia de logo antes |
 | Parei uma repetição que enviei por este monitor | Sim, por 30 dias | [Criar de novo](#parei-uma-repetição) |
 | Parei uma repetição que o n8n ou outra pessoa enviou | Só por quem enviou | [Pedir de novo](#parei-uma-repetição) |
-| Pausei um servidor | Sim | **Retomar servidor**. O que o n8n enviou durante a pausa foi recusado: envie de novo |
+| Pausei um servidor | Sim | **Retomar servidor**; com hora marcada, ele volta sozinho. O que o n8n enviou durante a pausa foi recusado: envie de novo |
 | Cancelei uma tarefa | Não | [Confira antes de rodar de novo](#cancelei-uma-tarefa) |
 | Reiniciei uma máquina | Não | O que rodava foi interrompido. As repetições voltam sozinhas; as outras, trate como canceladas |
 | Baixei um script por cima de outro | Sim, uma versão | **Scripts**, **Desfazer** |
@@ -23,7 +23,7 @@
 | Revoguei a chave de uma IA | Não | Crie outra e troque na IA |
 | Perdi a credencial do painel | Não | [Faça outra](copia-e-segredos.md#a-credencial-do-painel-web), na máquina dele |
 | Pus uma senha no GitHub | Não | Troque a senha **agora**. Apagar o arquivo não adianta |
-| O painel ou o monitor não abre | Quase sempre | [A lista estragou](#o-monitor-não-abre) |
+| O painel ou o monitor não abre | Quase sempre | [O monitor não abre](#o-monitor-não-abre) |
 
 ## Recuperar
 
@@ -52,7 +52,9 @@ Não rode de novo antes de saber até onde ela foi. Veja o **Log** e, se ela ent
 
 ## O monitor não abre
 
-Se o erro é `MONITOR_FILE_INVALID`, a lista (`monitor.json`) estragou. As cópias ficam ao lado dela, na pasta `copies`.
+Desde a 0.4.8, se a lista (`monitor.json`) estraga, ele abre sozinho com a cópia mais nova e avisa no topo de quando ela é. Confira o que mudou depois dessa hora. A lista estragada fica guardada como `monitor.json.bad`. Se o arquivo dos links de clientes estragar, os links param: crie outros.
+
+Se mesmo assim não abre e o erro é `MONITOR_FILE_INVALID`, a lista está inteira, mas foi editada à mão ou é de uma versão mais nova. Primeiro, atualize. Se não resolver, as cópias ficam ao lado dela, na pasta `copies`:
 
 1. Pare o monitor.
 2. **Renomeie** o `monitor.json`, não apague. No PC ele fica em `%LOCALAPPDATA%\shutup-and-run` (Windows) ou `~/.config/shutup-and-run`.

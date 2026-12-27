@@ -17,6 +17,7 @@ Cada página tem a mesma forma: quando usar, os passos, como conferir e o que fa
 | Resolver um servidor que não responde ou recusa tarefas | [Servidor com problema](servidor-com-problema.md) |
 | Atualizar servidores, relay, painel e PCs | [Atualizar tudo](atualizar.md) |
 | Abrir o monitor de qualquer lugar e dar um link ao cliente | [Painel web e link do cliente](painel-web.md) |
+| Ser avisado quando um servidor cai ou um robô falha | [Avisos fora do painel](painel-web.md#receber-avisos-no-whatsapp-ou-no-e-mail) |
 | Sair com o IP da casa do cliente | [Internet de um cliente](internet-do-cliente.md) |
 | Rodar tarefas no PC que um cliente usa | [PC de um cliente](pc-do-cliente.md) |
 | Guardar uma cópia, trocar de máquina ou trocar um token | [Cópia e troca de segredos](copia-e-segredos.md) |

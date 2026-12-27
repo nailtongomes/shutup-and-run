@@ -6,7 +6,7 @@ import { $, ask, esc, every, fill, fmt, notify, onUnauthorized, request, store, 
 
 const T = texts("beats");
 fill(T);
-onUnauthorized(() => location.assign("/login"));
+onUnauthorized(() => location.assign("/login?to=/beats"));
 
 let data = null;
 

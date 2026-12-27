@@ -24,7 +24,7 @@
 //! server's ban (`auth_failures`); a `403` (this PC is banned) stops it too.
 
 pub(crate) mod automation;
-mod copies;
+pub(crate) mod copies;
 mod env_check;
 mod push;
 mod relays;
@@ -1102,7 +1102,7 @@ impl Monitor {
     ) -> Result<Arc<Monitor>, String> {
         Ok(Arc::new(Monitor {
             dir: dir.to_path_buf(),
-            book: Mutex::new(read_book(dir)?),
+            book: Mutex::new(copies::open_book(dir)?),
             seen: Mutex::new(HashMap::new()),
             relays_seen: Mutex::new(HashMap::new()),
             wake: tokio::sync::Notify::new(),
@@ -1316,6 +1316,21 @@ impl Monitor {
         (observe.findings().to_vec(), observe.base())
     }
 
+    /// What the monitor does by itself, each part started again when it
+    /// breaks, and the process ended when it cannot go on (`src/alive.rs`).
+    pub(crate) fn start(self: &Arc<Self>, log: &crate::wsl::Logger) {
+        let log = log.clone();
+        crate::alive::guard(move |text| log.raw(&format!("monitor: {text}")));
+        let monitor = self.clone();
+        crate::alive::keep("readings", move || monitor.clone().run());
+        let monitor = self.clone();
+        crate::alive::keep("releases", move || monitor.clone().watch_releases());
+        let monitor = self.clone();
+        crate::alive::keep("copies", move || monitor.clone().keep_copies());
+        let monitor = self.clone();
+        crate::alive::keep("updates", move || monitor.clone().run_rollout());
+    }
+
     pub async fn run(self: Arc<Self>) {
         loop {
             self.poll_all().await;
@@ -1349,6 +1364,8 @@ impl Monitor {
     fn state(&self, lang: crate::hints::Lang) -> Value {
         let mut state = self.state_core(lang);
         state["observe"] = self.observation(lang);
+        state["recovered"] = self.recovered();
+        state["snapshot"] = snapshot::reminder(self);
         state["operations"] = automation::summary(&state);
         for server in state["servers"].as_array_mut().into_iter().flatten() {
             if let Some(name) = server["name"].as_str() {
@@ -1454,6 +1471,13 @@ impl Monitor {
         self.state_core(crate::hints::Lang::En)
     }
 
+    /// The same with what the repeats ask for, for the panel's notices.
+    pub(crate) fn alert_state(&self) -> Value {
+        let mut state = self.analysis_state();
+        state["operations"] = automation::summary(&state);
+        state
+    }
+
     pub(crate) fn is_web(&self) -> bool {
         self.web.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -1546,6 +1570,15 @@ impl Monitor {
         let s = seen.entry(name.to_string()).or_default();
         s.health = Some(health);
         s.repeats = Some(repeats);
+    }
+
+    /// A server that does not answer since `since`, for a test.
+    #[cfg(test)]
+    pub(crate) fn set_down(&self, name: &str, since: i64) {
+        let mut seen = self.seen.lock().expect("seen");
+        let s = seen.entry(name.to_string()).or_default();
+        s.code = Some(UNREACHABLE);
+        s.failing_since = Some(since);
     }
 
     /// A burst as if it had been pushed, for a test.
@@ -2920,6 +2953,9 @@ struct ImageForm {
 struct DrainForm {
     name: String,
     draining: bool,
+    /// 0.4.8: the server resumes by itself after this many seconds.
+    #[serde(default)]
+    for_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -3314,12 +3350,16 @@ async fn upgrade_server(
 
 /// `POST /v1/drain`: pause new jobs, or take them again. Running ones finish.
 async fn set_drain(State(monitor): State<Arc<Monitor>>, Json(form): Json<DrainForm>) -> Response {
+    let mut body = json!({"draining": form.draining});
+    if let Some(secs) = form.for_secs {
+        body["for_secs"] = json!(secs);
+    }
     relay(
         &monitor,
         &form.name,
         reqwest::Method::POST,
         "/v1/drain",
-        Some(json!({"draining": form.draining})),
+        Some(body),
     )
     .await
 }
@@ -3445,10 +3485,7 @@ pub async fn serve(dir: &Path, port: u16, background: bool) -> Result<ExitCode, 
             "monitor: the screen's listener did not start: {e}"
         )),
     }
-    tokio::spawn(monitor.clone().run());
-    tokio::spawn(monitor.clone().watch_releases());
-    tokio::spawn(monitor.clone().keep_copies());
-    tokio::spawn(monitor.clone().run_rollout());
+    monitor.start(&log);
     axum::serve(
         listener,
         router(monitor).into_make_service_with_connect_info::<SocketAddr>(),

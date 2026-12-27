@@ -218,7 +218,10 @@ pub(crate) fn spawn(reach: Reach, api: axum::Router) {
     });
     tracing::info!(relay = %reach.relay, id = %reach.id, url = %reach.url(), "reached through the relay");
     for _ in 0..IDLE {
-        tokio::spawn(slot(reach.clone(), state.clone(), taken.clone()));
+        let (reach, state, taken) = (reach.clone(), state.clone(), taken.clone());
+        crate::alive::keep("a connection to the relay", move || {
+            slot(reach.clone(), state.clone(), taken.clone())
+        });
     }
 }
 

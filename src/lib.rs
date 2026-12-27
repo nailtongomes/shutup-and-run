@@ -1,6 +1,7 @@
 //! shutup-and-run starts allowlisted containers on a single machine, up to a slot
 //! limit read from Docker itself.
 
+pub mod alive;
 pub mod allowlist;
 pub mod analysis;
 pub mod android;

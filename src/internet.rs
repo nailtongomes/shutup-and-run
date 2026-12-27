@@ -494,7 +494,10 @@ pub(crate) fn spawn_links(
     opts: Opts,
 ) {
     for _ in 0..IDLE_CONNECTIONS {
-        tokio::spawn(slot(settings.clone(), hold.clone(), shared.clone(), opts));
+        let (settings, hold, shared) = (settings.clone(), hold.clone(), shared.clone());
+        crate::alive::keep("a connection to the relay", move || {
+            slot(settings.clone(), hold.clone(), shared.clone(), opts)
+        });
     }
     tokio::spawn(tell_waits(settings, hold, shared, opts));
 }
@@ -1111,6 +1114,8 @@ pub async fn serve(dir: &Path, background: bool) -> Result<ExitCode, String> {
         first.relay,
         first.id
     ));
+    let ending = log.clone();
+    crate::alive::guard(move |text| ending.raw(&format!("internet: {text}")));
     let worker_status = worker_status_path();
     let now = crate::status::now_unix();
     // The totals, and the day's, go on from where the last run left them.
