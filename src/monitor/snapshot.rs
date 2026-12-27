@@ -278,25 +278,33 @@ pub(super) fn shared_book(book: &Book, name: &str) -> Option<Book> {
     })
 }
 
-/// The snapshot to keep and to restore on another PC: the servers, their
-/// tokens, the values, the templates and the page's preferences. The one
-/// way a token leaves `monitor.json`.
 /// When the last whole snapshot was saved from here (0.4.8).
 const SAVED_FILE: &str = "snapshot-saved.json";
 /// One older than this no longer has what changed since.
 const SAVED_DAYS: i64 = 15;
 
 /// `at` of the last snapshot and whether the page reminds of a new one: a
-/// machine that is lost takes its copies with it.
+/// machine that is lost takes its copies with it. Where none was saved yet the
+/// days count from the first look, so a new monitor does not begin with it.
 pub(super) fn reminder(monitor: &Monitor) -> Value {
     let kept = std::fs::read(monitor.dir.join(SAVED_FILE)).ok();
     let kept = kept.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    let at = kept.and_then(|v| v["at"].as_i64());
-    let old = at.is_none_or(|at| crate::status::now_unix() - at > SAVED_DAYS * 86_400);
+    let now = crate::status::now_unix();
+    let time = |key: &str| kept.as_ref().and_then(|v| v[key].as_i64());
+    let at = time("at");
+    let from = at.or(time("since")).unwrap_or_else(|| {
+        let first = json!({"since": now}).to_string();
+        let _ = write_private(&monitor.dir, SAVED_FILE, &first);
+        now
+    });
+    let old = now - from > SAVED_DAYS * 86_400;
     let any = !monitor.book.lock().expect("book").servers.is_empty();
     json!({"at": at, "due": any && old})
 }
 
+/// The snapshot to keep and to restore on another PC: the servers, their
+/// tokens, the values, the templates and the page's preferences. The one
+/// way a token leaves `monitor.json`.
 pub(super) async fn export(
     State(monitor): State<Arc<Monitor>>,
     form: Option<Json<ExportForm>>,

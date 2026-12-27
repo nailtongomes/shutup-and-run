@@ -1066,6 +1066,39 @@ fn the_list_is_written_mode_600_and_a_damaged_one_is_not_read_as_empty() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The snapshot's reminder (0.4.8): never on a new monitor, and gone once one
+/// is saved.
+#[test]
+fn an_old_snapshot_is_reminded_and_a_new_monitor_is_let_be() {
+    let dir = temp_dir("reminder");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(FILE),
+        json!({"servers": [{"name": "s1", "url": "https://203.0.113.10:8787",
+            "token": "TOKEN-ONE-0123456789", "fingerprint": "AA".repeat(32)}]})
+        .to_string(),
+    )
+    .unwrap();
+    let monitor = Monitor::open(&dir, None).unwrap();
+    let now = crate::status::now_unix();
+    let saved = dir.join("snapshot-saved.json");
+    let due = |kept: Value| {
+        std::fs::write(&saved, kept.to_string()).unwrap();
+        snapshot::reminder(&monitor)["due"] == true
+    };
+    assert_eq!(
+        snapshot::reminder(&monitor),
+        json!({"at": null, "due": false})
+    );
+    assert!(saved.exists());
+    assert!(due(json!({"since": now - 16 * 86_400})));
+    assert!(due(json!({"at": now - 16 * 86_400})));
+    assert!(!due(
+        json!({"at": now - 86_400, "since": now - 90 * 86_400})
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A list left in pieces does not keep the monitor from opening (0.4.8).
 #[test]
 fn a_damaged_list_opens_from_the_newest_copy_and_says_so() {

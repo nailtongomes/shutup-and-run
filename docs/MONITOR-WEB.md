@@ -317,7 +317,7 @@ It guards against a mistake, not against a person: whoever holds the credential,
 
 - **A process that got stuck ends itself**, so that Docker, systemd or the Windows task starts it again: when nothing in it moves for three minutes, or when a part of it broke in a way that leaves every answer an error. A background loop that breaks is started again alone. Jobs in containers go on; on a Windows server, the scripts running then end as `interrupted`.
 - **A damaged file does not keep it from opening.** A `monitor.json` cut short, by a full disk for instance, is put aside as `monitor.json.bad` and the newest copy of **Recover** that reads takes its place; the page says so, and from when the copy is. Without a copy it opens empty. A damaged `web-shares.json` opens with no client link: make them again. A file that is whole and that this version does not accept is still refused (`MONITOR_FILE_INVALID`), and left alone.
-- **It says when the last snapshot is over 15 days old**, or was never saved, while there are servers. **Remind me in 7 days** holds it.
+- **It says when the last snapshot is over 15 days old**, while there are servers; where none was saved yet, 15 days after it first opened. **Remind me in 7 days** holds it.
 
 ### Notices outside the panel (0.4.8)
 
