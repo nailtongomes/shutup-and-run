@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A made-up Windows server with a desktop (0.3.12), for desktop.cjs: the
-answers of a server of scripts/monitor-scene.py, and a VNC server behind
-/v1/desktop/websockify with no password, 400x300, that keeps what it is sent.
+answers of a server of scripts/monitor-scene.py, a VNC server behind
+/v1/desktop/websockify with no password, 400x300, that keeps what it is sent,
+and a folder of results with one file (0.4.6).
 
     fake-desktop.py PORT SCENE_PORT TOKEN
 
@@ -13,6 +14,7 @@ import http.server
 import json
 import struct
 import sys
+import urllib.parse
 import urllib.request
 
 PORT, SCENE, TOKEN = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
@@ -23,6 +25,7 @@ OWN_USE = {"service": {"memory_bytes": 12 << 20, "cpu_cores": 0.01}, "remote": {
            "screens_open": 0, "last_screen": {"ended_at": 1, "secs": 100, "memory_bytes": 40 << 20, "cpu_cores": 0.31,
                                               "cpu_cores_peak": 0.62, "sent_bytes": 100 * (80 << 10)}}
 STATE = ["ready"]
+REPORT, CONTENT = "acme/relatório março.csv", b"a;b\n1;2\n"
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
@@ -118,6 +121,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(b"{}")
         if self.headers.get("Authorization") != f"Bearer {TOKEN}":
             return self.send_error(401)
+        if self.path == "/v1/outputs":
+            return self.answer(json.dumps({"folder": "C:/robos/saida", "skipped": 0, "truncated": False,
+                                           "files": [{"name": REPORT, "bytes": len(CONTENT), "modified_at": 1798000000}]}).encode())
+        if self.path == "/v1/outputs/file?" + urllib.parse.urlencode({"name": REPORT}):
+            return self.answer(CONTENT)
         if self.path == "/v1/desktop":
             return self.answer(b'{"desktop":"ready"}')
         if self.path == "/v1/desktop/websockify":
@@ -137,7 +145,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except urllib.error.HTTPError as e:
             return self.send_error(e.code)
         if self.path == "/health":
-            data = json.dumps({**json.loads(data), "desktop": True, "desktop_state": STATE[0],
+            data = json.dumps({**json.loads(data), "desktop": True, "desktop_state": STATE[0], "local_outputs": True,
                                "own_use": OWN_USE}).encode()
         self.send_response(200)
         self.send_header("Content-Type", kind)

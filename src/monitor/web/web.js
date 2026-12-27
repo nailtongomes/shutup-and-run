@@ -93,7 +93,7 @@ $("analysis-on-btn").addEventListener("click", () => analysis({ on: true }));
 
 // AI agents (0.3.10): a key each for /mcp, shown once.
 let agentKeys = [];
-const ACTS = ["print", "screen", "advance", "rerun", "cancel"];
+const ACTS = ["print", "screen", "files", "advance", "rerun", "cancel", "pause"];
 let agentFor = "";
 function showKey(d) {
   // A client's: with the words to send them.

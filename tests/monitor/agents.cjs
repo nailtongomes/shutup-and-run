@@ -60,11 +60,11 @@ async function check(browser, lang, width) {
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
     `claude mcp add --transport http shutup-and-run ${URL}/mcp --header "Authorization: Bearer ${first}"`);
   assert(await page.locator('#agents').textContent().then(t => t.includes(label)), 'the name as typed, not as HTML');
-  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs', 'screenshot']);
+  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs', 'coming_up', 'screenshot']);
   // The screenshot is ticked from the start (0.4.5): taken off, its tool goes.
   await page.locator('[data-agent-can="print"]').uncheck();
-  for (let i = 0; i < 50 && (await names(first)).length > 3; i++) await page.waitForTimeout(100);
-  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs']);
+  for (let i = 0; i < 50 && (await names(first)).length > 4; i++) await page.waitForTimeout(100);
+  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs', 'coming_up']);
   assert(await page.locator('[data-agent-new="print"]').isChecked(), 'ticked again for the next key');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
 
@@ -73,10 +73,10 @@ async function check(browser, lang, width) {
   await tick.click();
   await page.locator('dialog.ask button[type=button]').first().click();
   await page.waitForFunction(() => !document.querySelector('[data-agent-can="logs"]').checked);
-  assert.equal((await names(first)).length, 3);
+  assert.equal((await names(first)).length, 4);
   await tick.click();
   await page.locator('dialog.ask button[type=submit]').click();
-  for (let i = 0; i < 50 && (await names(first)).length < 4; i++) await page.waitForTimeout(100);
+  for (let i = 0; i < 50 && (await names(first)).length < 5; i++) await page.waitForTimeout(100);
   assert.equal((await names(first)).at(-1), 'job_log');
 
   // What an agent reads is what the page shows.
@@ -97,7 +97,14 @@ async function check(browser, lang, width) {
   await page.locator('[data-agent-can="cancel"]').click();
   await page.locator('dialog.ask button[type=submit]').click();
   for (let i = 0; i < 50 && !(await names(first)).includes('cancel_job'); i++) await page.waitForTimeout(100);
-  assert.deepEqual((await names(first)).slice(3), ['job_log', 'start_early', 'cancel_job']);
+  assert.deepEqual((await names(first)).slice(4), ['job_log', 'start_early', 'cancel_job']);
+  // Pause (0.4.6) asks first too, and what comes next needs no tick.
+  await page.locator('[data-agent-can="pause"]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  for (let i = 0; i < 50 && !(await names(first)).includes('pause_server'); i++) await page.waitForTimeout(100);
+  assert.deepEqual((await names(first)).slice(7), ['pause_server', 'resume_server']);
+  const next = await tool(first, 'coming_up', {hours:168});
+  assert(next.starting.length > 0 && next.servers_not_read.length === 0, JSON.stringify(next));
   const early = await mcp(first, 'tools/call', {name:'cancel_job', arguments:{id:'no-such-job'}});
   assert.equal(early.body.result.isError, true);
 

@@ -158,9 +158,10 @@ The analysis link is a JSON you paste, with pseudonyms. An agent connected to `h
 | `fleet_status` | Every server: does it answer, slots, the jobs running, what failed in the last hour, what needs attention, each with a next step. |
 | `server_status` | One server: memory, disk, load, slots, running jobs, repeats with their next start and failures, what Observation noticed; why its last update failed (0.3.15). |
 | `ended_jobs` | Jobs that ended in the last `hours` (24; up to 168), grouped by robot and by how they ended, with the newest ids. The newest 500 per server, asked at most once a minute; a server with more is named. |
+| `coming_up` | 0.4.6: the repeats that start in the next `hours` (12; up to 168) on every server, or on one, the soonest first; those running now or paused; the servers that are paused, and those not read. |
 | `job_log` | The last lines of one job (80; up to 200), running or ended. Only with the key's tick. |
 
-`fleet_status` and `ended_jobs` take `job_key_starts` (0.4.3), such as `Acme_`, for one client's work only. A repeat's run says its repeat's `job_key`.
+`fleet_status`, `ended_jobs` and `coming_up` take `job_key_starts` (0.4.3), such as `Acme_`, for one client's work only. A repeat's run says its repeat's `job_key`.
 
 - **What it never gets:** a server's or relay's address, a token, a stored value or its name, a job's env, command or callback, a `concurrency_key`, a repeat's note, a server's own error text, and the process and file names of a finding's detail (they stay on the page).
 - **What it does get goes to the AI's provider:** servers, robots, images and `job_key`s by their real names. If a `job_key` of yours holds a person's tax id or a client's name, it goes too: do not connect an agent, or change the key's form.
@@ -178,12 +179,15 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 | **run a request again** | `saved_requests`, `run_again` | Sends again, as it was, a request pushed from this monitor (by a job's id, the last 100 pushes) or saved on it (by name). |
 | **watch the screen** | `job_screen` | A link that opens a running job's screen, to watch only, until the job ends, and the monitor's address on that server for you to sign in and take control. Needs `MONITOR_SCREEN_URL`. |
 | **cancel** | `cancel_job` | Stops one running job. |
+| **pause and resume a server** (0.4.6) | `pause_server`, `resume_server` | As **Pause** and **Resume** on the page: a paused server starts nothing new and its running jobs go on. Your keys only. |
+| **send a file of a Windows server** (0.4.6) | `output_files`, `file_link` | [Below](#a-file-the-scripts-left-046). Your keys only. |
 
 - **It writes no request.** No tool takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
 - **A run again is a new job.** Its `job_key` gets the time at its end (`Acme_guides` becomes `Acme_guides-20261224-101010`), so the server does not answer with the job that already ran, and the client's link still shows it. What the first one filed or sent may be filed or sent twice: the tool says so to the agent. A job n8n pushed is not here to run again; save it as a request.
 - **The screen's link ends** with the job, when you end it on `/web` (**Watch links of one run**), or when the key loses the tick.
 - **Limits.** 30 actions an hour per key; the same request at most once a minute, so a call sent twice is one run.
-- **Never:** the values under Secrets, scripts, a server's files, control of a Windows desktop, restart, update or pause.
+- **A pause lasts until someone resumes it** (0.4.6). Meanwhile the server's repeats wait, and a job n8n or a script sends it is refused (`503`), not kept for later. While the monitor updates or restarts a server it pauses and resumes it by itself, and refuses an agent's pause.
+- **Never:** the values under Secrets, scripts, another folder of a server, control of a Windows desktop, restart or update.
 
 #### A screenshot (0.4.5)
 
@@ -196,6 +200,17 @@ To ask "send me a print of Robot 3" and see on your phone whether a window stopp
 - **It only looks**: no click and no key is sent, and whoever has the screen open stays. It takes about 2 seconds, and a screen of 1920x1080 is 8 MB from the server to the panel.
 - **Limits.** 30 an hour per key, counted apart from the actions. Each is in the access log (`mcp:screenshot:...`, `print_seen`).
 - **Not for a client's key**, whatever their link allows. **Not read:** a VNC server that asks for a password of its own in the job's image.
+
+#### A file the scripts left (0.4.6)
+
+To ask "send me the spreadsheet the robot made" and download it on your phone. Tick **send a file of a Windows server** on the key.
+
+- **Which files.** The ones of the folder that machine shares, which is off until [`local_outputs`](SERVER.md) is set there; a server without one says so. `output_files` gives the newest 40 by name, size and date, or those whose name has a text.
+- **You get a link**, `https://monitor.example.com/f/...`, with a button that downloads the file, once, within 10 minutes. The preview of a chat app does not use it up, and neither does a server that did not give the file (it did not answer, a program has the file open): try again. A download cut in the middle does: ask for another.
+- **The AI gets the names, not what is inside.** The names go to its provider: if they have a client's name or a tax id, so does it.
+- **The file goes through the panel and is kept nowhere on it.** It comes as it is on the server when you press the button, up to 100 MiB. The link ends when the key is revoked or loses the tick, when the panel restarts, and when that server's address or token changes.
+- **Whoever opens the link first gets the file.** Limits: 30 links an hour per key, counted apart. The access log has each link and each download (`mcp:file_link:...`, `file_taken`), without the file's name.
+- **Not for a client's key**, and only from a Windows server: a container's files go away with it.
 
 #### An agent that signs in: OAuth (0.4.3)
 

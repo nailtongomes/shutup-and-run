@@ -611,9 +611,14 @@ jobs:
             # What it takes, closed and open (0.4.2).
             python tests\windows-server\screen.py http://127.0.0.1:18787 $token 25
             if ($LASTEXITCODE -ne 0) { throw "the desktop was not measured: $LASTEXITCODE" }
-            # A screenshot as an agent asks for it (0.4.5), of the real TightVNC.
-            python tests\windows-server\print.py target\release\shutup-and-run.exe http://127.0.0.1:18787 $token (Join-Path $env:RUNNER_TEMP "desktop.png")
-            if ($LASTEXITCODE -ne 0) { throw "no screenshot of the desktop: $LASTEXITCODE" }
+            # A screenshot as an agent asks for it (0.4.5), of the real TightVNC;
+            # a file of the machine's folder, a pause and a resume (0.4.6).
+            $results = Join-Path $env:RUNNER_TEMP "saida dos robos"
+            New-Item -ItemType Directory -Force $results | Out-Null
+            $applied = (& $installed config set local_outputs $results --apply) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw "config set local_outputs exited ${LASTEXITCODE}: $applied" }
+            python tests\windows-server\print.py target\release\shutup-and-run.exe http://127.0.0.1:18787 $token (Join-Path $env:RUNNER_TEMP "desktop.png") $results
+            if ($LASTEXITCODE -ne 0) { throw "an agent's screenshot, file or pause failed: $LASTEXITCODE" }
             # Again: nothing changes.
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 again with the desktop exited $LASTEXITCODE" }

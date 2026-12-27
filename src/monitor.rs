@@ -2472,6 +2472,18 @@ impl Monitor {
         if !job_id_ok(id) {
             return 400;
         }
+        self.post_for(name, &format!("/v1/repeats/{id}/run"), None)
+            .await
+    }
+
+    /// `POST /v1/drain` on the server named `name` for an agent's key that
+    /// may pause (0.4.6), the page's Pause and Resume: its status only.
+    pub(crate) async fn drain(&self, name: &str, draining: bool) -> u16 {
+        let body = json!({"draining": draining});
+        self.post_for(name, "/v1/drain", Some(&body)).await
+    }
+
+    async fn post_for(&self, name: &str, path: &str, body: Option<&Value>) -> u16 {
         let Some(server) = self.server(name) else {
             return 404;
         };
@@ -2482,8 +2494,7 @@ impl Monitor {
         let Ok(client) = client(&server.url, &server.fingerprint, seen.clone()) else {
             return 502;
         };
-        let path = format!("/v1/repeats/{id}/run");
-        let answer = send(&client, &server, reqwest::Method::POST, &path, None, &seen).await;
+        let answer = send(&client, &server, reqwest::Method::POST, path, body, &seen).await;
         self.wake.notify_one();
         match answer {
             Ok((status, _, body)) => {
@@ -2493,7 +2504,7 @@ impl Monitor {
                     _ => None,
                 };
                 if let Some(code) = code {
-                    self.mark(&server.name, code, path);
+                    self.mark(&server.name, code, path.to_string());
                 }
                 status
             }
@@ -3174,74 +3185,80 @@ struct OutputForm {
 /// The longest one file may take through a relay.
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// `GET /v1/outputs/file`: one file, passed on as it arrives. It is kept
-/// nowhere here; a refusal is the JSON every other call answers.
+/// `GET /v1/outputs/file`: one file of a server, as the page asks for it.
 async fn output_file(
     State(monitor): State<Arc<Monitor>>,
     Json(form): Json<OutputForm>,
 ) -> Response {
-    let Some(server) = monitor.server(&form.name) else {
-        return refused(
-            StatusCode::NOT_FOUND,
-            format!("no server named {:?}", form.name),
-        );
-    };
-    if let Some(answer) = monitor.stopped(&server.name) {
-        return answer;
-    }
-    let mut url = reqwest::Url::parse("http://x/v1/outputs/file").expect("a fixed URL");
-    url.query_pairs_mut().append_pair("name", &form.file);
-    let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
-    let seen = Arc::new(Mutex::new(None));
-    let asked = match client(&server.url, &server.fingerprint, seen.clone()) {
-        Ok(client) => {
-            client
-                .get(format!("{}{path}", server.url))
-                .bearer_auth(&server.token)
-                .timeout(OUTPUT_TIMEOUT)
-                .send()
-                .await
+    monitor.output(&form.name, &form.file).await
+}
+
+impl Monitor {
+    /// One file of a server's folder of results, passed on as it arrives,
+    /// for the page and for an agent's link (0.4.6). It is kept nowhere
+    /// here; a refusal is the JSON every other call answers.
+    pub(crate) async fn output(&self, name: &str, file: &str) -> Response {
+        let Some(server) = self.server(name) else {
+            return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
+        };
+        if let Some(answer) = self.stopped(&server.name) {
+            return answer;
         }
-        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
-    };
-    let response = match asked {
-        Ok(response) if response.status() == StatusCode::OK => response,
-        // Refused, or not reached: said as any other call says it.
-        _ => {
-            return relay_server(&monitor, server, reqwest::Method::GET, &path, None).await;
-        }
-    };
-    let length = response.content_length();
-    // Never more than the server may give, whatever it says.
-    let left = Some(crate::outputs::MAX_BYTES);
-    let body = futures_util::stream::unfold((response, left), |(mut response, left)| async move {
-        let left = left?;
-        match response.chunk().await {
-            Ok(None) => None,
-            Ok(Some(chunk)) => Some(match left.checked_sub(chunk.len() as u64) {
-                Some(left) => (Ok(chunk), (response, Some(left))),
-                None => {
-                    let over = std::io::Error::other("the file is over the limit");
-                    (Err(over), (response, None))
+        let mut url = reqwest::Url::parse("http://x/v1/outputs/file").expect("a fixed URL");
+        url.query_pairs_mut().append_pair("name", file);
+        let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+        let seen = Arc::new(Mutex::new(None));
+        let asked = match client(&server.url, &server.fingerprint, seen.clone()) {
+            Ok(client) => {
+                client
+                    .get(format!("{}{path}", server.url))
+                    .bearer_auth(&server.token)
+                    .timeout(OUTPUT_TIMEOUT)
+                    .send()
+                    .await
+            }
+            Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+        };
+        let response = match asked {
+            Ok(response) if response.status() == StatusCode::OK => response,
+            // Refused, or not reached: said as any other call says it.
+            _ => {
+                return relay_server(self, server, reqwest::Method::GET, &path, None).await;
+            }
+        };
+        let length = response.content_length();
+        // Never more than the server may give, whatever it says.
+        let left = Some(crate::outputs::MAX_BYTES);
+        let body =
+            futures_util::stream::unfold((response, left), |(mut response, left)| async move {
+                let left = left?;
+                match response.chunk().await {
+                    Ok(None) => None,
+                    Ok(Some(chunk)) => Some(match left.checked_sub(chunk.len() as u64) {
+                        Some(left) => (Ok(chunk), (response, Some(left))),
+                        None => {
+                            let over = std::io::Error::other("the file is over the limit");
+                            (Err(over), (response, None))
+                        }
+                    }),
+                    Err(e) => Some((Err(std::io::Error::other(e)), (response, None))),
                 }
-            }),
-            Err(e) => Some((Err(std::io::Error::other(e)), (response, None))),
+            });
+        let mut answer = Response::new(axum::body::Body::from_stream(body));
+        let headers = answer.headers_mut();
+        for (name, value) in [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_DISPOSITION, "attachment"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "no-store"),
+        ] {
+            headers.insert(name, axum::http::HeaderValue::from_static(value));
         }
-    });
-    let mut answer = Response::new(axum::body::Body::from_stream(body));
-    let headers = answer.headers_mut();
-    for (name, value) in [
-        (header::CONTENT_TYPE, "application/octet-stream"),
-        (header::CONTENT_DISPOSITION, "attachment"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::CACHE_CONTROL, "no-store"),
-    ] {
-        headers.insert(name, axum::http::HeaderValue::from_static(value));
+        if let Some(length) = length {
+            headers.insert(header::CONTENT_LENGTH, length.into());
+        }
+        answer
     }
-    if let Some(length) = length {
-        headers.insert(header::CONTENT_LENGTH, length.into());
-    }
-    answer
 }
 
 #[derive(Deserialize)]

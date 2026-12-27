@@ -1,7 +1,7 @@
 //! `/mcp`: the panel's readings for an AI agent, over the Model Context
 //! Protocol (0.3.10, approved by the owner): Claude, Claude Code, n8n.
 //!
-//! Four tools read; those that act are in `actions` (0.4.3), each with a
+//! Five tools read; those that act are in `actions` (0.4.3), each with a
 //! tick of its own on the key. An agent comes with a key of its own, made on
 //! `/web` and shown once (`web-agents.json` keeps its SHA-256), as
 //! `Authorization: Bearer`; never with a cookie, and the key opens nothing
@@ -34,6 +34,8 @@ const ENDED_CACHE: Duration = Duration::from_secs(60);
 /// Asked of each server; one before 0.2.67 takes no more.
 const ENDED_READ: usize = 500;
 const HOURS_MAX: i64 = 168;
+/// `coming_up`: a night ahead.
+const UP_HOURS: i64 = 12;
 const LINES_DEFAULT: usize = 80;
 const LINES_MAX: usize = 200;
 const LOG_BYTES: usize = 24 * 1024;
@@ -48,13 +50,17 @@ const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_SERVER: &str = "io.modelcontextprotocol/serverInfo";
 
 const INVALID_REQUEST: i64 = -32600;
-/// The tools that change something, or make a link to a screen or a picture.
-pub(super) const ACTS: [&str; 5] = [
+/// The tools that change something, or make a link to a screen, a picture or
+/// a file.
+pub(super) const ACTS: [&str; 8] = [
     "start_early",
     "run_again",
     "job_screen",
     "screenshot",
     "cancel_job",
+    "pause_server",
+    "resume_server",
+    "file_link",
 ];
 
 const NO_METHOD: i64 = -32601;
@@ -421,6 +427,8 @@ pub(super) async fn permissions(
                 ("screen", form.acts.screen),
                 ("print", form.acts.print),
                 ("cancel", form.acts.cancel),
+                ("pause", form.acts.pause),
+                ("files", form.acts.files),
             ]
             .iter()
             .filter(|(_, on)| *on)
@@ -636,6 +644,16 @@ fn tools(rights: &Rights) -> Vec<Value> {
                 KEY_START: starts,
             }, "additionalProperties": false},
         }),
+        json!({
+            "name": "coming_up",
+            "title": "What starts next",
+            "description": "The recurring jobs (repeats) that start in the next hours, on every server, the soonest first, and the ones running now: use it for what runs tonight, or before work on a machine.",
+            "inputSchema": {"type": "object", "properties": {
+                "hours": {"type": "integer", "minimum": 1, "maximum": HOURS_MAX, "default": UP_HOURS, "description": "How far ahead to look."},
+                "server": {"type": "string", "description": "One server's name; without it, every server."},
+                KEY_START: starts,
+            }, "additionalProperties": false},
+        }),
     ];
     if rights.logs {
         out.push(json!({
@@ -814,6 +832,14 @@ struct EndedArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct UpArgs {
+    hours: Option<i64>,
+    server: Option<String>,
+    job_key_starts: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LogArgs {
     server: String,
     id: String,
@@ -883,6 +909,19 @@ async fn call(
             Ok(a) => web.ended_jobs(&a, now).await.map(|v| (v, name.into())),
             Err(e) => Err(e),
         },
+        "coming_up" if owner => args::<UpArgs>(params).and_then(|a| {
+            let hours = a.hours.unwrap_or(UP_HOURS);
+            if !(1..=HOURS_MAX).contains(&hours) {
+                return Err(format!("hours is 1 to {HOURS_MAX}"));
+            }
+            let mut state = web.agent_state();
+            if let Some(asked) = &a.server {
+                let one = server_named(&state, asked)?.clone();
+                state["servers"] = json!([one]);
+            }
+            only_keys(&mut state, a.job_key_starts.as_deref());
+            Ok((coming_up(&state, hours, now), name.into()))
+        }),
         "job_log" if rights.logs => match &rights.share {
             None => match args::<LogArgs>(params) {
                 Ok(a) => web.agent_log(&a).await,
@@ -1311,6 +1350,70 @@ fn fleet(state: &Value, now: i64) -> Value {
         "failed_last_hour": failures,
         "running": jobs,
         "left_out": {"attention": attention_more, "repeats_with_problems": repeats_more, "failed_last_hour": failures_more, "running": jobs_more},
+    })
+}
+
+/// The repeats of every server by when they start. A server that did not
+/// say is named: its repeats are not among them.
+fn coming_up(state: &Value, hours: i64, now: i64) -> Value {
+    let (mut next, mut runs, mut held) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut paused, mut unread) = (Vec::new(), Vec::new());
+    let mut later = 0;
+    for s in state["servers"].as_array().into_iter().flatten() {
+        let word_of = state_word(s);
+        if word_of == "not_answering" || s["repeats_failed"] == true {
+            unread.push(s["name"].clone());
+            continue;
+        }
+        let stopped = s["health"]["draining"] == true;
+        if stopped {
+            paused.push(s["name"].clone());
+        }
+        for r in s["repeats"]["repeats"].as_array().into_iter().flatten() {
+            let mut row = json!({
+                "server": s["name"],
+                "id": word(&r["id"]),
+                "name": word(&r["label"]),
+                "job_key": word(&r["job_key"]),
+                "cron": word(&r["repeat"]["cron"]),
+                "every_secs": r["repeat"]["after_secs"].as_i64(),
+            });
+            match r["state"].as_str() {
+                Some("running" | "ended") => runs.push(row),
+                Some("paused") => held.push(row),
+                state => {
+                    let at = r["next_at"].as_i64().unwrap_or(i64::MAX);
+                    if at > now + hours * 3600 {
+                        later += 1;
+                        continue;
+                    }
+                    row["starts_at"] = time(&r["next_at"]);
+                    row["in_minutes"] = json!((at - now).max(0) / 60);
+                    if stopped {
+                        row["waits_for"] = json!("its server, which is paused");
+                    } else if state == Some("waiting") {
+                        row["waits_for"] = json!("a free slot");
+                    }
+                    next.push((at, row));
+                }
+            }
+        }
+    }
+    next.sort_by_key(|(at, _)| *at);
+    let (next, next_more) = few(next.into_iter().map(|(_, row)| row).collect());
+    let (runs, runs_more) = few(runs);
+    let (held, held_more) = few(held);
+    json!({
+        "now": crate::status::unix_to_iso(now),
+        "until": crate::status::unix_to_iso(now + hours * 3600),
+        "starting": next,
+        "running_now": runs,
+        "paused": held,
+        "after_that": later,
+        "servers_paused": paused,
+        "servers_not_read": unread,
+        "left_out": {"starting": next_more, "running_now": runs_more, "paused": held_more},
+        "note": "Each repeat is here once, at its next start: every_secs (seconds after a run ends) or cron (on its server's clock) says whether it starts again before `until`. Jobs sent from outside, by an orchestrator, are not known here before they start.",
     })
 }
 
