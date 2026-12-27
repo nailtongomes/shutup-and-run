@@ -149,7 +149,7 @@ async function check(browser, lang, width, sink) {
   const server = http.createServer((q, r) => { let b = ''; q.on('data', d => b += d).on('end', () => { sink.got.push(JSON.parse(b)); r.end('ok'); }); });
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   sink.url = `http://127.0.0.1:${server.address().port}/webhook/hook-secret`;
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(process.env.CHROMIUM ? {executablePath:process.env.CHROMIUM} : {});
   try {
     for (const [lang, width] of [['en', 1280], ['pt', 390]]) await check(browser, lang, width, sink);
     console.log('comfort: ok');
