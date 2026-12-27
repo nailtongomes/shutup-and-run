@@ -117,7 +117,7 @@ function renderRollout() {
 }
 
 async function rollout(names, text, restart = false) {
-  if (!(await ask({ text, details: names.length > 1 ? names.map(shownName).join("\n") : undefined, ok: restart ? T.restart_ok : T.rollout_ok, danger: restart }))) return;
+  if (!(await ask({ text, details: names.length > 1 ? names.map(shownName).join("\n") : undefined, ok: restart ? T.restart_ok : T.rollout_ok, danger: restart, typed: restart ? shownName(names[0]) : undefined }))) return;
   const r = await call("/api/rollout", { names, restart });
   if (r.ok) { flash(T.rollout_started); $("updates").scrollIntoView({ behavior: "smooth", block: "nearest" }); }
   else flash(r.data.error || `HTTP ${r.status}`, "bad");
@@ -755,7 +755,8 @@ function failingRepeat(repeat) {
 
 function repeatsCard(s) {
   const list = [...(s.repeats?.repeats || [])];
-  if (!list.length) return "";
+  const stopped = stoppedRepeats(s);
+  if (!list.length) return stopped && `<section class="card work-card" id="repeats-card"><h2>${esc(T.repeats_title)}</h2>${stopped}</section>`;
   list.sort((a, b) => Number(failingRepeat(b)) - Number(failingRepeat(a)));
   const turns = [s.repeats.yielding ? fmt(T.repeats_yielding, s.repeats.yielding) : "", s.repeats.lent ? fmt(T.repeats_lent, s.repeats.lent) : ""].filter(Boolean).join(" · ");
   const sched = s.repeats.scheduled || 0;
@@ -766,7 +767,6 @@ function repeatsCard(s) {
     </div><ul class="work-list">`;
   for (const r of list) {
     const id = esc(r.id);
-    const key = esc(r.job_key ?? r.image ?? "");
     const status = T.repeat_states?.[r.state] || r.state;
     const failed = failingRepeat(r) && !s.health.draining && !s.health.upgrading && !s.repeats_failed && !s.code && !stale(s);
     // Its next start as a time; one already due is said by its state.
@@ -789,10 +789,10 @@ function repeatsCard(s) {
         ${r.stats ? `<button type="button" data-manage="${id}">${esc(T.edit)}</button>` : ""}
         ${r.revision !== undefined ? `<button type="button" data-edit-repeat="${id}" title="${esc(T.fix_repeat_title)}">${esc(T.fix_repeat)}</button>` : ""}
         <button type="button" data-run-repeat="${id}" data-name="${esc(r.label || r.job_key || r.image || "")}"${whyNot ? ` disabled title="${esc(whyNot)}"` : ""}>${esc(T.run_repeat)}</button>
-        <button type="button" class="danger" data-stop-repeat="${id}" data-key="${key}">${esc(T.stop_repeat)}</button>
+        <button type="button" class="danger" data-stop-repeat="${id}" data-name="${esc(r.label || r.job_key || r.image || r.id)}">${esc(T.stop_repeat)}</button>
       </div></li>`;
   }
-  return out + "</ul></section>";
+  return out + "</ul>" + stopped + "</section>";
 }
 
 // ---- reuse: a job's request back in the push form
@@ -833,6 +833,30 @@ async function reuse(id, repeat) {
   repeatButton();
   note("tpl-note", text, cls);
   openPush();
+}
+
+// A repeat stopped from here, back in the push form: the person reads it
+// and pushes. Nothing starts by this click.
+async function makeAgain(server, id) {
+  const epoch = selectionEpoch;
+  const r = await call("/api/repeats/stopped", { name: server, id });
+  if (epoch !== selectionEpoch) return;
+  if (!r.ok) { flash(r.data.error || `HTTP ${r.status}`, "bad"); return; }
+  const d = r.data;
+  $("push-count").value = d.count || 1;
+  $("required-env").value = JSON.stringify(d.required_env || {}, null, 2);
+  setRequest(d.request);
+  const text = [fmt(d.whole ? T.again_loaded : T.again_partial, d.name), d.edited ? T.reuse_edited : "", d.count > 1 ? fmt(T.again_count, d.count) : ""].filter(Boolean).join(" ");
+  note("tpl-note", text, d.whole && !d.edited ? "ok" : "warn");
+  openPush();
+}
+function stoppedRepeats(s) {
+  const list = s.stopped_repeats || [];
+  if (!list.length) return "";
+  return `<details id="stopped-repeats"><summary>${esc(fmt(T.stopped_title, list.length))}</summary>
+    <p class="small muted">${esc(T.stopped_intro)}</p><ul class="work-list">${list.map((r) => `<li><div><strong>${esc(r.name)}</strong>
+      <div class="small muted">${esc(fmt(T.stopped_at, when(r.at)))}${r.whole ? "" : " · " + esc(T.stopped_partial)}</div></div>
+      <div class="work-actions"><button type="button" data-again="${esc(r.id)}">${esc(T.stopped_again)}</button></div></li>`).join("")}</ul></details>`;
 }
 
 // The push form's + Repeat: adds or takes away `repeat` in the request.
@@ -1331,7 +1355,10 @@ document.addEventListener("click", async (event) => {
     setTimeout(refresh, 1500);
   } else if (d.stopRepeat) {
     const server = selected;
-    if (!(await ask({ text: fmt(T.confirm_stop_repeat, String(d.stopRepeat).slice(0, 12), d.key || "–", shownName(server)), ok: T.stop_repeat, cancel: T.keep, danger: true }))) return;
+    // Whether it can be made again from here is said before it is stopped.
+    const sent = await call("/api/reuse", { name: server, ids: [d.stopRepeat] });
+    const text = fmt(T.confirm_stop_repeat, d.name, String(d.stopRepeat).slice(0, 12), shownName(server)) + " " + (sent.ok && sent.data.found ? T.stop_repeat_kept : T.stop_repeat_lost);
+    if (!(await ask({ text, ok: T.stop_repeat, cancel: T.keep, danger: true, typed: d.name }))) return;
     el.disabled = true;
     const r = await call("/api/repeats/stop", { name: server, id: d.stopRepeat });
     // A transport failure does not mean DELETE failed. Only read back state.
@@ -1341,6 +1368,10 @@ document.addEventListener("click", async (event) => {
     flash(message + (!r.ok ? confirmed ? ` [${r.data.request_id || r.status}]` : ` ${r.data.error || ""}` : ""), confirmed ? "ok" : "warn");
     el.disabled = false;
     setTimeout(refresh, 1500);
+  } else if (d.again) {
+    await makeAgain(selected, d.again);
+  } else if (d.recover) {
+    recoverFrom(d.recover);
   } else if (d.manage) {
     await manageTask(selected,d.manage);
   } else if (d.editRepeat) {
@@ -1405,7 +1436,7 @@ document.addEventListener("click", async (event) => {
     if (!r.ok) flash(r.data.error, "bad");
     setTimeout(refresh, 1500);
   } else if (d.remove) {
-    if (!(await ask({ text: fmt(T.confirm_remove, d.remove), ok: T.do_remove, danger: true }))) return;
+    if (!(await ask({ text: fmt(T.confirm_remove, shownName(d.remove)), ok: T.do_remove, danger: true, typed: shownName(d.remove) }))) return;
     const r = await call("/api/servers/remove", { name: d.remove });
     flash(r.ok ? "" : r.data.error, "bad");
     pausedLinks(r);
@@ -1581,12 +1612,45 @@ $("snap-form").addEventListener("submit", async (event) => {
   flash(fmt(sharing ? T.share_saved : T.snap_saved, name), "ok");
 });
 
+// What a mistake took from this monitor, back from its own copies: the
+// same preview and the same restore as a snapshot's, joining by default.
+$("recover-close").addEventListener("click", () => $("recover-dialog").close());
+$("recover").addEventListener("click", async () => {
+  const r = await request("/api/copies");
+  if (!r.ok) { flash(r.data.error || `HTTP ${r.status}`, "bad"); return; }
+  $("recover-intro").textContent = fmt(T.recover_intro, r.data.days);
+  const kinds = { servers: T.restore_servers, values: T.restore_values, templates: T.restore_templates, relays: T.restore_relays };
+  const names = (list, sign, cls) => list.map((x) => `<span class="${cls}">${sign} ${esc(x.name)} <span class="muted">(${esc(kinds[x.kind].toLowerCase())})</span></span>`);
+  const rows = r.data.copies.map((c) => {
+    const parts = c.damaged ? [`<span class="bad">${esc(T.recover_damaged)}</span>`] : [...names(c.gone, "+", "ok"), ...names(c.changed, "~", "warn")];
+    const shown = parts.slice(0, 8).join("<br>") + (parts.length > 8 ? `<br>… +${parts.length - 8}` : "");
+    return `<li data-copy><div><strong>${esc(when(c.at))}</strong> <span class="small muted">${esc(c.daily ? T.recover_daily : T.recover_change)}</span>
+      <div class="small">${shown || `<span class="muted">${esc(T.recover_same)}</span>`}</div></div>
+      <div class="work-actions">${parts.length && !c.damaged ? `<button type="button" data-recover="${esc(c.id)}">${esc(T.recover_look)}</button>` : ""}</div></li>`;
+  });
+  $("recover-list").innerHTML = rows.length ? `<ul class="work-list">${rows.join("")}</ul>` : `<p class="muted">${esc(T.recover_none)}</p>`;
+  openDialog($("recover-dialog"));
+});
+function recoverFrom(copy) {
+  $("recover-dialog").close();
+  $("restore-title").textContent = T.recover;
+  restoring = { copy, name: when(Number(copy.split("-")[0])), plan: null };
+  restoreForm().reset();
+  restoreForm().elements.mode.value = "merge";
+  $("restore-file").textContent = restoring.name;
+  $("restore-pw").hidden = true;
+  $("restore-plan").innerHTML = "";
+  openDialog($("restore-dialog"));
+  restorePreview();
+}
+
 // A restore is looked at first (preview), then done: all of it or none.
 let restoring = null;
 const restoreForm = () => $("restore-form");
 function restoreBody(preview) {
   const f = restoreForm();
-  return { file: restoring.file, password: f.elements.password.value, replace: f.elements.mode.value === "mirror", preview };
+  const from = restoring.copy ? { copy: restoring.copy } : { file: restoring.file };
+  return { ...from, password: f.elements.password.value, replace: f.elements.mode.value === "mirror", preview };
 }
 $("import").addEventListener("change", async (event) => {
   const file = event.target.files[0];
@@ -1594,6 +1658,7 @@ $("import").addEventListener("change", async (event) => {
   if (!file) return;
   let parsed;
   try { parsed = JSON.parse(await file.text()); } catch (e) { flash(fmt(T.bad_file, e.message), "bad"); return; }
+  $("restore-title").textContent = T.restore_title;
   restoring = { file: parsed, name: file.name, plan: null };
   restoreForm().reset();
   // A server shared by its owner joins what this monitor has.
@@ -1614,9 +1679,9 @@ async function restorePreview() {
   const r = await call("/api/import", restoreBody(true));
   if (!r.ok) { $("restore-plan").innerHTML = `<p class="bad">${esc(fmt(T.restore_failed, r.data.error))}</p>`; return; }
   const d = r.data, c = d.changes;
-  const meta = d.saved_at ? fmt(T.restore_meta, when(Date.parse(d.saved_at) / 1000), d.version || "?", d.sealed ? T.restore_sealed : T.restore_plain) : T.restore_old;
-  const list = (label, x) => {
-    const parts = [...x.add.map((n) => `<span class="ok">+ ${esc(n)}</span>`), ...x.replace.map((n) => `<span class="warn">~ ${esc(n)}</span>`), ...x.remove.map((n) => `<span class="bad">− ${esc(n)}</span>`)];
+  const meta = restoring.copy ? T.recover_meta : d.saved_at ? fmt(T.restore_meta, when(Date.parse(d.saved_at) / 1000), d.version || "?", d.sealed ? T.restore_sealed : T.restore_plain) : T.restore_old;
+  const list = (label, x, same = []) => {
+    const parts = [...x.add.map((n) => `<span class="ok">+ ${esc(n)}</span>`), ...x.replace.filter((n) => !same.includes(n)).map((n) => `<span class="warn">~ ${esc(n)}</span>`), ...x.remove.map((n) => `<span class="bad">− ${esc(n)}</span>`)];
     return `<dt>${esc(label)}</dt><dd class="mono">${parts.join(" ") || esc(T.restore_nothing)}</dd>`;
   };
   const page = Object.keys(d.page || {}).map((k) => k.replace("monitor.", ""));
@@ -1626,7 +1691,7 @@ async function restorePreview() {
     (d.links_paused || []).length ? `<p class="flash warn">${esc(fmt(T.restore_links_paused, d.links_paused.join(", ")))}</p>` : "",
   ].join("");
   $("restore-plan").innerHTML = `<p class="muted small">${esc(meta)}</p>${notes}
-    <dl class="kv">${list(T.restore_servers, c.servers)}${list(T.restore_values, c.values)}${list(T.restore_templates, c.templates)}${c.relays ? list(T.restore_relays, c.relays) : ""}</dl>
+    <dl class="kv">${list(T.restore_servers, c.servers, c.same?.servers)}${list(T.restore_values, c.values, c.same?.values)}${list(T.restore_templates, c.templates, c.same?.templates)}${c.relays ? list(T.restore_relays, c.relays, c.same?.relays) : ""}</dl>
     <p class="muted small">${esc(T.restore_legend)}${page.length ? " · " + esc(fmt(T.restore_page, page.join(", "))) : ""}</p>`;
   restoring.plan = d;
   $("restore-go").disabled = false;
@@ -1640,7 +1705,7 @@ restoreForm().addEventListener("submit", async (event) => {
   if (!restoring || !restoring.plan) return;
   const c = restoring.plan.changes;
   const removed = [...c.servers.remove, ...c.values.remove, ...c.templates.remove, ...((c.relays && c.relays.remove) || [])];
-  if (removed.length && !(await ask({ text: fmt(T.restore_confirm_remove, removed.join(", ")), ok: T.do_restore, danger: true }))) return;
+  if (removed.length && !(await ask({ text: fmt(T.restore_confirm_remove, removed.join(", ")), ok: T.do_restore, danger: true, typed: T.do_restore }))) return;
   const paused = restoring.plan.links_paused || [];
   if (paused.length && !(await ask({ text: fmt(T.restore_confirm_links, paused.join(", ")), ok: T.do_restore, danger: true }))) return;
   const r = await call("/api/import", restoreBody(false));
@@ -1653,8 +1718,8 @@ restoreForm().addEventListener("submit", async (event) => {
   for (const [key, value] of Object.entries(page)) store.set(key, value);
   const themeNow = document.documentElement.dataset.theme;
   if ((page["monitor.lang"] && page["monitor.lang"] !== LANG) || (page["monitor.theme"] && page["monitor.theme"] !== themeNow)) { location.reload(); return; }
-  const n = (x) => x.add.length + x.replace.length;
   const done = r.data.changes;
+  const n = (x) => x.add.length + x.replace.filter((name) => !Object.entries(done).some(([kind, list]) => list === x && done.same?.[kind]?.includes(name))).length;
   selected = store.get("monitor.selected") || selected;
   endedPrefs.failed = store.get("monitor.ended.failed") === "1";
   endedPrefs.limit = [20, 100, 500].includes(Number(store.get("monitor.ended.limit"))) ? Number(store.get("monitor.ended.limit")) : 20;
@@ -1745,7 +1810,7 @@ $("push-check").addEventListener("click", async () => {
 // after another, stopping where the rest would get the same answer.
 const STOPS = ["MONITOR_TOKEN_REJECTED", "MONITOR_BANNED", "MONITOR_CERT_CHANGED", "MONITOR_UNREACHABLE"];
 async function cancelMany(server, ids, label) {
-  if (!ids.length || !(await ask({ text: fmt(T.confirm_cancel_many, ids.length, label, shownName(server)), ok: T.do_cancel_many, cancel: T.keep, danger: true }))) return;
+  if (!ids.length || !(await ask({ text: fmt(T.confirm_cancel_many, ids.length, label, shownName(server)), ok: T.do_cancel_many, cancel: T.keep, danger: true, typed: shownName(server) }))) return;
   let done = 0, problem = null;
   for (const id of ids) {
     const r = await call("/api/cancel", { name: server, id });

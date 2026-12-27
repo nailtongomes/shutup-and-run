@@ -152,6 +152,14 @@
     & .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
   }
   dialog.wide { width: min(1040px, calc(100vw - 32px)); }
+  #recover-list {
+    max-height: 55vh; overflow: auto;
+    & ul { list-style: none; margin: 0; padding: 0; }
+    & li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+    & li > div:first-child { flex: 1 1 60%; overflow-wrap: anywhere; }
+  }
+  #stopped-repeats { margin-top: 8px; }
+  #stopped-repeats > summary { cursor: pointer; font-size: 13px; }
   dialog.ask {
     width: min(500px, calc(100vw - 32px));
     & p { white-space: pre-line; }

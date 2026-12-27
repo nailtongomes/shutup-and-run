@@ -24,6 +24,7 @@
 //! server's ban (`auth_failures`); a `403` (this PC is banned) stops it too.
 
 pub(crate) mod automation;
+mod copies;
 mod env_check;
 mod push;
 mod relays;
@@ -1066,6 +1067,8 @@ pub struct Monitor {
     rollout: Mutex<Vec<rollout::Step>>,
     /// The bursts this monitor sent, newest last (`SENT_FILE`).
     sent: Mutex<Vec<Sent>>,
+    /// The repeats stopped from here (`copies::STOPPED_FILE`), newest last.
+    stopped_repeats: Mutex<Vec<copies::Stopped>>,
     /// Scripts being asked for with `alone`, each by server and name.
     asking: Mutex<HashSet<(String, String)>>,
     probes: Mutex<HashMap<String, env_check::Pending>>,
@@ -1118,6 +1121,7 @@ impl Monitor {
             own: std::sync::OnceLock::new(),
             observe: Mutex::new(crate::observe::Observer::open(dir)),
             sent: Mutex::new(read_sent(dir)),
+            stopped_repeats: Mutex::new(copies::read_stopped(dir)),
             asking: Mutex::new(HashSet::new()),
             panel_findings: std::sync::OnceLock::new(),
             watch_links: std::sync::OnceLock::new(),
@@ -1389,6 +1393,7 @@ impl Monitor {
                     "repeats_failed": s.repeats_failed,
                     "diagnostics_at": s.diagnostics_at,
                     "diagnostics_failed": s.diagnostics_failed,
+                    "stopped_repeats": self.stopped_of(&server.name, s.repeats.as_ref()),
                     "repeats": s.repeats,
                     "diagnostics": s.diagnostics,
                     "history": s.history,
@@ -1632,6 +1637,7 @@ impl Monitor {
                 "at most {MAX_KV} values and {MAX_TEMPLATES} templates"
             ));
         }
+        copies::before_change(&self.dir, &book, &next)?;
         write_book(&self.dir, &next)?;
         *book = next;
         Ok(out)
@@ -1717,6 +1723,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/fingerprint", post(read_fingerprint))
         .route("/api/cancel", post(cancel))
         .route("/api/repeats/stop", post(stop_repeat))
+        .route("/api/repeats/stopped", post(copies::again))
+        .route("/api/copies", get(copies::list))
         .route("/api/repeats/check", post(check_repeat))
         .route("/api/repeats/environment", post(repeat_edit::metadata))
         .route("/api/repeats/environment/save", post(repeat_edit::save))
@@ -1961,7 +1969,7 @@ async fn page(State(monitor): State<Arc<Monitor>>) -> Html<String> {
     };
     Html(shell(
         lang,
-        "shutup-and-run monitor",
+        "ShuR monitor",
         "/app.js",
         &include_str!("monitor/page.html").replace("{{WEB_NAV}}", web),
     ))
@@ -1982,7 +1990,7 @@ async fn docs(axum::extract::Query(query): axum::extract::Query<LangQuery>) -> H
     };
     Html(shell(
         if pt { "pt" } else { "en" },
-        "shutup-and-run monitor: docs",
+        "ShuR monitor: docs",
         "/ui/core.js",
         &body
             .replace("{{SOURCE}}", SOURCE_URL)
@@ -1998,7 +2006,7 @@ async fn secrets_page() -> Html<String> {
     let lang = if pt() { "pt" } else { "en" };
     Html(shell(
         lang,
-        "shutup-and-run monitor: secrets",
+        "ShuR monitor: secrets",
         "/secrets.js",
         include_str!("monitor/secrets.html"),
     ))
@@ -2606,6 +2614,7 @@ async fn stop_repeat(
     if !job_id_ok(&form.id) {
         return refused(StatusCode::BAD_REQUEST, "not a repeat id");
     }
+    monitor.note_stopped(&form.name, &form.id);
     delete_on(&monitor, &form.name, &format!("/v1/repeats/{}", form.id)).await
 }
 
@@ -3438,6 +3447,7 @@ pub async fn serve(dir: &Path, port: u16, background: bool) -> Result<ExitCode, 
     }
     tokio::spawn(monitor.clone().run());
     tokio::spawn(monitor.clone().watch_releases());
+    tokio::spawn(monitor.clone().keep_copies());
     tokio::spawn(monitor.clone().run_rollout());
     axum::serve(
         listener,

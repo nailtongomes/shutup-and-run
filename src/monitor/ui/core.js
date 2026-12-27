@@ -158,10 +158,13 @@ export function openDialog(dialog) {
  * A confirmation that does not block the page. `text` up to its first blank
  * line is the title, the rest the explanation; `details` is shown as it is
  * (ids, a summary). With `input`, it asks for one value and answers it.
+ * With `typed`, OK waits until that word or name is typed: for what cannot
+ * be taken back, or takes many with it. Keep it for those, or it is typed
+ * without being read.
  * Answers false when cancelled (the button, Esc or a click outside).
  * `danger` paints the action red and starts on Cancel.
  */
-export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, danger = false, input } = {}) {
+export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, danger = false, input, typed } = {}) {
   // The title ends at the first blank line, else after the first question.
   text = String(text);
   let cut = text.indexOf("\n\n"), skip = 2;
@@ -178,12 +181,13 @@ export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, d
   if (rest) { const p = document.createElement("p"); p.textContent = rest; form.append(p); }
   if (details) { const pre = document.createElement("pre"); pre.textContent = details; form.append(pre); }
   let field = null;
-  if (input) {
+  if (input || typed) {
     const label = document.createElement("label");
     const name = document.createElement("span");
-    name.textContent = input.label ?? "";
+    name.textContent = typed ? fmt(C.type_to_confirm, typed) : input.label ?? "";
     field = document.createElement("input");
-    field.value = input.value ?? "";
+    field.value = input?.value ?? "";
+    if (typed) { field.dataset.typed = typed; field.autocapitalize = "off"; }
     field.required = true;
     field.autocomplete = "off";
     field.spellcheck = false;
@@ -201,6 +205,11 @@ export function ask({ text = "", title, details, ok = C.ok, cancel = C.cancel, d
   yes.value = "yes";
   yes.textContent = ok;
   yes.className = danger ? "danger solid" : "primary";
+  if (typed) {
+    const plain = (s) => s.trim().replace(/\s+/g, " ").toLowerCase();
+    yes.disabled = true;
+    field.addEventListener("input", () => { yes.disabled = plain(field.value) !== plain(typed); });
+  }
   actions.append(no, yes);
   form.append(actions);
   dialog.append(form);

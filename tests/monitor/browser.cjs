@@ -714,6 +714,10 @@ async function checkFleet(browser, lang, width) {
       assert.equal(await page.locator('#servers [data-select="rpa-server"]').count(),1,'the X never confirms');
       const stop = page.locator('[data-stop-repeat]').first();
       await stop.click();
+      // 0.4.7: what cannot be taken back waits for its name.
+      const typed = page.locator('dialog.ask input[data-typed]');
+      assert.equal(await page.locator('dialog.ask button[type=submit]').isDisabled(), true);
+      await typed.fill(await typed.getAttribute('data-typed'));
       await page.locator('dialog.ask button[type=submit]').click();
       await stopReceived;
       // Switching cards while DELETE is in flight must not reconcile another server.

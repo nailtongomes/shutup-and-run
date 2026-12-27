@@ -2038,3 +2038,26 @@ no other. All of it is the owner's keys only: a server and its folder are not on
 tool says so and nothing checks it. A paused server refuses the jobs an orchestrator sends,
 and nothing resumes it by itself. The names of the files go to the AI's provider. A download
 cut in the middle uses up the link.
+
+## A way back from a mistake, and a guide for who comes next (0.4.7)
+
+**Context.** One person runs everything, and someone else will take over one day. Until now a
+server or a Value removed from the monitor was gone unless a snapshot had been saved, a
+stopped repeat was gone from everywhere (it is in no snapshot), every confirmation was the
+same two buttons, and the access log said `POST /api/repeats/stop` without which one.
+
+**Decision.** The monitor copies its list before a change that loses something, and once a
+day, for 30 days, and does not make the change if it cannot copy. The way back is the
+restore that was already there, on Merge, so there is one path to trust and not two. A
+repeat stopped from here keeps the request it was pushed with, and making it again goes
+through the push form, which the person reads and sends. Five actions ask for the name to
+be typed; the others keep their two buttons, because a guard on everything is read by
+no one. The guide is in `docs/runbooks/`, reviewed as the code is, and not in GitHub's
+wiki; what is the owner's alone (clients, machines, where each password is) is a blank
+page here, to be filled in elsewhere, since this repository is public.
+
+**What it costs.** A leaked secret that was replaced stays up to 30 days in the copies, on a
+disk that already held it. The copies share the panel's disk, so they are no backup. A
+repeat pushed from elsewhere cannot be made again from here. And none of it stops someone
+who holds the credential and means harm: that needs a login per person with less power,
+which is not in this version, and a snapshot kept out of their reach.

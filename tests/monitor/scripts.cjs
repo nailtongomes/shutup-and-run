@@ -195,6 +195,12 @@ async function check(browser, lang, width) {
   // The machine's restart: one question that says what is lost, then the list.
   await page.locator('[data-restart]').click();
   assert.match(await ask.textContent(), /unsaved work|não salvo/);
+  // Its name is typed first (0.4.7).
+  assert.equal(await ask.locator('button[type=submit]').isDisabled(), true);
+  const typed = ask.locator('input[data-typed]');
+  const wanted = await typed.getAttribute('data-typed');
+  assert((await ask.locator('h2').textContent()).includes(wanted), 'the name it shows is the one it asks for');
+  await typed.fill(wanted);
   let restart;
   await page.route('**/api/rollout', route => { restart = route.request().postDataJSON(); route.fulfill({ json: { ok: true, updates: [] } }); });
   await Promise.all([page.waitForResponse('**/api/rollout'), ask.locator('button[type=submit]').click()]);

@@ -706,6 +706,18 @@ impl Web {
 
     /// One line of the access log. Never a credential, a cookie or a secret.
     fn note(&self, ip: IpAddr, headers: &HeaderMap, who: &str, what: &str) {
+        self.note_on(ip, headers, who, what, None);
+    }
+
+    /// The same, with what the action was on (`target_of`).
+    fn note_on(
+        &self,
+        ip: IpAddr,
+        headers: &HeaderMap,
+        who: &str,
+        what: &str,
+        target: Option<&str>,
+    ) {
         let agent: String = headers
             .get(header::USER_AGENT)
             .and_then(|v| v.to_str().ok())
@@ -713,15 +725,17 @@ impl Web {
             .chars()
             .take(200)
             .collect();
-        let line = json!({
+        let mut line = json!({
             "at": crate::status::now_unix(),
             "ip": ip.to_string(),
             "who": who,
             "what": what,
             "agent": agent,
-        })
-        .to_string()
-            + "\n";
+        });
+        if let Some(target) = target {
+            line["target"] = json!(target);
+        }
+        let line = line.to_string() + "\n";
         let _guard = self.access.lock().expect("access");
         let mut options = std::fs::OpenOptions::new();
         options.append(true).create(true);
@@ -1732,6 +1746,70 @@ pub fn router(web: Arc<Web>) -> Router {
 }
 
 /// Every request: who it is, whether it may, and the line of the log.
+/// The largest body read for the access log's target: a snapshot is not.
+const TARGET_MAX_BYTES: usize = 256 * 1024;
+
+/// What an action of the administrator is on, for the access log: the names
+/// in its body, by the few fields that only ever hold a name or an id, never
+/// a value, a token, a request or an address.
+async fn target_of(monitor: &Monitor, request: Request) -> (Request, Option<String>) {
+    let length = axum::body::HttpBody::size_hint(request.body()).upper();
+    if request.method() != Method::POST
+        || length.is_none_or(|n| n == 0 || n > TARGET_MAX_BYTES as u64)
+    {
+        return (request, None);
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, TARGET_MAX_BYTES).await else {
+        // Cut on its way: the route gets nothing to act on.
+        return (Request::from_parts(parts, axum::body::Body::empty()), None);
+    };
+    let target = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|body| target_in(monitor, &body));
+    (
+        Request::from_parts(parts, axum::body::Body::from(bytes)),
+        target,
+    )
+}
+
+fn target_in(monitor: &Monitor, body: &Value) -> Option<String> {
+    let plain = |v: &Value| {
+        v.as_str()
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            .map(|s| s.chars().take(80).collect::<String>())
+    };
+    let mut said: Vec<String> = ["relay", "server", "name"]
+        .iter()
+        .filter_map(|key| plain(&body[*key]))
+        .collect();
+    if let Some(id) = plain(&body["id"]) {
+        let name = body["name"]
+            .as_str()
+            .and_then(|server| monitor.name_of(server, &id))
+            .and_then(|name| plain(&json!(name)));
+        let id: String = id.chars().take(12).collect();
+        said.push(match name {
+            Some(name) => format!("{name} ({id})"),
+            None => id,
+        });
+    }
+    said.extend(plain(&body["copy"]));
+    for key in ["names", "ids"] {
+        let all = body[key].as_array().into_iter().flatten();
+        said.extend(all.filter_map(plain).take(20));
+    }
+    if let Some(on) = body["draining"].as_bool() {
+        said.push(if on { "pause" } else { "resume" }.into());
+    }
+    for flag in ["restart", "preview", "replace"] {
+        if body[flag] == true {
+            said.push(flag.into());
+        }
+    }
+    (!said.is_empty()).then(|| said.join(" · "))
+}
+
 async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> Response {
     let now = crate::status::now_unix();
     let ip = web.client_ip(peer(&request), request.headers());
@@ -1828,7 +1906,9 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         } else {
             format!("GET {path}")
         };
-        web.note(ip, request.headers(), "admin", &what);
+        let target;
+        (request, target) = target_of(&web.monitor, request).await;
+        web.note_on(ip, request.headers(), "admin", &what, target.as_deref());
     }
     request.extensions_mut().insert(Visitor::Admin(key));
     next.run(request).await
@@ -1860,7 +1940,7 @@ fn message_page(en: &str, pt: &str) -> String {
 async fn login_page(headers: HeaderMap) -> Html<String> {
     Html(monitor::shell(
         lang_of(&headers),
-        "shutup-and-run monitor",
+        "ShuR monitor",
         "/login.js",
         include_str!("monitor/web/login.html"),
     ))
@@ -1883,7 +1963,7 @@ async fn web_page(headers: HeaderMap) -> Html<String> {
     };
     Html(monitor::shell(
         lang,
-        "shutup-and-run monitor: links",
+        "ShuR monitor: links",
         "/web.js",
         include_str!("monitor/web/web.html"),
     ))
@@ -3115,7 +3195,7 @@ async fn beats_page(headers: HeaderMap) -> Html<String> {
     };
     Html(monitor::shell(
         lang,
-        "shutup-and-run monitor: signs of life",
+        "ShuR monitor: signs of life",
         "/beats.js",
         include_str!("monitor/web/beats.html"),
     ))
@@ -3680,6 +3760,7 @@ pub async fn serve(
     let last = web.clone();
     tokio::spawn(monitor.clone().run());
     tokio::spawn(monitor.clone().watch_releases());
+    tokio::spawn(monitor.clone().keep_copies());
     tokio::spawn(monitor.clone().run_rollout());
     let served = axum::serve(
         listener,
@@ -5336,6 +5417,21 @@ mod tests {
         )
         .await;
         assert_eq!(removed["links_paused"], json!([]), "already paused");
+        // 0.4.7: the access log says on what each action was, by name.
+        let log = std::fs::read_to_string(web.dir.join(ACCESS_FILE)).unwrap();
+        let on: Vec<(String, String)> = log
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|l| l["target"].is_string())
+            .map(|l| {
+                let said = |k: &str| l[k].as_str().unwrap().to_string();
+                (said("what"), said("target"))
+            })
+            .collect();
+        let has = |what: &str, target: &str| on.contains(&(what.into(), target.into()));
+        assert!(has("POST /api/servers", "s1"), "{on:?}");
+        assert!(has("POST /api/servers/remove", "s1"), "{on:?}");
+        assert!(!log.contains("TOKEN-NEW") && !log.contains("203.0.113.11"));
         let (_, _, list, _) = call(&web, Call::get("/api/web/shares").cookie(&session)).await;
         assert_eq!(list["shares"][0]["state"], "removed");
         let (status, ..) = call(
@@ -5389,6 +5485,46 @@ mod tests {
         let kept = std::fs::read_to_string(dir.join(SHARES_FILE)).unwrap();
         assert!(kept.contains("\"bound\""));
         assert!(!kept.contains("TOKEN-ONE"), "a hash, never the token");
+    }
+
+    /// 0.4.7: names and ids only, whatever else the body holds.
+    #[test]
+    fn an_actions_target_is_the_names_in_it_and_never_a_value() {
+        let (web, dir) = panel("target");
+        web.monitor.set_upcoming(
+            "s1",
+            json!({}),
+            json!({"repeats": [{"id": "0123456789abcdef", "job_key": "acme_daily"}]}),
+        );
+        let on = |body: Value| target_in(&web.monitor, &body);
+        for (body, said) in [
+            (
+                json!({"name": "s1", "id": "0123456789abcdef"}),
+                "s1 · acme_daily (0123456789ab)",
+            ),
+            (json!({"name": "s1", "id": "ffff"}), "s1 · ffff"),
+            (json!({"name": "s1", "draining": true}), "s1 · pause"),
+            (
+                json!({"names": ["s1", "s2"], "restart": true}),
+                "s1 · s2 · restart",
+            ),
+            (json!({"name": "PORTAL", "value": "fake-secret"}), "PORTAL"),
+            (json!({"copy": "1700000000-change"}), "1700000000-change"),
+            (
+                json!({"copy": "1700000000-change", "preview": true}),
+                "1700000000-change · preview",
+            ),
+            (
+                json!({"name": "s1", "url": "https://203.0.113.9", "token": "fake-secret",
+                    "request": {"env": {"A": "fake-secret"}}, "password": "fake-secret"}),
+                "s1",
+            ),
+        ] {
+            assert_eq!(on(body).as_deref(), Some(said));
+        }
+        assert_eq!(on(json!({"password": "fake-secret", "file": {}})), None);
+        assert_eq!(on(json!({"name": "a\nb"})), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Issue #106: wrong tries cannot fill the disk. A blocked address

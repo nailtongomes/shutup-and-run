@@ -6,6 +6,9 @@ Cada página tem a mesma forma: quando usar, os passos, como conferir e o que fa
 
 | Quero | Runbook |
 | --- | --- |
+| Cuidar disto no lugar de outra pessoa | [Assumir a operação](assumir.md) |
+| Voltar atrás de um engano | [Fiz besteira, e agora?](desfazer.md) |
+| Anotar o que só o dono sabe | [Caderno da operação](caderno.md), um modelo em branco |
 | Pôr um servidor Linux novo para rodar meus robôs | [Servidor Linux novo](servidor-linux.md) |
 | Usar uma VM Windows, com scripts Python e a tela no painel | [VM Windows](vm-windows.md) |
 | Encerrar Python e chromedriver presos numa VM Windows | [Limpar processos presos](vm-windows.md#limpar-processos-presos) |
