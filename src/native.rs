@@ -464,6 +464,8 @@ pub struct ProcessRuntime {
     local: Option<PathBuf>,
     python: String,
     client: reqwest::Client,
+    /// One script is written at a time: two jobs may fetch the same one.
+    writing: Mutex<()>,
     jobs: Mutex<HashMap<String, Run>>,
     exits: tokio::sync::mpsc::UnboundedSender<(String, i64)>,
     receiver: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, i64)>>>,
@@ -484,6 +486,7 @@ impl ProcessRuntime {
             local: None,
             python,
             client,
+            writing: Mutex::new(()),
             jobs: Mutex::new(HashMap::new()),
             exits,
             receiver: Mutex::new(Some(receiver)),
@@ -585,24 +588,29 @@ impl ProcessRuntime {
             Err(Broken::Cut(why)) => return fallback(why),
             Err(Broken::Refused(why)) => return Err(RuntimeError::new(why)),
         };
+        let _writing = self.writing.lock().expect("writing");
         let folder = local.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(folder).map_err(|err| {
             RuntimeError::new(format!("could not create {}: {err}", folder.display()))
         })?;
-        let mut part = local.as_os_str().to_os_string();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        std::fs::write(&part, &body).map_err(|err| {
-            RuntimeError::new(format!("could not write {}: {err}", part.display()))
-        })?;
-        // A running .exe cannot be replaced on Windows: the job fails, and
-        // the next one fetches it again.
-        if let Err(err) = std::fs::rename(&part, local) {
-            let _ = std::fs::remove_file(&part);
-            return Err(RuntimeError::new(format!(
-                "could not replace {} (a job may be running it): {err}",
-                local.display()
-            )));
+        // The same script, which a job that started with this one just wrote,
+        // stays: that job may be opening it, and Windows would refuse.
+        if std::fs::read(local).ok().as_deref() != Some(body.as_slice()) {
+            let mut part = local.as_os_str().to_os_string();
+            part.push(".part");
+            let part = PathBuf::from(part);
+            std::fs::write(&part, &body).map_err(|err| {
+                RuntimeError::new(format!("could not write {}: {err}", part.display()))
+            })?;
+            // A running .exe cannot be replaced on Windows: the job fails, and
+            // the next one fetches it again.
+            if let Err(err) = std::fs::rename(&part, local) {
+                let _ = std::fs::remove_file(&part);
+                return Err(RuntimeError::new(format!(
+                    "could not replace {} (a job may be running it): {err}",
+                    local.display()
+                )));
+            }
         }
         if let Ok(bytes) = serde_json::to_vec(&fresh) {
             let _ = std::fs::write(meta_path(local), bytes);
@@ -1688,6 +1696,39 @@ mod tests {
         assert!(runtime.pull(&url, &|_, _| {}).await.is_err());
         runtime.remove_image(&url).await.unwrap();
         assert!(!runtime.has_image(&url).await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.4.6: jobs that start together fetch the same new script together.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn jobs_that_fetch_one_script_together_each_get_it_whole() {
+        let server = scripts().await;
+        let body = format!("{}print('whole')\n", "# x\n".repeat(250_000));
+        let dir = temp_dir("together");
+        let runtime =
+            Arc::new(ProcessRuntime::new(dir.join("scripts"), dir.join("runs"), python()).unwrap());
+        for round in 0..10 {
+            let name = format!("new{round}.py");
+            server
+                .bodies
+                .lock()
+                .unwrap()
+                .insert(name.clone(), body.clone());
+            let image = format!("{}{name}", server.base);
+            let pulls: Vec<_> = (0..8)
+                .map(|_| {
+                    let (runtime, image) = (runtime.clone(), image.clone());
+                    tokio::spawn(async move {
+                        runtime.pull(&image, &|_, _| {}).await?;
+                        Ok::<_, RuntimeError>(std::fs::read(runtime.script(&image)?.1))
+                    })
+                })
+                .collect();
+            for pull in pulls {
+                let kept = pull.await.unwrap().unwrap().unwrap();
+                assert!(kept == body.as_bytes(), "{} bytes kept", kept.len());
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
