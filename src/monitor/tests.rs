@@ -2956,6 +2956,30 @@ async fn secrets_are_listed_by_name_and_shown_one_at_a_time() {
     assert!(page.contains("/secrets.js") && !page.contains("fake-"));
 }
 
+/// 0.4.7: one name in the header, whichever page is open.
+#[test]
+fn every_page_of_the_monitor_has_the_same_name_in_its_header() {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/monitor");
+    let mut pages = 0;
+    for folder in [own.clone(), own.join("web")] {
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|e| e != "html") {
+                continue;
+            }
+            let html = std::fs::read_to_string(&path).unwrap();
+            let Some(h1) = html.lines().find(|l| l.contains("<h1")) else {
+                continue;
+            };
+            // A desktop's page is named after its server.
+            let named = h1.contains(">ShuR") || h1.contains("id=\"name\"");
+            assert!(named, "{}: {h1}", path.display());
+            pages += 1;
+        }
+    }
+    assert!(pages >= 10, "{pages}");
+}
+
 #[test]
 fn every_text_a_page_names_is_in_i18n_json_in_both_languages() {
     let all: Value = serde_json::from_str(include_str!("ui/i18n.json")).unwrap();

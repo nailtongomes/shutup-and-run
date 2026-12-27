@@ -1969,7 +1969,7 @@ async fn page(State(monitor): State<Arc<Monitor>>) -> Html<String> {
     };
     Html(shell(
         lang,
-        "shutup-and-run monitor",
+        "ShuR monitor",
         "/app.js",
         &include_str!("monitor/page.html").replace("{{WEB_NAV}}", web),
     ))
@@ -1990,7 +1990,7 @@ async fn docs(axum::extract::Query(query): axum::extract::Query<LangQuery>) -> H
     };
     Html(shell(
         if pt { "pt" } else { "en" },
-        "shutup-and-run monitor: docs",
+        "ShuR monitor: docs",
         "/ui/core.js",
         &body
             .replace("{{SOURCE}}", SOURCE_URL)
@@ -2006,7 +2006,7 @@ async fn secrets_page() -> Html<String> {
     let lang = if pt() { "pt" } else { "en" };
     Html(shell(
         lang,
-        "shutup-and-run monitor: secrets",
+        "ShuR monitor: secrets",
         "/secrets.js",
         include_str!("monitor/secrets.html"),
     ))

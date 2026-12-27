@@ -1940,7 +1940,7 @@ fn message_page(en: &str, pt: &str) -> String {
 async fn login_page(headers: HeaderMap) -> Html<String> {
     Html(monitor::shell(
         lang_of(&headers),
-        "shutup-and-run monitor",
+        "ShuR monitor",
         "/login.js",
         include_str!("monitor/web/login.html"),
     ))
@@ -1963,7 +1963,7 @@ async fn web_page(headers: HeaderMap) -> Html<String> {
     };
     Html(monitor::shell(
         lang,
-        "shutup-and-run monitor: links",
+        "ShuR monitor: links",
         "/web.js",
         include_str!("monitor/web/web.html"),
     ))
@@ -3195,7 +3195,7 @@ async fn beats_page(headers: HeaderMap) -> Html<String> {
     };
     Html(monitor::shell(
         lang,
-        "shutup-and-run monitor: signs of life",
+        "ShuR monitor: signs of life",
         "/beats.js",
         include_str!("monitor/web/beats.html"),
     ))
