@@ -7,15 +7,20 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   ghcr:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
           targets: x86_64-unknown-linux-musl
       - name: musl packages
         timeout-minutes: 10
@@ -33,26 +38,26 @@ jobs:
           else
             echo "name=${image}:edge" >> "$GITHUB_OUTPUT"
           fi
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: build context
         run: cp target/x86_64-unknown-linux-musl/release/shutup-and-run ./shutup-and-run
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
           tags: ${{ steps.tag.outputs.name }}
       # The job scripts/smoke.sh runs by default. See examples/smoke-image.
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: examples/smoke-image
           push: true
           tags: ghcr.io/nailtongomes/shutup-and-run-smoke:latest
       # The heavy job tests/poll-mock offers. See examples/selenium-probe.
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: examples/selenium-probe
           push: true
@@ -71,7 +76,7 @@ jobs:
 
     steps:
       - name: Cleanup old GHCR images
-        uses: dataaxiom/ghcr-cleanup-action@v1
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           packages: 'shutup-and-run'
           keep-n-tagged: 5
