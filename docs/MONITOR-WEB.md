@@ -519,10 +519,20 @@ produce one `REPEAT_SERVER_STALE` instead. These signals never launch tasks.
 
 Every action on the selected server is in its card (0.3.11): push, pause, update,
 prepare an image, administration, edit, share, remove, above its slots, load,
-memory, disk and last cleanup. Open **Server administration** there to adjust its slots,
-view recent capacity changes, run filtered diagnostics and see a consultative
-capacity estimate, or clean up idle Docker resources. The local machine owner
-enables slot edits with `SHUTUP_AND_RUN_REMOTE_MAX_SLOTS` on the worker service.
+memory, disk and last cleanup. Open **Server administration** there to see and set its capacity, run filtered
+diagnostics, or clean up idle Docker resources. Its images, metrics and settings are
+right below (0.4.9).
+
+**Capacity** (0.4.9) shows the last 7 days, what each task used and reserves, and the
+slots, the memory of one task and the memory kept for the machine, each beside what
+would serve better and where the value came from. **Fit at once** changes as you type,
+before anything is saved. **Apply the suggestion**, **Save these values** and **Undo the last
+change** ask first and apply at once to new jobs; none that runs is touched, and nothing is ever applied
+by itself. With fewer than 3 readings of a task there is no suggestion. When the
+memory takes fewer jobs than there are slots, the server's **Slots** say so. A server before
+0.4.9 has its slots only, and only with `SHUTUP_AND_RUN_REMOTE_MAX_SLOTS` in its service; on one from
+0.4.9 on, that variable set to `0` turns the edits off ([SERVER.md](SERVER.md#four-slots-and-only-two-jobs-049)).
+
 Cleanup blocks while jobs or image preparations are active. The confirmation
 describes the cleanup's scope on a shared Docker daemon. On a Windows server it
 also deletes old [temporary files](SERVER.md#temporary-files-0314), in the background;

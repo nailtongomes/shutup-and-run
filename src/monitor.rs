@@ -3049,6 +3049,9 @@ enum AdminAction {
     },
     Slots {
         max_slots: usize,
+        /// 0.4.9; left out for a server before it, which knows neither.
+        max_job_memory_bytes: Option<u64>,
+        min_free_memory_bytes: Option<u64>,
         revision: i64,
         operation_id: String,
     },
@@ -3089,15 +3092,22 @@ async fn server_admin(
         }
         AdminAction::Slots {
             max_slots,
+            max_job_memory_bytes,
+            min_free_memory_bytes,
             revision,
             operation_id,
-        } => (
-            Method::PUT,
-            "/v1/admin/slots".to_owned(),
-            Some(
-                json!({ "max_slots": max_slots, "revision": revision, "operation_id": operation_id }),
-            ),
-        ),
+        } => {
+            let mut edit = json!({ "max_slots": max_slots, "revision": revision, "operation_id": operation_id });
+            for (key, value) in [
+                ("max_job_memory_bytes", max_job_memory_bytes),
+                ("min_free_memory_bytes", min_free_memory_bytes),
+            ] {
+                if let Some(value) = value {
+                    edit[key] = json!(value);
+                }
+            }
+            (Method::PUT, "/v1/admin/slots".to_owned(), Some(edit))
+        }
         AdminAction::Cleanup => (Method::POST, "/v1/maintenance/cleanup".to_owned(), None),
     };
     let changed = method != Method::GET;

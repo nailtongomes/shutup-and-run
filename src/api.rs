@@ -397,10 +397,7 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
 /// it: never its env, command or callback.
 async fn list_repeats(State(launcher): State<Arc<Launcher>>) -> Response {
     let store = launcher.store();
-    let limit = match launcher.effective_slots() {
-        Ok(limit) => limit,
-        Err(err) => return refusal(err),
-    };
+    let limit = launcher.effective().max_slots;
     match store.repeats() {
         Ok(rows) => {
             let now = launcher.now();
@@ -3473,7 +3470,7 @@ pub(crate) mod tests {
         );
         let restarted =
             Launcher::with_clock(settings.clone(), base.mock.clone(), base.clock.clone()).unwrap();
-        assert_eq!(restarted.effective_slots().unwrap(), 4);
+        assert_eq!(restarted.effective().max_slots, 4);
         assert_eq!(
             send(&app, "PUT", "/v1/admin/slots", Some(&edit)).await.1,
             changed
@@ -3488,7 +3485,7 @@ pub(crate) mod tests {
             (a.0, b.0),
             (StatusCode::OK, StatusCode::CONFLICT) | (StatusCode::CONFLICT, StatusCode::OK)
         ));
-        assert!(launcher.effective_slots().unwrap() >= 9);
+        assert!(launcher.effective().max_slots >= 9);
         let (_, capacity) = send(&app, "GET", "/v1/admin/slots", None).await;
         crate::contract::check_value_schema("slot-admin.schema.json#/$defs/state", &capacity);
         let (_, checks) = send(&app, "GET", "/v1/admin/checks", None).await;
@@ -3500,9 +3497,9 @@ pub(crate) mod tests {
         restricted.remote_max_slots = Some(8);
         let lower =
             Launcher::with_clock(restricted, base.mock.clone(), base.clock.clone()).unwrap();
-        assert_eq!(lower.effective_slots().unwrap(), 8);
+        assert_eq!(lower.effective().max_slots, 8);
         let restored = Launcher::with_clock(settings, base.mock, base.clock).unwrap();
-        assert_eq!(restored.effective_slots().unwrap(), 8);
+        assert_eq!(restored.effective().max_slots, 8);
     }
 
     #[tokio::test]

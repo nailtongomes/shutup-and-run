@@ -71,13 +71,16 @@
       <summary data-t="server_admin"></summary>
       <p id="server-admin-summary" class="small"></p>
       <div class="row">
-        <button type="button" id="admin-slots" data-t="adjust_slots"></button>
+        <button type="button" id="admin-capacity" data-t="capacity"></button>
         <button type="button" id="admin-checks" data-t="admin_checks"></button>
-        <button type="button" id="admin-history" data-t="admin_history"></button>
         <button type="button" id="admin-cleanup" data-t="admin_clean"></button>
       </div>
       <p id="server-admin-temp" class="small" hidden></p>
       <div id="server-admin-result" role="status"></div>
+    </details>
+    <details id="more-card" hidden>
+      <summary><span data-t="machine_details"></span> <span class="secondary-count" id="machine-count"></span></summary>
+      <div id="detail-more"></div>
     </details>
   </section>
   <details id="push-card" class="card" hidden>
@@ -152,7 +155,6 @@
       <summary><span data-t="charts_label"></span> <span class="secondary-count" id="charts-count"></span></summary>
       <div id="monitor-charts" class="charts"></div>
     </details>
-    <details id="more-card" class="card"><summary><span data-t="machine_details"></span> <span class="secondary-count" id="machine-count"></span></summary><div id="detail-more"></div></details>
     <details id="observe-card" class="card">
       <summary><h2 class="inline" data-t="observe_title"></h2> <span id="observe-sum" class="small"></span></summary>
       <p class="muted small" data-t="observe_lead"></p>

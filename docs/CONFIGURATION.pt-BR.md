@@ -41,7 +41,7 @@ As chaves são as mesmas nos dois. Chave desconhecida é recusada.
 | `allowlist` | `SHUTUP_AND_RUN_ALLOWLIST` | Imagens que podem rodar. Obrigatório, exceto com `poll_any_image`. Separadas por vírgula no ambiente. |
 | `resource_profile` | `SHUTUP_AND_RUN_RESOURCE_PROFILE` | `shared-pc` ou `none`. Padrão `shared-pc` quando `worker_os` é `windows`, senão `none`. Veja [Protegendo o PC](CLIENT-PC.pt-BR.md#protegendo-o-pc). |
 | `max_job_cpus` | `SHUTUP_AND_RUN_MAX_JOB_CPUS` | Máximo de CPU por job, e o padrão: `"1"`, `"0.5"`. Sem valor no perfil `none`: sem limite. |
-| `max_job_memory` | `SHUTUP_AND_RUN_MAX_JOB_MEMORY` | O mesmo para memória: `"1.5g"`, `"512m"`. |
+| `max_job_memory` | `SHUTUP_AND_RUN_MAX_JOB_MEMORY` | O mesmo para memória: `"1.5g"`, `"512m"`. Em um servidor, o painel web também muda este, `max_slots` e `min_free_memory` ([SERVER.md](SERVER.md#four-slots-and-only-two-jobs-049)). |
 | `min_free_memory` | `SHUTUP_AND_RUN_MIN_FREE_MEMORY` | Nenhum job novo abaixo dessa memória disponível. `"0"`: não confere. |
 | `min_free_disk` | `SHUTUP_AND_RUN_MIN_FREE_DISK` | O mesmo para o disco em que o Docker grava: o `data-root` do `/etc/docker/daemon.json`, senão `/var/lib/docker`. |
 | `min_idle_secs` | `SHUTUP_AND_RUN_MIN_IDLE_SECS` | Só Windows: um job novo espera até o PC ficar estes segundos sem uso. `0` (o padrão): desligado. |

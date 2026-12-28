@@ -519,10 +519,29 @@
     & .server-health { flex-wrap: wrap; }
     & .selected-server { flex-wrap: nowrap; align-items: flex-start; & > div { min-width: 0; } & > button { flex: none; } }
     & > details { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
-    & > details:not([open]) { display: none; }
+    & > details:not([open], #more-card) { display: none; }
   }
   .server-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
   .server-actions button[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+  /* 0.4.9: what each task used, and the three values that can be set. */
+  #capacity-view {
+    & h3 { margin: 10px 0 4px; & span { text-transform: none; letter-spacing: 0; } }
+    & fieldset { border: 0; margin: 10px 0 0; padding: 0; min-width: 0; }
+    & input { width: 7em; }
+    & th { position: static; white-space: nowrap; }
+    & td { overflow-wrap: anywhere; white-space: normal; }
+    & .row { display: flex; flex-wrap: wrap; gap: 6px; }
+    & ul { margin: 4px 0; padding-left: 18px; }
+    @media (max-width: 640px) {
+      & .capacity-tasks td:first-child { font-weight: 600; }
+      & .capacity-fields {
+        & thead { display: none; }
+        & tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+        & td { border: 0; padding: 0; }
+        & td[data-label] { grid-column: 1 / -1; &::before { content: attr(data-label) ": "; color: var(--muted); } }
+      }
+    }
+  }
   .server-facts-line { color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
   /* A name and what it is on the left, its buttons always in sight. */
   table.scripts {

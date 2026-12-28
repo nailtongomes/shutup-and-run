@@ -35,7 +35,7 @@ journalctl -u shutup-and-run -n 100
 | `draining` | Está pausado: **Retomar servidor**. |
 | `no_slots` | Está cheio. Espere, cancele algo, ou aumente as vagas. |
 | `low_disk` | [Libere disco](#disco-cheio). |
-| `low_memory`, `memory_committed` | As tarefas em andamento reservam a memória toda. Espere, reduza `memory` nos pedidos ou reduza as vagas. |
+| `low_memory`, `memory_committed` | As tarefas em andamento reservam a memória toda. Espere, ou abra **Administração do servidor**, **Capacidade** (0.4.9): mostra quanto cada tarefa usa e o que mudar. |
 | `image_not_present` | **Preparar imagem**. |
 
 ## Disco cheio

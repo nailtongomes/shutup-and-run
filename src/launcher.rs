@@ -346,6 +346,10 @@ pub const SERVER_HISTORY_ROWS: usize = 50_000;
 pub struct Launcher {
     worker: worker::Worker,
     settings: Settings,
+    /// `effective()`.
+    effective: std::sync::RwLock<Arc<Settings>>,
+    /// `tasks_seen()`: when it was read, and what.
+    tasks: std::sync::Mutex<Option<(i64, Arc<Vec<crate::capacity::Task>>)>>,
     runtime: Arc<dyn Runtime>,
     clock: Arc<dyn Clock>,
     store: Arc<Store>,
@@ -502,10 +506,13 @@ impl Launcher {
     ) -> Result<Arc<Self>, StoreError> {
         let store = Arc::new(Store::open(&settings.history_path)?);
         if settings.server {
-            store.enforce_slot_ceiling(settings.remote_max_slots)?;
+            store.settle_capacity(
+                settings.remote_max_slots,
+                &crate::capacity::Base::of(&settings),
+            )?;
         }
         let started_at = clock.now_unix() as i64;
-        Ok(Arc::new(Self {
+        let launcher = Self {
             worker: worker::Worker::load(&store, settings.server, started_at),
             safety_store: machine.unwrap_or_else(|| store.clone()),
             latch: std::sync::Mutex::new(crate::safety::Latch::new()),
@@ -522,6 +529,8 @@ impl Launcher {
             counters: std::sync::Mutex::new(Counters::default()),
             prepares: std::sync::Mutex::new(HashMap::new()),
             seen_images: tokio::sync::Mutex::new(HashMap::new()),
+            effective: std::sync::RwLock::new(Arc::new(settings.clone())),
+            tasks: std::sync::Mutex::new(None),
             settings,
             runtime,
             clock,
@@ -542,7 +551,90 @@ impl Launcher {
             poll_error: std::sync::Mutex::new(None),
             last_poll: std::sync::Mutex::new(None),
             job_ended: tokio::sync::Notify::new(),
-        }))
+        };
+        launcher.apply_capacity()?;
+        // A machine with less memory than when the panel set it.
+        let now = launcher.effective();
+        let set = launcher.store.capacity_state()?;
+        if let (Some(job), Some(total)) = (now.max_job_memory, launcher.machine_memory()) {
+            let panel = set.job_memory.is_some() || set.free_memory.is_some();
+            if panel && job.saturating_add(now.min_free_memory) > total {
+                tracing::warn!("the memory set from the panel does not fit this machine any more: the config's is used");
+                launcher.store.forget_capacity_memory()?;
+                launcher.apply_capacity()?;
+            }
+        }
+        Ok(Arc::new(launcher))
+    }
+
+    /// The settings in force: the config, and on a server what the panel set
+    /// on top (`max_slots`, `max_job_memory`, `min_free_memory`). Whatever
+    /// decides on one of the three reads it here, never in `settings`.
+    pub fn effective(&self) -> Arc<Settings> {
+        self.effective.read().expect("effective").clone()
+    }
+
+    fn apply_capacity(&self) -> Result<(), StoreError> {
+        if self.settings.server {
+            let mut settings = self.settings.clone();
+            crate::capacity::overlay(&mut settings, &self.store.capacity_state()?);
+            *self.effective.write().expect("effective") = Arc::new(settings);
+        }
+        Ok(())
+    }
+
+    /// The machine's memory. None when it does not say.
+    pub(crate) fn machine_memory(&self) -> Option<u64> {
+        self.read_machine().inner.memory_total
+    }
+
+    /// The tasks of the last week, for `/health` read at most once a minute.
+    /// A person who opens the capacity gets them `fresh`.
+    pub(crate) fn tasks_seen(&self, fresh: bool) -> Arc<Vec<crate::capacity::Task>> {
+        let now = self.now();
+        let mut kept = self.tasks.lock().expect("tasks");
+        if let Some((at, tasks)) = &*kept {
+            if !fresh && (0..60).contains(&(now - at)) {
+                return tasks.clone();
+            }
+        }
+        let mut tasks = self
+            .store
+            .tasks(now - crate::capacity::TASK_SECS)
+            .unwrap_or_default();
+        tasks.truncate(crate::capacity::MAX_TASKS);
+        for task in &mut tasks {
+            task.whole = self.settings.scripts;
+        }
+        let tasks = Arc::new(tasks);
+        *kept = Some((now, tasks.clone()));
+        tasks
+    }
+
+    /// What to keep for a job: its limit, or on a Linux server less when its
+    /// request named none and its task is known (0.4.9). A script of a
+    /// Windows server says nothing when it runs out, so it keeps its limit.
+    fn reserve_for(
+        &self,
+        limit: Option<i64>,
+        named: bool,
+        image: &str,
+        repeat: Option<&str>,
+        label: Option<&str>,
+    ) -> Result<Option<i64>, LaunchError> {
+        let (true, false, false, Some(limit)) =
+            (self.settings.server, self.settings.scripts, named, limit)
+        else {
+            return Ok(limit);
+        };
+        let since = self.now() - crate::capacity::TASK_SECS;
+        let used = self
+            .store
+            .task_use(image, repeat, label, since)
+            .map_err(store_err)?;
+        Ok(Some(used.wanted().map_or(limit, |wanted| {
+            limit.min(wanted.min(i64::MAX as u64) as i64)
+        })))
     }
 
     pub fn runtime(&self) -> &Arc<dyn Runtime> {
@@ -750,44 +842,69 @@ impl Launcher {
         self.store.paused_since(self.now()).ok().flatten()
     }
 
-    /// Local policy wins when an existing override exceeds the current ceiling.
-    pub fn effective_slots(&self) -> Result<usize, LaunchError> {
-        let Some(ceiling) = self.settings.remote_max_slots else {
-            return Ok(self.settings.max_slots);
-        };
-        let (_, current) = self.store.slot_state().map_err(store_err)?;
-        Ok(current
-            .filter(|&value| value <= ceiling)
-            .unwrap_or(self.settings.max_slots))
-    }
-
-    pub(crate) async fn change_slots(
+    pub(crate) async fn change_capacity(
         &self,
         edit: &crate::capacity::Edit,
-    ) -> Result<Option<crate::capacity::Change>, LaunchError> {
+    ) -> Result<Option<crate::capacity::Change>, crate::capacity::Refused> {
+        use crate::capacity::{Base, Refused, Values, LEAST_FREE, LEAST_JOB};
         let _guard = self.slots.lock().await;
         if self.upgrading() {
-            return Err(LaunchError::Draining);
+            return Err(Refused::Upgrading);
         }
         let Some(ceiling) = self.settings.remote_max_slots else {
-            return Err(LaunchError::Forbidden);
+            return Err(Refused::Disabled);
         };
         if edit.max_slots > ceiling {
-            return Err(LaunchError::BadRequest(
-                "max_slots exceeds local ceiling".into(),
-            ));
+            return Err(Refused::Ceiling);
         }
-        let result = self
+        let now = Values::of(&self.effective());
+        // Only what changes is checked: a value the config set below the
+        // least, sent as it is, stays.
+        let job = edit
+            .max_job_memory_bytes
+            .filter(|&v| Some(v) != now.job_memory);
+        let free = edit.min_free_memory_bytes.filter(|&v| v != now.free_memory);
+        if job.is_some() || free.is_some() {
+            let together = job
+                .or(now.job_memory)
+                .unwrap_or(0)
+                .saturating_add(free.unwrap_or(now.free_memory));
+            if job.is_some_and(|v| v < LEAST_JOB)
+                || free.is_some_and(|v| v < LEAST_FREE)
+                || self.machine_memory().is_none_or(|total| together > total)
+            {
+                return Err(Refused::Memory);
+            }
+        }
+        if let Some(job) = job.filter(|&v| now.job_memory.is_none_or(|old| v < old)) {
+            let repeats = self.store.repeats().map_err(|_| Refused::Unavailable)?;
+            let named = |row: &crate::store::RepeatRow| {
+                let request = serde_json::from_str::<Value>(&row.request).ok()?;
+                match &request["memory"] {
+                    Value::String(text) => crate::bytesize::parse_qty(text).ok(),
+                    value => value.as_i64(),
+                }
+            };
+            if repeats
+                .iter()
+                .filter_map(named)
+                .any(|bytes| bytes as u64 > job)
+            {
+                return Err(Refused::Repeat);
+            }
+        }
+        let change = self
             .store
-            .change_slots(edit, self.settings.max_slots, ceiling, self.now())
-            .map_err(store_err)?;
+            .change_capacity(edit, &now, &Base::of(&self.settings), self.now())
+            .map_err(|_| Refused::Unavailable)?;
+        self.apply_capacity().map_err(|_| Refused::Unavailable)?;
         self.managed_changed.notify_one();
-        Ok(result)
+        Ok(change)
     }
 
     pub async fn slots(&self) -> Result<Slots, LaunchError> {
         let used = self.used_slots().await?;
-        let total = self.effective_slots()?;
+        let total = self.effective().max_slots;
         let draining = self.draining()?;
         let waiting = self.repeats_waiting()?;
         Ok(Slots {
@@ -832,7 +949,7 @@ impl Launcher {
             "load1": inner.load1,
             "memory_total_bytes": inner.memory_total,
             "memory_available_bytes": inner.memory_available,
-            "min_free_memory_bytes": self.settings.min_free_memory,
+            "min_free_memory_bytes": self.effective().min_free_memory,
             "disk_free_bytes": inner.disk_free,
             "min_free_disk_bytes": self.settings.min_free_disk,
             "shortage": shortage.map(|s| json!({
@@ -846,7 +963,20 @@ impl Launcher {
             // 0.4.2: what a job may use here, and a Windows server's own
             // measure of its processors (it has no load) and its network.
             health["max_job_cpus"] = json!(self.settings.max_job_cpus);
-            health["max_job_memory_bytes"] = json!(self.settings.max_job_memory);
+            // 0.4.9: what the jobs hold of the memory they may hold together,
+            // and how many the memory takes at once, by the tasks of the week.
+            let now = self.effective();
+            if let Some(total) = inner.memory_total {
+                let quota = total.saturating_sub(now.min_free_memory);
+                health["memory_for_jobs_bytes"] = json!(quota);
+                health["memory_reserved_bytes"] = json!(self.store.committed_memory().ok());
+                health["jobs_fit"] = json!(now.max_job_memory.map(|limit| crate::capacity::fit(
+                    quota,
+                    limit,
+                    &self.tasks_seen(false)
+                )));
+            }
+            health["max_job_memory_bytes"] = json!(self.effective().max_job_memory);
             health["cpu_busy_cores"] = json!(self.usage.busy_cores());
             health["network_bytes_per_sec"] = json!(self.usage.network_per_sec());
             health["maintenance"] = self
@@ -870,7 +1000,7 @@ impl Launcher {
         machine: &crate::safety::Readings,
     ) -> Option<crate::resources::Shortage> {
         let disk = self.settings.min_free_disk;
-        let mut memory = self.settings.min_free_memory;
+        let mut memory = self.effective().min_free_memory;
         if self.settings.shared_pc && memory > 0 {
             memory = memory.max(job_memory.unwrap_or(0).max(0) as u64);
         }
@@ -902,7 +1032,7 @@ impl Launcher {
         ) else {
             return Ok(None);
         };
-        let quota = total.saturating_sub(self.settings.min_free_memory);
+        let quota = total.saturating_sub(self.effective().min_free_memory);
         let committed = self.store.committed_memory().map_err(store_err)?;
         let needed = job.max(0) as u64;
         Ok(
@@ -1102,7 +1232,7 @@ impl Launcher {
                 // A task that names no memory gets the machine's limit. With
                 // no job running there is nothing committed to wait for.
                 let job = self
-                    .settings
+                    .effective()
                     .max_job_memory
                     .map(|m| m.min(i64::MAX as u64) as i64);
                 self.committed_for(job, machine)
@@ -1288,7 +1418,7 @@ impl Launcher {
     /// checked as a push's is before it is kept: the allowlist, the limits,
     /// and under `pull_policy = "never"` its image there. Nothing starts.
     pub async fn check_repeat_request(&self, req: LaunchRequest) -> Result<(), LaunchError> {
-        let Checked { spec, .. } = check_request(req, &self.settings, JobSource::Push)?;
+        let Checked { spec, .. } = check_request(req, &self.effective(), JobSource::Push)?;
         if self.must_be_here(&spec.image) && !self.image_here(&spec.image).await {
             return Err(LaunchError::ImageNotPresent(spec.image));
         }
@@ -1419,7 +1549,7 @@ impl Launcher {
             waiting_for: self.waiting_for_with(&safety, &machine),
             computer: crate::status::Computer::read(self, &machine),
             safety,
-            limits: crate::status::Limits::of(&self.settings),
+            limits: crate::status::Limits::of(&self.effective()),
             config_warning: self.settings.config_warning.clone(),
             managed_mode,
             managed,
@@ -1686,7 +1816,7 @@ impl Launcher {
             (
                 "min_free_memory_bytes",
                 "Memory a new job leaves free (min_free_memory).",
-                Some(self.settings.min_free_memory),
+                Some(self.effective().min_free_memory),
             ),
             (
                 "disk_free_bytes",
@@ -1763,7 +1893,7 @@ impl Launcher {
         req: LaunchRequest,
         row: crate::store::RepeatRow,
     ) -> Result<crate::store::RepeatRow, LaunchError> {
-        let Checked { spec, .. } = check_request(req, &self.settings, JobSource::Push)?;
+        let Checked { spec, .. } = check_request(req, &self.effective(), JobSource::Push)?;
         let generation = self.worker.generation.load(Ordering::Acquire);
         if self.must_be_here(&spec.image) && !self.image_here(&spec.image).await {
             self.runtime.running_ids().await.map_err(unavailable)?;
@@ -1811,6 +1941,7 @@ impl Launcher {
         managed: Option<&str>,
         repeat: Option<Repeating<'_>>,
     ) -> Result<LaunchOutcome, LaunchError> {
+        let memory_named = req.memory_bytes.is_some();
         // A managed container's env may hold its secrets: no label there.
         let label = match managed {
             None => job_label(&req.env),
@@ -1822,7 +1953,7 @@ impl Launcher {
             job_key,
             callback_url,
             concurrency_key,
-        } = check_request(req, &self.settings, source)?;
+        } = check_request(req, &self.effective(), source)?;
         // Before the slot lock: a burst does not wait in line for Docker's
         // answer about the image, and nothing is pulled in the middle of it.
         let generation = self.worker.generation.load(Ordering::Acquire);
@@ -1841,7 +1972,7 @@ impl Launcher {
         {
             return Err(LaunchError::ImageNotPresent(spec.image));
         }
-        let capacity = self.effective_slots()?;
+        let capacity = self.effective().max_slots;
         // The two ways of working never mix: in managed mode nothing from
         // outside is admitted, and outside it no managed container starts.
         match (self.managed_mode()?, managed.is_some()) {
@@ -1958,11 +2089,11 @@ impl Launcher {
                 ))
             }
         }
-        let committed = self.committed_for(spec.memory_bytes, &machine)?;
+        let whole = self.committed_for(spec.memory_bytes, &machine)?;
         // A job whose limit alone is more than the machine commits to all
         // its jobs would wait forever, here or on the memory free: refused,
         // never cut down.
-        if let Some(over) = committed.filter(|c| c.needed_bytes > c.quota_bytes) {
+        if let Some(over) = whole.filter(|c| c.needed_bytes > c.quota_bytes) {
             return Err(LaunchError::BadRequest(format!(
                 "memory {} is above the {} bytes this machine commits to all its jobs",
                 over.needed_bytes, over.quota_bytes
@@ -1971,7 +2102,19 @@ impl Launcher {
         if let Some(shortage) = self.shortage_for(spec.memory_bytes, &machine) {
             return Err(LaunchError::LowResources(shortage));
         }
-        if let Some(committed) = committed {
+        let reserved = self.reserve_for(
+            spec.memory_bytes,
+            memory_named || managed.is_some(),
+            &spec.image,
+            match repeat {
+                Some(Repeating::Run(id)) => Some(id),
+                // New: no run of its own yet.
+                Some(Repeating::New { id, .. }) => Some(id),
+                None => None,
+            },
+            label.as_deref(),
+        )?;
+        if let Some(committed) = self.committed_for(reserved, &machine)? {
             return Err(LaunchError::Committed(committed));
         }
         if let Some(active) = self.user_active() {
@@ -1990,6 +2133,8 @@ impl Launcher {
             callback_url,
             managed: managed.map(str::to_string),
             memory_limit: spec.memory_bytes,
+            memory_reserved: reserved.filter(|_| reserved != spec.memory_bytes),
+            memory_named,
             concurrency_key,
             repeat: match repeat {
                 Some(Repeating::New { id, .. } | Repeating::Run(id)) => Some(id.to_string()),
@@ -4927,6 +5072,184 @@ mod tests {
             metrics.contains("shutup_and_run_jobs{state=\"running\"} 1"),
             "{metrics}"
         );
+    }
+
+    fn edit(
+        slots: usize,
+        job: Option<u64>,
+        free: Option<u64>,
+        revision: i64,
+    ) -> crate::capacity::Edit {
+        crate::capacity::Edit {
+            max_slots: slots,
+            max_job_memory_bytes: job,
+            min_free_memory_bytes: free,
+            revision,
+            operation_id: format!("{:032x}", revision + 1),
+        }
+    }
+
+    /// 0.4.9: the owner's server had 4 slots and room for two, since a task
+    /// that used 1 GiB held the whole limit.
+    #[tokio::test]
+    async fn a_known_task_holds_what_it_uses_and_not_its_whole_limit() {
+        let (launcher, mock) = harness_with(4, |s| {
+            s.server = true;
+            s.remote_max_slots = Some(256);
+            s.min_free_memory = GIB;
+            s.max_job_memory = Some(2 * GIB);
+        });
+        launcher.set_readings(eight_gib_free(7 * GIB));
+        let named = |who: &str| {
+            let mut req = job("alpine", None);
+            req.env.insert("COMPUTERNAME".into(), who.into());
+            req
+        };
+        let held = |launcher: &Arc<Launcher>| launcher.store.committed_memory().unwrap();
+        let run = |who: &'static str, peak: u64, oom: bool| {
+            let (launcher, mock) = (launcher.clone(), mock.clone());
+            async move {
+                let id = started(&launcher, named(who)).await;
+                launcher
+                    .store
+                    .set_usage(&id, None, Some(peak), None)
+                    .unwrap();
+                if oom {
+                    launcher.store.mark_oom(&id).unwrap();
+                }
+                mock.stop(&id, 0).await;
+                launcher.on_exit(&id, 0).await;
+            }
+        };
+        for _ in 0..3 {
+            run("light", GIB, false).await;
+        }
+        run("heavy", 2 * GIB - 1, false).await;
+        // Another task of the same image is not known by the light one's.
+        let heavy = started(&launcher, named("heavy")).await;
+        assert_eq!(held(&launcher), 2 * GIB);
+        let light = started(&launcher, named("light")).await;
+        assert_eq!(held(&launcher), 2 * GIB + 5 * GIB / 4);
+        // The container keeps its whole limit: what it holds is a count.
+        let specs = mock.specs().await;
+        assert_eq!(specs.last().unwrap().memory_bytes, Some(2 * GIB as i64));
+        // One that uses more than was kept for it counts as what it uses.
+        launcher
+            .store
+            .set_usage(&light, None, Some(3 * GIB / 2), None)
+            .unwrap();
+        assert_eq!(held(&launcher), 2 * GIB + 3 * GIB / 2);
+        // A request that names its memory holds that.
+        let mut asked = named("light");
+        asked.memory_bytes = Some(GIB as i64 / 2);
+        let small = started(&launcher, asked).await;
+        assert_eq!(held(&launcher), 4 * GIB);
+        for id in [heavy, light, small] {
+            mock.stop(&id, 0).await;
+            launcher.on_exit(&id, 0).await;
+        }
+        // One run out of memory: the whole limit again.
+        run("light", GIB, true).await;
+        started(&launcher, named("light")).await;
+        assert_eq!(held(&launcher), 2 * GIB);
+    }
+
+    #[tokio::test]
+    async fn the_memory_set_from_the_panel_is_in_force_at_once_and_the_last_word_wins() {
+        use crate::capacity::Refused;
+        let (launcher, mock) = harness_with(4, |s| {
+            s.server = true;
+            s.remote_max_slots = Some(256);
+            s.min_free_memory = 2 * GIB;
+            s.max_job_memory = Some(4 * GIB);
+        });
+        launcher.set_readings(eight_gib_free(7 * GIB));
+        let config = launcher.settings().clone();
+        let running = started(&launcher, job("alpine", None)).await;
+        assert!(launcher.launch(job("alpine", None)).await.is_err());
+        for (bad, why) in [
+            (edit(4, Some(1 << 20), None, 0), Refused::Memory),
+            (edit(4, None, Some(1 << 20), 0), Refused::Memory),
+            // 7 GiB for a job and 2 for the machine, of 8.
+            (edit(4, Some(7 * GIB), None, 0), Refused::Memory),
+            (edit(257, None, None, 0), Refused::Ceiling),
+        ] {
+            assert_eq!(launcher.change_capacity(&bad).await.unwrap_err(), why);
+        }
+        let first = edit(4, Some(2 * GIB), Some(GIB), 0);
+        let change = launcher.change_capacity(&first).await.unwrap().unwrap();
+        assert_eq!(change.previous_max_job_memory_bytes, Some(4 * GIB));
+        assert_eq!(change.min_free_memory_bytes, Some(GIB));
+        // Sent twice, done once; and an older page changes nothing.
+        let again = launcher.change_capacity(&first).await.unwrap().unwrap();
+        assert_eq!(again.revision, 1);
+        let mut stale = edit(4, Some(GIB), None, 0);
+        stale.operation_id = "f".repeat(32);
+        assert!(launcher.change_capacity(&stale).await.unwrap().is_none());
+        // The one running keeps what it was given; the next has the new limit.
+        let next = started(&launcher, job("alpine", None)).await;
+        assert_eq!(launcher.store.committed_memory().unwrap(), 6 * GIB);
+        let health = launcher.machine_health();
+        assert_eq!(health["memory_for_jobs_bytes"], 7 * GIB);
+        assert_eq!(health["memory_reserved_bytes"], 6 * GIB);
+        assert_eq!(health["jobs_fit"], json!({"min": 3, "max": 3}));
+        for id in [running, next] {
+            mock.stop(&id, 0).await;
+            launcher.on_exit(&id, 0).await;
+        }
+        let start = |settings: Settings| {
+            let it = Launcher::new(settings, mock.clone()).unwrap();
+            let now = crate::capacity::Values::of(&it.effective());
+            (now.job_memory.unwrap() / GIB, now.free_memory / GIB)
+        };
+        assert_eq!(start(config.clone()), (2, 1), "it outlives a restart");
+        // The machine's config changed one of them since: that one is its.
+        let mut local = config.clone();
+        local.max_job_memory = Some(3 * GIB);
+        assert_eq!(start(local.clone()), (3, 1));
+        assert_eq!(start(local.clone()), (3, 1));
+        // Remote edits turned off at the machine: all of them are its.
+        local.remote_max_slots = None;
+        assert_eq!(start(local), (3, 2));
+    }
+
+    #[tokio::test]
+    async fn the_panel_does_not_set_a_limit_under_what_a_repeat_asks() {
+        let (launcher, _) = harness_with(4, |s| {
+            s.server = true;
+            s.remote_max_slots = Some(256);
+            s.max_job_memory = Some(4 * GIB);
+        });
+        let row = crate::store::RepeatRow {
+            paused_until: 0,
+            env_revision: 0,
+            env_edit_id: None,
+            id: "night".into(),
+            job_key: None,
+            request: json!({"image": "alpine", "memory": "3g"}).to_string(),
+            plan: json!({"after_secs": 60}).to_string(),
+            created_at: 0,
+            runs: 0,
+            failures: 0,
+            last_job: None,
+            accounted_job: None,
+            next_at: crate::repeat::NOT_DUE,
+            note: None,
+            lent_to: None,
+            may_yield: false,
+        };
+        launcher.store.insert_repeat(&row).unwrap();
+        assert_eq!(
+            launcher
+                .change_capacity(&edit(4, Some(2 * GIB), None, 0))
+                .await
+                .unwrap_err(),
+            crate::capacity::Refused::Repeat
+        );
+        let change = launcher
+            .change_capacity(&edit(4, Some(3 * GIB), None, 0))
+            .await;
+        assert!(change.unwrap().is_some());
     }
 
     #[tokio::test]

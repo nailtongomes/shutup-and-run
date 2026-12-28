@@ -1973,8 +1973,9 @@ async fn service_checks(found: &mut Found, settings: &Settings) {
         }
         _ => check("service", false, "not running").coded("SERVICE_NOT_RUNNING"),
     });
+    let in_force = crate::capacity::in_force(settings);
     checks.push(resources_check(
-        settings,
+        &in_force,
         crate::resources::memory_total(),
         crate::resources::read(&crate::resources::disk_path(&settings.history_path)),
     ));
@@ -2051,7 +2052,7 @@ async fn service_checks(found: &mut Found, settings: &Settings) {
         checks.push(check);
     }
     if let Some(check) = capacity_check(
-        settings,
+        &in_force,
         &settings.history_path,
         crate::jobs::Machine::here(),
     ) {

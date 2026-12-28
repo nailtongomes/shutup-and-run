@@ -21,6 +21,7 @@ shutup-and-run monitor off
 | Fazer uma tarefa voltar sozinha | **+ Repetir** (depois de cada execução) ou **+ Agendar (cron)** (em horários marcados), no formulário de envio. |
 | Mudar uma repetição | **Editar** (0.4.8, um botão só): horário e cliente, ou imagem, comando, limites e ambiente, na próxima execução ou agora, sem pará-la. **Pausar**, ao lado, segura por uma hora, quatro, até amanhã ou até você retomar. |
 | Pausar um servidor | **Pausar servidor**, por 1 hora, 4 horas, até amanhã ou até alguém retomar (0.4.8). Com hora marcada, ele volta sozinho. |
+| Caber mais tarefas em um servidor, ou dar mais memória a elas | **Administração do servidor**, **Capacidade** (0.4.9): quanto cada tarefa usou em 7 dias, quantas cabem ao mesmo tempo, e uma sugestão para aplicar, mudar à mão ou desfazer. Sem reiniciar. |
 | Ler o que uma tarefa imprimiu | **Log**, ao vivo enquanto ela roda, com **Copiar para IA**. |
 | Passar um captcha, um segundo fator ou uma janela | **Assumir controle** da tela da tarefa. A imagem serve noVNC: `rpa-worker-selenium` com `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1` no env. |
 | Pôr uma máquina sem porta aberta | **+ Novo servidor** no cartão de um relay dá a linha de instalação, Linux ou Windows. |

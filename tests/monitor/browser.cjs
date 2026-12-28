@@ -239,7 +239,7 @@ async function checkFleet(browser, lang, width) {
       for (const action of ['push-server', 'drain', 'upgrade', 'panel="tools-card"', 'panel="server-admin-card"', 'edit', 'share', 'remove']) {
         assert.equal(await page.locator(`#server-box .server-actions [data-${action}]`).count(), 1, action);
       }
-      assert.equal(await page.locator('#monitor-secondary :is([data-upgrade], [data-share], [data-remove], #image-pull, #admin-slots)').count(), 0);
+      assert.equal(await page.locator('#monitor-secondary :is([data-upgrade], [data-share], [data-remove], #image-pull, #admin-capacity)').count(), 0);
       // One panel at a time; what is typed in it stays across a reading.
       const tools = page.locator('[data-panel="tools-card"]');
       assert.equal(await page.locator('#image-name').isVisible(), false);
@@ -458,6 +458,7 @@ async function checkFleet(browser, lang, width) {
           return route.fulfill({status:502,contentType:'text/html',body:'<html>reply lost</html>'});
         }
         if (command.action === 'history') {
+          if (!command.operation_id) return route.fulfill({json:{ok:true, answer:{changes:[]}}});
           assert.equal(command.operation_id, changedSlotOperation);
           return route.fulfill({json:{ok:true, answer:{changes:[{operation_id:changedSlotOperation}]}}});
         }
@@ -475,9 +476,11 @@ async function checkFleet(browser, lang, width) {
       await page.locator('#server-admin-result summary').click();
       await page.locator('#server-admin-result').getByText(/2 cont/).waitFor();
       assert.doesNotMatch(await page.locator('#server-admin-result').innerText(), /Suggested capacity|Capacidade sugerida/);
-      await page.locator('#admin-slots').click();
-      await page.locator('dialog.ask input').fill('6');
-      await page.locator('dialog.ask button[type=submit]').click();
+      // A server before 0.4.9: its slots alone; the reply lost, asked for once.
+      await page.locator('#admin-capacity').click();
+      assert.equal(await page.locator('#capacity-job').count(), 0);
+      await page.locator('#capacity-slots').fill('6');
+      await page.locator('#capacity-form [type=submit]').click();
       await page.locator('dialog.ask button[type=submit]').click();
       await page.locator('#server-admin-result').getByText(/Capacity saved|Capacidade salva/).waitFor();
       assert.equal(slotWrites, 1);
