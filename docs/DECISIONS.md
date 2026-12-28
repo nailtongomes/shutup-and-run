@@ -2122,3 +2122,35 @@ repository while it compiled every dependency. The review of 2026-11-11 had aske
 **What it costs.** A fix of an Action arrives with Dependabot's monthly pull request, not by
 itself, and GitHub sends no alert for one named by commit. An Action that takes another by a
 tag still does. And none of it covers the owner's account, nor `main`: the installers trust both.
+
+## What a job reserves follows what its task uses (2026-12-28, 0.4.9)
+
+**Context.** A server of 6 GiB and 4 CPUs was meant for four jobs at once. With
+`max_job_memory` at 1.5g it took two: that one key was both the most a job may use and what
+each job reserved, and 2 GiB were kept for the machine. Some tasks used 1 GiB, one needed 2,
+and raising the key for that one left room for even fewer. It could be changed only at the server.
+
+**Decision.**
+
+- **Two figures.** The limit stays the container's, enforced by Docker. The reservation is the
+  most the task used in 7 days plus a quarter. A request that names `memory` is taken at its word.
+- **When in doubt, the whole limit:** fewer than 3 readings, or a run out of memory in those days.
+  A job that passes its reservation counts for what it uses.
+- **1 GiB kept on a machine of up to 8**, where 2 was a third of the memory.
+- **The panel sets three values, and suggests.** Slots and two memories, through the revision,
+  the operation id and the history the slots already had. It is on by default: who holds the
+  token can already run any allowed image there. The variable that enabled slot edits now caps
+  or turns them off.
+- **Nothing is applied by itself**, and the suggestion never lowers a job's limit nor what the
+  machine keeps: a limit that shrank alone would stop a job that ran yesterday.
+- **The last word wins.** An edit remembers what the config said; a value changed there since is
+  the config's.
+- **Not for a Windows server's scripts nor for PCs.** A script's limit there is a share of the VM, and a
+  client's PC keeps the stricter count.
+
+**What it costs.** Use is read every 30 seconds, so a shorter peak escapes the figure. The
+jobs may together pass what the machine has if several go beyond their usual use at once:
+Docker stops one at its limit, not at its reservation, and the kernel may have to choose. The
+quarter, the memory kept and the check of what is really free make that rare, not impossible.
+A task whose use grows is known only after it has run. And the config at the machine no longer
+says everything in force: the panel shows where each value came from.

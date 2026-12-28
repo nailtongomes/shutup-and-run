@@ -19,6 +19,14 @@
         "operation_id": {
           "type": "string",
           "pattern": "^[0-9a-fA-F]{32}$"
+        },
+        "max_job_memory_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_free_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -50,6 +58,22 @@
           "maximum": 256
         },
         "at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_job_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "min_free_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "previous_max_job_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "previous_min_free_memory_bytes": {
           "type": "integer",
           "minimum": 0
         }
@@ -137,6 +161,40 @@
             "null"
           ],
           "minimum": 0
+        },
+        "configured_max_job_memory_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "min_free_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "configured_min_free_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "default_min_free_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_total_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "least_job_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "least_free_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -151,7 +209,14 @@
         "max_starting",
         "max_jobs_per_key",
         "max_job_memory_bytes",
-        "max_job_cpus"
+        "max_job_cpus",
+        "configured_max_job_memory_bytes",
+        "min_free_memory_bytes",
+        "configured_min_free_memory_bytes",
+        "default_min_free_memory_bytes",
+        "memory_total_bytes",
+        "least_job_memory_bytes",
+        "least_free_memory_bytes"
       ],
       "additionalProperties": false
     },
@@ -366,12 +431,35 @@
               }
             }
           }
+        },
+        "tasks": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/task"
+          }
+        },
+        "fit": {
+          "$ref": "#/$defs/fit"
+        },
+        "suggestion": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/suggestion"
+            }
+          ]
         }
       },
       "required": [
         "capacity",
         "checks",
-        "recommendation"
+        "recommendation",
+        "tasks",
+        "fit",
+        "suggestion"
       ],
       "additionalProperties": false
     },
@@ -475,6 +563,138 @@
           "minimum": 0
         }
       }
+    },
+    "fit": {
+      "description": "How many jobs the memory takes at once: all of the heaviest task seen, and all of the lightest.",
+      "type": "object",
+      "properties": {
+        "min": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "additionalProperties": false
+    },
+    "task": {
+      "description": "One task of the last 7 days: the runs of one image, repeat and name.",
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "repeat_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "measured": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_peak_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "oom_killed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "named_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "The memory its requests named."
+        },
+        "wanted_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "What its next run needs kept, before the limit; null: the whole limit, for lack of readings or since one ran out of memory."
+        },
+        "reserved_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "image",
+        "repeat_id",
+        "label",
+        "runs",
+        "measured",
+        "memory_peak_bytes",
+        "oom_killed",
+        "named_bytes",
+        "wanted_bytes",
+        "reserved_bytes"
+      ]
+    },
+    "suggestion": {
+      "type": "object",
+      "properties": {
+        "max_slots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "max_job_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "min_free_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fit": {
+          "$ref": "#/$defs/fit"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "RAISE_MEMORY_OOM",
+              "RAISE_MEMORY_PEAK",
+              "MORE_SLOTS",
+              "FEWER_SLOTS"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_slots",
+        "max_job_memory_bytes",
+        "min_free_memory_bytes",
+        "fit",
+        "reasons"
+      ]
     }
   }
 }

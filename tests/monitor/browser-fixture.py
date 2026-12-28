@@ -46,6 +46,8 @@ with tempfile.TemporaryDirectory(prefix='sar-browser-') as tmp:
             subprocess.run(['node', str(root / 'tests/monitor/browser.cjs')], env={**os.environ, 'URL': 'http://127.0.0.1:18895'}, check=True)
             # A Windows server's own scripts (0.3.16).
             subprocess.run(['node', str(root / 'tests/monitor/scripts.cjs')], env={**os.environ, 'URL': 'http://127.0.0.1:18895'}, check=True)
+            # What a server's tasks use, and its capacity set from here (0.4.9).
+            subprocess.run(['node', str(root / 'tests/monitor/capacity.cjs')], env={**os.environ, 'URL': 'http://127.0.0.1:18895'}, check=True)
             # The web panel over the same scene: an agent's key and /mcp (0.3.10).
             credential = subprocess.run([binary, 'monitor', 'web-credential', '--dir', str(config)],
                                         stdout=subprocess.PIPE, check=True, text=True).stdout.split()

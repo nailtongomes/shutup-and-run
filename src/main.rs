@@ -345,17 +345,19 @@ async fn serve() -> ExitCode {
     let tls_cert = settings.tls_cert.clone();
     let tls_key = settings.tls_key.clone();
     if settings.server {
-        if let Some(raw) = std::env::var_os("SHUTUP_AND_RUN_REMOTE_MAX_SLOTS") {
-            settings.remote_max_slots = raw
-                .to_str()
-                .and_then(|value| value.parse::<usize>().ok())
-                .filter(|value| (settings.max_slots..=256).contains(value));
-            if settings.remote_max_slots.is_none() {
-                tracing::warn!(
-                    "remote slot adjustment disabled: invalid SHUTUP_AND_RUN_REMOTE_MAX_SLOTS"
-                );
+        // On by default (0.4.9): who may push to a server may size it. A
+        // number here is the most slots the panel may set, and 0 turns it off.
+        settings.remote_max_slots = match std::env::var_os("SHUTUP_AND_RUN_REMOTE_MAX_SLOTS") {
+            None => Some(256),
+            Some(raw) => {
+                let asked = raw.to_str().and_then(|value| value.parse::<usize>().ok());
+                let ceiling = asked.filter(|value| (settings.max_slots..=256).contains(value));
+                if ceiling.is_none() && asked != Some(0) {
+                    tracing::warn!("remote capacity adjustment disabled: invalid SHUTUP_AND_RUN_REMOTE_MAX_SLOTS");
+                }
+                ceiling
             }
-        }
+        };
     }
     let slots = settings.max_slots;
     let launcher = match Launcher::new(settings, runtime) {

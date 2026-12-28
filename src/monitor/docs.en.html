@@ -73,6 +73,7 @@ shutup-and-run monitor --help</code></pre>
   <li><b>Slots</b>: used, free and total (<code>max_slots</code>). A job that is "starting" (waiting its <code>max_starting</code> turn or pulling) already holds one.</li>
   <li><b>State</b>: "Paused (draining)" refuses new jobs with <code>503</code>; the running ones finish.</li>
   <li><b>Memory and disk</b> against <code>min_free_memory</code> and <code>min_free_disk</code>: below the minimum every new job is refused (<code>low_memory</code>, <code>low_disk</code>).</li>
+  <li><b>The memory takes only N at once</b>: there are more slots than the memory holds. <b>Capacity</b>, in <b>Server administration</b>, shows what each task uses and what to change.</li>
   <li><b>Refusals</b> and <b>images prepared</b> come from <code>/metrics</code> and count since the server's service started.</li>
 </ul>
 

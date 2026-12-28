@@ -104,6 +104,10 @@ pub struct NewJob {
     pub managed: Option<String>,
     /// The memory limit its container gets, in bytes. None: no limit.
     pub memory_limit: Option<i64>,
+    /// What admission keeps for it (0.4.9). None: its whole limit.
+    pub memory_reserved: Option<i64>,
+    /// Its request named the limit.
+    pub memory_named: bool,
     /// The caller's `concurrency_key`: at most `max_jobs_per_key` unfinished
     /// rows carry the same one.
     pub concurrency_key: Option<String>,
@@ -238,30 +242,118 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
+/// The capacity the panel set (0.4.9; slots since 0.3.5): None, the config's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CapacityState {
+    pub revision: i64,
+    pub max_slots: Option<usize>,
+    pub job_memory: Option<u64>,
+    pub free_memory: Option<u64>,
+}
+
+const CHANGE_COLUMNS: &str = "revision, operation_id, at, previous, max_slots, \
+    previous_job_memory, job_memory, previous_free_memory, free_memory";
+
+fn capacity_state(conn: &Connection) -> Result<CapacityState, StoreError> {
+    let bytes = |v: Option<i64>| v.map(|n| n.max(0) as u64);
+    conn.query_row(
+        "SELECT revision, CASE WHEN active THEN max_slots END,
+           CASE WHEN job_memory_set THEN job_memory END,
+           CASE WHEN free_memory_set THEN free_memory END
+         FROM slot_changes ORDER BY revision DESC LIMIT 1",
+        [],
+        |row| {
+            Ok(CapacityState {
+                revision: row.get(0)?,
+                max_slots: row.get::<_, Option<u16>>(1)?.map(usize::from),
+                job_memory: bytes(row.get(2)?),
+                free_memory: bytes(row.get(3)?),
+            })
+        },
+    )
+    .optional()
+    .map(|state| state.unwrap_or_default())
+    .map_err(sql)
+}
+
 impl Store {
-    pub fn slot_state(&self) -> Result<(i64, Option<usize>), StoreError> {
+    /// What the panel set, on top of the machine's own config.
+    pub fn capacity_state(&self) -> Result<CapacityState, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
-        conn.query_row(
-            "SELECT revision, CASE WHEN active THEN max_slots END FROM slot_changes
-             ORDER BY revision DESC LIMIT 1",
-            [],
-            |row| Ok((row.get(0)?, row.get::<_, Option<u16>>(1)?.map(usize::from))),
-        )
-        .optional()
-        .map(|state| state.unwrap_or_default())
-        .map_err(sql)
+        capacity_state(&conn)
     }
 
-    pub fn enforce_slot_ceiling(&self, ceiling: Option<usize>) -> Result<(), StoreError> {
-        let conn = self.conn.lock().expect("sqlite");
-        conn.execute(
-            "UPDATE slot_changes SET active = 0
-             WHERE revision = (SELECT MAX(revision) FROM slot_changes)
-             AND max_slots > ?1",
+    /// At the start (0.4.9): the last word wins. A value the machine's config
+    /// changed since the panel set its own goes back to the config's, and one
+    /// above the local ceiling, or with remote edits off, does too. `base` is
+    /// what the config says now (`capacity::Base`).
+    pub fn settle_capacity(
+        &self,
+        ceiling: Option<usize>,
+        base: &crate::capacity::Base,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn.lock().expect("sqlite");
+        let tx = conn.transaction().map_err(sql)?;
+        const LAST: &str = "revision = (SELECT MAX(revision) FROM slot_changes)";
+        tx.execute(
+            &format!("UPDATE slot_changes SET active = 0 WHERE {LAST} AND max_slots > ?1"),
             [ceiling.unwrap_or(0) as i64],
         )
         .map_err(sql)?;
-        Ok(())
+        if ceiling.is_none() {
+            tx.execute(
+                &format!(
+                    "UPDATE slot_changes SET job_memory_set = 0, free_memory_set = 0 WHERE {LAST}"
+                ),
+                [],
+            )
+            .map_err(sql)?;
+        }
+        let kept: Option<Option<String>> = tx
+            .query_row(
+                &format!("SELECT base FROM slot_changes WHERE {LAST}"),
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        if let Some(kept) = kept {
+            // None: a row from before 0.4.9, which knew no config to compare.
+            let then = kept
+                .and_then(|text| serde_json::from_str::<crate::capacity::Base>(&text).ok())
+                .unwrap_or_else(|| base.clone());
+            for (changed, column) in [
+                (then.max_slots != base.max_slots, "active"),
+                (then.job_memory != base.job_memory, "job_memory_set"),
+                (then.free_memory != base.free_memory, "free_memory_set"),
+            ] {
+                if changed {
+                    tx.execute(
+                        &format!("UPDATE slot_changes SET {column} = 0 WHERE {LAST}"),
+                        [],
+                    )
+                    .map_err(sql)?;
+                }
+            }
+            tx.execute(
+                &format!("UPDATE slot_changes SET base = ?1 WHERE {LAST}"),
+                [serde_json::to_string(base).unwrap_or_default()],
+            )
+            .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)
+    }
+
+    /// The memory values the panel set do not fit this machine any more.
+    pub fn forget_capacity_memory(&self) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "UPDATE slot_changes SET job_memory_set = 0, free_memory_set = 0
+             WHERE revision = (SELECT MAX(revision) FROM slot_changes)",
+            [],
+        )
+        .map(|_| ())
+        .map_err(sql)
     }
 
     pub fn slot_history(
@@ -271,10 +363,10 @@ impl Store {
     ) -> Result<Vec<crate::capacity::Change>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
-            .prepare(
-                "SELECT revision, operation_id, at, previous, max_slots FROM slot_changes
-             WHERE (?1 IS NULL OR operation_id = ?1) ORDER BY revision DESC LIMIT ?2",
-            )
+            .prepare(&format!(
+                "SELECT {CHANGE_COLUMNS} FROM slot_changes
+             WHERE (?1 IS NULL OR operation_id = ?1) ORDER BY revision DESC LIMIT ?2"
+            ))
             .map_err(sql)?;
         let rows = stmt
             .query_map(params![operation, limit as i64], map_slot_change)
@@ -282,11 +374,13 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql)
     }
 
-    pub fn change_slots(
+    /// One edit from the panel, over `before`, the values in force. None: a
+    /// newer edit is there, or this operation was used for another one.
+    pub fn change_capacity(
         &self,
         request: &crate::capacity::Edit,
-        configured: usize,
-        ceiling: usize,
+        before: &crate::capacity::Values,
+        base: &crate::capacity::Base,
         now: i64,
     ) -> Result<Option<crate::capacity::Change>, StoreError> {
         let mut conn = self.conn.lock().expect("sqlite");
@@ -295,55 +389,59 @@ impl Store {
             .map_err(sql)?;
         let prior = tx
             .query_row(
-                "SELECT revision, operation_id, at, previous, max_slots FROM slot_changes
-             WHERE operation_id = ?1",
+                &format!("SELECT {CHANGE_COLUMNS} FROM slot_changes WHERE operation_id = ?1"),
                 [&request.operation_id],
                 map_slot_change,
             )
             .optional()
             .map_err(sql)?;
         if let Some(prior) = prior {
+            let same = |asked: Option<u64>, kept: Option<u64>| asked.is_none() || asked == kept;
             return Ok((prior.revision - 1 == request.revision
-                && prior.max_slots == request.max_slots)
-                .then_some(prior));
+                && prior.max_slots == request.max_slots
+                && same(request.max_job_memory_bytes, prior.max_job_memory_bytes)
+                && same(request.min_free_memory_bytes, prior.min_free_memory_bytes))
+            .then_some(prior));
         }
-        let (revision, current) = tx
-            .query_row(
-                "SELECT revision, CASE WHEN active THEN max_slots END FROM slot_changes
-             ORDER BY revision DESC LIMIT 1",
-                [],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, Option<u16>>(1)?.map(usize::from),
-                    ))
-                },
-            )
-            .optional()
-            .map_err(sql)?
-            .unwrap_or_default();
-        if revision != request.revision {
+        let state = capacity_state(&tx)?;
+        if state.revision != request.revision {
             return Ok(None);
         }
-        let previous = current
-            .filter(|&value| value <= ceiling)
-            .unwrap_or(configured);
+        let job_memory = request.max_job_memory_bytes.or(before.job_memory);
+        let free_memory = request.min_free_memory_bytes.unwrap_or(before.free_memory);
         let change = crate::capacity::Change {
-            revision: revision + 1,
+            revision: state.revision + 1,
             operation_id: request.operation_id.clone(),
             at: now,
-            previous,
+            previous: before.max_slots,
             max_slots: request.max_slots,
+            previous_max_job_memory_bytes: before.job_memory,
+            max_job_memory_bytes: job_memory,
+            previous_min_free_memory_bytes: Some(before.free_memory),
+            min_free_memory_bytes: Some(free_memory),
         };
+        // A value sent as it was is not the panel's: the config keeps it.
+        let job_set = state.job_memory.is_some() || job_memory != before.job_memory;
+        let free_set = state.free_memory.is_some() || free_memory != before.free_memory;
+        let big = |v: u64| v.min(i64::MAX as u64) as i64;
         tx.execute(
-            "INSERT INTO slot_changes (revision, operation_id, at, previous, max_slots)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO slot_changes (revision, operation_id, at, previous, max_slots,
+               previous_job_memory, job_memory, job_memory_set,
+               previous_free_memory, free_memory, free_memory_set, base)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 change.revision,
                 change.operation_id,
                 change.at,
                 change.previous as i64,
-                change.max_slots as i64
+                change.max_slots as i64,
+                before.job_memory.map(big),
+                job_memory.map(big),
+                job_set,
+                big(before.free_memory),
+                big(free_memory),
+                free_set,
+                serde_json::to_string(base).unwrap_or_default(),
             ],
         )
         .map_err(sql)?;
@@ -354,6 +452,67 @@ impl Store {
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
         Ok(Some(change))
+    }
+
+    /// What the runs of one task used since `since`: the same image, repeat
+    /// and name (`label`).
+    pub fn task_use(
+        &self,
+        image: &str,
+        repeat: Option<&str>,
+        label: Option<&str>,
+        since: i64,
+    ) -> Result<crate::capacity::Use, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row(
+            "SELECT COUNT(memory_peak), MAX(memory_peak), COALESCE(SUM(oom_killed), 0) FROM jobs
+             WHERE image = ?1 AND repeat IS ?2 AND label IS ?3 AND ended_at >= ?4",
+            params![image, repeat, label, since],
+            |row| {
+                Ok(crate::capacity::Use {
+                    measured: row.get::<_, i64>(0)?.max(0) as u64,
+                    peak: row.get::<_, Option<i64>>(1)?.map(|n| n.max(0) as u64),
+                    oom: row.get::<_, i64>(2)?.max(0) as u64,
+                })
+            },
+        )
+        .map_err(sql)
+    }
+
+    /// Every task that ran since `since`, most runs first.
+    pub fn tasks(&self, since: i64) -> Result<Vec<crate::capacity::Task>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut stmt = conn
+            .prepare(
+                "SELECT image, repeat, label, COUNT(*), COUNT(memory_peak), MAX(memory_peak),
+                   COALESCE(SUM(oom_killed), 0),
+                   MAX(CASE WHEN memory_named = 1 THEN memory_limit END),
+                   MAX(CASE WHEN oom_killed = 1 AND COALESCE(memory_named, 0) = 0
+                       THEN memory_limit END)
+                 FROM jobs WHERE ended_at >= ?1 AND managed IS NULL
+                 GROUP BY image, repeat, label ORDER BY 4 DESC, 1, 2, 3",
+            )
+            .map_err(sql)?;
+        let bytes = |v: Option<i64>| v.map(|n| n.max(0) as u64);
+        let rows = stmt
+            .query_map([since], |row| {
+                Ok(crate::capacity::Task {
+                    image: row.get(0)?,
+                    repeat_id: row.get(1)?,
+                    label: row.get(2)?,
+                    runs: row.get::<_, i64>(3)?.max(0) as u64,
+                    used: crate::capacity::Use {
+                        measured: row.get::<_, i64>(4)?.max(0) as u64,
+                        peak: bytes(row.get(5)?),
+                        oom: row.get::<_, i64>(6)?.max(0) as u64,
+                    },
+                    named: bytes(row.get(7)?),
+                    oom_limit: bytes(row.get(8)?),
+                    whole: false,
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
     }
 
     pub fn open(path: &Path) -> Result<Self, StoreError> {
@@ -499,6 +658,10 @@ impl Store {
             "repeat TEXT",
             "label TEXT",
             "image_id TEXT",
+            // 0.4.9: what admission kept for it, NULL its whole limit; and
+            // whether its request named that limit.
+            "memory_reserved INTEGER",
+            "memory_named INTEGER",
         ] {
             match conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {column}"), []) {
                 Ok(_) => {}
@@ -521,6 +684,30 @@ impl Store {
                 Err(err) => return Err(sql(err)),
             }
         }
+        // 0.4.9: the memory of a job and of the machine beside the slots, as
+        // changed and before; whether the panel set each; and the config then.
+        for column in [
+            "previous_job_memory INTEGER",
+            "job_memory INTEGER",
+            "job_memory_set INTEGER NOT NULL DEFAULT 0",
+            "previous_free_memory INTEGER",
+            "free_memory INTEGER",
+            "free_memory_set INTEGER NOT NULL DEFAULT 0",
+            "base TEXT",
+        ] {
+            match conn.execute(&format!("ALTER TABLE slot_changes ADD COLUMN {column}"), []) {
+                Ok(_) => {}
+                Err(err) if err.to_string().contains("duplicate column") => {}
+                Err(err) => return Err(sql(err)),
+            }
+        }
+        // Read in the slot lock for each push: everything it asks is in it.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS jobs_task
+             ON jobs(image, repeat, label, ended_at, memory_peak, oom_killed)",
+            [],
+        )
+        .map_err(sql)?;
         // 0.3.0: a repeat's runs of today, counted on each listing.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS jobs_repeat ON jobs(repeat, started_at)",
@@ -588,8 +775,8 @@ impl Store {
             "jobs"
         };
         let result = conn.execute(
-            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key, repeat, label)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11
+            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key, repeat, label, memory_reserved, memory_named)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11, ?12, ?13
              WHERE COALESCE((SELECT value FROM meta WHERE key = 'mode'), 'jobs') = ?7",
             params![
                 job.id,
@@ -602,7 +789,9 @@ impl Store {
                 job.memory_limit,
                 job.concurrency_key,
                 job.repeat,
-                job.label
+                job.label,
+                job.memory_reserved,
+                job.memory_named
             ],
         );
         match result {
@@ -615,12 +804,16 @@ impl Store {
         }
     }
 
-    /// The memory limits of the jobs that have not ended, added up: what
-    /// they may come to use together, whatever they use now.
+    /// The memory kept for the jobs that have not ended, added up: what each
+    /// may come to use, whatever it uses now. One whose task was measured
+    /// (0.4.9) counts as that, or as what it already used when that is more,
+    /// and never above its limit.
     pub fn committed_memory(&self) -> Result<u64, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT COALESCE(SUM(MAX(memory_limit, 0)), 0) FROM jobs WHERE ended_at IS NULL",
+            "SELECT COALESCE(SUM(CASE WHEN memory_reserved IS NULL THEN MAX(memory_limit, 0)
+               ELSE MIN(memory_limit, MAX(memory_reserved, COALESCE(memory_peak, 0))) END), 0)
+             FROM jobs WHERE ended_at IS NULL",
             [],
             |row| row.get::<_, i64>(0),
         )
@@ -2087,12 +2280,20 @@ fn map_managed(row: &rusqlite::Row<'_>) -> rusqlite::Result<ManagedRow> {
 }
 
 fn map_slot_change(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::capacity::Change> {
+    let bytes = |at: usize| {
+        row.get::<_, Option<i64>>(at)
+            .map(|v| v.map(|n| n.max(0) as u64))
+    };
     Ok(crate::capacity::Change {
         revision: row.get(0)?,
         operation_id: row.get(1)?,
         at: row.get(2)?,
-        previous: row.get::<_, u16>(3)?.into(),
-        max_slots: row.get::<_, u16>(4)?.into(),
+        previous: usize::from(row.get::<_, u16>(3)?),
+        max_slots: usize::from(row.get::<_, u16>(4)?),
+        previous_max_job_memory_bytes: bytes(5)?,
+        max_job_memory_bytes: bytes(6)?,
+        previous_min_free_memory_bytes: bytes(7)?,
+        min_free_memory_bytes: bytes(8)?,
     })
 }
 
@@ -2231,6 +2432,8 @@ mod tests {
             callback_url: None,
             managed: None,
             memory_limit: None,
+            memory_reserved: None,
+            memory_named: false,
             concurrency_key: None,
             repeat: None,
             label: None,

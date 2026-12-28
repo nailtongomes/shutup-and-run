@@ -26,7 +26,7 @@ sudo shutup-and-run jobs logs ID --tail 100
 | `start_failed` | O contêiner não chegou a iniciar | Prepare a imagem; confira o nome, a tag e o `docker login`. |
 | `interrupted` | A máquina, o Docker ou o serviço parou no meio | A tarefa não volta sozinha. Envie de novo com outra `job_key`. |
 | `launcher_kill` | Alguém cancelou | Nada a fazer. |
-| Falta de memória (`oom_killed`) | Usou mais memória do que o limite | Aumente `memory` no pedido, até o `max_job_memory` do servidor. |
+| Falta de memória (`oom_killed`) | Usou mais memória do que o limite | Em **Administração do servidor**, **Capacidade**, aplique a sugestão (0.4.9), ou aumente `memory` no pedido, até o limite por tarefa do servidor. |
 
 ## 3. Está travado agora
 

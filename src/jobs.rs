@@ -714,7 +714,7 @@ pub fn jobs_cli(args: &[String]) -> ExitCode {
     }
     let out = match crate::config::Settings::history_path() {
         Ok(path) if summarize => {
-            let settings = crate::cli::settings_for_cli();
+            let settings = crate::cli::settings_for_cli().map(|s| crate::capacity::in_force(&s));
             summary_out(&path, limit, settings.as_ref(), Machine::here())
         }
         Ok(path) => jobs_out(&path, limit),
@@ -903,6 +903,8 @@ mod tests {
                     callback_url: None,
                     managed: None,
                     memory_limit: None,
+                    memory_reserved: None,
+                    memory_named: false,
                     concurrency_key: None,
                     repeat: None,
                     label: None,
@@ -1013,6 +1015,8 @@ mod tests {
                     callback_url: Some("https://api.example/result?secret=callback-secret".into()),
                     managed: None,
                     memory_limit: None,
+                    memory_reserved: None,
+                    memory_named: false,
                     concurrency_key: None,
                     repeat: None,
                     label: None,

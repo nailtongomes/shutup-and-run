@@ -105,7 +105,8 @@ async function check(browser, lang, width) {
   await click(tab);
   await until('the click', async () => (await since()).some(([k, b, x, y]) => k === 'pointer' && b === 1 && Math.abs(x - 200) < 4 && Math.abs(y - 150) < 4));
   await tab.keyboard.press('a');
-  await until('the key', async () => (await since()).some(e => String(e) === 'key,1,97'));
+  // Pressed and let go: the next count starts after both.
+  await until('the key', async () => { const keys = (await since()).map(String); return keys.includes('key,1,97') && keys.includes('key,0,97'); });
   before = (await sent()).length;
   await tab.locator('#cad').click();
   await until('Ctrl+Alt+Del', async () => (await since()).filter(e => e[0] === 'key').length >= 6);

@@ -73,6 +73,7 @@ shutup-and-run monitor --help</code></pre>
   <li><b>Vagas</b>: usadas, livres e total (<code>max_slots</code>). Uma vaga de tarefa "iniciando" (na vez do <code>max_starting</code> ou baixando a imagem) já conta.</li>
   <li><b>Estado</b>: "Pausado (draining)" recusa tarefas novas com <code>503</code>; as que rodam terminam.</li>
   <li><b>Memória e disco</b> contra <code>min_free_memory</code> e <code>min_free_disk</code>: abaixo do mínimo, toda tarefa nova é recusada (<code>low_memory</code>, <code>low_disk</code>).</li>
+  <li><b>A memória só dá para N ao mesmo tempo</b>: há mais vagas do que a memória comporta. <b>Capacidade</b>, em <b>Administração do servidor</b>, mostra quanto cada tarefa usa e o que mudar.</li>
   <li><b>Recusas</b> e <b>imagens preparadas</b> vêm de <code>/metrics</code> e contam desde que o serviço do servidor iniciou.</li>
 </ul>
 

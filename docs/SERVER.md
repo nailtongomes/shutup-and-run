@@ -33,7 +33,7 @@ any time          GET /health                               slots, disk, memory,
 | CPU per job (`max_job_cpus`) | no limit | 1 | 1 (a Windows server: [by its slots](#what-a-script-may-use-and-what-the-server-takes-042)) |
 | Memory per job (`max_job_memory`) | no limit | 1.5g | 1.5g (a Windows server: by its slots) |
 | `/dev/shm` of a job that names none (`default_job_shm`) | Docker's 64m | Docker's 64m | 1g |
-| Memory a new job needs free (`min_free_memory`) | not checked | 1.5g | a sixteenth of the memory, 2g to 8g (8g of 128); a Windows server, a tenth, 512m to 2g |
+| Memory a new job needs free (`min_free_memory`) | not checked | 1.5g | a sixteenth of the memory, 2g to 8g (8g of 128), and 1g on a machine of up to 8g (0.4.9); a Windows server, a tenth, 512m to 2g |
 | Disk a new job needs free (`min_free_disk`) | not checked | 5g | 10g |
 | Memory limits of the jobs that have not ended add up (`JOBS_MEMORY_COMMITTED`) | no | yes | yes |
 | Jobs starting at once (`max_starting`) | no limit | no limit | 5 |
@@ -155,11 +155,24 @@ The install changes these things on the machine, and nothing else: the binary in
 | --- | --- |
 | `max_slots` | Jobs at once, whatever they are. Set it from what the machine can spare, not from its total. |
 | `max_job_cpus`, `max_job_memory` | One job's ceiling, enforced by Docker; a request above it is refused. |
-| `min_free_memory`, `min_free_disk` | What must stay free for everything else: no job starts while less is free, and the memory limits of the running jobs plus the new one may not pass the machine's memory less `min_free_memory`. This is the reservation for the other services. |
+| `min_free_memory`, `min_free_disk` | What must stay free for everything else: no job starts while less is free, and what the running jobs reserve plus the new one's may not pass the machine's memory less `min_free_memory`. This is the reservation for the other services. |
 | `max_starting` | Jobs starting at the same moment (a burst is accepted and starts in turns). |
 | `max_jobs_per_key` | Jobs at once with the same `concurrency_key`. |
 
 On a machine whose other services use 6 GiB at their peak, `min_free_memory` 6g (or more) keeps them that room: `sudo shutup-and-run config set min_free_memory 6g --apply`. `jobs --summary` and the doctor (`ROOM_FOR_MORE_SLOTS`) suggest `max_slots` from what the jobs really used; a suggestion never changes a limit.
+
+### Four slots, and only two jobs (0.4.9)
+
+`max_job_memory` is the most one job may use. Up to 0.4.8 it was also what each job reserved: with 6 GiB, 2 of them kept for the machine and 1.5g for each job, two jobs filled it, whatever they really used.
+
+Now a job that names no `memory` reserves what its task usually uses: the most it used in the last 7 days, plus a quarter. It is still stopped only at `max_job_memory`. A task the server does not know yet (fewer than 3 runs measured), or one that ran out of memory in those days, reserves the whole limit. On that same machine, now with 1 GiB kept, four jobs that use up to about 950 MiB run at once.
+
+- **Raise the limit without fear:** a light task goes on reserving little, so `max_job_memory` can be what the heaviest one needs.
+- **What it cannot see:** a job's use is read every 30 seconds, and a shorter peak escapes. The quarter is for that, and `min_free_memory` for the rest: a new job also waits while less than that is really free. If several jobs pass their usual use at once, the machine may run short all the same. A task that must never risk it names its `memory`.
+- **From the web panel:** **Server administration**, **Capacity** shows what each task used, how many fit, and what would serve better, and sets `max_slots`, `max_job_memory` and `min_free_memory` with no restart. `config show` prints the config; `doctor` and `jobs --summary` count with what is in force. A value you change in the config afterwards is the config's again.
+- **To refuse edits from the panel:** `SHUTUP_AND_RUN_REMOTE_MAX_SLOTS=0` in the service's environment. A number there is the most slots the panel may set.
+
+A Windows server's scripts go on reserving their whole limit; the three values can be set from the panel too.
 
 ### A config for 128 GiB
 

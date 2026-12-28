@@ -658,8 +658,9 @@ impl Launcher {
     pub(super) fn sample_worker(&self, used: usize, cpu_delta: Option<u64>) {
         let now = self.now();
         let machine = self.read_machine().inner;
-        let (Ok(slots), Ok(committed), Some(mem), Some(disk), Some(load), Some(cpus)) = (
-            self.effective_slots(),
+        let settings = self.effective();
+        let slots = settings.max_slots;
+        let (Ok(committed), Some(mem), Some(disk), Some(load), Some(cpus)) = (
             self.store.committed_memory(),
             machine.memory_available,
             machine.disk_free,
@@ -698,12 +699,12 @@ impl Launcher {
         }
         h.pressure += u64::from(
             load >= cpus as f64
-                || mem < self.settings.min_free_memory
+                || mem < settings.min_free_memory
                 || disk < self.settings.min_free_disk,
         );
         if now - d.last_save >= 600 || d.last_save == 0 {
             let plan = d.plan(
-                &self.settings,
+                &settings,
                 slots,
                 cpus,
                 machine.memory_total.unwrap_or(0),
@@ -758,7 +759,7 @@ impl Launcher {
             && !self.upgrading()
             && !d.persistence_failed;
         let plan = d.plan(
-            &self.settings,
+            &self.effective(),
             capacity["effective_max_slots"].as_u64().unwrap_or(0),
             machine["cpus"].as_u64().unwrap_or(0),
             machine["memory_total_bytes"].as_u64().unwrap_or(0),

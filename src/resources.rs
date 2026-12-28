@@ -58,10 +58,12 @@ pub const SERVER_MIN_DISK: u64 = 10 * GIB;
 pub const SERVER_MAX_STARTING: usize = 5;
 
 /// The memory a server keeps for itself (the kernel, Docker, this process):
-/// a sixteenth of it, at least 2 GiB and at most 8 GiB. 8 GiB of 128.
+/// a sixteenth of it, at least 2 GiB and at most 8 GiB. 8 GiB of 128. On one
+/// of 8 GiB or less, 1 GiB (0.4.9): 2 GiB of 6 left room for two jobs.
 /// A machine that reports nothing keeps 4 GiB.
 pub fn server_min_free_memory(total: Option<u64>) -> u64 {
     match total {
+        Some(total) if total <= 8 * GIB => GIB,
         Some(total) => (total / 16).clamp(2 * GIB, 8 * GIB),
         None => 4 * GIB,
     }
