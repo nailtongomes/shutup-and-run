@@ -2095,3 +2095,30 @@ ends them; it was not answering anyway. A session outlives a restart, so ending 
 takes a new credential, not a restart. The panel opens a connection of its own for the first
 time, to an address the administrator typed: whoever holds the credential can make it `POST`
 those fixed fields to a machine of its network. And it cannot tell of its own end.
+
+## Actions by commit, and a token that only reads (2026-12-28)
+
+**Context.** What the workflows build runs as root on every server and on clients' PCs. They
+named 73 uses of Actions by a tag, which whoever takes an Action's repository can move: in
+March 2026 that happened to 76 of the 77 tags of a security scanner's, and those who named a
+commit were not touched ([the advisory](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)).
+The release's job for the Linux binaries also held a token that could write to the
+repository while it compiled every dependency. The review of 2026-11-11 had asked for both
+(L4, M6).
+
+**Decision.**
+
+- **Every `uses:` is a full commit, with its version in a comment.** The commits are the ones
+  the last green runs had taken. `dtolnay/rust-toolchain` is a commit of its `master`, as its
+  README asks, and so is told `toolchain: stable`.
+- **A workflow reads; a job asks for more.** Only `publish` and `prune` may write to the
+  repository, and no checkout leaves its token on the disk.
+- **`scripts/lint-config.sh` holds the three**, so a new step cannot forget one.
+- **Not GitHub's lockfile** (`.github/workflows/actions.lock`), which GitHub now puts above
+  this, since it also holds the Actions an Action uses: its tool must make the file, and was
+  not at hand. It may replace the commits later.
+- **A pushed `v*` tag still publishes**, by the owner's choice.
+
+**What it costs.** A fix of an Action arrives with Dependabot's monthly pull request, not by
+itself, and GitHub sends no alert for one named by commit. An Action that takes another by a
+tag still does. And none of it covers the owner's account, nor `main`: the installers trust both.

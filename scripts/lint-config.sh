@@ -9,7 +9,8 @@
 #   and the project's page (site/, scripts/build-site.sh) builds whole;
 # - every link between Markdown files leads to a file and a heading that exist;
 # - every file of rules in docs/agents/ is named in AGENTS.md;
-# - a release is not published before its commit's CI passed.
+# - a release is not published before its commit's CI passed;
+# - every Action is pinned to a commit, and no workflow writes by default.
 # The workflows are read by actionlint, in the same CI job.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -110,6 +111,29 @@ if ! grep -A1 -E '^  publish:$' "$release" | grep -qE 'needs: \[.*\bci\b.*\]' \
   || ! grep -A20 -E '^  ci:$' "$release" | grep -q 'scripts/wait-ci.sh'; then
   fail "$release: publish does not wait for this commit's CI"
 fi
+
+# A tag of an Action can be moved to other code by whoever takes its repository;
+# a commit cannot. The comment says which version it is. And a step that is
+# taken finds no token that writes: none by default, none left by checkout.
+python3 -I - <<'PY' || fail "a workflow takes an Action by a name that can move, or writes by default"
+import pathlib, re, sys
+bad = 0
+for path in sorted(pathlib.Path(".github/workflows").glob("*.y*ml")):
+    text = path.read_text(encoding="utf-8")
+    def say(what):
+        global bad
+        print(f"lint-config: {path}: {what}", file=sys.stderr)
+        bad = 1
+    for ref in re.findall(r"^\s*(?:- )?uses:\s*(.+?)\s*$", text, re.M):
+        if not ref.startswith("./") and not re.fullmatch(r"[\w./-]+@[0-9a-f]{40} # \S+", ref):
+            say(f"{ref} is not a full commit with its version in a comment")
+    top = re.search(r"^permissions:\n((?:  .+\n)+)", text, re.M)
+    if not top or "write" in top[1]:
+        say("the workflow's own `permissions` are missing, or write: a job asks for what it needs")
+    if text.count("actions/checkout@") != len(re.findall(r"persist-credentials: false$", text, re.M)):
+        say("a checkout without `persist-credentials: false`")
+sys.exit(bad)
+PY
 
 site=$(mktemp -d)
 bash scripts/build-site.sh "$site/out" >/dev/null || fail "the project's page names a file it lacks"

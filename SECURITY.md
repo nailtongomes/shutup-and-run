@@ -35,11 +35,11 @@ A correct token clears the failure counter for that IP, so two typos do not ling
 
 ## Files
 
-The token is never hard-coded. Comparison is a SHA-256 digest checked with `subtle`. The installer stores it in `/etc/shutup-and-run/env`, mode `600`, and does not print it unless `SHUTUP_AND_RUN_SHOW_TOKEN=1`. The SQLite file is mode `600`. It holds job keys, callback URLs, log lines, and bans. Log lines can contain secrets the container printed.
+The token is never hard-coded. Comparison is a SHA-256 digest checked with `subtle`. The installer stores it in `/etc/shutup-and-run/env`, mode `600`, and does not print it unless `SHUTUP_AND_RUN_SHOW_TOKEN=1`. The SQLite file is mode `600`. It holds job keys, callback URLs, log lines and bans; on a server, each repeat's whole request, its environment included; and the secret values of managed containers. Log lines can contain secrets the container printed. Whoever reads a copy of the file reads all of it.
 
 ## Callbacks
 
-`callback_url` is called from this machine when a job ends, with three tries and no redirects. A token holder can point it at any http(s) URL the host can reach, including link-local addresses.
+`callback_url` is called from this machine when a job ends, with no redirects: three tries at once, then once a minute for an hour ([the contract](docs/INTEGRATION-CONTRACT.md#5-callback)). It is not signed: put a secret in its URL. A token holder can point it at any http(s) URL the host can reach, including link-local addresses.
 
 ## Registry and containers
 
@@ -47,9 +47,9 @@ Image pulls use the machine's `docker login`. The request cannot supply registry
 
 ## Pull
 
-`poll_url` makes this process call out. You choose that URL. The bearer token is `SHUTUP_AND_RUN_POLL_TOKEN` in the environment, not in the TOML file. When the variable is unset the request has no Authorization header. Redirects are not followed. The contract is in the README.
+`poll_url` makes this process call out. You choose that URL. The bearer token is `SHUTUP_AND_RUN_POLL_TOKEN` in the environment, not in the TOML file. When the variable is unset the request has no Authorization header. Redirects are not followed. The contract is [docs/INTEGRATION-CONTRACT.md](docs/INTEGRATION-CONTRACT.md).
 
-The poll body carries `worker_name`, `worker_os` and the free slot count, nothing else. A `manifest_url` in the answer is fetched once, with the same size cap and no redirects, and the poll token is sent with it only when the manifest is on the same scheme, host and port as `poll_url`.
+The poll body carries who is asking and what it could lend, nothing else: `worker`, `os`, `arch`, `version`, `max_slots`, `free_slots`, `cpus` and `memory_bytes`. A `manifest_url` in the answer is fetched once, with the same size cap and no redirects, and the poll token is sent with it only when the manifest is on the same scheme, host and port as `poll_url`.
 
 `poll_any_image = true` lets a polled task name any image. It never applies to a pushed job, it still validates the image name, and it needs `poll_url`. The Windows worker is installed with it on, because the orchestrator is that machine's only source of work.
 
@@ -69,6 +69,18 @@ What the process does about it:
 - **Per-job copies, removed.** A job's copies live under `/run/shutup-and-run/jobs/<id>`, a directory only root can enter, in memory where `/run` is a tmpfs, and are deleted when the job ends, fails to start, or is found gone after a restart. A job's own values for the two path variables are dropped.
 
 What it does not do: the stored password is plaintext on the machine's disk, readable by root; deleting it is not a secure erase; and a job that has copied the key keeps it. An owner who cannot accept that leaves the feature off.
+
+## Monitor and web panel
+
+The page that watches several servers holds their tokens. What protects it, its client links and its AI agents' keys: [docs/MONITOR-WEB.md](docs/MONITOR-WEB.md#security).
+
+## Releases
+
+The binaries are built by this repository's workflows, after the tests passed on the same commit, and published with a `SHA256SUMS` that the installers and `upgrade` check. That file is beside the binaries: it finds a broken or changed download, not a release published by someone who took the repository. The one-line install and `upgrade` run `scripts/install.sh` from `main` as root. So the root of trust is the owner's GitHub account and `main`.
+
+The workflows take every third-party Action by its full commit, and only the jobs that publish or prune a release may write to the repository.
+
+Fixes go into the newest release only: update to it before reporting.
 
 ## Reporting
 
