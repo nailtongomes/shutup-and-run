@@ -155,7 +155,7 @@ async function check(browser, lang, width) {
   if (await page.locator('dialog.ask').count()) await page.locator('dialog.ask button[type=submit]').click();
   await page.locator('[data-link-agent]').click();
   await page.locator('dialog.ask button[type=submit]').click();
-  await page.waitForFunction(old => document.getElementById('agent-key').value !== old, first);
+  await page.waitForFunction(old => document.getElementById('agent-key').value !== old, ops);
   const theirs = await page.locator('#agent-key').inputValue();
   await page.locator('#agent-copy-invite').click();
   const invite = await page.evaluate(() => navigator.clipboard.readText());
