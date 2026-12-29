@@ -195,6 +195,17 @@
   .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
   .tag { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--sunken); }
+  /* A server's labels: the two that let scripts in have a colour of their own. */
+  .label-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; &:empty { display: none; } }
+  .label-chip {
+    --tone: var(--muted);
+    max-width: 100%; padding: 2px 9px; border: 1px solid color-mix(in srgb, var(--tone) 45%, var(--card)); border-radius: 999px;
+    background: color-mix(in srgb, var(--tone) 12%, var(--card)); color: color-mix(in srgb, var(--tone) 75%, var(--text));
+    font-size: 12px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    &.scripts { --tone: var(--accent); }
+    &.sandbox { --tone: var(--chart2); }
+    &.off { border-style: dashed; background: none; }
+  }
   .order { display: inline-block; min-width: 1.4em; text-align: center; font-weight: 600; color: var(--accent); }
   ul.checks { list-style: none; padding: 0; margin: 0 0 10px; }
   ul.checks li { margin: 3px 0; }
@@ -346,6 +357,10 @@
     & .server-select::after { content: ""; position: absolute; inset: 0; }
     & .server-card p { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     & .server-work { font-size: 13px; }
+    /* One line; the big card has them all. */
+    & .server-card .label-chips { flex-wrap: nowrap; gap: 4px; margin-top: auto; padding-top: 3px; }
+    & .server-card .label-chip { flex: 0 1 auto; min-width: 0; padding: 0 6px; font-size: 11px; &.more { flex: none; } }
+    & #detail .label-chips { margin-top: 6px; }
     & .server-slots .bar { margin-top: 3px; height: 4px; }
     & .above-usual { font-size: 12px; font-weight: 600; white-space: nowrap; }
     & .copy-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
@@ -358,13 +373,14 @@
     /* The list: one line per server, the same cells. */
     & #servers.list { grid-template-columns: minmax(0, 1fr); gap: 0; border: 1px solid var(--fleet-border); border-radius: var(--radius); background: var(--card); }
     & #servers.list .server-card {
-      display: grid; grid-template-columns: minmax(0, 1.4fr) 7.5rem minmax(0, 1.6fr) minmax(0, 1.4fr); gap: 12px; align-items: center;
+      display: grid; grid-template-columns: minmax(0, 1.4fr) 7.5rem minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1fr); gap: 12px; align-items: center;
       border: 0; border-top: 1px solid var(--fleet-border); border-radius: 0; padding: 6px 10px;
     }
     & #servers.list .server-card:first-child { border-top: 0; }
     & #servers.list .server-card.selected { box-shadow: inset 3px 0 0 var(--accent); }
     & #servers.list .server-slots { font-size: 13px; }
     & #servers.list .server-slots .bar { display: none; }
+    & #servers.list .label-chips { margin: 0; padding: 0; }
     & #servers.list .server-card-top { grid-template-columns: minmax(0, 1fr) auto; }
     & .fleet-table { max-height: 32rem; overflow: auto; }
     & tr.flagged td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
@@ -480,6 +496,7 @@
       & #fleet-work :is(td:nth-child(4), .mono) { display: none; }
       & #servers.list .server-work { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
       & #servers.list .server-facts { display: none; }
+      & #servers.list .label-chips { grid-column: 1 / -1; padding: 3px 0; }
       & :is(.server-select, #detail button, .work-actions button, #push-card summary, #push-card button, .fleet-tile, .view-toggle button,
         #attention-link, #attention button, #fleet-work button, #fleet-failures button, .menu > summary, dialog.ask button) { min-height: 44px; }
       & #servers.list .server-select { min-height: 32px; }

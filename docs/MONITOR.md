@@ -24,7 +24,7 @@ shutup-and-run monitor off
 | Fit more jobs on a server, or give them more memory | **Server administration**, **Capacity** (0.4.9): what each task used in 7 days, how many fit at once, and a suggestion to apply, change by hand or undo. No restart. |
 | Find how to do something | **How to** (0.4.10), at the top: what people do most, with snippets to copy and the page of each. |
 | Ask an AI whether a robot ran, and get its log by a link | **Operations agent**, where an agent's key is made on the web panel (0.4.11). [What it does](MONITOR-WEB.md#an-operations-agent-0411). |
-| Choose who takes small scripts | **Labels**, in **Edit server** on the web panel (0.4.10). [Small scripts](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410). |
+| Choose who takes small scripts, and see it at a glance | **Labels**, in **Edit server** on the web panel (0.4.10). They are chips on the server's card, `scripts` and `sandbox` each in its colour (0.4.12). [Small scripts](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410). |
 | Read what a job printed | **Log**, live while it runs, with **Copy for AI**. |
 | Pass a captcha, a second factor or a dialog | **Take control** of the job's screen. The image serves noVNC: `rpa-worker-selenium` with `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1` in its env. |
 | Add a machine with no open port | **+ New server** on a relay's card gives the install line, Linux or Windows. |

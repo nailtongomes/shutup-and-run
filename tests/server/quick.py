@@ -7,7 +7,8 @@ server with nothing on its allowlist for it, and the web panel with a key.
 Checks: a batch from threads runs, each script once, with its env and the
 libraries, as nobody; a script by its address; a slot stays free; how one
 ended; a cancel; 0.4.11: CALLBACK_URL, and an operations agent's scripts only
-on the label sandbox, with a log a person follows; an allowlist image is still needed for anything else; and
+on the label sandbox, with a log a person follows; 0.4.12: the scripts a person
+checks production with (tests/server/conferir.py); an allowlist image is still needed for anything else; and
 quick_scripts = false refuses. Needs Docker and no other container labeled
 shutup-and-run=1. It removes what it made; the image stays.
 """
@@ -222,6 +223,10 @@ min_free_disk = "0"
 
         status, _, said = ask(W + '/v1/jobs', 'POST', {'image': 'ghcr.io/nailtongomes/shutup-and-run-python-other:1'}, authorization=bearer)
         check('a neighbour of its name is not allowed', status == 403, said)
+
+        # What a person runs in production (0.4.12), with a panel of its own.
+        done = subprocess.run([sys.executable, str(ROOT / 'tests/server/conferir.py'), BIN, W, TOKEN, bridge])
+        check('conferir.py and integrar.py do what they say', done.returncode == 0)
 
         server.terminate()
         server.wait(30)

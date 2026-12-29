@@ -71,6 +71,14 @@ const SCHEMAS: &[(&str, &str)] = &[
         include_str!("../docs/schemas/diagnostics.schema.json"),
     ),
     (
+        "run-request.schema.json",
+        include_str!("../docs/schemas/run-request.schema.json"),
+    ),
+    (
+        "run-answer.schema.json",
+        include_str!("../docs/schemas/run-answer.schema.json"),
+    ),
+    (
         "worker-config.schema.json",
         include_str!("../docs/schemas/worker-config.schema.json"),
     ),
@@ -111,13 +119,14 @@ const CALLBACK_EXAMPLES: &[(&str, &str)] = &[
     example!("callback.interrupted.json"),
     example!("callback.oom.json"),
     example!("callback.canceled.json"),
+    example!("callback.run.json"),
 ];
 
 /// A Draft 2020-12 validator for one published schema, or for a `$defs`
 /// entry of it (`job-result.schema.json#/$defs/callback`). The other files
 /// are registered under their `$id`, so a `$ref` between them resolves
 /// without the network.
-fn schema(reference: &str) -> jsonschema::Validator {
+pub(crate) fn schema(reference: &str) -> jsonschema::Validator {
     let mut registry = jsonschema::Registry::new();
     // A portable file has its own format version, separate from wire requests.
     let portable = (
@@ -142,7 +151,7 @@ fn schema(reference: &str) -> jsonschema::Validator {
         .unwrap_or_else(|e| panic!("{reference}: {e}"))
 }
 
-fn assert_valid(validator: &jsonschema::Validator, value: &Value, what: &str) {
+pub(crate) fn assert_valid(validator: &jsonschema::Validator, value: &Value, what: &str) {
     let errors: Vec<String> = validator
         .iter_errors(value)
         .map(|e| format!("{} at {}", e, e.instance_path()))
@@ -1882,6 +1891,54 @@ fn the_config_schema_matches_the_keys_and_the_validation() {
         map.remove(key);
         assert!(!validator.is_valid(&Value::Object(map.clone())), "{key}");
         assert!(Settings::from_json_map(&map).is_err(), "{key}");
+    }
+}
+
+/// A small script of the web panel (0.4.12): its callback says the id and the
+/// `job_key` the panel's caller knows, and no other job's does.
+#[tokio::test]
+async fn the_callback_of_a_panels_script_names_the_run_its_caller_knows() {
+    let callback = schema("job-result.schema.json#/$defs/callback");
+    let m = machine(
+        4,
+        "",
+        &[
+            ("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server"),
+            ("SHUTUP_AND_RUN_PULL_POLICY", "missing"),
+            ("SHUTUP_AND_RUN_MIN_FREE_MEMORY", "0"),
+            ("SHUTUP_AND_RUN_MIN_FREE_DISK", "0"),
+        ],
+    );
+    let o = orchestrator(Vec::new(), "{}").await;
+    let hook = format!("{}/callback", o.base);
+    let light = crate::quick::image();
+    let start = crate::quick::key_start("0a1b2c3d4e5f");
+    for (image, key, mark) in [
+        (light.as_str(), format!("{start}case:1"), "1a2b3c4d"),
+        ("alpine", format!("{start}case:2"), "1a2b3c4d"),
+        (&light, "case-3".into(), "1a2b3c4d"),
+        (&light, format!("{start}case:4"), "not-hexa"),
+    ] {
+        let body = json!({"image": image, "job_key": key, "callback_url": hook,
+            "env": {"SCRIPT_CODE": "print(1)", "SCRIPT_MARK": mark}});
+        let (status, answer) = push(&m.app, &body.to_string()).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        assert!(answer.get("run").is_none());
+    }
+    m.launcher.settled().await;
+    for id in m.mock.running_ids().await {
+        m.launcher.on_exit(&id, 0).await;
+    }
+    let seen = callbacks(&o, 4).await;
+    for body in &seen {
+        assert_valid(&callback, body, "a script's callback");
+        let id = body["id"].as_str().unwrap();
+        if body["job_key"] == format!("{start}case:1") {
+            let run = json!({"id": format!("{id}-1a2b3c4d"), "job_key": "case:1"});
+            assert_eq!(body["run"], run);
+        } else {
+            assert!(body.get("run").is_none(), "{body}");
+        }
     }
 }
 

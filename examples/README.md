@@ -4,6 +4,8 @@ Each file is something to import and change, not a library. The runner has no co
 
 No orchestrator yet? `shutup-and-run demo` runs one container on the machine with nothing else, and `shutup-and-run job validate task.json` checks a task before any of these sends it.
 
+`scripts/` is for the web panel's `POST /api/run`: harmless scripts, `conferir.py`, which checks in production that your Linux and Windows servers run them as they should, and `integrar.py`, a system that sends one and gets the callback. Python with nothing to install, in Portuguese: [step by step](../docs/runbooks/testar-e-integrar.md).
+
 `windows/clean-leftovers.ps1` is for a Windows server: it ends the browser drivers, and if asked the Pythons, that other scripts left running ([SERVER.md](../docs/SERVER.md#cleanup-scripts-of-your-own)).
 
 ## End to end, in five steps
@@ -37,5 +39,6 @@ The n8n files were run against a local n8n and a local runner. The Kestra files 
 | `n8n-poll.json`, `kestra-poll.yml` | The smallest poll URL: one task, then nothing. |
 | `kestra-e2e.yml`, `kestra-e2e-callback.yml` | The five steps above. |
 | `managed/rpa-selenium.json` | A [managed container](../docs/CLIENT-PC.md#managed-containers): the Selenium RPA worker every 15 minutes, with no orchestrator. `shutup-and-run managed apply` takes it; its two secrets are set on the machine. |
+| `scripts/` | Small scripts to check production with, and to join a system to `POST /api/run`. |
 | `smoke-image/` | The small image `scripts/smoke.sh` runs. |
 | `selenium-probe/` | A browser job that reports its own peak memory, for sizing. |

@@ -227,7 +227,7 @@ jobs:
       # from a local web server, each in a Job Object.
       - name: a Windows server runs scripts in Job Objects
         shell: pwsh
-        timeout-minutes: 5
+        timeout-minutes: 9
         run: ./tests/windows-server/serve.ps1 -Exe target\release\shutup-and-run.exe
       # The short form of docs/RUNBOOK-ESTRESSE.pt-BR.md: a load on a server
       # of its own, about a minute.

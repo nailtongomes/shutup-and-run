@@ -852,6 +852,7 @@ mod tests {
             network_bytes: peak.map(|p| p * mib / 10),
             disk_bytes: peak.map(|p| p * mib * 2),
             pull: None,
+            run_mark: None,
         };
         let jobs = vec![
             job(1, "rpa", Some(900)),
@@ -908,6 +909,7 @@ mod tests {
                     concurrency_key: None,
                     repeat: None,
                     label: None,
+                    run_mark: None,
                 })
                 .unwrap();
             store
@@ -1020,6 +1022,7 @@ mod tests {
                     concurrency_key: None,
                     repeat: None,
                     label: None,
+                    run_mark: None,
                 })
                 .unwrap();
         };

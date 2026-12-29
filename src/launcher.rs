@@ -1956,6 +1956,10 @@ impl Launcher {
             None => job_label(&req.env),
             Some(_) => None,
         };
+        let run_mark = match managed {
+            None => crate::quick::mark(&req.image, &req.env),
+            Some(_) => None,
+        };
         let Checked {
             spec,
             timeout,
@@ -2150,6 +2154,7 @@ impl Launcher {
                 None => None,
             },
             label,
+            run_mark,
         };
         // The repeat first, so its job is never without it; taken back if
         // the job cannot be written.
@@ -3036,6 +3041,10 @@ pub fn callback_body(job: &JobRecord) -> Value {
     // Present only when true, so every other body is what it always was.
     if job.oom_killed {
         body["oom_killed"] = Value::Bool(true);
+    }
+    // A small script of the web panel (0.4.12): what its caller knows it by.
+    if let Some((id, key)) = crate::quick::known_as(job) {
+        body["run"] = json!({"id": id, "job_key": key});
     }
     body
 }

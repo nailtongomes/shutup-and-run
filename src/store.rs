@@ -38,6 +38,9 @@ pub struct JobRecord {
     /// layers Docker has named until then, which grows as it names more.
     /// None once the pull is over (and before 0.2.25).
     pub pull: Option<(u64, u64)>,
+    /// A small script of the web panel (0.4.12): the panel's mark of this
+    /// server, the end of the run's id there (`crate::quick::known_as`).
+    pub run_mark: Option<String>,
 }
 
 /// Something that happened to the machine or to a job's resources, kept for
@@ -117,6 +120,8 @@ pub struct NewJob {
     /// A name for people (0.2.67): `COMPUTERNAME` of the request's env,
     /// cleaned by `launcher::job_label`. None when it named none.
     pub label: Option<String>,
+    /// `JobRecord::run_mark`.
+    pub run_mark: Option<String>,
 }
 
 /// The newest job of an image: when, and how it ended if it did.
@@ -662,6 +667,8 @@ impl Store {
             // whether its request named that limit.
             "memory_reserved INTEGER",
             "memory_named INTEGER",
+            // 0.4.12: NULL is a job that is no small script of a web panel.
+            "run_mark TEXT",
         ] {
             match conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {column}"), []) {
                 Ok(_) => {}
@@ -736,7 +743,7 @@ impl Store {
 
     pub fn get(&self, id: &str) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
-        conn.query_row("SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs WHERE id = ?1", [id], map_job)
+        conn.query_row("SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id, run_mark FROM jobs WHERE id = ?1", [id], map_job)
             .optional()
             .map_err(sql)
     }
@@ -745,7 +752,7 @@ impl Store {
     pub fn last_job(&self) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id, run_mark FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT 1",
             [],
             map_job,
         )
@@ -756,7 +763,7 @@ impl Store {
     pub fn get_by_key(&self, key: &str) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs WHERE job_key = ?1",
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id, run_mark FROM jobs WHERE job_key = ?1",
             [key],
             map_job,
         )
@@ -775,8 +782,8 @@ impl Store {
             "jobs"
         };
         let result = conn.execute(
-            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key, repeat, label, memory_reserved, memory_named)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11, ?12, ?13
+            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key, repeat, label, memory_reserved, memory_named, run_mark)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11, ?12, ?13, ?14
              WHERE COALESCE((SELECT value FROM meta WHERE key = 'mode'), 'jobs') = ?7",
             params![
                 job.id,
@@ -791,7 +798,8 @@ impl Store {
                 job.repeat,
                 job.label,
                 job.memory_reserved,
-                job.memory_named
+                job.memory_named,
+                job.run_mark
             ],
         );
         match result {
@@ -838,7 +846,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id, run_mark
                  FROM jobs WHERE ended_at IS NULL ORDER BY started_at, rowid",
             )
             .map_err(sql)?;
@@ -863,7 +871,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id, run_mark
                  FROM jobs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(sql)?;
@@ -914,9 +922,9 @@ impl Store {
     ) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         let result = conn.execute(
-            "INSERT INTO jobs (id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, label)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)",
-            params![job.id, job.image, job.job_key, job.started_at, exit_code, reason, job.callback_url, job.label],
+            "INSERT INTO jobs (id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, label, run_mark)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![job.id, job.image, job.job_key, job.started_at, exit_code, reason, job.callback_url, job.label, job.run_mark],
         );
         match result {
             Ok(_) => Ok(()),
@@ -947,7 +955,7 @@ impl Store {
             return Ok(None);
         }
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id FROM jobs WHERE id = ?1",
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id, run_mark FROM jobs WHERE id = ?1",
             [id],
             map_job,
         )
@@ -992,7 +1000,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id, run_mark
                  FROM jobs WHERE callback_state = 'pending' AND ended_at BETWEEN ?1 AND ?2",
             )
             .map_err(sql)?;
@@ -1131,7 +1139,7 @@ impl Store {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id, run_mark
                  FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(sql)?;
@@ -2037,7 +2045,7 @@ impl Store {
     pub fn managed_last(&self, name: &str) -> Result<Option<JobRecord>, StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         conn.query_row(
-            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id
+            "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, image_id, run_mark
              FROM jobs WHERE managed = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
             [name],
             map_job,
@@ -2236,6 +2244,7 @@ fn map_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRecord> {
         id: row.get(0)?,
         image: row.get(1)?,
         image_id: row.get("image_id")?,
+        run_mark: row.get("run_mark")?,
         job_key: row.get(2)?,
         started_at: row.get(3)?,
         ended_at: row.get(4)?,
@@ -2437,6 +2446,7 @@ mod tests {
             concurrency_key: None,
             repeat: None,
             label: None,
+            run_mark: None,
         }
     }
 

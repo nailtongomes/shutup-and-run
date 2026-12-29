@@ -1,6 +1,7 @@
 use super::super::mcp::tests::{access, legacy, tool};
 use super::super::tests::{admin, call as page, temp_dir, Call};
 use super::*;
+use crate::contract::{assert_valid, schema};
 use axum::body::Body;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -15,6 +16,8 @@ struct Stub {
     jobs: Arc<Mutex<Vec<(String, Value)>>>,
     refused: Arc<Mutex<Vec<Value>>>,
     asked: Arc<Mutex<Vec<String>>>,
+    /// Its jobs run until then.
+    until: Arc<Mutex<Option<Instant>>>,
 }
 
 fn healthy(slots: u64, free: u64) -> Value {
@@ -33,6 +36,7 @@ async fn stub(health: Value) -> (Stub, u16) {
         jobs: Default::default(),
         refused: Default::default(),
         asked: Default::default(),
+        until: Default::default(),
     };
     let mine = s.clone();
     let app = Router::new().fallback(move |request: Request| {
@@ -86,11 +90,23 @@ async fn stub(health: Value) -> (Stub, u16) {
                 .unwrap_or_default()
                 .to_string();
             match jobs.iter().find(|(known, _)| *known == id) {
-                Some((id, body)) => Json(json!({
-                    "id": id, "status": "exited", "job_key": body["job_key"], "started_at": 100, "ended_at": 104,
-                    "exit_code": 0, "reason": "exited", "logs": "first\n{\"found\": 3}\n", "image": "NEVER",
-                }))
-                .into_response(),
+                Some((id, body)) => {
+                    let mut job = json!({
+                        "id": id, "status": "exited", "job_key": body["job_key"], "started_at": 100, "ended_at": 104,
+                        "exit_code": 0, "reason": "exited", "logs": "first\n{\"found\": 3}\n", "image": "NEVER",
+                    });
+                    if line.ends_with("?logs=all") {
+                        job["logs"] = json!("the whole of it");
+                        if s.health.lock().unwrap()["version"] == "0.4.10" {
+                            job.as_object_mut().unwrap().remove("logs");
+                        }
+                    }
+                    if s.until.lock().unwrap().is_some_and(|at| Instant::now() < at) {
+                        job["ended_at"] = Value::Null;
+                        job["exit_code"] = Value::Null;
+                    }
+                    Json(job).into_response()
+                }
                 None => StatusCode::NOT_FOUND.into_response(),
             }
         }
@@ -163,6 +179,7 @@ async fn api(
     if !key.is_empty() {
         request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
     }
+    let sent = body.clone();
     let body = if body.is_null() {
         Body::empty()
     } else {
@@ -174,11 +191,63 @@ async fn api(
     let response = router(web.clone()).oneshot(request).await.unwrap();
     let (status, headers) = (response.status(), response.headers().clone());
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (
-        status,
-        headers,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    // What is published for other languages is what happens (0.4.12).
+    let kind = match (method, status.as_u16()) {
+        ("POST", 202) => "accepted",
+        ("DELETE", 200) => "canceled",
+        ("GET", 200) if path.ends_with("/servers") => "servers",
+        (_, 200) => "run",
+        _ => "refusal",
+    };
+    assert_valid(
+        &schema(&format!("run-answer.schema.json#/$defs/{kind}")),
+        &answer,
+        path,
+    );
+    if method == "POST" && status.is_success() {
+        assert_valid(&schema("run-request.schema.json"), &sent, "sent");
+    } else if method == "POST" && answer["code"] == "BAD_REQUEST" {
+        let known = schema("run-request.schema.json").is_valid(&sent);
+        // Bytes, and a size's text, are not a schema's to check.
+        let not_said = sent["memory"].is_string();
+        assert!(!known || not_said, "the schema takes it: {sent}");
+    }
+    (status, headers, answer)
+}
+
+#[test]
+fn the_published_examples_are_what_the_panel_takes_and_answers() {
+    let text = include_str!("../../docs/schemas/examples/run-request.json");
+    assert_valid(
+        &schema("run-request.schema.json"),
+        &serde_json::from_str(text).unwrap(),
+        "run-request.json",
+    );
+    let asked = checked(serde_json::from_str::<Ask>(text).unwrap()).unwrap();
+    assert_eq!(asked.wanted, ["br", "linux"]);
+    for (kind, text) in [
+        (
+            "accepted",
+            include_str!("../../docs/schemas/examples/run-answer.accepted.json"),
+        ),
+        (
+            "run",
+            include_str!("../../docs/schemas/examples/run-answer.already.json"),
+        ),
+        (
+            "refusal",
+            include_str!("../../docs/schemas/examples/run-answer.no-room.json"),
+        ),
+    ] {
+        let answer = serde_json::from_str(text).unwrap();
+        assert_valid(
+            &schema(&format!("run-answer.schema.json#/$defs/{kind}")),
+            &answer,
+            kind,
+        );
+        assert!(schema("run-answer.schema.json").is_valid(&answer));
+    }
 }
 
 const HOUR: fn() -> Value = || json!({"per_hour": 1000});
@@ -208,7 +277,8 @@ async fn a_script_goes_to_the_labelled_server_with_most_room() {
     assert_eq!(
         sent["env"],
         json!({"SCRIPT_URL": "https://gist.github.com/acme/0123abcd", "CASE": "7",
-            "RAW": "{{kv.PASS}}", "COMPUTERNAME": "Acme capture"}),
+            "RAW": "{{kv.PASS}}", "COMPUTERNAME": "Acme capture",
+            "JOB_KEY": answer["job_key"], "SCRIPT_MARK": server_mark("board")}),
         "a stored value is out of its reach"
     );
     assert_eq!(sent["timeout_secs"], 900);
@@ -373,7 +443,7 @@ async fn the_same_key_twice_at_once_is_one_run() {
     );
     assert_eq!(again["output"], "first\n{\"found\": 3}\n");
     // Nor when the panel forgot it and the server remembers.
-    web.runs.kept.lock().unwrap().clear();
+    web.runs.kept.lock().unwrap().all.clear();
     let (_, _, again) = api(
         &web,
         &key,
@@ -698,5 +768,151 @@ async fn an_agent_tries_scripts_only_where_the_label_says() {
     assert!(!status.is_success());
     assert_eq!(stubs[0].jobs.lock().unwrap().len(), 0);
     assert!(access(&dir).contains("mcp:run_script:lab"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A panel started again knows where each `job_key` went, and one that was
+/// sent and got no answer still goes to that server only (0.4.12).
+#[tokio::test]
+async fn a_restart_of_the_panel_runs_nothing_twice() {
+    let (web, dir, stubs, session) = fleet(
+        "run-restart",
+        &[
+            ("first", &["scripts"], healthy(9, 9)),
+            ("second", &["scripts"], healthy(4, 4)),
+        ],
+    )
+    .await;
+    let (_, key) = key(&web, &session, "Restart", HOUR()).await;
+    let ask = |k: &str| json!({"code": "print('private-text')", "job_key": k, "env": {"CASE": "private-value"}});
+    let (_, _, sent) = api(&web, &key, "POST", "/api/run", ask("k1")).await;
+    assert_eq!(sent["server"], "first", "{sent}");
+    *stubs[0].answers.lock().unwrap() = vec![(502, Value::Null), (502, Value::Null)];
+    let (status, ..) = api(&web, &key, "POST", "/api/run", ask("k2")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    // Refused, so it may go anywhere: forgotten in the file too.
+    *stubs[0].answers.lock().unwrap() = vec![(403, Value::Null)];
+    let (status, _, third) = api(&web, &key, "POST", "/api/run", ask("k3")).await;
+    assert_eq!(
+        (status, &third["server"]),
+        (StatusCode::ACCEPTED, &json!("second"))
+    );
+    let text = std::fs::read_to_string(dir.join(KEPT_FILE)).unwrap();
+    assert!(!text.contains("private"), "{text}");
+    // The machine went down in the middle of a line.
+    std::fs::write(dir.join(KEPT_FILE), format!("{text}{{\"key\":\"ru")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.join(KEPT_FILE))
+            .unwrap()
+            .permissions();
+        assert_eq!(mode.mode() & 0o777, 0o600);
+    }
+
+    let again = || {
+        let monitor = Monitor::open(&dir, None).unwrap();
+        Web::open(monitor, &dir, parse_trust("private").unwrap(), None).unwrap()
+    };
+    let web = again();
+    // The other server has more room now.
+    *stubs[0].health.lock().unwrap() = healthy(9, 2);
+    let (status, _, same) = api(&web, &key, "POST", "/api/run", ask("k1")).await;
+    assert_eq!((status, &same["id"]), (StatusCode::OK, &sent["id"]));
+    let (_, _, doubt) = api(&web, &key, "POST", "/api/run", ask("k2")).await;
+    assert_eq!(doubt["server"], "first", "{doubt}");
+    let (status, _, same) = api(&web, &key, "POST", "/api/run", ask("k3")).await;
+    assert_eq!((status, &same["id"]), (StatusCode::OK, &third["id"]));
+    // What is a day old is not read back, and the file is written anew.
+    let old = std::fs::read_to_string(dir.join(KEPT_FILE)).unwrap();
+    let late = Memory::open(&dir, crate::status::now_unix() + KEPT_SECS);
+    assert!(!old.is_empty() && late.all.is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join(KEPT_FILE)).unwrap(), "");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file does not grow with every run for ever.
+#[test]
+fn the_memory_of_the_runs_is_written_anew() {
+    let dir = temp_dir("run-memory");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut memory = Memory::open(&dir, 0);
+    let kept = |at: i64| Kept {
+        server: "one".into(),
+        job: None,
+        at,
+    };
+    for n in 0..KEPT_LINES - 1 {
+        memory.put(&format!("k{n}"), kept(1));
+    }
+    let lines = || {
+        let text = std::fs::read_to_string(dir.join(KEPT_FILE)).unwrap();
+        text.lines().count()
+    };
+    assert_eq!(lines(), KEPT_LINES - 1);
+    memory.put("new", kept(2 + KEPT_SECS));
+    assert_eq!((lines(), memory.all.len()), (1, 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 0.4.12: one question that waits for the end, and all that was printed.
+#[tokio::test]
+async fn a_status_waits_for_the_end_and_gives_the_whole_output() {
+    let mut old = healthy(4, 4);
+    old["version"] = json!("0.4.10");
+    let mut new = healthy(4, 4);
+    new["version"] = json!("0.4.12");
+    let (web, dir, stubs, session) = fleet(
+        "run-wait",
+        &[("old", &["scripts"], old), ("new", &["scripts"], new)],
+    )
+    .await;
+    let (_, key) = key(&web, &session, "Wait", HOUR()).await;
+    let mut ids = Vec::new();
+    for server in ["old", "new"] {
+        let ask = json!({"code": "print(1)", "where": server, "job_key": "mine",
+            "callback_url": "https://n8n.example.com/end"});
+        let ask = if server == "old" {
+            json!({"code": "print(1)", "where": server})
+        } else {
+            ask
+        };
+        let (_, _, sent) = api(&web, &key, "POST", "/api/run", ask).await;
+        ids.push(sent["id"].as_str().unwrap().to_string());
+    }
+    {
+        // What the script and the server's callback need to name the run.
+        let jobs = stubs[1].jobs.lock().unwrap();
+        let env = &jobs[0].1["env"];
+        assert_eq!(env["JOB_KEY"], "mine");
+        let mark = env[crate::quick::MARK_ENV].as_str().unwrap();
+        assert!(ids[1].ends_with(&format!("-{mark}")), "{ids:?} {mark}");
+    }
+    let get = |path: String| {
+        let (web, key) = (web.clone(), key.clone());
+        async move { api(&web, &key, "GET", &path, Value::Null).await }
+    };
+    *stubs[1].until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(1500));
+    let began = Instant::now();
+    let (status, _, told) = get(format!("/api/run/{}?wait=1", ids[1])).await;
+    assert_eq!(
+        (status, &told["status"]),
+        (StatusCode::OK, &json!("running"))
+    );
+    let (_, _, told) = get(format!("/api/run/{}?wait=20&output=all", ids[1])).await;
+    assert_eq!(
+        (&told["status"], &told["output"]),
+        (&json!("done"), &json!("the whole of it"))
+    );
+    assert!(began.elapsed() < Duration::from_secs(8));
+    // A server that does not know `all` gives its last lines.
+    let (_, _, told) = get(format!("/api/run/{}?output=all", ids[0])).await;
+    assert_eq!(told["output"], "first\n{\"found\": 3}\n");
+    let (status, ..) = get(format!("/api/run/{}?output=some", ids[0])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // The mark is the panel's to give.
+    let ask = json!({"code": "print(1)", "env": {"SCRIPT_MARK": "0a1b2c3d"}});
+    let (status, ..) = api(&web, &key, "POST", "/api/run", ask).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1443,6 +1443,7 @@ mod tests {
             concurrency_key: None,
             repeat: None,
             label: None,
+            run_mark: None,
         };
         assert!(matches!(
             m.store().insert_running(&outside),
@@ -1561,6 +1562,7 @@ mod tests {
                 concurrency_key: None,
                 repeat: None,
                 label: None,
+                run_mark: None,
             })
             .unwrap();
         m.mock.seed_running("feed01", T0 + 3600).await;

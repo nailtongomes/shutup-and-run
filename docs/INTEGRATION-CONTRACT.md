@@ -11,6 +11,7 @@ Machine-readable, JSON Schema Draft 2020-12:
 | [schemas/worker-poll-response.schema.json](schemas/worker-poll-response.schema.json) | The JSON a poll URL may answer with. |
 | [schemas/manifest.schema.json](schemas/manifest.schema.json) | The body a `manifest_url` must return. |
 | [schemas/job-result.schema.json](schemas/job-result.schema.json) | A job as the runner reports it. `$defs/callback` is the callback body. |
+| [schemas/run-request.schema.json](schemas/run-request.schema.json), [schemas/run-answer.schema.json](schemas/run-answer.schema.json) | `POST /api/run` on the web panel, not on a machine: small scripts on whichever server has room (0.4.12, [MONITOR-WEB.md](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410)). |
 | [schemas/internet-discovery-request.schema.json](schemas/internet-discovery-request.schema.json) | What `internet on --discover` sends, once, to ask where the relay is. |
 | [schemas/internet-discovery-response.schema.json](schemas/internet-discovery-response.schema.json) | What the URL answers it: the relay, its token, the PC's login. |
 | [schemas/diagnostics.schema.json](schemas/diagnostics.schema.json) | What a server answers `GET /v1/diagnostics`: its read-only look at its host (0.2.61). |
@@ -494,6 +495,7 @@ The body is the [JobResult](#jobresult) of a job that has ended: the same nine k
 **Delivery.** Best effort: the runner tries for an hour and then gives up, and it never reconciles what it ran with the orchestrator.
 
 - The job finds the same URL in its env, as `CALLBACK_URL` (0.4.11), unless its `env` names one of its own: it may send what it found there. The runner still sends its one body when the job ends, so tell the two apart by `status`, which the runner's always has.
+- The callback of a small script the web panel sent has one key more, `run` (0.4.12): `{"id": ..., "job_key": ...}`, the ones `POST /api/run` answered with. Its own `id` and `job_key` are the server's: `job_key` there starts with `run:` and the key's id. No other callback has it.
 - No header is added: no `Authorization`, no signature. Authenticate the callback with a secret in the URL, in the path or the query, and treat the URL as a credential.
 - Any `2xx` is success. Anything else, a `3xx` included, is a failed try.
 - Three tries: at once, 0.2 seconds after the first fails, 0.4 seconds after the second. Each waits at most 5 seconds for an answer.

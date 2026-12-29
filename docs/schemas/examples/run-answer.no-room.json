@@ -1,0 +1,12 @@
+{
+  "ok": false,
+  "code": "NO_ROOM",
+  "error": "no room now: ask again after retry_after seconds",
+  "retry_after": 10,
+  "servers": [
+    {
+      "server": "sp-1",
+      "why": "no room there now"
+    }
+  ]
+}

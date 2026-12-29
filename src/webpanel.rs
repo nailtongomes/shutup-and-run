@@ -607,7 +607,7 @@ impl Web {
             watching: Mutex::new(HashMap::new()),
             mcp: mcp::Mcp::open(dir),
             done: actions::Done::default(),
-            runs: run::Runs::default(),
+            runs: run::Runs::open(dir, now),
             prints: prints::Prints::default(),
             files: files::Files::default(),
             log_links: logs::Logs::default(),

@@ -14,6 +14,7 @@ Cada página tem a mesma forma: quando usar, os passos, como conferir e o que fa
 | Encerrar Python e chromedriver presos numa VM Windows | [Limpar processos presos](vm-windows.md#limpar-processos-presos) |
 | Perguntar a um agente de IA se um robô rodou, receber log e print por link e testar scripts | [Agente de operações](agente-de-operacoes.md) |
 | Rodar scripts curtos em qualquer servidor com vaga, de um sistema, um notebook ou uma IA | [Rodar scripts na frota](rodar-scripts.md) |
+| Testar em produção se os scripts rodam no Linux e no Windows, ou ligar um sistema meu | [Testar e integrar](testar-e-integrar.md) |
 | Publicar um robô, repetir, agendar ou corrigir | [Publicar e repetir um robô](robo.md) |
 | Entender por que um robô falhou ou travou | [Um robô falhou](robo-falhou.md) |
 | Resolver um servidor que não responde ou recusa tarefas | [Servidor com problema](servidor-com-problema.md) |
