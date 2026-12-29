@@ -68,6 +68,7 @@ The keys are the same in both. An unknown key is refused.
 | `docker_config` | `SHUTUP_AND_RUN_DOCKER_CONFIG` | Path to Docker's `config.json`, for private images. |
 | `certificate_enabled`, `certificate_consent`, `certificate_name` (JSON only) | | Certificate passthrough. Written by `shutup-and-run certificate set`, not by hand. Default off. |
 | `screen_view` | | A running job's screen, when its image serves noVNC on port 6080: on the page, to watch or control, and through the API with the token, for the monitor. Default off; on under `resource_profile = "server"`. No environment variable: it is set on the machine. |
+| `quick_scripts` | | 0.4.10. Small Python scripts the web panel sends (`POST /api/run`): one image, `ghcr.io/nailtongomes/shutup-and-run-python`, taken by push with no entry on the allowlist. On under `resource_profile = "server"`, refused elsewhere; `false` turns it off for whoever holds the token too. No environment variable: it is set on the machine. [What it runs](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410). |
 
 **Allowlist.** `ghcr.io/you/worker` allows any tag or digest of that repository and nothing else: not `ghcr.io/you/worker-evil`, not `ghcr.io/you/other`. An entry with a tag allows exactly that string. A Windows worker has `poll_any_image` instead: its one source of work is your poll URL.
 

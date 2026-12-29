@@ -658,6 +658,7 @@ pub(super) async fn new_server(
             url: format!("{}/s/{id}", relay.base()),
             token: token.clone(),
             fingerprint: relay.fingerprint.clone(),
+            labels: Vec::new(),
         }
         .checked()?;
         let url = server.url.clone();

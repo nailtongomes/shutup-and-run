@@ -184,6 +184,14 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 // 0.3.13: how it last answered, `ready` or a `DESKTOP_*` code.
                 // 0.3.16: a Windows server that runs scripts of its own folder.
                 body["local_scripts"] = json!(launcher.settings().local_scripts.is_some());
+                // 0.4.10: it takes the light image of small scripts, and a
+                // Windows server has the Python for it.
+                let settings = launcher.settings();
+                body["quick_scripts"] = json!(
+                    settings.quick_scripts
+                        && (!settings.scripts
+                            || crate::quick::python_answers(&settings.python).await)
+                );
                 // 0.4.1: what keeps it from coming back, or staying, by itself.
                 if launcher.settings().scripts {
                     body["windows_attention"] = json!(crate::ready::read().codes());

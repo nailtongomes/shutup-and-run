@@ -241,6 +241,10 @@
       "maxLength": 64,
       "description": "The file name the certificate was imported from, for display. Not a path."
     },
+    "quick_scripts": {
+      "type": "boolean",
+      "description": "resource_profile server only (0.4.10): a push may run the light Python image ghcr.io/nailtongomes/shutup-and-run-python, which the web panel's POST /api/run asks for, with no entry on the allowlist; on a Windows server the script runs with the machine's Python, in an environment of its own, as the signed-in user. Set at the machine only. Default: true on a server, false elsewhere, where true is refused."
+    },
     "screen_view": {
       "type": "boolean",
       "default": false,

@@ -945,6 +945,8 @@ impl Launcher {
             // 0.3.13: `windows` for a Windows server, which before 0.3.14
             // updates at the machine (`UPGRADE_UNAVAILABLE`).
             "os": self.settings.worker_os,
+            // 0.4.10: `x86_64` or `aarch64`, as in a poll.
+            "arch": std::env::consts::ARCH,
             "cpus": inner.cpus,
             "load1": inner.load1,
             "memory_total_bytes": inner.memory_total,
@@ -1311,7 +1313,9 @@ impl Launcher {
     /// there, the image counts as used now, so the cleanup keeps it.
     pub async fn prepare_image(self: &Arc<Self>, image: &str) -> Result<Prepare, LaunchError> {
         let image = image.trim();
-        check_image(image, &self.settings, false)?;
+        if !quick(image, &self.settings) {
+            check_image(image, &self.settings, false)?;
+        }
         let _guard = self.slots.lock().await;
         if self.upgrading() {
             return Err(LaunchError::Draining);
@@ -1389,7 +1393,9 @@ impl Launcher {
     /// not asked for since the process started is read from the machine.
     pub async fn image_state(&self, image: &str) -> Result<Prepare, LaunchError> {
         let image = image.trim();
-        check_image(image, &self.settings, true)?;
+        if !quick(image, &self.settings) {
+            check_image(image, &self.settings, true)?;
+        }
         let known = self.prepares.lock().expect("prepares").get(image).cloned();
         if let Some(prepare) = known.clone().filter(|p| p.state != "ready") {
             return Ok(prepare);
@@ -1427,6 +1433,9 @@ impl Launcher {
 
     /// Admission looks for this image: nothing fetches it for a job.
     fn must_be_here(&self, image: &str) -> bool {
+        if quick(image, &self.settings) {
+            return false;
+        }
         self.settings.pull_policy == PullPolicy::Never
             || (self.settings.scripts && crate::local::is(image))
     }
@@ -1901,7 +1910,7 @@ impl Launcher {
         }
         let _guard = self.slots.lock().await;
         if self.settings.server
-            && self.settings.pull_policy == PullPolicy::Never
+            && self.must_be_here(&spec.image)
             && generation != self.worker.generation.load(Ordering::Acquire)
             && !self.runtime.has_image(&spec.image).await
         {
@@ -2275,8 +2284,13 @@ impl Launcher {
         let progress = |done: u64, total: u64| {
             let _ = self.store.set_pull(&id, Some((done, total)));
         };
+        // The light image comes by itself, once: its tag says its content.
+        let policy = match quick(&spec.image, &self.settings) {
+            true if !self.settings.scripts => PullPolicy::Missing,
+            _ => self.settings.pull_policy,
+        };
         let skip = stopped_early
-            || match self.settings.pull_policy {
+            || match policy {
                 PullPolicy::Always => false,
                 // Admission saw it here.
                 PullPolicy::Never => true,
@@ -3254,7 +3268,11 @@ pub fn check_request(
     source: JobSource,
 ) -> Result<Checked, LaunchError> {
     let skip_allowlist = source == JobSource::Poll && settings.poll_any_image;
-    check_image(&req.image, settings, skip_allowlist)?;
+    // Asked of this server by the holder of its token; never a task that a
+    // poll brought.
+    if !(source == JobSource::Push && quick(&req.image, settings)) {
+        check_image(&req.image, settings, skip_allowlist)?;
+    }
     let timeout = resolve_timeout(req.timeout_secs, settings)?;
     let env = validate_env(req.env)?;
     let command = validate_command(req.command)?;
@@ -3284,6 +3302,12 @@ pub fn check_request(
         callback_url,
         concurrency_key,
     })
+}
+
+/// The light image of small scripts, which needs no entry on the allowlist
+/// while the server's `quick_scripts` is on (0.4.10, `src/quick.rs`).
+fn quick(image: &str, settings: &Settings) -> bool {
+    settings.quick_scripts && crate::quick::is(image)
 }
 
 /// The image's name and the allowlist: a container image's, or on a

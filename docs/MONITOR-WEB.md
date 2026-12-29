@@ -161,6 +161,7 @@ The analysis link is a JSON you paste, with pseudonyms. An agent connected to `h
 | `ended_jobs` | Jobs that ended in the last `hours` (24; up to 168), grouped by robot and by how they ended, with the newest ids. The newest 500 per server, asked at most once a minute; a server with more is named. |
 | `coming_up` | 0.4.6: the repeats that start in the next `hours` (12; up to 168) on every server, or on one, the soonest first; those running now or paused; the servers that are paused, and those not read. |
 | `job_log` | The last lines of one job (80; up to 200), running or ended. Only with the key's tick. |
+| `find_docs` | 0.4.10: how to do something with this project: the guide, a snippet and the address of its page. |
 
 `fleet_status`, `ended_jobs` and `coming_up` take `job_key_starts` (0.4.3), such as `Acme_`, for one client's work only. A repeat's run says its repeat's `job_key`.
 
@@ -183,7 +184,7 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 | **pause and resume a server** (0.4.6) | `pause_server`, `resume_server` | As **Pause** and **Resume** on the page: a paused server starts nothing new and its running jobs go on. Your keys only. |
 | **send a file of a Windows server** (0.4.6) | `output_files`, `file_link` | [Below](#a-file-the-scripts-left-046). Your keys only. |
 
-- **It writes no request.** No tool takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
+- **It writes no request.** No tool of these keys takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
 - **A run again is a new job.** Its `job_key` gets the time at its end (`Acme_guides` becomes `Acme_guides-20261224-101010`), so the server does not answer with the job that already ran, and the client's link still shows it. What the first one filed or sent may be filed or sent twice: the tool says so to the agent. A job n8n pushed is not here to run again; save it as a request.
 - **The screen's link ends** with the job, when you end it on `/web` (**Watch links of one run**), or when the key loses the tick.
 - **Limits.** 30 actions an hour per key; the same request at most once a minute, so a call sent twice is one run.
@@ -239,6 +240,47 @@ On the row of a client's link, **Key for their AI** makes a key that belongs to 
 **Copy for AI**, in a job's log window, is the same without connecting anything: how the job ended, the next step and the last 100 lines, ready to paste. Read it first if the log may hold a password.
 
 Behind the proxy nothing changes: `/mcp` is one more path of the panel's name. If your proxy asks for its own sign-in before the panel (Cloudflare Access, basic auth), let `/mcp` through it: the key is its sign-in.
+
+### Small scripts on whichever server has room (0.4.10)
+
+`POST /api/run` starts one small Python script on a server of yours that has room, and answers at once: for a system in a datacenter whose sites answer only to servers elsewhere, a notebook that sends a hundred captures from threads, or an AI. The step by step, with Python to copy, is [in Portuguese](runbooks/rodar-scripts.md).
+
+**Turn it on.** In **Edit server**, write `scripts` under **Labels**: only a server with that label takes them, so an update alone changes nothing. Other labels (`br`, `home`) are for choosing where. Then, on `/web`, **Keys for small scripts** makes a key, shown once, with a limit of runs an hour (1,000; up to 10,000). The key starts scripts and sees how its own went: nothing else of the panel, and no other key runs scripts.
+
+```bash
+curl -sS https://monitor.example.com/api/run -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"script_url": "https://gist.github.com/you/0123abcd", "env": {"CASE": "123"}, "where": "br, linux"}'
+```
+
+| Field | |
+|---|---|
+| `script_url` | The script's address: a file, or the page of a public gist or GitHub file. `#sha256=HEX` at the end holds its content. At most 1 MiB. |
+| `code` | Or its text, at most 16 KiB. One of the two. |
+| `env` | Its environment: text, numbers, `true`/`false`. The panel's Values are not filled in: a key must not read them. |
+| `where` | A server's name, `linux`, `windows`, `arm`, `amd64` or a label; with commas, all must hold. `any` when missing. |
+| `timeout` | Seconds, 1 to 3600; 900 when missing. |
+| `memory` | `64m` to `2g`; `512m` when missing. Less on a server whose limit is less. |
+| `job_key` | The same one again within 24 hours is the same run, and starts nothing. |
+| `callback_url` | Gets [the result](INTEGRATION-CONTRACT.md) when it ends; its `id` is the first part of the run's. |
+
+| Answer | |
+|---|---|
+| `202` | `id`, `server` and `job_key`. `200` when the `job_key` was taken before. |
+| `429` with `Retry-After` | `NO_ROOM`, `HOURLY_LIMIT`, `SENDING` (the same `job_key` is on its way), or more than 600 calls in a minute. Send the same again after those seconds. |
+| `503` with `Retry-After` | `UNCONFIRMED`: a server was asked and did not answer, so the script may be running there. The same request asks that server again, never another. |
+| `409` | `NO_SERVER`: none fits, whatever the wait. `servers` says why of each. |
+| `400`, `401`, `403` | `BAD_REQUEST`; a wrong key; `NOT_A_RUN_KEY`. |
+
+`GET /api/run/ID` says `running`, `done` or `failed`, with `exit_code`, `reason`, `out_of_memory`, `seconds` and `output`, the end of what it printed. `DELETE /api/run/ID` cancels. `GET /api/run/servers` lists who takes scripts and how many more now. At `/mcp`, the same key has `run_script`, `run_status`, `run_cancel`, `run_servers` and `find_docs`.
+
+- **The panel chooses** the server with most room, and leaves one slot of each server of two or more for its robots. It keeps no queue: the caller waits.
+- **On Linux** the script runs in `ghcr.io/nailtongomes/shutup-and-run-python` (24 MB, amd64 and arm64): Python 3.13 with httpx, requests and beautifulsoup4, as nobody, with the limits of any job. The server fetches it by itself the first time.
+- **On a Windows server there is no container.** The same script runs as the server's user, on the machine's own Python (3.10 or later), in a virtual environment made at the first one (about a minute). It can read that user's files: label only a machine where that is acceptable.
+- **The label is the panel's.** Whoever holds a server's token can send it the same image without a panel. `quick_scripts = false`, at the machine, refuses it to everyone.
+- **What the panel remembers** is which server a `job_key` went to, in memory, for 24 hours: after a restart of the panel, a request sent again may run on another server.
+- **Logged** as `agent:ID` with `run:SERVER`, once in five minutes, never the script, its address or its env.
+
+**How to do the usual things** is on the page **How to** (`/guides`), with snippets that already name your panel. An AI asks the same list with `find_docs`, which every key of yours has.
 
 ### Observation: early signs of misuse (0.2.59)
 

@@ -145,9 +145,11 @@ async function agents() {
   const d = await call("/api/web/agents");
   if (!d) return;
   agentKeys = d.agents;
-  if (!d.agents.length) { $("agents").innerHTML = `<p class="muted">${esc(T.agents_none)}</p>`; return; }
+  runKeys(d.agents.filter((a) => a.run));
+  const readers = d.agents.filter((a) => !a.run);
+  if (!readers.length) { $("agents").innerHTML = `<p class="muted">${esc(T.agents_none)}</p>`; return; }
   let out = `<div class="table-wrap"><table><thead><tr><th>${esc(T.c_agent)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_expires)}</th><th>${esc(T.c_used)}</th><th>${esc(T.c_can)}</th><th></th></tr></thead><tbody>`;
-  for (const a of d.agents) {
+  for (const a of readers) {
     const id = esc(a.id);
     out += `<tr><td>${esc(a.label)} <span class="muted mono">${id}</span>${a.apps?.length ? `<br><span class="small muted">${esc(fmt(T.agent_apps, [...new Set(a.apps.map((x) => `${x.app || "?"} (${x.host})`))].join(", ")))}</span>` : ""}</td><td>${esc(when(a.rotated || a.created))}</td>
       <td>${a.expires ? esc(when(a.expires)) : esc(T.never)}${a.expired ? `<br><span class="small bad">${esc(T.s_expired)}</span>` : ""}</td>
@@ -158,6 +160,42 @@ async function agents() {
   }
   $("agents").innerHTML = out + "</tbody></table></div>";
 }
+// Keys for small scripts (0.4.10): each starts scripts, and does nothing else.
+function runKeys(keys) {
+  if (!keys.length) { $("runs").innerHTML = `<p class="muted">${esc(T.runs_none)}</p>`; return; }
+  $("runs").innerHTML = `<div class="table-wrap"><table><thead><tr><th>${esc(T.run_label)}</th><th>${esc(T.c_created)}</th><th>${esc(T.c_used)}</th><th>${esc(T.runs_hour)}</th><th></th></tr></thead><tbody>${keys.map((a) => {
+    const id = esc(a.id);
+    return `<tr><td>${esc(a.label)} <span class="muted mono">${id}</span></td><td>${esc(when(a.rotated || a.created))}</td>
+      <td class="small">${a.seen ? esc(when(a.seen)) : `<span class="muted">${esc(T.seen_none)}</span>`}</td>
+      <td><input type="number" min="1" max="10000" value="${esc(a.run.per_hour)}" data-run-hour="${id}" aria-label="${esc(T.runs_hour)}"></td>
+      <td class="actions"><button type="button" class="small" data-agent-rotate="${id}">${esc(T.rotate)}</button> <button type="button" class="small danger" data-agent-revoke="${id}">${esc(T.revoke)}</button></td></tr>`;
+  }).join("")}</tbody></table></div>`;
+}
+function showRunKey(d) {
+  $("run-made").hidden = false;
+  $("run-url").value = location.origin + "/api/run";
+  $("run-key").value = d.key;
+  $("run-key").select();
+}
+$("run-create").addEventListener("click", async () => {
+  const label = $("run-label").value.trim();
+  if (!label) { notify(T.no_agent_label, "warn"); $("run-label").focus(); return; }
+  const d = await call("/api/web/agents", { label, run: { per_hour: Number($("run-hour").value) || 1000 } });
+  if (!d) return;
+  showRunKey(d);
+  $("run-label").value = "";
+  agents();
+});
+$("runs").addEventListener("change", async (e) => {
+  const id = e.target.dataset.runHour;
+  if (!id) return;
+  if (await call("/api/web/agents/permissions", { id, logs: false, run: { per_hour: Number(e.target.value) || 0 } })) notify(T.runs_saved);
+  agents();
+});
+const copied = async (text) => { try { await navigator.clipboard.writeText(text); notify(T.copied); } catch { $("run-key").select(); } };
+$("run-copy-key").addEventListener("click", () => copied($("run-key").value));
+$("run-copy-curl").addEventListener("click", () => copied(`curl -sS ${$("run-url").value} -H "Authorization: Bearer ${$("run-key").value}" -H 'Content-Type: application/json' -d '{"code": "print(1 + 1)"}'`));
+$("run-copy-cli").addEventListener("click", () => copied(`claude mcp add --transport http shutup-and-run-scripts ${location.origin}/mcp --header "Authorization: Bearer ${$("run-key").value}"`));
 const agentName = (id) => agentKeys.find((a) => a.id === id)?.label || id;
 const ticked = (one) => ({ logs: one("logs"), acts: Object.fromEntries(ACTS.map((p) => [p, one(p)])) });
 $("agent-create").addEventListener("click", async () => {
@@ -170,16 +208,16 @@ $("agent-create").addEventListener("click", async () => {
   for (const box of document.querySelectorAll("[data-agent-new]")) box.checked = box.defaultChecked;
   agents();
 });
-$("agents").addEventListener("click", async (e) => {
+for (const list of ["agents", "runs"]) $(list).addEventListener("click", async (e) => {
   const rotate = e.target.closest("[data-agent-rotate]")?.dataset.agentRotate;
   const revoke = e.target.closest("[data-agent-revoke]")?.dataset.agentRevoke;
   if (rotate) {
     if (!(await ask({ text: fmt(T.confirm_agent_rotate, agentName(rotate)), ok: T.do_rotate, danger: true }))) return;
     const d = await call("/api/web/agents/rotate", { id: rotate });
-    if (d) showKey(d);
+    if (d) (d.agent.run ? showRunKey : showKey)(d);
   } else if (revoke) {
     if (!(await ask({ text: fmt(T.confirm_agent_revoke, agentName(revoke)), ok: T.do_revoke, danger: true }))) return;
-    if (await call("/api/web/agents/revoke", { id: revoke })) $("agent-made").hidden = true;
+    if (await call("/api/web/agents/revoke", { id: revoke })) $("agent-made").hidden = $("run-made").hidden = true;
   } else return;
   agents();
 });

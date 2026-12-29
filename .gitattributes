@@ -1,3 +1,5 @@
 # cmd.exe wants CRLF, and the raw file is what a client downloads.
 *.bat -text
 *.cmd -text
+# Compiled into the .exe and hashed (src/quick.rs): the same bytes everywhere.
+images/python/* -text

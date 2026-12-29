@@ -308,6 +308,19 @@ jobs:
             docker buildx build --platform "linux/${arch}" --provenance=false --load \
               -t "${worker}:${TAG}-${arch}" .
           done
+          # The light image of small scripts (0.4.10), by its own number
+          # (src/quick.rs): its last stage only copies, so no emulator either.
+          light=ghcr.io/nailtongomes/shutup-and-run-python
+          light_tag="$(sed -n 's/^pub const TAG: &str = "\(.*\)";$/\1/p' src/quick.rs)"
+          test -n "${light_tag}"
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/${arch}" --provenance=false --load \
+              -t "${light}:${light_tag}-${arch}" images/python
+          done
+          docker run --rm -e SCRIPT_CODE='import httpx, requests, bs4; print("light image ok")' \
+            "${light}:${light_tag}-amd64" | grep -qx 'light image ok'
+          test "$(docker image inspect --format '{{.Architecture}}' "${light}:${light_tag}-arm64")" = arm64
+          echo "LIGHT=${light}:${light_tag}" >> "${GITHUB_ENV}"
           docker run --rm "${image}:${TAG#v}-amd64" --help | head -n 3
           docker run --rm "${monitor}:${TAG#v}-amd64" --help | head -n 3
           docker run --rm "${worker}:${TAG}-amd64" version --json
@@ -337,6 +350,10 @@ jobs:
             "${monitor}:${TAG#v}-amd64" "${monitor}:${TAG#v}-arm64"
           docker buildx imagetools create -t "${worker}:${TAG}" -t "${worker}:latest" \
             "${worker}:${TAG}-amd64" "${worker}:${TAG}-arm64"
+          docker push "${LIGHT}-amd64"
+          docker push "${LIGHT}-arm64"
+          docker buildx imagetools create -t "${LIGHT}" -t "${LIGHT%:*}:latest" "${LIGHT}-amd64" "${LIGHT}-arm64"
+          docker buildx imagetools inspect "${LIGHT}"
           docker buildx imagetools inspect "${image}:${TAG#v}"
           docker buildx imagetools inspect "${monitor}:${TAG#v}"
           docker buildx imagetools inspect "${worker}:${TAG}"

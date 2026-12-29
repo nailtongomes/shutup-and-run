@@ -117,6 +117,56 @@ pub struct Server {
     pub token: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fingerprint: String,
+    /// Words the person gives it (0.4.10): `scripts` makes it take small
+    /// scripts from the web panel, any other says where one may run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+}
+
+/// A server with a label, for the web panel's small scripts.
+#[derive(Clone, Debug)]
+pub(crate) struct Labelled {
+    pub(crate) name: String,
+    pub(crate) display_name: String,
+    pub(crate) labels: Vec<String>,
+}
+
+const MAX_LABELS: usize = 12;
+
+/// Lowercase, one of each: letters, digits, `-` and `_`.
+fn labels_checked(labels: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for label in labels {
+        let label = label.trim().to_lowercase();
+        if label.is_empty() || out.contains(&label) {
+            continue;
+        }
+        if label.chars().count() > 24
+            || !label
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return Err(format!(
+                "label {label:?}: 1 to 24 letters, digits, '-' or '_'"
+            ));
+        }
+        out.push(label);
+    }
+    if out.len() > MAX_LABELS {
+        return Err(format!("at most {MAX_LABELS} labels"));
+    }
+    Ok(out)
+}
+
+/// How one push of a small script went.
+#[derive(Debug)]
+pub(crate) enum RunSent {
+    /// Its status, its `Retry-After` and its body.
+    Answer(u16, Option<u64>, Value),
+    /// The connection was not made: nothing was sent.
+    Never,
+    /// Sent, and no whole answer came.
+    Unknown,
 }
 
 impl Server {
@@ -165,6 +215,7 @@ impl Server {
             ));
         }
         self.display_name = checked_display_name(&self.display_name)?;
+        self.labels = labels_checked(&self.labels)?;
         self.url = origin(&self.url)?;
         self.token = self.token.trim().to_string();
         if !(16..=512).contains(&self.token.len())
@@ -1386,6 +1437,7 @@ impl Monitor {
                 json!({
                     "name": server.name,
                     "display_name": server.display_name,
+                    "labels": server.labels,
                     "url": server.url,
                     "fingerprint": server.fingerprint,
                     "code": s.code,
@@ -1486,6 +1538,68 @@ impl Monitor {
     pub(crate) fn server_names(&self) -> Vec<String> {
         let book = self.book.lock().expect("book");
         book.servers.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// The servers with a label (0.4.10).
+    pub(crate) fn labelled(&self, label: &str) -> Vec<Labelled> {
+        let book = self.book.lock().expect("book");
+        book.servers
+            .iter()
+            .filter(|s| s.labels.iter().any(|l| l == label))
+            .map(|s| Labelled {
+                name: s.name.clone(),
+                display_name: s.display_name.clone(),
+                labels: s.labels.clone(),
+            })
+            .collect()
+    }
+
+    /// One small script to one server (`src/webpanel/run.rs`): once, as it
+    /// is, with no stored value put in, and nothing of it kept.
+    pub(crate) async fn push_run(&self, name: &str, body: &Value) -> RunSent {
+        let Some(server) = self.server(name) else {
+            return RunSent::Never;
+        };
+        if self.stopped(name).is_some() {
+            return RunSent::Never;
+        }
+        let Ok(client) = client(&server.url, &server.fingerprint, Arc::new(Mutex::new(None)))
+        else {
+            return RunSent::Never;
+        };
+        let sent = client
+            .post(format!("{}/v1/jobs", server.url))
+            .bearer_auth(&server.token)
+            .header("x-request-id", crate::request_id::current())
+            .json(body)
+            .send()
+            .await;
+        let answer = match sent {
+            Ok(answer) => answer,
+            Err(e) if e.is_connect() => return RunSent::Never,
+            Err(_) => return RunSent::Unknown,
+        };
+        let status = answer.status().as_u16();
+        let retry = answer
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok());
+        let body = answer.json::<Value>().await;
+        // The relay in the middle, or a cut answer: not the server's word.
+        if status >= 500 && status != 503 || (status < 300 && body.is_err()) {
+            return RunSent::Unknown;
+        }
+        let body = body.unwrap_or(Value::Null);
+        match status {
+            401 => self.mark(name, TOKEN_REJECTED, "/v1/jobs".to_string()),
+            403 if body.is_null() => self.mark(name, BANNED, "/v1/jobs".to_string()),
+            _ => {}
+        }
+        if status == 202 {
+            self.wake.notify_one();
+        }
+        RunSent::Answer(status, retry, body)
     }
 
     /// What the last reading of one server said, for a client's view:
@@ -1739,6 +1853,9 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/", get(page))
         .route("/docs", get(docs))
         .route("/app.js", get(app_js))
+        .route("/guides", get(guides_page))
+        .route("/guides.js", get(guides_js))
+        .route("/api/guides", get(guides_list))
         .route("/secrets", get(secrets_page))
         .route("/secrets.js", get(secrets_js))
         .route("/api/secrets", get(secrets_list))
@@ -2032,6 +2149,33 @@ async fn docs(axum::extract::Query(query): axum::extract::Query<LangQuery>) -> H
 }
 
 // ---------------------------------------------------------------------------
+// The page How to (0.4.10): what people do most, a snippet for each and its
+// page in the repository
+
+async fn guides_page() -> Html<String> {
+    let lang = if pt() { "pt" } else { "en" };
+    Html(shell(
+        lang,
+        "ShuR monitor: how to",
+        "/guides.js",
+        include_str!("monitor/guides.html"),
+    ))
+}
+
+async fn guides_js(headers: HeaderMap) -> Response {
+    static_file(
+        &headers,
+        "text/javascript; charset=utf-8",
+        include_str!("monitor/guides.js"),
+    )
+}
+
+/// `web`: whether this monitor is the panel the snippets name.
+async fn guides_list(State(monitor): State<Arc<Monitor>>) -> Json<Value> {
+    Json(json!({"ok": true, "web": monitor.is_web(), "guides": crate::guides::all()}))
+}
+
+// ---------------------------------------------------------------------------
 // The secrets page (0.2.61): the Values and the servers' tokens, for the
 // person who saved them, one at a time and only when asked
 
@@ -2258,6 +2402,8 @@ struct ServerForm {
     fingerprint: String,
     /// The name the page shows; without it, the one kept stays.
     display_name: Option<String>,
+    /// The same (0.4.10).
+    labels: Option<Vec<String>>,
 }
 
 async fn save_server(
@@ -2284,6 +2430,10 @@ async fn save_server(
             display_name: form
                 .display_name
                 .or_else(|| old.map(|i| book.servers[i].display_name.clone()))
+                .unwrap_or_default(),
+            labels: form
+                .labels
+                .or_else(|| old.map(|i| book.servers[i].labels.clone()))
                 .unwrap_or_default(),
             url: form.url,
             token,

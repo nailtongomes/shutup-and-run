@@ -63,6 +63,9 @@ with tempfile.TemporaryDirectory(prefix='sar-browser-') as tmp:
                     time.sleep(0.1)
             subprocess.run(['node', str(root / 'tests/monitor/agents.cjs')],
                            env={**os.environ, 'URL': 'http://127.0.0.1:18897', 'CREDENTIAL': credential, 'TOKEN': token}, check=True)
+            # Labels, a key for small scripts and the page How to (0.4.10).
+            subprocess.run(['node', str(root / 'tests/monitor/quick.cjs')],
+                           env={**os.environ, 'URL': 'http://127.0.0.1:18897', 'CREDENTIAL': credential}, check=True)
             # A server removed and a repeat stopped by mistake, and back (0.4.7).
             subprocess.run(['node', str(root / 'tests/monitor/mistakes.cjs')],
                            env={**os.environ, 'URL': 'http://127.0.0.1:18897', 'CREDENTIAL': credential}, check=True)

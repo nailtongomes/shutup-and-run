@@ -190,6 +190,33 @@ try {
   if ($found.Count -eq 1 -and $found[0].name -eq "day/report 1.bin" -and $same) { Pass "a file a script left is listed and given whole" } else { Bad "outputs: $($found | ConvertTo-Json -Compress), same: $same" }
   $refused = @("../server/jobs.sqlite", "..%5Cserver%5Cjobs.sqlite", "C:/Windows/win.ini", "nul", "day/report%201.bin::%24DATA") | ForEach-Object { (Api GET "/v1/outputs/file?name=$_" $null).Status }
   if ((@($refused) | Select-Object -Unique) -join " " -eq "404") { Pass "no other file of the machine is given" } else { Bad "the refused files: $refused" }
+
+  # Small scripts of the panel (0.4.10): the light image's name, run by this
+  # machine's Python in an environment of its own, made at the first one.
+  $light = "ghcr.io/nailtongomes/shutup-and-run-python:1"
+  $health = (Api GET "/health" $null).Json
+  if ($health.quick_scripts -eq $true -and $health.machine.arch -eq "x86_64") { Pass "it says that it takes small scripts" } else { Bad "quick_scripts '$($health.quick_scripts)', arch '$($health.machine.arch)'" }
+  function Small($with) {
+    $started = Api POST "/v1/jobs" @{ image = $light; env = $with }
+    if ($started.Status -ne 202) { return $started.Json }
+    for ($n = 0; $n -lt 4; $n++) { $done = Ended $started.Json.id; if ($done) { return $done } }
+  }
+  $code = "import os, sys, httpx, requests, bs4`nprint('small', os.environ['CASE'], sys.prefix != sys.base_prefix, any(k.startswith('SHUTUP') for k in os.environ))`nsys.exit(4)"
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  $done = Small @{ SCRIPT_CODE = $code; CASE = "one" }
+  $first = [int]$watch.Elapsed.TotalSeconds
+  if ($done.exit_code -eq 4 -and $done.logs -match "small one True False") { Pass "a small script runs with the libraries, in $first s the first time" } else { Bad "the small script: $($done | ConvertTo-Json -Compress)" }
+  $watch.Restart()
+  $done = Small @{ SCRIPT_URL = "http://127.0.0.1:$filesPort/rpa/hello.py"; GREETING = "by address" }
+  if ($done.exit_code -eq 3 -and $done.logs -match "by address" -and $done.logs -match "token seen: False" -and $watch.Elapsed.TotalSeconds -lt 20) { Pass "and one by its address, in $([int]$watch.Elapsed.TotalSeconds) s" } else { Bad "the small script by address: $($done | ConvertTo-Json -Compress)" }
+  $started = Api POST "/v1/jobs" @{ image = $light; env = @{ SCRIPT_CODE = "import time`nprint('waits', flush=True)`ntime.sleep(600)" } }
+  for ($i = 0; $i -lt 60 -and (Api GET "/v1/jobs/$($started.Json.id)?logs=true" $null).Json.logs -notmatch "waits"; $i++) { Start-Sleep -Milliseconds 500 }
+  Api DELETE "/v1/jobs/$($started.Json.id)" $null | Out-Null
+  Ended $started.Json.id | Out-Null
+  $left = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match "sar-script-" })
+  if ($left.Count -eq 0) { Pass "a cancelled one leaves no process" } else { Bad "left: $($left.CommandLine)" }
+  if ((Api POST "/v1/jobs" @{ image = "$($light.Replace(':1', '-other:1'))" }).Status -ge 400) { Pass "no other image runs here" } else { Bad "another image was taken" }
+
   $restart = Api POST "/v1/restart" $null
   if ($restart.Status -eq 409 -and $restart.Json.code -eq "RESTART_OFF") { Pass "the machine is not restarted unless its own config says so" } else { Bad "restart: $($restart.Status) $($restart.Json | ConvertTo-Json -Compress)" }
   $up = (Api GET "/health" $null).Json.uptime_secs

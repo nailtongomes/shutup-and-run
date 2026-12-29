@@ -60,6 +60,23 @@
   </div>
   <div id="agents"></div>
 </section>
+<section class="card" id="runs-card">
+  <h2 data-t="runs"></h2>
+  <p class="small muted" data-t="runs_lead"></p>
+  <div class="row">
+    <label class="small"><span data-t="run_label"></span> <input id="run-label" maxlength="60"></label>
+    <label class="small"><span data-t="runs_hour"></span> <input id="run-hour" type="number" min="1" max="10000" value="1000"></label>
+    <button id="run-create" type="button" class="primary" data-t="run_create"></button>
+    <a class="small" href="/guides#run-script" data-t="runs_how"></a>
+  </div>
+  <div id="run-made" class="flash ok" hidden>
+    <p class="small" data-t="agent_made"></p>
+    <p><label class="small"><span data-t="run_url"></span> <input id="run-url" class="mono wide" readonly></label></p>
+    <p><label class="small"><span data-t="agent_key"></span> <input id="run-key" class="mono wide" readonly></label></p>
+    <p><button id="run-copy-key" type="button" class="small primary" data-t="agent_copy_key"></button> <button id="run-copy-curl" type="button" class="small" data-t="run_copy_curl"></button> <button id="run-copy-cli" type="button" class="small" data-t="agent_copy_cli"></button></p>
+  </div>
+  <div id="runs"></div>
+</section>
 <section class="card">
   <h2 data-t="links"></h2>
   <p class="small muted" data-t="links_lead"></p>

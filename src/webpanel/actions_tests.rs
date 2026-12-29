@@ -166,7 +166,10 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
     let (id, plain_key) = key(&web, &session, json!({"label": "Reads"})).await;
     // The screenshot is on by default, and changes nothing.
     assert_eq!(names(&web, &plain_key).await[..4], reads);
-    assert_eq!(names(&web, &plain_key).await[4..], ["screenshot"]);
+    assert_eq!(
+        names(&web, &plain_key).await[4..],
+        ["screenshot", "find_docs"]
+    );
     let (_, hello) = legacy(&web, &plain_key, "initialize", json!({})).await;
     assert!(hello.to_string().contains("Nothing here can cancel"));
     for (name, arguments) in [
@@ -202,7 +205,7 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         assert_eq!(status, StatusCode::OK);
         let has = names(&web, &plain_key).await;
         assert_eq!(has[..4], reads);
-        assert_eq!(has[4..], *tools, "{tick}");
+        assert_eq!(has[4..], [tools, &["find_docs"][..]].concat(), "{tick}");
     }
     let (_, hello) = legacy(&web, &plain_key, "initialize", json!({})).await;
     assert!(hello.to_string().contains("Some tools act on real work"));
@@ -233,7 +236,7 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         None,
     )
     .unwrap();
-    assert_eq!(names(&again, &key).await.len(), 10);
+    assert_eq!(names(&again, &key).await.len(), 11);
 }
 
 #[tokio::test]

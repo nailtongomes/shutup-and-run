@@ -212,7 +212,7 @@ function filterServers() {
     const matches = filter === "all" || (filter === "paused" ? el.dataset.paused === "true" : filter in SYSTEM_MARKS ? el.dataset.system === filter :
       el.dataset.rank === ({attention:"0", full:"1", idle:"3"})[filter]);
     // A server by its name, or by a job it runs (0.3.9).
-    el.hidden = !matches || !(button.dataset.select + " " + button.textContent + " " + el.dataset.jobs).toLowerCase().includes(query);
+    el.hidden = !matches || !(button.dataset.select + " " + button.textContent + " " + el.dataset.jobs + " " + el.dataset.labels).toLowerCase().includes(query);
     if (!el.hidden) visible++;
   }
   $("server-empty").hidden = visible > 0 || !(query || filter !== "all");
@@ -315,7 +315,7 @@ function serverItem({ server, tone, label, rank }) {
     next ? esc(fmt(T.card_next, clock(next))) : "",
   ].filter(Boolean);
   const keys = jobs.flatMap((j) => [j.label, j.job_key]).filter(Boolean).join(" ");
-  return `<article class="server-card${chosen ? " selected" : ""}" data-paused="${!!h?.draining}" data-system="${system(server) || ""}" data-rank="${rank}" data-jobs="${esc(keys)}">
+  return `<article class="server-card${chosen ? " selected" : ""}" data-paused="${!!h?.draining}" data-system="${system(server) || ""}" data-rank="${rank}" data-jobs="${esc(keys)}" data-labels="${esc((server.labels || []).join(" "))}">
       <div class="server-card-top">
         <button type="button" class="link server-select" aria-pressed="${chosen}" data-select="${id}" title="${name}">${systemMark(server)}${name}</button>
         <span class="server-health ${tone}" title="${esc(server.detail || label)}"><span class="dot ${tone}" aria-hidden="true"></span>${esc(label)}</span>
@@ -721,7 +721,7 @@ function detail(s) {
   const panel = (card, text) => `<button type="button" data-panel="${card}" aria-controls="${card}" aria-expanded="${$(card).open}">${esc(text)}</button>`;
   return `<div class="selected-server">
     <div><h2 id="server-heading">${systemMark(s)}${name}</h2><p class="server-health ${status.tone}"><span class="dot ${status.tone}" aria-hidden="true"></span>${esc(status.label)}
-      <span class="server-facts-line"><span class="mono">${esc(s.url)}</span>${h ? ` · ${serverVersion(h.version)}` : ""}</span></p></div>
+      <span class="server-facts-line"><span class="mono">${esc(s.url)}</span>${h ? ` · ${serverVersion(h.version)}` : ""}</span>${s.labels?.length ? ` <span class="small muted" id="server-labels">${esc(s.labels.join(" · "))}</span>` : ""}</p></div>
     <button type="button" data-whole-fleet>${esc(T.whole_fleet)}</button>
   </div>
   <div class="server-actions" role="group" aria-label="${esc(T.server_actions)}">
@@ -1619,6 +1619,9 @@ function openForm(server) {
   field("display_name").value = server?.display_name || "";
   field("display_name").placeholder = server?.name || "";
   field("url").value = server ? server.url : "";
+  // Only a panel starts small scripts (0.4.10).
+  $("labels-field").hidden = !state.web;
+  field("labels").value = (server?.labels || []).join(", ");
   field("fingerprint").value = server ? server.fingerprint : "";
   field("token").required = !server;
   $("token-note").textContent = server ? T.token_keep : T.token_new;
@@ -1632,6 +1635,7 @@ $("server-form").addEventListener("submit", async (event) => {
   const r = await call("/api/servers", {
     name: field("name").value, url: field("url").value, token: field("token").value, fingerprint: field("fingerprint").value,
     ...(editing ? { display_name: field("display_name").value } : {}),
+    ...(state.web ? { labels: field("labels").value.split(",").map((l) => l.trim()).filter(Boolean) } : {}),
   });
   if (!r.ok) { $("form-error").textContent = r.data.error; $("form-error").hidden = false; return; }
   field("token").value = "";

@@ -3,6 +3,7 @@
   <nav>
     <button id="add" type="button"></button>
     <a id="secrets-link" href="/secrets"></a>
+    <a id="guides-link" href="/guides" data-t="guides_link"></a>
     {{WEB_NAV}}
     <details id="more-menu" class="menu">
       <summary data-t="more_menu"></summary>
@@ -213,6 +214,10 @@
     <p class="muted small" id="token-note"></p>
     <label><span data-t="f_fp"></span><input name="fingerprint" placeholder="AB:CD:…" autocomplete="off"></label>
     <p class="muted small"><button type="button" id="read-fp"></button> <span data-t="fp_note"></span></p>
+    <div id="labels-field" hidden>
+      <label><span data-t="labels"></span><input name="labels" maxlength="300" autocomplete="off" placeholder="scripts, br"></label>
+      <p class="muted small" data-t="labels_note"></p>
+    </div>
     <p id="form-error" class="bad" hidden></p>
     <div class="row">
       <button type="submit" id="form-save" class="primary"></button>

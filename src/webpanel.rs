@@ -58,6 +58,8 @@ mod mcp;
 mod novnc;
 mod oauth;
 mod prints;
+mod run;
+mod run_tools;
 mod scope;
 
 /// Where the image listens; the compose file publishes it on loopback only.
@@ -529,6 +531,8 @@ pub struct Web {
     mcp: mcp::Mcp,
     /// What agents did lately (`actions`, 0.4.3).
     done: actions::Done,
+    /// Small scripts on whichever server has room (`run`, 0.4.10).
+    runs: run::Runs,
     prints: prints::Prints,
     files: files::Files,
     /// Apps that signed in to `/mcp` (`oauth`, 0.4.3).
@@ -599,6 +603,7 @@ impl Web {
             watching: Mutex::new(HashMap::new()),
             mcp: mcp::Mcp::open(dir),
             done: actions::Done::default(),
+            runs: run::Runs::default(),
             prints: prints::Prints::default(),
             files: files::Files::default(),
             oauth: oauth::Oauth::open(dir),
@@ -1739,6 +1744,12 @@ pub fn router(web: Arc<Web>) -> Router {
             "/mcp",
             post(mcp::serve).layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
         )
+        .route(
+            "/api/run",
+            post(run::start).layer(axum::extract::DefaultBodyLimit::max(run::MAX_BODY)),
+        )
+        .route("/api/run/servers", get(run::servers))
+        .route("/api/run/{id}", get(run::status).delete(run::cancel))
         // OAuth for an agent that takes no key by hand (0.4.3).
         .route(
             "/.well-known/oauth-protected-resource",
@@ -1865,6 +1876,11 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         // held by its own limits (`crate::beats`), never logged in.
         return next.run(request).await;
     }
+    if path == "/api/run" || path.starts_with("/api/run/") {
+        // A system that runs small scripts (0.4.10): its own key, asked by
+        // the route, as `/mcp` below.
+        return next.run(request).await;
+    }
     if matches!(
         path.as_str(),
         "/mcp"
@@ -1927,7 +1943,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         return next.run(request).await;
     }
     let Some(key) = web.admin_session(request.headers(), now) else {
-        if method == Method::GET && matches!(path.as_str(), "/" | "/web" | "/secrets" | "/beats") {
+        if method == Method::GET && PAGES.contains(&path.as_str()) {
             // Back to the page asked for once signed in (0.4.8).
             let to = match path.as_str() {
                 "/" => "/login".to_string(),
@@ -1940,9 +1956,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             "sign in with the credential at /login",
         );
     };
-    if (method == Method::GET && matches!(path.as_str(), "/" | "/web" | "/secrets" | "/beats"))
-        || method == Method::POST
-    {
+    if (method == Method::GET && PAGES.contains(&path.as_str())) || method == Method::POST {
         let what = if method == Method::POST {
             format!("POST {path}")
         } else {
@@ -1955,6 +1969,9 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
     request.extensions_mut().insert(Visitor::Admin(key));
     next.run(request).await
 }
+
+/// The administrator's pages: a stranger is sent to sign in and back.
+const PAGES: [&str; 5] = ["/", "/web", "/secrets", "/beats", "/guides"];
 
 const JS: &str = "text/javascript; charset=utf-8";
 
@@ -2794,6 +2811,9 @@ fn acted(entry: &Value) -> bool {
     }
     if let Some(call) = what.strip_prefix("mcp:") {
         return mcp::acts(call);
+    }
+    if what.starts_with("run:") || what.starts_with("run_cancel:") {
+        return true;
     }
     let path = what.strip_prefix("POST ").unwrap_or(what);
     match path {
@@ -4351,12 +4371,15 @@ mod tests {
             "/app.js",
             "/web.js",
             "/docs",
+            "/api/guides",
             "/secrets.js",
             "/api/secrets",
         ] {
             let (status, _, _, _) = call(&web, Call::get(path)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
         }
+        let (_, headers, _, _) = call(&web, Call::get("/guides")).await;
+        assert_eq!(headers[header::LOCATION], "/login?to=/guides");
         // The secrets page sends a stranger to the sign-in.
         let (status, headers, _, _) = call(&web, Call::get("/secrets")).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
