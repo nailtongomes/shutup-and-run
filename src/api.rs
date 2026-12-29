@@ -292,8 +292,14 @@ async fn create_job(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Respo
         Ok(LaunchOutcome::Created(job)) => {
             (StatusCode::ACCEPTED, Json(job_json(&job, false))).into_response()
         }
+        // 0.4.11: with what it printed, so that asking again tells how the
+        // last run went.
         Ok(LaunchOutcome::Existing(job)) => {
-            (StatusCode::OK, Json(job_json(&job, false))).into_response()
+            let job = match launcher.job(&job.id, true).await {
+                Ok(Some(now)) => now,
+                _ => job,
+            };
+            (StatusCode::OK, Json(job_json(&job, true))).into_response()
         }
         Err(err) => refusal(err),
     }
@@ -342,7 +348,13 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
     if let Some(key) = &key {
         match store.repeat_by_key(key) {
             Ok(Some(row)) => {
-                let view = crate::repeat::view(store, &row, launcher.now(), launcher.demand());
+                let mut view = crate::repeat::view(store, &row, launcher.now(), launcher.demand());
+                // 0.4.11: what its last run printed, as a job's own answer.
+                if let Some(last) = row.last_job.as_deref() {
+                    if let Ok(Some(job)) = launcher.job(last, true).await {
+                        view["logs"] = json!(job.logs.unwrap_or_default());
+                    }
+                }
                 return (StatusCode::OK, Json(view)).into_response();
             }
             Ok(None) => {}
@@ -1015,12 +1027,22 @@ async fn job_status(
     Path(id): Path<String>,
     Query(query): Query<LogsQuery>,
 ) -> Response {
-    let with_logs = query
-        .logs
-        .as_deref()
-        .is_some_and(|value| value == "true" || value == "1");
+    let whole = query.logs.as_deref() == Some("all");
+    let with_logs = whole
+        || query
+            .logs
+            .as_deref()
+            .is_some_and(|value| value == "true" || value == "1");
     match launcher.job(&id, with_logs).await {
-        Ok(Some(job)) => (StatusCode::OK, Json(job_json(&job, with_logs))).into_response(),
+        Ok(Some(job)) => {
+            let mut body = job_json(&job, with_logs);
+            if whole {
+                let (logs, from) = launcher.whole_log(&job).await;
+                body["logs"] = json!(logs);
+                body["logs_from"] = json!(from);
+            }
+            (StatusCode::OK, Json(body)).into_response()
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({"id": id, "status": "not_found"})),

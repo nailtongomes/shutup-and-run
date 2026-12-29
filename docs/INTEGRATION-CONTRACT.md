@@ -111,7 +111,7 @@ From 0.2.36 a `429` or `503` refusal also has the header `Retry-After`, in secon
 | Status | Body | Meaning | What the orchestrator does |
 | --- | --- | --- | --- |
 | `202` | [JobResult](#jobresult), `status` `running` | Accepted. A slot is taken and the row is stored. | Keep `id`. Wait for the callback. |
-| `200` | JobResult of the earlier job | This `job_key` is already in this machine's history. Nothing new starts, whatever the rest of this request said. | Treat as accepted. Read `status` and `reason`: the job may already have ended, or failed. |
+| `200` | JobResult of the earlier job, with `logs` (0.4.11) | This `job_key` is already in this machine's history. `logs` has the last lines it printed. Nothing new starts, whatever the rest of this request said. | Treat as accepted. Read `status` and `reason`: the job may already have ended, or failed. |
 | `400` | `{"error":"invalid JSON"}` | The body is not JSON, is not an object, has an unknown field, lacks `image`, or a field has the wrong type or an unparsable size. | Fix the request. Do not retry it. |
 | `400` | `{"error":"<what>"}` | A field is out of range. The messages are listed below. | Fix the request. |
 | `401` | `{"error":"unauthorized"}`, header `WWW-Authenticate: Bearer` | Missing or wrong token. It counts toward a ban. | Stop. Fix the token before the third try. |
@@ -221,9 +221,9 @@ If the pull or the start fails, the job ends with `reason` `start_failed` and `e
 | `reason` | `exited`, `timeout_kill`, `start_failed`, `interrupted`, `launcher_kill`, or `null` | `null` while running. `launcher_kill` is a cancel (0.2.34). |
 | `duration_secs` | integer or `null` | `ended_at - started_at`. It includes the pull. |
 
-All nine keys are always present. A tenth, `"oom_killed": true`, is added only when Docker recorded that the kernel killed a process of the container for memory: the job reached its memory limit. It is never `false`: a job that was not killed for memory, a plain `SIGKILL` with `exit_code` 137 included, does not carry the key. `reason` stays `exited`. The same work with the same `memory` will most likely end the same way, so change one of the two before sending it again.
+All nine keys are always present. `"oom_killed": true` is added only when Docker recorded that the kernel killed a process of the container for memory: the job reached its memory limit. It is never `false`: a job that was not killed for memory, a plain `SIGKILL` with `exit_code` 137 included, does not carry the key. `reason` stays `exited`. The same work with the same `memory` will most likely end the same way, so change one of the two before sending it again.
 
-`GET /v1/jobs/{id}` returns the same object, for as long as the row is in the history (`history_days`, 30 by default), across restarts. `?logs=true` adds `logs`, the last `log_lines` (200) lines the container printed, or one line saying why the start failed. An unknown id is `404` `{"id":"<id>","status":"not_found"}`. There is no lookup by `job_key` other than pushing the same key again. The jobs that have not ended are listed by `GET /v1/jobs?state=running`, and one is canceled by `DELETE /v1/jobs/{id}` (both 0.2.34, [section 7](#7-other-routes)); the ones that ended last, by `GET /v1/jobs?state=ended` (0.2.38).
+`GET /v1/jobs/{id}` returns the same object, for as long as the row is in the history (`history_days`, 30 by default), across restarts. `?logs=true` adds `logs`, the last `log_lines` (200) lines the container printed, or one line saying why the start failed. `?logs=all` (0.4.11) adds all that is kept instead, at most 256 KiB, and `logs_from`: `file` (the job ended; kept 7 days), `job` (it runs) or `history` (the last lines only). An older runner answers `?logs=all` without `logs`. An unknown id is `404` `{"id":"<id>","status":"not_found"}`. There is no lookup by `job_key` other than pushing the same key again. The jobs that have not ended are listed by `GET /v1/jobs?state=running`, and one is canceled by `DELETE /v1/jobs/{id}` (both 0.2.34, [section 7](#7-other-routes)); the ones that ended last, by `GET /v1/jobs?state=ended` (0.2.38).
 
 ### Examples
 
@@ -493,6 +493,7 @@ The body is the [JobResult](#jobresult) of a job that has ended: the same nine k
 
 **Delivery.** Best effort: the runner tries for an hour and then gives up, and it never reconciles what it ran with the orchestrator.
 
+- The job finds the same URL in its env, as `CALLBACK_URL` (0.4.11), unless its `env` names one of its own: it may send what it found there. The runner still sends its one body when the job ends, so tell the two apart by `status`, which the runner's always has.
 - No header is added: no `Authorization`, no signature. Authenticate the callback with a secret in the URL, in the path or the query, and treat the URL as a credential.
 - Any `2xx` is success. Anything else, a `3xx` included, is a failed try.
 - Three tries: at once, 0.2 seconds after the first fails, 0.4 seconds after the second. Each waits at most 5 seconds for an answer.
@@ -516,7 +517,7 @@ The body is the [JobResult](#jobresult) of a job that has ended: the same nine k
 
 **`job_key` deduplicates on one machine, and nowhere else.** A machine remembers the keys in its own history file. A request with a known key returns the stored job (`200` on a push, a log line on a poll) and starts nothing. Another machine has never heard of the key and will run the job.
 
-**A failed job keeps its key.** A job that ended with `start_failed`, `timeout_kill` or a non-zero exit still holds its `job_key`, for as long as its row is in the history: `history_days`, 30 by default, or until the Windows distribution is uninstalled. Sending the key again returns the failed job. It does not run it again.
+**A failed job keeps its key.** A job that ended with `start_failed`, `timeout_kill` or a non-zero exit still holds its `job_key`, for as long as its row is in the history: `history_days`, 30 by default, or until the Windows distribution is uninstalled. Sending the key again returns the failed job, with its last lines in `logs` (0.4.11). It does not run it again.
 
 **A new attempt needs a new key.** Derive it from the work and the attempt: `case-0001-attempt-2`.
 

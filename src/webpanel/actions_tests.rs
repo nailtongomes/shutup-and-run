@@ -162,12 +162,18 @@ fn writes(asked: &Asked) -> Vec<(String, Value)> {
 #[tokio::test]
 async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
     let (web, dir, asked, session) = fleet("acts-ticks").await;
-    let reads = ["fleet_status", "server_status", "ended_jobs", "coming_up"];
+    let reads = [
+        "fleet_status",
+        "server_status",
+        "ended_jobs",
+        "coming_up",
+        "find_jobs",
+    ];
     let (id, plain_key) = key(&web, &session, json!({"label": "Reads"})).await;
     // The screenshot is on by default, and changes nothing.
-    assert_eq!(names(&web, &plain_key).await[..4], reads);
+    assert_eq!(names(&web, &plain_key).await[..5], reads);
     assert_eq!(
-        names(&web, &plain_key).await[4..],
+        names(&web, &plain_key).await[5..],
         ["screenshot", "find_docs"]
     );
     let (_, hello) = legacy(&web, &plain_key, "initialize", json!({})).await;
@@ -199,13 +205,21 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         ("cancel", &["cancel_job"][..]),
         ("files", &["output_files", "file_link"][..]),
         ("pause", &["pause_server", "resume_server"][..]),
+        ("log_link", &["log_link"][..]),
+        ("hold", &["pause_repeat", "resume_repeat"][..]),
+        ("clean", &["clean_server"][..]),
+        ("beats", &["signs_of_life"][..]),
+        (
+            "sandbox",
+            &["run_script", "run_servers", "run_status", "run_cancel"][..],
+        ),
     ] {
         let form = json!({"id": id, "logs": false, "acts": {tick: true, "print": false}});
         let (status, _) = posted(&web, &session, "/api/web/agents/permissions", form).await;
         assert_eq!(status, StatusCode::OK);
         let has = names(&web, &plain_key).await;
-        assert_eq!(has[..4], reads);
-        assert_eq!(has[4..], [tools, &["find_docs"][..]].concat(), "{tick}");
+        assert_eq!(has[..5], reads);
+        assert_eq!(has[5..], [tools, &["find_docs"][..]].concat(), "{tick}");
     }
     let (_, hello) = legacy(&web, &plain_key, "initialize", json!({})).await;
     assert!(hello.to_string().contains("Some tools act on real work"));
@@ -222,7 +236,7 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         let acts = super::super::mcp::ACTS.contains(&name);
         assert_eq!(
             hints["readOnlyHint"],
-            !acts || matches!(name, "screenshot" | "file_link"),
+            !acts || matches!(name, "screenshot" | "file_link" | "log_link"),
             "{name}"
         );
         assert_eq!(hints["destructiveHint"], name == "cancel_job", "{name}");
@@ -236,7 +250,7 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
         None,
     )
     .unwrap();
-    assert_eq!(names(&again, &key).await.len(), 11);
+    assert_eq!(names(&again, &key).await.len(), 12);
 }
 
 #[tokio::test]

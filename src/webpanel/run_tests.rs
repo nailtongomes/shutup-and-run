@@ -329,11 +329,15 @@ async fn a_refusal_goes_to_the_next_and_a_lost_answer_does_not() {
     // It is back: one run, and the same answer from then on, for free.
     let (status, _, first) = api(&web, &key, "POST", "/api/run", ask("k3")).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{first}");
-    let pushes = stubs[0].asked.lock().unwrap().len();
+    let pushes = || {
+        let asked = stubs[0].asked.lock().unwrap();
+        asked.iter().filter(|l| l.starts_with("POST")).count()
+    };
+    let before = pushes();
     let (status, _, again) = api(&web, &key, "POST", "/api/run", ask("k3")).await;
     assert_eq!((status, &again["id"]), (StatusCode::OK, &first["id"]));
     assert_eq!(again["already"], true);
-    assert_eq!(stubs[0].asked.lock().unwrap().len(), pushes);
+    assert_eq!(pushes(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -359,8 +363,30 @@ async fn the_same_key_twice_at_once_is_one_run() {
             "{answer}"
         );
     }
-    let (status, _, _) = api(&web, &key, "POST", "/api/run", ask()).await;
+    let (status, _, again) = api(&web, &key, "POST", "/api/run", ask()).await;
     assert_eq!(status, StatusCode::OK);
+    // And how that run went, with what it printed (0.4.11).
+    assert_eq!(again["already"], true);
+    assert_eq!(
+        (&again["job_key"], &again["status"]),
+        (&json!("k"), &json!("done"))
+    );
+    assert_eq!(again["output"], "first\n{\"found\": 3}\n");
+    // Nor when the panel forgot it and the server remembers.
+    web.runs.kept.lock().unwrap().clear();
+    let (_, _, again) = api(
+        &web,
+        &key,
+        "POST",
+        "/api/run",
+        json!({"code": "print(1)", "job_key": "k", "where": again["server"]}),
+    )
+    .await;
+    assert_eq!(
+        (&again["already"], &again["exit_code"]),
+        (&json!(true), &json!(0)),
+        "{again}"
+    );
     let ran: usize = stubs.iter().map(|s| s.jobs.lock().unwrap().len()).sum();
     assert_eq!(ran, 1);
     let _ = std::fs::remove_dir_all(&dir);
@@ -625,4 +651,52 @@ fn a_request_is_checked_before_any_server_is_asked() {
     let ok = ask(json!({"code": "x", "memory": "1g", "where": "any"})).unwrap();
     assert_eq!((ok.memory, ok.timeout), (1 << 30, 900));
     assert!(ok.wanted.is_empty() && ok.memory_named);
+}
+
+/// An operations agent's key tries scripts on the servers labelled `sandbox`
+/// and on no other; a system's key never goes there (0.4.11).
+#[tokio::test]
+async fn an_agent_tries_scripts_only_where_the_label_says() {
+    let mut windows = healthy(4, 4);
+    windows["machine"]["os"] = json!("windows");
+    let (web, dir, stubs, session) = fleet(
+        "run-sandbox",
+        &[
+            ("main", &["scripts"], healthy(9, 9)),
+            ("lab", &["sandbox"], windows),
+        ],
+    )
+    .await;
+    let form = json!({"label": "Ops", "acts": {"sandbox": true}});
+    let (_, _, made, _) = page(&web, Call::post("/api/web/agents", form).cookie(&session)).await;
+    let ops = made["key"].as_str().unwrap().to_string();
+    let servers = tool(&web, &ops, "run_servers", json!({})).await.unwrap();
+    assert!(servers.to_string().contains("lab") && !servers.to_string().contains("main"));
+    let ask = json!({"code": "print(1)", "callback_url": "https://n8n.example.com/end"});
+    let out = tool(&web, &ops, "run_script", ask).await.unwrap();
+    assert_eq!(out["server"], "lab");
+    let id = json!({"id": out["id"]});
+    let told = tool(&web, &ops, "run_status", id).await.unwrap();
+    assert_eq!(told["output"], "first\n{\"found\": 3}\n");
+    {
+        let jobs = stubs[1].jobs.lock().unwrap();
+        // The script can tell more than how it ended.
+        assert_eq!(
+            jobs[0].1["env"]["CALLBACK_URL"],
+            "https://n8n.example.com/end"
+        );
+        assert_eq!(jobs[0].1["callback_url"], "https://n8n.example.com/end");
+    }
+    let there = json!({"code": "print(1)", "where": "main"});
+    assert!(tool(&web, &ops, "run_script", there).await.is_err());
+    // Its key is for the MCP: the API is the systems'.
+    let (status, _, _) = api(&web, &ops, "POST", "/api/run", json!({"code": "1"})).await;
+    assert!(status.is_client_error(), "{status}");
+    let (_, system) = key(&web, &session, "System", HOUR()).await;
+    let there = json!({"code": "print(1)", "where": "lab"});
+    let (status, _, _) = api(&web, &system, "POST", "/api/run", there).await;
+    assert!(!status.is_success());
+    assert_eq!(stubs[0].jobs.lock().unwrap().len(), 0);
+    assert!(access(&dir).contains("mcp:run_script:lab"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -130,7 +130,10 @@ $("alerts-off").addEventListener("click", async () => {
 
 // AI agents (0.3.10): a key each for /mcp, shown once.
 let agentKeys = [];
-const ACTS = ["print", "screen", "files", "advance", "rerun", "cancel", "pause"];
+const ACTS = ["print", "screen", "files", "advance", "rerun", "cancel", "pause", "log_link", "sandbox", "hold", "clean", "beats"];
+// An agent for the day's small problems (0.4.11): all but the log's text and
+// a whole server's pause. Each tick can still be changed before the key.
+const OPS = ACTS.filter((p) => p !== "pause");
 let agentFor = "";
 function showKey(d) {
   // A client's: with the words to send them.
@@ -198,6 +201,12 @@ $("run-copy-curl").addEventListener("click", () => copied(`curl -sS ${$("run-url
 $("run-copy-cli").addEventListener("click", () => copied(`claude mcp add --transport http shutup-and-run-scripts ${location.origin}/mcp --header "Authorization: Bearer ${$("run-key").value}"`));
 const agentName = (id) => agentKeys.find((a) => a.id === id)?.label || id;
 const ticked = (one) => ({ logs: one("logs"), acts: Object.fromEntries(ACTS.map((p) => [p, one(p)])) });
+$("agent-ops").addEventListener("click", () => {
+  for (const box of document.querySelectorAll("[data-agent-new]")) box.checked = OPS.includes(box.dataset.agentNew);
+  if (!$("agent-label").value.trim()) $("agent-label").value = T.agent_ops_name;
+  notify(T.agent_ops_ticked);
+  $("agent-create").focus();
+});
 $("agent-create").addEventListener("click", async () => {
   const label = $("agent-label").value.trim();
   if (!label) { notify(T.no_agent_label, "warn"); $("agent-label").focus(); return; }

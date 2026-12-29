@@ -51,6 +51,23 @@
   "snippet": "claude mcp add --transport http shutup-and-run PANEL/mcp --header \"Authorization: Bearer $KEY\""
  },
  {
+  "id": "operations",
+  "title": {
+   "en": "Ask an AI whether a robot ran, and get its log",
+   "pt": "Perguntar à IA se um robô rodou e receber o log"
+  },
+  "what": {
+   "en": "An operations agent finds a job by words of its name, sends the log or a screenshot as a link for you, pauses a repeat, and tries scripts on the servers labelled `sandbox`. Press **Operations agent** when you make its key, on the Web panel page.",
+   "pt": "Um agente de operações acha a tarefa por palavras do nome, manda o log ou um print num link para você, pausa uma repetição e testa scripts nos servidores com a etiqueta `sandbox`. Clique em **Agente de operações** ao criar a chave, na página Painel web."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#an-operations-agent-0411",
+   "pt": "docs/runbooks/agente-de-operacoes.md"
+  },
+  "words": "operacoes operations agente agent rodou ran log print sandbox teste test pausar",
+  "snippet": "O robô de extração da Acme rodou hoje?\nMe manda o log da última execução.\nMe manda um print da tela dele.\nPausa essa repetição por 2 horas.\nEscreve um script que testa se https://example.com responde e roda no sandbox."
+ },
+ {
   "id": "push",
   "title": {
    "en": "Run a robot once",

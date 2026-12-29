@@ -19,6 +19,7 @@
 | --- | --- |
 | Rodar robôs num servidor Linux meu | [Servidor Linux novo](docs/runbooks/servidor-linux.md) |
 | Rodar scripts numa VM Windows, os que já estão nela também, e abrir a tela dela no navegador | [VM Windows](docs/runbooks/vm-windows.md) |
+| Perguntar a uma IA, no celular, se o robô de um cliente rodou, e receber o log | [Agente de operações](docs/runbooks/agente-de-operacoes.md) |
 | Rodar um script curto de Python em qualquer servidor com vaga, do meu sistema ou de um notebook | [Rodar scripts na frota](docs/runbooks/rodar-scripts.md) |
 | Repetir ou agendar um robô, ou corrigir um que já repete | [Publicar e repetir um robô](docs/runbooks/robo.md) |
 | Saber por que um robô falhou | [Um robô falhou](docs/runbooks/robo-falhou.md) |

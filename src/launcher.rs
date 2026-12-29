@@ -2492,6 +2492,23 @@ impl Launcher {
         Ok(Some(record))
     }
 
+    /// All that is kept of a job's output, at most `joblogs::MAX_BYTES`
+    /// (0.4.11): of one that runs, from Docker; of one that ended, its file
+    /// (7 days), else the last lines in the history. And which of them.
+    pub async fn whole_log(&self, job: &JobRecord) -> (String, &'static str) {
+        let limit = crate::joblogs::MAX_BYTES;
+        if !job.is_finished() {
+            if let Ok(output) = self.runtime.output(&job.id, limit).await {
+                return (String::from_utf8_lossy(&output).into_owned(), "job");
+            }
+        } else if let Ok(output) =
+            std::fs::read(crate::joblogs::path(&self.settings.history_path, &job.id))
+        {
+            return (String::from_utf8_lossy(&output).into_owned(), "file");
+        }
+        (job.logs.clone().unwrap_or_default(), "history")
+    }
+
     /// Called from the Docker die event and from the reaper.
     pub async fn on_exit(&self, id: &str, exit_code: i64) {
         self.complete(id, Some(exit_code), true).await;
@@ -3274,11 +3291,18 @@ pub fn check_request(
         check_image(&req.image, settings, skip_allowlist)?;
     }
     let timeout = resolve_timeout(req.timeout_secs, settings)?;
-    let env = validate_env(req.env)?;
+    let mut env = validate_env(req.env)?;
     let command = validate_command(req.command)?;
     let job_key = validate_job_key(req.job_key)?;
     let concurrency_key = validate_concurrency_key(req.concurrency_key)?;
     let callback_url = validate_callback(req.callback_url)?;
+    if let Some(url) = &callback_url {
+        // 0.4.11: the job may tell it more than how it ended. Its own
+        // variable of that name stays.
+        if !env.iter().any(|e| e.starts_with("CALLBACK_URL=")) {
+            env.push(format!("CALLBACK_URL={url}"));
+        }
+    }
     let nano_cpus = limit_cpu(req.cpu, settings.max_job_cpus)?;
     let memory_bytes = limit_memory(req.memory_bytes, settings.max_job_memory)?;
     Ok(Checked {
@@ -3933,6 +3957,38 @@ mod tests {
         s.secrets_dir = base.join("secrets");
         crate::certificate::import(&s.certificate_dir, b"not-a-real-pfx", "the-password").unwrap();
         s.certificate_enabled = true;
+    }
+
+    #[tokio::test]
+    async fn a_job_knows_its_callback_url_unless_it_has_its_own() {
+        let (launcher, mock) = harness_with(3, |_| {});
+        let url = "https://n8n.example.com/end?run=1";
+        let asked = |mine: Option<&str>, url: Option<&str>| {
+            let mut req = job("alpine", None);
+            req.callback_url = url.map(String::from);
+            if let Some(mine) = mine {
+                req.env.insert("CALLBACK_URL".into(), mine.into());
+            }
+            req
+        };
+        for req in [
+            asked(None, Some(url)),
+            asked(Some("mine"), Some(url)),
+            asked(None, None),
+        ] {
+            launcher.launch(req).await.unwrap();
+        }
+        launcher.settled().await;
+        let mut envs: Vec<Vec<String>> = mock.specs().await.into_iter().map(|s| s.env).collect();
+        envs.sort();
+        assert_eq!(
+            envs,
+            [
+                vec![],
+                vec![format!("CALLBACK_URL={url}")],
+                vec!["CALLBACK_URL=mine".to_string()],
+            ]
+        );
     }
 
     #[tokio::test]

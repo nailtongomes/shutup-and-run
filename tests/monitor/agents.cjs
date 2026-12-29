@@ -16,7 +16,8 @@ const tool = async (key, name, args = {}) => {
   const {body} = await mcp(key, 'tools/call', {name, arguments:args});
   assert.equal(body.result.isError, false, JSON.stringify(body));
   const text = body.result.content[0].text;
-  assert(!text.includes(TOKEN) && !text.includes('127.0.0.1'), 'a token or an address in ' + name);
+  // The panel's own address is in a link it gives.
+  assert(!text.includes(TOKEN) && !text.replaceAll(new globalThis.URL(URL).host, '').includes('127.0.0.1'), 'a token or an address in ' + name);
   return JSON.parse(text);
 };
 
@@ -61,11 +62,11 @@ async function check(browser, lang, width) {
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
     `claude mcp add --transport http shutup-and-run ${URL}/mcp --header "Authorization: Bearer ${first}"`);
   assert(await page.locator('#agents').textContent().then(t => t.includes(label)), 'the name as typed, not as HTML');
-  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs', 'coming_up', 'screenshot']);
+  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs', 'coming_up', 'find_jobs', 'screenshot']);
   // The screenshot is ticked from the start (0.4.5): taken off, its tool goes.
   await page.locator('[data-agent-can="print"]').uncheck();
-  for (let i = 0; i < 50 && (await names(first)).length > 4; i++) await page.waitForTimeout(100);
-  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs', 'coming_up']);
+  for (let i = 0; i < 50 && (await names(first)).length > 5; i++) await page.waitForTimeout(100);
+  assert.deepEqual(await names(first), ['fleet_status', 'server_status', 'ended_jobs', 'coming_up', 'find_jobs']);
   assert(await page.locator('[data-agent-new="print"]').isChecked(), 'ticked again for the next key');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
 
@@ -74,10 +75,10 @@ async function check(browser, lang, width) {
   await tick.click();
   await page.locator('dialog.ask button[type=button]').first().click();
   await page.waitForFunction(() => !document.querySelector('[data-agent-can="logs"]').checked);
-  assert.equal((await names(first)).length, 4);
+  assert.equal((await names(first)).length, 5);
   await tick.click();
   await page.locator('dialog.ask button[type=submit]').click();
-  for (let i = 0; i < 50 && (await names(first)).length < 5; i++) await page.waitForTimeout(100);
+  for (let i = 0; i < 50 && (await names(first)).length < 6; i++) await page.waitForTimeout(100);
   assert.equal((await names(first)).at(-1), 'job_log');
 
   // What an agent reads is what the page shows.
@@ -98,16 +99,53 @@ async function check(browser, lang, width) {
   await page.locator('[data-agent-can="cancel"]').click();
   await page.locator('dialog.ask button[type=submit]').click();
   for (let i = 0; i < 50 && !(await names(first)).includes('cancel_job'); i++) await page.waitForTimeout(100);
-  assert.deepEqual((await names(first)).slice(4), ['job_log', 'start_early', 'cancel_job']);
+  assert.deepEqual((await names(first)).slice(5), ['job_log', 'start_early', 'cancel_job']);
   // Pause (0.4.6) asks first too, and what comes next needs no tick.
   await page.locator('[data-agent-can="pause"]').click();
   await page.locator('dialog.ask button[type=submit]').click();
   for (let i = 0; i < 50 && !(await names(first)).includes('pause_server'); i++) await page.waitForTimeout(100);
-  assert.deepEqual((await names(first)).slice(7), ['pause_server', 'resume_server']);
+  assert.deepEqual((await names(first)).slice(8), ['pause_server', 'resume_server']);
   const next = await tool(first, 'coming_up', {hours:168});
   assert(next.starting.length > 0 && next.servers_not_read.length === 0, JSON.stringify(next));
   const early = await mcp(first, 'tools/call', {name:'cancel_job', arguments:{id:'no-such-job'}});
   assert.equal(early.body.result.isError, true);
+
+  // The operations agent (0.4.11): one button ticks what it needs, and the
+  // log it links to is for the person: once, or live while the job runs.
+  await page.locator('#agent-ops').click();
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('[data-agent-new]')].filter(b => !b.checked).map(b => b.dataset.agentNew)), ['logs', 'pause']);
+  assert(await page.locator('#agent-label').inputValue(), 'it has a name to change');
+  await page.locator('#agent-create').click();
+  await page.waitForFunction(old => document.getElementById('agent-key').value !== old, first);
+  const ops = await page.locator('#agent-key').inputValue();
+  const has = await names(ops);
+  assert(['log_link', 'run_script', 'pause_repeat', 'clean_server', 'signs_of_life'].every(n => has.includes(n)) && !has.includes('job_log') && !has.includes('pause_server'), has.join());
+  const [word] = (fleet.running[0].name || fleet.running[0].job_key).split(/[^\p{L}\d]+/u);
+  const found = await tool(ops, 'find_jobs', {words:word.toUpperCase()});
+  assert(found.jobs.length > 0, JSON.stringify(found));
+  const reader = await context.newPage();
+  reader.on('pageerror', e => errors.push(String(e)));
+  const live = await tool(ops, 'log_link', {id:fleet.running[0].id});
+  assert.equal(live.running, true);
+  await reader.goto(live.link.replace(/^https:/, 'http:'));
+  assert.equal(await reader.locator('#after').isVisible(), false);
+  await reader.locator('#show').click();
+  await reader.waitForFunction(() => document.getElementById('text').textContent.includes('signed in'));
+  assert(await reader.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll: log, ${width}`);
+  const past = ended.groups.flatMap(g => g.newest)[0];
+  const over = await tool(ops, 'log_link', {id:past.id});
+  assert.equal(over.running, false);
+  await reader.goto(over.link.replace(/^https:/, 'http:'));
+  await reader.locator('#show').click();
+  await reader.locator('#after').waitFor();
+  const saved = reader.waitForEvent('download');
+  await reader.locator('#save').click();
+  assert.match((await saved).suggestedFilename(), /\.log$/);
+  assert.equal((await reader.goto(over.link.replace(/^https:/, 'http:'))).status(), 410);
+  await reader.close();
+  await page.locator('#agents tr', {hasText:lang === 'pt' ? 'Operações' : 'Operations'}).locator('[data-agent-revoke]').click();
+  await page.locator('dialog.ask button[type=submit]').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-agent-revoke]').length === 1);
 
   // A client's agent: a key from their link's row, with the words to send it.
   await page.locator('#label').fill(`Acme ${lang} ${width}`);

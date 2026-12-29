@@ -77,8 +77,16 @@
       "minimum": 0
     },
     "logs": {
-      "description": "Only from GET /v1/jobs/{id}?logs=true. Never in a callback.",
+      "description": "The last lines it printed, from GET /v1/jobs/{id}?logs=true and, since 0.4.11, in the 200 of a push whose job_key ran before. With ?logs=all (0.4.11), all that is kept, at most 256 KiB. Never in a callback.",
       "type": "string"
+    },
+    "logs_from": {
+      "description": "0.4.11. Only with ?logs=all. file: the job ended and this is its whole kept file (7 days). job: it runs, and this is what it printed so far. history: the last lines only, the file is gone or was never written.",
+      "enum": [
+        "file",
+        "job",
+        "history"
+      ]
     },
     "oom_killed": {
       "description": "Present, and true, only when Docker recorded that the kernel killed a process of the container for memory (State.OOMKilled): the job reached its memory limit. Absent for every other end, a plain SIGKILL with exit_code 137 included. Sending the same work again with the same memory will most likely end the same way.",
@@ -157,6 +165,10 @@
       "additionalProperties": false,
       "properties": {
         "id": {
+          "type": "string"
+        },
+        "logs": {
+          "description": "0.4.11. Only in the 200 of a push of its job_key: the last lines its last run printed, that of now when one runs.",
           "type": "string"
         },
         "job_key": {

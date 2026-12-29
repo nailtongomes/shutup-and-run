@@ -24,7 +24,7 @@ pub(crate) fn all() -> Vec<Value> {
 }
 
 /// Lowercase and without the accents Portuguese has.
-fn folded(text: &str) -> String {
+pub(crate) fn folded(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|c| match c {
@@ -129,6 +129,8 @@ mod tests {
             ("threads do meu notebook", "run-batch"),
             ("repetir toda noite", "repeat"),
             ("link do cliente", "client-link"),
+            ("agente de operações", "operations"),
+            ("did the robot run, send the log", "operations"),
             ("atualização dos servidores", "update"),
         ] {
             let found = find(about);

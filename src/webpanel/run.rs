@@ -16,6 +16,10 @@ use std::collections::{BTreeMap, HashSet};
 
 /// The label that makes a server take small scripts.
 pub(super) const LABEL: &str = "scripts";
+/// What makes one take those an operations agent tries (0.4.11), and how
+/// many of them one key starts in an hour.
+pub(super) const SANDBOX: &str = "sandbox";
+const SANDBOX_HOUR: u32 = 60;
 pub(super) const PER_HOUR: u32 = 1_000;
 pub(super) const PER_HOUR_MAX: u32 = 10_000;
 /// Calls of one key in a minute: a batch sends from many threads.
@@ -63,10 +67,12 @@ struct Room {
     /// When the reading began, and when it was whole: a server that does not
     /// answer takes [`ROOM_WAIT`] of it.
     at: Option<(Instant, Instant)>,
-    health: Vec<(Labelled, Option<Value>)>,
+    health: Vec<Read>,
 }
 
 type Labelled = crate::monitor::Labelled;
+/// A server and its `/health`, when it answered.
+type Read = (Labelled, Option<Value>);
 
 #[derive(Default)]
 pub(super) struct Runs {
@@ -242,6 +248,8 @@ fn checked(ask: Ask) -> Result<Checked, Refused> {
     }
     if let Some(url) = &ask.callback_url {
         crate::callback::validate_callback_url(url).map_err(bad)?;
+        // A server gives it since 0.4.11: here, so that any does.
+        env.entry("CALLBACK_URL").or_insert_with(|| json!(url));
     }
     let wanted = ask
         .r#where
@@ -341,7 +349,7 @@ fn room(health: &Value, load: Option<&Load>, read_at: Instant, memory: u64) -> u
 
 /// The server's part of a run's id: from its name, so a new token or
 /// address keeps it.
-fn server_mark(name: &str) -> String {
+pub(super) fn server_mark(name: &str) -> String {
     sha256_hex(name)[..8].to_string()
 }
 
@@ -375,16 +383,33 @@ impl Drop for Sending<'_> {
     }
 }
 
+/// The label a key's scripts need, and its runs an hour. The two never mix:
+/// an agent that tries things reaches no server of the systems', and a
+/// system's key no sandbox.
+fn place(agent: &Agent) -> (&'static str, u32) {
+    match agent.run {
+        Some(run) => (LABEL, run.per_hour),
+        None => (SANDBOX, SANDBOX_HOUR),
+    }
+}
+
+fn labelled(rooms: Vec<Read>, label: &str) -> Vec<Read> {
+    rooms
+        .into_iter()
+        .filter(|(server, _)| server.labels.iter().any(|l| l == label))
+        .collect()
+}
+
 impl Web {
     /// The labelled servers and what each said of itself, at most
     /// [`ROOM_FRESH`] old: requests that come together share one reading.
-    async fn rooms(&self) -> (Instant, Vec<(Labelled, Option<Value>)>) {
+    async fn rooms(&self) -> (Instant, Vec<Read>) {
         let mut room = self.runs.room.lock().await;
         if let Some((at, _)) = room.at.filter(|(_, whole)| whole.elapsed() < ROOM_FRESH) {
             return (at, room.health.clone());
         }
         let at = Instant::now();
-        let servers = self.monitor.labelled(LABEL);
+        let servers = self.monitor.labelled(&[LABEL, SANDBOX]);
         room.health = futures_util::future::join_all(servers.into_iter().map(|server| async {
             let read = self.monitor.get_json(&server.name, "/health");
             let health = match tokio::time::timeout(ROOM_WAIT, read).await {
@@ -402,8 +427,10 @@ impl Web {
     }
 
     /// `run_servers` and `GET /api/run/servers`.
-    pub(super) async fn run_servers(&self) -> Value {
+    pub(super) async fn run_servers(&self, agent: &Agent) -> Value {
+        let (label, _) = place(agent);
         let (at, servers) = self.rooms().await;
+        let servers = labelled(servers, label);
         let load = self.runs.load.lock().expect("load");
         let mut free = 0;
         let servers: Vec<Value> = servers
@@ -443,7 +470,7 @@ impl Web {
             "ok": true,
             "free": free,
             "servers": servers,
-            "note": "free: how many small scripts of the usual memory start now. A server takes them while it has the label scripts.",
+            "note": format!("free: how many small scripts of the usual memory start now. A server takes them while it has the label {label}."),
         })
     }
 
@@ -500,21 +527,20 @@ impl Web {
             ..
         }) = &before
         {
-            return Ok((
-                StatusCode::OK,
-                json!({"ok": true, "id": format!("{job}-{}", server_mark(server)), "server": server,
-                    "job_key": shown, "already": true}),
-                server.clone(),
-            ));
+            let id = format!("{job}-{}", server_mark(server));
+            let out = self.last_run(agent, id, server, shown).await;
+            return Ok((StatusCode::OK, out, server.clone()));
         }
         self.within_hour(agent, now)?;
 
+        let (label, _) = place(agent);
         let (read_at, servers) = self.rooms().await;
+        let servers = labelled(servers, label);
         if servers.is_empty() {
             return Err(no(
                 StatusCode::CONFLICT,
                 "NO_SERVER",
-                format!("no server has the label {LABEL}: the person puts it on the monitor, in the server's form"),
+                format!("no server has the label {label}: the person puts it on the monitor, in the server's form"),
             ));
         }
         let mut why = Vec::new();
@@ -643,17 +669,13 @@ impl Web {
                     let mut hour = self.runs.hour.lock().expect("hour");
                     hour.entry(agent.id.clone()).or_default().push(now);
                 }
-                let mut out = json!({"ok": true, "id": format!("{job}-{}", server_mark(&server)),
-                    "server": server, "job_key": shown});
+                let id = format!("{job}-{}", server_mark(&server));
                 if status == 200 {
-                    out["already"] = json!(true);
+                    let out = self.last_run(agent, id, &server, shown).await;
+                    return Ok((StatusCode::OK, out, server));
                 }
-                let code = if status == 200 {
-                    StatusCode::OK
-                } else {
-                    StatusCode::ACCEPTED
-                };
-                return Ok((code, out, server));
+                let out = json!({"ok": true, "id": id, "server": server, "job_key": shown});
+                return Ok((StatusCode::ACCEPTED, out, server));
             }
             // A full server looks for the job_key first; a paused one does
             // not, and may hold the job of an earlier send.
@@ -716,6 +738,18 @@ impl Web {
         })
     }
 
+    /// The answer to a `job_key` that ran before (0.4.11): how that run went
+    /// and what it printed; without them when its server does not say now.
+    async fn last_run(&self, agent: &Agent, id: String, server: &str, key: String) -> Value {
+        let mut out = match self.run_status(agent, &id).await {
+            Ok(status) => status,
+            Err(_) => json!({"ok": true, "id": id, "server": server}),
+        };
+        out["job_key"] = json!(key);
+        out["already"] = json!(true);
+        out
+    }
+
     fn keep(&self, key: &str, server: &str, job: Option<String>, now: i64) {
         self.runs.kept.lock().expect("kept").insert(
             key.to_string(),
@@ -728,7 +762,7 @@ impl Web {
     }
 
     fn within_hour(&self, agent: &Agent, now: i64) -> Result<(), Refused> {
-        let most = agent.run.map_or(0, |r| r.per_hour);
+        let (_, most) = place(agent);
         let mut hour = self.runs.hour.lock().expect("hour");
         let mine = hour.entry(agent.id.clone()).or_default();
         mine.retain(|at| *at + 3_600 > now);
@@ -914,7 +948,7 @@ pub(super) async fn servers(
     headers: HeaderMap,
 ) -> Response {
     match asker(&web, ip, &headers, crate::status::now_unix()) {
-        Ok(_) => Json(web.run_servers().await).into_response(),
+        Ok(agent) => Json(web.run_servers(&agent).await).into_response(),
         Err(answer) => *answer,
     }
 }

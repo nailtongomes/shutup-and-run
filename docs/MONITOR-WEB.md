@@ -160,6 +160,7 @@ The analysis link is a JSON you paste, with pseudonyms. An agent connected to `h
 | `server_status` | One server: memory, disk, load, slots, running jobs, repeats with their next start and failures, what Observation noticed; why its last update failed (0.3.15). |
 | `ended_jobs` | Jobs that ended in the last `hours` (24; up to 168), grouped by robot and by how they ended, with the newest ids. The newest 500 per server, asked at most once a minute; a server with more is named. |
 | `coming_up` | 0.4.6: the repeats that start in the next `hours` (12; up to 168) on every server, or on one, the soonest first; those running now or paused; the servers that are paused, and those not read. |
+| `find_jobs` | 0.4.11: "did Acme's extraction run?" [Below](#an-operations-agent-0411). |
 | `job_log` | The last lines of one job (80; up to 200), running or ended. Only with the key's tick. |
 | `find_docs` | 0.4.10: how to do something with this project: the guide, a snippet and the address of its page. |
 
@@ -183,13 +184,28 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 | **cancel** | `cancel_job` | Stops one running job. |
 | **pause and resume a server** (0.4.6) | `pause_server`, `resume_server` | As **Pause** and **Resume** on the page: a paused server starts nothing new and its running jobs go on. Your keys only. |
 | **send a file of a Windows server** (0.4.6) | `output_files`, `file_link` | [Below](#a-file-the-scripts-left-046). Your keys only. |
+| **send a log's link** (0.4.11) | `log_link` | [Below](#an-operations-agent-0411), as the four after it. Your keys only. |
+| **try scripts on the servers labelled “sandbox”** (0.4.11) | `run_script`, `run_status`, `run_cancel`, `run_servers` | Small Python scripts, on those servers and no other. |
+| **pause and resume a repeat** (0.4.11) | `pause_repeat`, `resume_repeat` | One repeat, for some `hours` or until someone resumes it. A run going on ends as usual. |
+| **clean a server's disk** (0.4.11) | `clean_server` | As **Clean** on the page: unused images, stopped containers and old logs, only with no job running. |
+| **see the signs of life** (0.4.11) | `signs_of_life` | The scripts elsewhere, by the last sign of each, without the senders' addresses. |
 
-- **It writes no request.** No tool of these keys takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
+- **It writes no request**, but for the scripts of a key with the `sandbox` tick (0.4.11). No other tool takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
 - **A run again is a new job.** Its `job_key` gets the time at its end (`Acme_guides` becomes `Acme_guides-20261224-101010`), so the server does not answer with the job that already ran, and the client's link still shows it. What the first one filed or sent may be filed or sent twice: the tool says so to the agent. A job n8n pushed is not here to run again; save it as a request.
 - **The screen's link ends** with the job, when you end it on `/web` (**Watch links of one run**), or when the key loses the tick.
 - **Limits.** 30 actions an hour per key; the same request at most once a minute, so a call sent twice is one run.
 - **A pause lasts until someone resumes it** (0.4.6). Meanwhile the server's repeats wait, and a job n8n or a script sends it is refused (`503`), not kept for later. While the monitor updates or restarts a server it pauses and resumes it by itself, and refuses an agent's pause.
-- **Never:** the values under Secrets, scripts, another folder of a server, control of a Windows desktop, restart or update.
+- **Never:** the values under Secrets, a robot's env or script, another folder of a server, control of a Windows desktop, restart or update.
+
+#### An operations agent (0.4.11)
+
+For the day's small problems, asked on your phone. **Operations agent**, on `/web`, ticks all of the table but **see the log** and **pause and resume a server**; change what you like, then make the key. The step by step, with what to say to it, is [in Portuguese](runbooks/agente-de-operacoes.md).
+
+- **"Did Acme's extraction run?"** `find_jobs`, which every key of yours has, takes loose words of the name, in any order, without capitals or accents: of the visible name, the `job_key` or a repeat's client. For each job found it says whether it runs now (and for how long it has printed nothing), how the last 3 runs ended and why one failed, and when it runs next. Jobs sent from outside are one by their name, or by their `job_key` without the numbers at its end. It reads up to 2,000 ended jobs per server, at most once a minute; a server that was not read, or whose history was not read whole, is named.
+- **"Send me its log."** `log_link` gives a link, `https://monitor.example.com/l/...`, with a button. Of a job that ended, the log is shown once, within 10 minutes, with **Save the log**: all the server kept, up to 256 KiB, for 7 days; after that, or on a server before `0.4.11`, the last 200 lines. Of a job that runs, the page follows its last 200 lines until it ends, and then has the whole; that link lasts an hour at least, 10 minutes after the end, and a day at most, for whoever has it. The preview of a chat app uses nothing up.
+- **The AI gets the link, not the text.** Whoever opens it reads the log, with a password if the job printed one. The link goes when the key is revoked or loses the tick, when the panel restarts, and when that server's address or token changes. 30 an hour per key, counted apart; in the access log as `mcp:log_link:...` and `log_seen`.
+- **"Write a script that tests this, and run it."** On the servers with the label `sandbox`, and no other: the label is your permission, on Windows too, where the script runs as that machine's user and what it writes stays ([the difference](#small-scripts-on-whichever-server-has-room-0410)). The agent reads what its own scripts print, which goes to its provider, and gives you a `log_link` to follow the same run. It is told to show you the script and wait for your word; the guarantee is a client that asks before each action. 60 an hour per key, 15 minutes and 512 MB each unless it asks for other. The keys of your systems keep to the label `scripts`; a server may have both.
+- **Not for a client's key**, whatever their link allows.
 
 #### A screenshot (0.4.5)
 
@@ -245,7 +261,7 @@ Behind the proxy nothing changes: `/mcp` is one more path of the panel's name. I
 
 `POST /api/run` starts one small Python script on a server of yours that has room, and answers at once: for a system in a datacenter whose sites answer only to servers elsewhere, a notebook that sends a hundred captures from threads, or an AI. The step by step, with Python to copy, is [in Portuguese](runbooks/rodar-scripts.md).
 
-**Turn it on.** In **Edit server**, write `scripts` under **Labels**: only a server with that label takes them, so an update alone changes nothing. Other labels (`br`, `home`) are for choosing where. Then, on `/web`, **Keys for small scripts** makes a key, shown once, with a limit of runs an hour (1,000; up to 10,000). The key starts scripts and sees how its own went: nothing else of the panel, and no other key runs scripts.
+**Turn it on.** In **Edit server**, write `scripts` under **Labels**: only a server with that label takes them, so an update alone changes nothing. Other labels (`br`, `home`) are for choosing where. Then, on `/web`, **Keys for small scripts** makes a key, shown once, with a limit of runs an hour (1,000; up to 10,000). The key starts scripts and sees how its own went: nothing else of the panel. The only other key that runs scripts is [an operations agent's](#an-operations-agent-0411), on the servers labelled `sandbox`, never on these.
 
 ```bash
 curl -sS https://monitor.example.com/api/run -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
@@ -260,12 +276,12 @@ curl -sS https://monitor.example.com/api/run -H "Authorization: Bearer $KEY" -H 
 | `where` | A server's name, `linux`, `windows`, `arm`, `amd64` or a label; with commas, all must hold. `any` when missing. |
 | `timeout` | Seconds, 1 to 3600; 900 when missing. |
 | `memory` | `64m` to `2g`; `512m` when missing. Less on a server whose limit is less. |
-| `job_key` | The same one again within 24 hours is the same run, and starts nothing. |
-| `callback_url` | Gets [the result](INTEGRATION-CONTRACT.md) when it ends; its `id` is the first part of the run's. |
+| `job_key` | The same one again within 24 hours is the same run, and starts nothing. Since 0.4.11 the answer says how it went. |
+| `callback_url` | Gets [the result](INTEGRATION-CONTRACT.md) when it ends; its `id` is the first part of the run's. The script reads it in `CALLBACK_URL` (0.4.11), to send a result of its own there. |
 
 | Answer | |
 |---|---|
-| `202` | `id`, `server` and `job_key`. `200` when the `job_key` was taken before. |
+| `202` | `id`, `server` and `job_key`. `200` when the `job_key` was taken before: with `already`, and what `GET /api/run/ID` says of that run, `output` included (0.4.11). |
 | `429` with `Retry-After` | `NO_ROOM`, `HOURLY_LIMIT`, `SENDING` (the same `job_key` is on its way), or more than 600 calls in a minute. Send the same again after those seconds. |
 | `503` with `Retry-After` | `UNCONFIRMED`: a server was asked and did not answer, so the script may be running there. The same request asks that server again, never another. |
 | `409` | `NO_SERVER`: none fits, whatever the wait. `servers` says why of each. |

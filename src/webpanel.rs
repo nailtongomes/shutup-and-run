@@ -54,9 +54,11 @@ mod actions;
 mod alerts;
 mod desktop;
 mod files;
+mod logs;
 mod mcp;
 mod novnc;
 mod oauth;
+mod ops;
 mod prints;
 mod run;
 mod run_tools;
@@ -535,6 +537,8 @@ pub struct Web {
     runs: run::Runs,
     prints: prints::Prints,
     files: files::Files,
+    log_links: logs::Logs,
+    ops: ops::Ops,
     /// Apps that signed in to `/mcp` (`oauth`, 0.4.3).
     oauth: oauth::Oauth,
 }
@@ -606,6 +610,8 @@ impl Web {
             runs: run::Runs::default(),
             prints: prints::Prints::default(),
             files: files::Files::default(),
+            log_links: logs::Logs::default(),
+            ops: ops::Ops::default(),
             oauth: oauth::Oauth::open(dir),
         });
         if bound {
@@ -1726,6 +1732,13 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/w/{secret}/open", get(open_watch_screen))
         .route("/p/{secret}", get(prints::page).post(prints::show))
         .route("/f/{secret}", get(files::page).post(files::take))
+        .route("/l/{secret}", get(logs::page).post(logs::show))
+        .route(
+            "/log.js",
+            get(|h: HeaderMap| async move {
+                monitor::static_file(&h, JS, include_str!("monitor/web/log.js"))
+            }),
+        )
         .route(
             "/file.js",
             get(|h: HeaderMap| async move {
@@ -1908,13 +1921,15 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             | "/api/oauth/ask"
             | "/print.js"
             | "/file.js"
+            | "/log.js"
     ) || monitor::ASSETS.contains(&path.as_str())
         || path.starts_with("/v/")
         || path.starts_with("/a/")
         || path.starts_with("/b/")
         || path.starts_with("/w/")
         || path.starts_with("/p/")
-        || path.starts_with("/f/");
+        || path.starts_with("/f/")
+        || path.starts_with("/l/");
     if public {
         return next.run(request).await;
     }
