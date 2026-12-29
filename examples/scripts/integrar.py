@@ -25,6 +25,7 @@ import json
 import os
 import queue
 import random
+import sys
 import threading
 import time
 import urllib.error
@@ -146,6 +147,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # No Windows, a saída mandada para um arquivo perderia os acentos.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if not PAINEL or not CHAVE:
         raise SystemExit("faltam as variáveis PAINEL e RUN_KEY: veja o começo deste arquivo")
     main()
