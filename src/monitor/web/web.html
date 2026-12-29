@@ -38,6 +38,7 @@
     <label class="small"><span data-t="agent_label"></span> <input id="agent-label" maxlength="60"></label>
     <label class="small"><span data-t="days"></span> <input id="agent-days" type="number" min="0" max="3650" value="0"></label>
     <button id="agent-create" type="button" class="primary" data-t="agent_create"></button>
+    <button id="agent-ops" type="button" data-t="agent_ops"></button>
   </div>
   <div class="row small" id="agent-can">
     <span class="muted" data-t="agent_can"></span>
@@ -49,6 +50,11 @@
     <label><input type="checkbox" data-agent-new="rerun"> <span data-t="ap_rerun"></span></label>
     <label><input type="checkbox" data-agent-new="cancel"> <span data-t="p_cancel"></span></label>
     <label><input type="checkbox" data-agent-new="pause"> <span data-t="p_pause"></span></label>
+    <label><input type="checkbox" data-agent-new="log_link"> <span data-t="p_log_link"></span></label>
+    <label><input type="checkbox" data-agent-new="sandbox"> <span data-t="p_sandbox"></span></label>
+    <label><input type="checkbox" data-agent-new="hold"> <span data-t="p_hold"></span></label>
+    <label><input type="checkbox" data-agent-new="clean"> <span data-t="p_clean"></span></label>
+    <label><input type="checkbox" data-agent-new="beats"> <span data-t="p_beats"></span></label>
   </div>
   <p class="small muted" data-t="agent_can_note"></p>
   <div id="agent-made" class="flash ok" hidden>

@@ -60,7 +60,7 @@ pub(super) fn acts(call: &str) -> bool {
 
 /// The tools that change something, or make a link to a screen, a picture or
 /// a file.
-pub(super) const ACTS: [&str; 8] = [
+pub(super) const ACTS: [&str; 12] = [
     "start_early",
     "run_again",
     "job_screen",
@@ -69,6 +69,10 @@ pub(super) const ACTS: [&str; 8] = [
     "pause_server",
     "resume_server",
     "file_link",
+    "log_link",
+    "pause_repeat",
+    "resume_repeat",
+    "clean_server",
 ];
 
 const NO_METHOD: i64 = -32601;
@@ -548,6 +552,11 @@ pub(super) async fn permissions(
                 ("cancel", form.acts.cancel),
                 ("pause", form.acts.pause),
                 ("files", form.acts.files),
+                ("log_link", form.acts.log_link),
+                ("sandbox", form.acts.sandbox),
+                ("hold", form.acts.hold),
+                ("clean", form.acts.clean),
+                ("beats", form.acts.beats),
             ]
             .iter()
             .filter(|(_, on)| *on)
@@ -779,6 +788,14 @@ fn tools(rights: &Rights) -> Vec<Value> {
                 "server": {"type": "string", "description": "One server's name; without it, every server."},
                 KEY_START: starts,
             }, "additionalProperties": false},
+        }),
+        json!({
+            "name": "find_jobs",
+            "title": "Find a job by its name",
+            "description": "Did it run? Finds jobs by loose words of their name, in any order, without capitals or accents, on every server: repeats and jobs sent from outside. For each: whether it runs now, how its last 3 runs went and why one failed, and when it runs next. Use it when the person asks about a client's robot by part of its name.",
+            "inputSchema": {"type": "object", "properties": {
+                "words": {"type": "string", "description": "Words, or parts of them, of the job's name, its job_key or its client: `acme bank`. All must be there."},
+            }, "required": ["words"], "additionalProperties": false},
         }),
     ];
     if rights.logs {
@@ -1190,7 +1207,7 @@ impl Web {
 }
 
 /// What each repeat's id is called: its `job_key`.
-fn repeat_keys(repeats: &Value) -> HashMap<String, Value> {
+pub(super) fn repeat_keys(repeats: &Value) -> HashMap<String, Value> {
     repeats["repeats"]
         .as_array()
         .into_iter()
@@ -1199,7 +1216,7 @@ fn repeat_keys(repeats: &Value) -> HashMap<String, Value> {
         .collect()
 }
 
-fn name_runs(list: &mut Value, keys: &HashMap<String, Value>) {
+pub(super) fn name_runs(list: &mut Value, keys: &HashMap<String, Value>) {
     for j in list["jobs"].as_array_mut().into_iter().flatten() {
         if j["job_key"].is_null() {
             if let Some(key) = j["repeat_id"].as_str().and_then(|id| keys.get(id)) {
@@ -1289,7 +1306,7 @@ pub(super) fn without_nulls(mut row: Value) -> Value {
 }
 
 /// The next step after a job ended this way: the page's own words.
-fn end_hint(job: &Value) -> Value {
+pub(super) fn end_hint(job: &Value) -> Value {
     static TEXTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
         let all: Value =
             serde_json::from_str(include_str!("../monitor/ui/i18n.json")).unwrap_or_default();
@@ -1372,6 +1389,8 @@ fn running(j: &Value, now: i64) -> Value {
         "phase": word(&j["phase"]),
         "started_at": time(&j["started_at"]),
         "running_minutes": since.map(|at| (now - at).max(0) / 60),
+        // 0.4.11: how long it has printed nothing.
+        "quiet_minutes": j["last_output_at"].as_i64().map(|at| (now - at).max(0) / 60),
         "cpu_seconds": j["cpu_ms"].as_i64().map(|ms| ms / 1000),
         "memory_peak_mib": mib(&j["memory_peak_bytes"]),
         "flags": j["flags"].as_array().filter(|f| !f.is_empty()),

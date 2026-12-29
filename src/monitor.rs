@@ -1540,12 +1540,12 @@ impl Monitor {
         book.servers.iter().map(|s| s.name.clone()).collect()
     }
 
-    /// The servers with a label (0.4.10).
-    pub(crate) fn labelled(&self, label: &str) -> Vec<Labelled> {
+    /// The servers with one of these labels (0.4.10).
+    pub(crate) fn labelled(&self, labels: &[&str]) -> Vec<Labelled> {
         let book = self.book.lock().expect("book");
         book.servers
             .iter()
-            .filter(|s| s.labels.iter().any(|l| l == label))
+            .filter(|s| s.labels.iter().any(|l| labels.contains(&l.as_str())))
             .map(|s| Labelled {
                 name: s.name.clone(),
                 display_name: s.display_name.clone(),
@@ -2672,6 +2672,27 @@ impl Monitor {
     pub(crate) async fn drain(&self, name: &str, draining: bool) -> u16 {
         let body = json!({"draining": draining});
         self.post_for(name, "/v1/drain", Some(&body)).await
+    }
+
+    /// `POST /v1/repeats/{id}/manage` for an agent's key that may hold a
+    /// repeat (0.4.11): its status only.
+    pub(crate) async fn manage_repeat(&self, name: &str, id: &str, edit: &Value) -> u16 {
+        if !job_id_ok(id) {
+            return 400;
+        }
+        self.post_for(name, &format!("/v1/repeats/{id}/manage"), Some(edit))
+            .await
+    }
+
+    /// The page's Clean of one server, for an agent's key (0.4.11).
+    pub(crate) async fn clean(&self, name: &str) -> Response {
+        let Some(server) = self.server(name) else {
+            return refused(StatusCode::NOT_FOUND, "unknown server");
+        };
+        let path = "/v1/maintenance/cleanup";
+        let answer = relay_server(self, server, reqwest::Method::POST, path, None).await;
+        self.wake.notify_one();
+        answer
     }
 
     async fn post_for(&self, name: &str, path: &str, body: Option<&Value>) -> u16 {

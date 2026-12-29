@@ -218,9 +218,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, body, kind="application/json"):
+    def send(self, body, kind="application/json", status=200):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -245,13 +245,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/v1/jobs?state=ended"):
             limit = int(path.rsplit("limit=", 1)[-1]) if "limit=" in path else 50
             return self.send({"state": "ended", "jobs": ended(limit) if n == 0 else ended(limit)[:6]})
-        # A job's log (0.3.0): a running job of the list, a few lines.
-        if path.startswith("/v1/jobs/") and "logs=true" in path:
+        # A job, and its log (0.3.0): a few lines.
+        if path.startswith("/v1/jobs/") and "/" not in path[len("/v1/jobs/"):]:
             job = path.split("/")[3].split("?")[0]
             run = next((j for j in running(n) if j["id"] == job), None)
-            return self.send({"id": job, "status": "running" if run else "exited",
-                              "reason": None if run else "exited", "exit_code": None if run else 0,
-                              "logs": "portal: signed in\nqueue: 14 documents\nnf 3141: saved\n"})
+            past = None if run else next((j for j in ended(500) if j["id"] == job), None)
+            if "logs=" not in path and not run and not past:
+                return self.send({"id": job, "status": "not_found"}, status=404)
+            body = {"id": job, "status": "running" if run else "exited",
+                    "job_key": (run or past or {}).get("job_key"),
+                    "ended_at": None if run else (past or {}).get("ended_at", int(time.time()) - 60),
+                    "reason": None if run else "exited", "exit_code": None if run else 0}
+            if "logs=" in path:
+                body["logs"] = "portal: signed in\nqueue: 14 documents\nnf 3141: saved\n"
+            if "logs=all" in path:
+                body["logs_from"] = "job" if run else "file"
+            return self.send(body)
         # A job's screen (the web panel's pictures): a page in place of
         # noVNC's, no WebSocket.
         if path.startswith("/v1/jobs/") and "/screen" in path:

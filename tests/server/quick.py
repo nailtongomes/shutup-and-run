@@ -6,7 +6,8 @@ server with nothing on its allowlist for it, and the web panel with a key.
 
 Checks: a batch from threads runs, each script once, with its env and the
 libraries, as nobody; a script by its address; a slot stays free; how one
-ended; a cancel; an allowlist image is still needed for anything else; and
+ended; a cancel; 0.4.11: CALLBACK_URL, and an operations agent's scripts only
+on the label sandbox, with a log a person follows; an allowlist image is still needed for anything else; and
 quick_scripts = false refuses. Needs Docker and no other container labeled
 shutup-and-run=1. It removes what it made; the image stays.
 """
@@ -72,8 +73,15 @@ with tempfile.TemporaryDirectory(prefix='sar-quick-') as tmp:
     (folder / 'www').mkdir()
     (folder / 'www/by-address.py').write_text(
         'import os, httpx, requests, bs4\nprint("by address", os.environ["CASE"])\n')
-    files = http.server.ThreadingHTTPServer(('0.0.0.0', FILES), functools.partial(
-        http.server.SimpleHTTPRequestHandler, directory=str(folder / 'www')))
+    posts = []
+
+    class Files(http.server.SimpleHTTPRequestHandler):
+        def do_POST(self):
+            posts.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            self.send_response(204)
+            self.end_headers()
+
+    files = http.server.ThreadingHTTPServer(('0.0.0.0', FILES), functools.partial(Files, directory=str(folder / 'www')))
     threading.Thread(target=files.serve_forever, daemon=True).start()
     bridge = json.loads(subprocess.check_output(['docker', 'network', 'inspect', 'bridge']))[0]['IPAM']['Config'][0]['Gateway']
 
@@ -133,6 +141,16 @@ min_free_disk = "0"
                 time.sleep(0.25)
             return answer
 
+        _, _, made_ops = ask(P + '/api/web/agents', 'POST', {'label': 'Ops', 'acts': {'sandbox': True, 'log_link': True}},
+                             origin=P, cookie=cookie)
+        ops = f"Bearer {made_ops['key']}"
+
+        def tool(name, **arguments):
+            answer = ask(P + '/mcp', 'POST', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                              'params': {'name': name, 'arguments': arguments}}, authorization=ops)[2]
+            text = answer['result']['content'][0]['text']
+            return text if answer['result']['isError'] else json.loads(text)
+
         _, _, room = ask(P + '/api/run/servers', authorization=key)
         arch = {'x86_64': 'amd64', 'aarch64': 'arm'}[platform.machine()]
         check(f'the server is there, {arch}, and one of its four slots stays free',
@@ -150,7 +168,44 @@ min_free_disk = "0"
         check('and says how it ended', [e['exit_code'] for e in ends] == [0, 0, 3, 0, 0, 0, 0, 0]
               and ends[2]['status'] == 'failed', ends)
         status, again = run({'code': code, 'env': {'CASE': 0}, 'job_key': 'n-0'})
-        check('the same key starts nothing', (status, again['id']) == (200, sent[0][1]['id']), again)
+        check('the same key starts nothing, and says how that run went',
+              (status, again['id'], again['output'], again['exit_code']) == (200, sent[0][1]['id'], 'case 0 65534 x\n', 0), again)
+
+        # 0.4.11: a script told where its result goes, and the server's own word after it.
+        _, answer = run({'code': 'import os, httpx\nhttpx.post(os.environ["CALLBACK_URL"], json={"found": 3})',
+                         'callback_url': f'http://{bridge}:{FILES}/told', 'job_key': 'tell'})
+        end = ended(answer['id'])
+        for _ in range(40):
+            if len(posts) == 2:
+                break
+            time.sleep(0.25)
+        check('a script posts its result to CALLBACK_URL, and the server how it ended',
+              end['exit_code'] == 0 and len(posts) == 2 and posts[0] == {'found': 3} and posts[1]['exit_code'] == 0, (end, posts))
+
+        # The operations agent: only with the label, its log followed by a person.
+        said = tool('run_script', code='print(1)')
+        check('an agent runs nothing without the label sandbox', 'NO_SERVER' in said, said)
+        status, _, labelled = ask(P + '/api/servers', 'POST', {'name': 'one', 'url': W, 'token': '',
+                                  'fingerprint': '', 'labels': ['scripts', 'here', 'sandbox']}, origin=P, cookie=cookie)
+        check('the label is written', status == 200, labelled)
+        time.sleep(2.5)
+        mine = tool('run_script', code='import time\nprint("one", flush=True)\ntime.sleep(6)\nprint("two")')
+        link = tool('log_link', id=mine['id'])
+        path = P + '/l/' + link['link'].rsplit('/', 1)[1]
+        seen = []
+        for _ in range(60):
+            page = ask(path, 'POST', {}, origin=P)[2]
+            seen.append(page['text'])
+            if not page['running']:
+                break
+            time.sleep(0.5)
+        check('its log is followed while it runs, and whole at the end',
+              link['running'] and 'one\n' in seen and (page['text'], page['whole']) == ('one\ntwo\n', True), seen)
+        check('the agent reads what its own script printed', tool('run_status', id=mine['id'])['output'] == 'one\ntwo\n')
+        past = tool('log_link', id=sent[2][1]['id'])
+        path = P + '/l/' + past['link'].rsplit('/', 1)[1]
+        first, second = ask(path, 'POST', {}, origin=P), ask(path, 'POST', {}, origin=P)
+        check('an ended one is shown once', (first[2]['text'], second[0]) == ('case 2 65534 x\n', 410), (first, second))
 
         _, answer = run({'script_url': f'http://{bridge}:{FILES}/by-address.py', 'env': {'CASE': 'a'}})
         end = ended(answer['id'])
@@ -179,7 +234,7 @@ min_free_disk = "0"
         status, _, said = ask(P + '/api/run', 'POST', {'code': 'print(1)'}, authorization=key)
         check('and the panel says no server takes it', (status, said['code']) == (409, 'NO_SERVER'), said)
         text = (folder / 'log').read_text() + (panel_dir / 'web-access.jsonl').read_text()
-        check('no log has the key, the token or a script', not any(s in text for s in (made['key'], TOKEN, 'BeautifulSoup')))
+        check('no log has the key, the token or a script', not any(s in text for s in (made['key'], made_ops['key'], TOKEN, 'BeautifulSoup')))
     except SystemExit:
         print((folder / 'log').read_text()[-4000:])
         raise

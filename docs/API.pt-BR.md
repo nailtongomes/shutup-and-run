@@ -11,7 +11,7 @@ Toda rota exige `Authorization: Bearer <token>`. A única exceção é a página
 | Rota | |
 | --- | --- |
 | `POST /v1/jobs` | Inicia um job. `202` aceito, `200` esta `job_key` já está aqui, `429` cheio, `503` em drenagem ou com pouca memória ou disco, `400` inválido ou acima dos limites da máquina, `403` imagem não permitida. |
-| `GET /v1/jobs/{id}` | Status, código de saída, motivo. `?logs=true` acrescenta as últimas linhas de log. |
+| `GET /v1/jobs/{id}` | Status, código de saída, motivo. `?logs=true` acrescenta as últimas linhas de log; `?logs=all` (0.4.11), tudo o que foi guardado, até 256 KiB. |
 | `DELETE /v1/jobs/{id}` | Cancela: SIGTERM, e SIGKILL 10 segundos depois. |
 | `GET /v1/jobs?state=running` | O que roda agora. `?state=ended&limit=20`: o que terminou por último. |
 | `GET /health` | `{"status":"ok","version":"0.3.13","draining":false,"slots_total":2,"slots_used":1,"slots_free":1}` |
@@ -47,7 +47,7 @@ O mesmo JSON num push, numa resposta de poll e num manifesto:
 }
 ```
 
-Só `image` é obrigatório. Um job pode pedir menos que o `max_job_memory` da máquina (aqui `1.2g`, abaixo do 1,5 GiB de um PC compartilhado) e recebe o que pediu; um que pede mais é recusado, nunca cortado. Campos desconhecidos são recusados. `job_key` torna um retry seguro naquela máquina: a mesma chave devolve o mesmo job e não inicia nada. `reason` no resultado é `exited`, `timeout_kill`, `start_failed`, `interrupted` (a máquina, o WSL, o Docker ou o worker parou com o job em andamento; ele não roda de novo) ou `launcher_kill` (cancelado).
+Só `image` é obrigatório. Um job pode pedir menos que o `max_job_memory` da máquina (aqui `1.2g`, abaixo do 1,5 GiB de um PC compartilhado) e recebe o que pediu; um que pede mais é recusado, nunca cortado. Campos desconhecidos são recusados. `job_key` torna um retry seguro naquela máquina: a mesma chave devolve o mesmo job, com as últimas linhas que ele imprimiu (0.4.11), e não inicia nada. `reason` no resultado é `exited`, `timeout_kill`, `start_failed`, `interrupted` (a máquina, o WSL, o Docker ou o worker parou com o job em andamento; ele não roda de novo) ou `launcher_kill` (cancelado).
 
 **Um job** é um container. `202` quer dizer que a máquina aceitou e reservou um slot; a imagem é baixada depois, com 30 minutos no máximo para o download, e o timeout conta a partir do início do container. Uma imagem pedida pelo digest (`repo@sha256:...`) que já está na máquina não é pedida de novo ao registro. Quando termina, sozinho, pelo timeout, ou porque não conseguiu iniciar, o resultado vai por POST para a `callback_url` da tarefa.
 

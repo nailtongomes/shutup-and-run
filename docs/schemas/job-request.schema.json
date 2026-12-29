@@ -99,7 +99,7 @@
       "$ref": "#/$defs/byteQuantity"
     },
     "callback_url": {
-      "description": "Receives one POST with the JobResult when the job ends. http or https with a host. No header is added to that request, so a secret for it goes in the URL.",
+      "description": "Receives one POST with the JobResult when the job ends. http or https with a host. No header is added to that request, so a secret for it goes in the URL. The job reads it in its env as CALLBACK_URL (0.4.11), unless env has a CALLBACK_URL of its own.",
       "type": [
         "string",
         "null"

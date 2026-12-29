@@ -12,6 +12,7 @@ Cada página tem a mesma forma: quando usar, os passos, como conferir e o que fa
 | Pôr um servidor Linux novo para rodar meus robôs | [Servidor Linux novo](servidor-linux.md) |
 | Usar uma VM Windows, com scripts Python e a tela no painel | [VM Windows](vm-windows.md) |
 | Encerrar Python e chromedriver presos numa VM Windows | [Limpar processos presos](vm-windows.md#limpar-processos-presos) |
+| Perguntar a um agente de IA se um robô rodou, receber log e print por link e testar scripts | [Agente de operações](agente-de-operacoes.md) |
 | Rodar scripts curtos em qualquer servidor com vaga, de um sistema, um notebook ou uma IA | [Rodar scripts na frota](rodar-scripts.md) |
 | Publicar um robô, repetir, agendar ou corrigir | [Publicar e repetir um robô](robo.md) |
 | Entender por que um robô falhou ou travou | [Um robô falhou](robo-falhou.md) |

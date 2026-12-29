@@ -2189,3 +2189,35 @@ functions give: send the script, be told it started, or when to try again.
 code on the labelled servers until it is revoked. The image is one more thing to publish, by a
 number of its own that must move when it changes (a test holds it). And a restart of the panel
 between two sendings of one request may run it twice.
+
+## An operations agent: links for people, scripts where a label says (2026-12-29, 0.4.11)
+
+**Context.** Clients ask whether their robot ran, and the owner answers by opening pages. They
+wanted to ask an AI by part of a name, get the log or a picture on the phone, and have the
+agent try a small script while they watch.
+
+**Decision.**
+
+- **A log is a link too.** As a screenshot, it is for the person: the text does not go to the
+  AI's provider. A job that runs is followed on the same page, so its link is not spent by the
+  first look; it ends with the job, a while later.
+- **One key may read the fleet and run scripts, on a label of its own.** 0.4.10 kept the two
+  apart because a system's key sits in another system. This one sits with the owner's agent, by
+  the owner's word. It reaches `sandbox` and never `scripts`, and a system's key the opposite,
+  so neither gains the other's machines.
+- **The label is the permission, Windows included.** The owner chose no second confirmation:
+  who writes `sandbox` on a machine without a container accepts that a script acts as its user
+  and that its files stay.
+- **What the agent reads is what it ran.** Its own scripts' output, not the robots'.
+- **"Did it run?" never becomes "no" by silence.** A server that was not read is named, and how
+  far back a busy one was read is said.
+- **A repeated `job_key` answers with the log**, instead of a new route by `job_key`: the caller
+  sends what it already has.
+- **`CALLBACK_URL` is the same address**, not a second one. The runner still says how the job
+  ended, once, whatever the job sent.
+
+**What it costs.** An agent misled by a name it reads could write a script for the sandbox: the
+instructions, the limit an hour and a client that asks before acting are what hold it. The
+callback's address, with a secret if it has one, is now in the job's env, where the job's code,
+and the user of a client's PC, can read it. Two posts may reach one address, told apart by
+their bodies.

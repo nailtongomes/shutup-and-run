@@ -11,7 +11,7 @@ Every route needs `Authorization: Bearer <token>`. The one exception is the loca
 | Route | |
 | --- | --- |
 | `POST /v1/jobs` | Start a job. `202` accepted, `200` this `job_key` is already here, `429` full, `503` draining or short of memory or disk, `400` invalid or above the machine's limits, `403` image not allowed. |
-| `GET /v1/jobs/{id}` | Status, exit code, reason. `?logs=true` adds the last log lines. |
+| `GET /v1/jobs/{id}` | Status, exit code, reason. `?logs=true` adds the last log lines, `?logs=all` (0.4.11) all that is kept, up to 256 KiB. |
 | `DELETE /v1/jobs/{id}` | Cancel: SIGTERM, then SIGKILL 10 seconds later. |
 | `GET /v1/jobs?state=running` | What runs now. `?state=ended&limit=20`: what ended last. |
 | `GET /health` | `{"status":"ok","version":"0.3.13","draining":false,"slots_total":2,"slots_used":1,"slots_free":1}` |
@@ -47,7 +47,7 @@ The same JSON on a push, in a poll answer, and in a manifest:
 }
 ```
 
-Only `image` is required. A job may ask for less than the machine's `max_job_memory` (here `1.2g` under a shared PC's 1.5 GiB) and gets what it asked; one that asks for more is refused, never cut down. Unknown fields are refused. `job_key` makes a retry safe on that one machine: the same key returns the same job and starts nothing. `reason` in the result is `exited`, `timeout_kill`, `start_failed`, `interrupted` (the machine, WSL, Docker or the worker stopped under the job; it is not run again) or `launcher_kill` (canceled).
+Only `image` is required. A job may ask for less than the machine's `max_job_memory` (here `1.2g` under a shared PC's 1.5 GiB) and gets what it asked; one that asks for more is refused, never cut down. Unknown fields are refused. `job_key` makes a retry safe on that one machine: the same key returns the same job, with the last lines it printed (0.4.11), and starts nothing. `reason` in the result is `exited`, `timeout_kill`, `start_failed`, `interrupted` (the machine, WSL, Docker or the worker stopped under the job; it is not run again) or `launcher_kill` (canceled).
 
 **A job** is one container. `202` means the machine took it and holds a slot; the image is pulled afterwards, with 30 minutes at most for the pull, and its timeout counts from the container's start. An image named by its digest (`repo@sha256:...`) that is already on the machine is not asked of the registry again. When it ends, by itself, at its timeout, or because it could not start, the result is POSTed to the task's `callback_url`, and sent again for up to an hour if nobody answers.
 

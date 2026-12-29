@@ -508,6 +508,7 @@ async fn a_client_of_the_earlier_revisions_opens_with_initialize() {
             "server_status",
             "ended_jobs",
             "coming_up",
+            "find_jobs",
             "screenshot",
             "find_docs"
         ]
@@ -542,7 +543,7 @@ async fn a_client_of_the_sessionless_revision_needs_no_opening() {
     let (headers, body) = modern("tools/list", json!({}));
     let (_, answer) = send_modern(&web, &key, &headers, &body).await;
     let tools = answer["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     assert_eq!(answer["result"]["cacheScope"], "private");
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");

@@ -209,6 +209,13 @@ try {
   $watch.Restart()
   $done = Small @{ SCRIPT_URL = "http://127.0.0.1:$filesPort/rpa/hello.py"; GREETING = "by address" }
   if ($done.exit_code -eq 3 -and $done.logs -match "by address" -and $done.logs -match "token seen: False" -and $watch.Elapsed.TotalSeconds -lt 20) { Pass "and one by its address, in $([int]$watch.Elapsed.TotalSeconds) s" } else { Bad "the small script by address: $($done | ConvertTo-Json -Compress)" }
+  # 0.4.11: told where its result goes; the same job_key answers with its log.
+  $told = @{ image = $light; job_key = "told-once"; callback_url = "http://127.0.0.1:$filesPort/told"; env = @{ SCRIPT_CODE = "import os`nprint('to', os.environ['CALLBACK_URL'])" } }
+  $started = Api POST "/v1/jobs" $told
+  Ended $started.Json.id | Out-Null
+  $again = Api POST "/v1/jobs" $told
+  $whole = (Api GET "/v1/jobs/$($started.Json.id)?logs=all" $null).Json
+  if ($again.Status -eq 200 -and $again.Json.id -eq $started.Json.id -and $again.Json.logs -match "to http://127.0.0.1:$filesPort/told" -and $whole.logs_from -eq "file" -and $whole.logs -match "/told") { Pass "a script knows its callback_url, and the same job_key answers with its log" } else { Bad "asked again: $($again.Status) $($again.Json | ConvertTo-Json -Compress); whole: $($whole | ConvertTo-Json -Compress)" }
   $started = Api POST "/v1/jobs" @{ image = $light; env = @{ SCRIPT_CODE = "import time`nprint('waits', flush=True)`ntime.sleep(600)" } }
   for ($i = 0; $i -lt 60 -and (Api GET "/v1/jobs/$($started.Json.id)?logs=true" $null).Json.logs -notmatch "waits"; $i++) { Start-Sleep -Milliseconds 500 }
   Api DELETE "/v1/jobs/$($started.Json.id)" $null | Out-Null

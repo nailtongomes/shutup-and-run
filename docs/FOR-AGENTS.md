@@ -550,8 +550,11 @@ On the web panel, `POST https://PANEL/mcp` is an MCP server
 `server_status`, `ended_jobs`, `coming_up` (0.4.6) and, when the key allows
 it, `job_log`, `start_early`, `saved_requests` with `run_again`, `job_screen`
 and `cancel_job` (0.4.3), `screenshot` (0.4.5), `pause_server` with
-`resume_server`, `output_files` with `file_link` (0.4.6), and `find_docs`
-(0.4.10), which says where each thing is written. A key for small scripts has
+`resume_server`, `output_files` with `file_link` (0.4.6), `find_docs`
+(0.4.10), which says where each thing is written, `find_jobs`, and with a tick
+`log_link`, `pause_repeat` with `resume_repeat`, `clean_server`,
+`signs_of_life` and the four `run_*` on the servers labelled `sandbox`
+(0.4.11). A key for small scripts has
 `run_script`, `run_servers`, `run_status`, `run_cancel` and `find_docs`, and
 nothing else ([small scripts](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410)). A client's key starts with `my_jobs` instead and reaches
 that client's jobs only. `tools/list` says what a key has.
@@ -583,6 +586,14 @@ that client's jobs only. `tools/list` says what a key has.
   named: it may be paused for a reason you do not see.
 - `file_link` downloads one file, once, for 10 minutes. Pass it on as it is and
   do not open it.
+- `find_jobs` (0.4.11) answers "did it run?" by words of a job's name. With
+  several jobs found, say which is which. A server in `servers_not_read` was
+  not read: never say that a job did not run because of it.
+- `log_link` shows a log to the person: once, or live while the job runs. Pass
+  it on as it is and do not open it.
+- `run_script` with an operations key: show the script and wait for the
+  person's word, then give them a `log_link` of the run's `id`. The same
+  `job_key` again runs nothing and answers how that run went.
 - What a key has no tool for (an update, a restart, a new request), tell the
   owner where on the monitor.
 

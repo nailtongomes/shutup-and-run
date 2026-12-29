@@ -340,11 +340,16 @@ async fn documented_job_requests_are_accepted_by_a_push() {
         // The job can be read back, with and without its log lines.
         m.launcher.settled().await;
         let id = job["id"].as_str().unwrap();
-        for uri in [format!("/v1/jobs/{id}"), format!("/v1/jobs/{id}?logs=true")] {
+        for uri in [
+            format!("/v1/jobs/{id}"),
+            format!("/v1/jobs/{id}?logs=true"),
+            format!("/v1/jobs/{id}?logs=all"),
+        ] {
             let (status, read) = call(&m.app, "GET", &uri, Some(TOKEN), Vec::new()).await;
             assert_eq!(status, StatusCode::OK);
             assert_valid(&result, &read, &uri);
-            assert_eq!(read.get("logs").is_some(), uri.ends_with("true"));
+            assert_eq!(read.get("logs").is_some(), uri.contains("logs="));
+            assert_eq!(read.get("logs_from").is_some(), uri.ends_with("all"));
         }
 
         // The same job_key again: 200, the same job, nothing new starts.
@@ -353,6 +358,8 @@ async fn documented_job_requests_are_accepted_by_a_push() {
             let (status, again) = push(&m.app, text).await;
             assert_eq!(status, StatusCode::OK, "{name}");
             assert_eq!(again["id"], job["id"]);
+            // With what it printed (0.4.11).
+            assert!(again["logs"].is_string(), "{again}");
             assert_valid(&result, &again, name);
             assert_eq!(m.mock.start_count().await, starts);
         }
@@ -397,6 +404,7 @@ async fn a_server_repeats_the_example_and_shows_the_repeat_as_documented() {
     let (status, again) = push(&m.app, text).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_valid(&view, &again, "the repeat of a job_key");
+    assert!(again["logs"].is_string(), "{again}");
     assert_eq!(again["id"], job["repeat_id"]);
     let (status, list) = call(&m.app, "GET", "/v1/repeats", Some(TOKEN), Vec::new()).await;
     assert_eq!(status, StatusCode::OK);

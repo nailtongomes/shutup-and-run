@@ -30,7 +30,16 @@ curl -sS https://painel.example.com/api/run \
 {"ok": true, "id": "5f0c...-1a2b3c4d", "server": "sp-1", "job_key": "9a8b7c6d5e4f3a2b"}
 ```
 
-O script lê o que precisa de `os.environ` e entrega o resultado por conta dele (um `POST` para o seu sistema, por exemplo). O que ele imprime também aparece em [Saber como terminou](#saber-como-terminou).
+O script lê o que precisa de `os.environ`. O que ele imprime aparece em [Saber como terminou](#saber-como-terminou).
+
+**Para ser avisado no fim**, mande `callback_url`. O painel não precisa ser consultado: quando o script termina, o servidor manda um `POST` com o resultado (`status`, `exit_code`, `reason`), mesmo que ele tenha falhado. O script também encontra esse endereço em `CALLBACK_URL` e pode mandar o que achou:
+
+```python
+import os, httpx
+httpx.post(os.environ["CALLBACK_URL"], json={"processo": os.environ["PROCESSO"], "achou": 3})
+```
+
+Nesse caso chegam dois avisos: o do script, com o que você escreveu, e o do servidor, que tem `job_key` e `exit_code`.
 
 | Campo | O que é | Se faltar |
 |---|---|---|
@@ -40,13 +49,13 @@ O script lê o que precisa de `os.environ` e entrega o resultado por conta dele 
 | `where` | Onde pode rodar: o nome de um servidor, `linux`, `windows`, `arm`, `amd64` ou uma etiqueta. Com vírgula, todas têm de valer: `br, linux`. | qualquer um |
 | `timeout` | Segundos até ele ser parado, no máximo 3600. | 900 |
 | `memory` | De `64m` a `2g`. | `512m` |
-| `job_key` | Um nome seu para esta execução. Repetido em até 24 horas, devolve a mesma execução em vez de rodar outra vez. | um nome novo |
+| `job_key` | Um nome seu para esta execução. Repetido em até 24 horas, devolve como foi a execução, com o que ela imprimiu, em vez de rodar outra vez. | um nome novo |
 | `callback_url` | Um endereço que recebe um `POST` quando ele termina. | nenhum |
 
 | Resposta | O que quer dizer | O que fazer |
 |---|---|---|
 | `202` | Aceito, com o servidor e o `id` | Seguir em frente |
-| `200` | Esse `job_key` já foi aceito antes | Nada: é a mesma execução |
+| `200` | Esse `job_key` já foi aceito antes: vem com `already`, `status` e `output` | Nada: é a mesma execução |
 | `429` ou `503`, com `Retry-After` | Sem vaga agora, limite por hora, ou o servidor não confirmou | Esperar esses segundos e mandar **o mesmo pedido**, com o mesmo `job_key` |
 | `409` `NO_SERVER` | Nenhum servidor atende: falta a etiqueta, o `where` não combina ou a versão é antiga | Ler `servers`, que diz o motivo de cada um |
 | `400` | Pedido errado | Ler `error` |
@@ -122,6 +131,8 @@ A chave só vê as execuções dela.
 A mesma chave serve no `https://painel.example.com/mcp`. **Copiar comando do Claude Code** dá a linha pronta. A IA ganha `run_script`, `run_servers`, `run_status`, `run_cancel` e `find_docs`, que diz onde cada coisa está escrita, e não vê mais nada do painel.
 
 Peça, por exemplo: "Roda este script num servidor do Brasil e me diz o que ele achou".
+
+Para um agente que também consulta o painel, veja o [agente de operações](agente-de-operacoes.md): ele usa a etiqueta `sandbox`, não a `scripts`.
 
 A IA escreve e roda código nas suas máquinas. Prefira um aplicativo que pergunte antes de cada ação.
 
