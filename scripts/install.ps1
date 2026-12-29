@@ -90,6 +90,9 @@
 # administrator, then a reboot. This script does not need administrator.
 
 $ErrorActionPreference = "Stop"
+# Windows PowerShell draws its progress bar for every piece of a download, and
+# then takes tens of seconds for what takes one.
+$ProgressPreference = "SilentlyContinue"
 
 $Repo = "nailtongomes/shutup-and-run"
 $Asset = "shutup-and-run-x86_64-pc-windows-msvc.exe"
