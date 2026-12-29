@@ -215,6 +215,9 @@ pub struct Settings {
     /// machine, except on a server, where it is on unless set off: no
     /// request, poll answer or API call turns it on.
     pub screen_view: bool,
+    /// A push may run the light image of small scripts (0.4.10,
+    /// `src/quick.rs`) with no entry on the allowlist. A server only.
+    pub quick_scripts: bool,
     /// A Windows server's own desktop, through the API with the token
     /// (`src/desktop.rs`): a VNC server on this machine's loopback. Off
     /// unless set on this machine.
@@ -311,6 +314,7 @@ struct FileConfig {
     certificate_consent: Option<bool>,
     certificate_name: Option<String>,
     screen_view: Option<bool>,
+    quick_scripts: Option<bool>,
     desktop_view: Option<bool>,
     desktop_password: Option<String>,
     // config.json only. config.toml refuses these.
@@ -922,6 +926,11 @@ impl Settings {
                 "local_outputs holds the server's own files, or is inside their folder: name one with only what the scripts leave".into(),
             ));
         }
+        if file.quick_scripts == Some(true) && !server {
+            return Err(ConfigError(
+                "quick_scripts is for resource_profile server: small scripts asked for by the web panel".into(),
+            ));
+        }
         let desktop_view = file.desktop_view.unwrap_or(false);
         let desktop_password = file.desktop_password.unwrap_or_default();
         if !scripts && (desktop_view || !desktop_password.is_empty()) {
@@ -997,6 +1006,7 @@ impl Settings {
             // A server is the owner's: its jobs' screens are his to take.
             // A script has no screen of ours to show.
             screen_view: file.screen_view.unwrap_or(server && !scripts),
+            quick_scripts: file.quick_scripts.unwrap_or(server),
             desktop_view,
             desktop_password,
             desktop_port: crate::desktop::PORT,
@@ -1157,6 +1167,8 @@ pub const KEYS: &[Key] = &[
     key("certificate_consent", Kind::Bool, OnPage::No),
     key("certificate_name", Kind::Text, OnPage::No),
     key("screen_view", Kind::Bool, OnPage::Locked),
+    // What may run beside the allowlist: at a terminal only.
+    key("quick_scripts", Kind::Bool, OnPage::No),
     // The whole machine's: at a terminal only, never on a page.
     key("desktop_view", Kind::Bool, OnPage::No),
     Key {
@@ -1920,7 +1932,7 @@ mod tests {
             assert!(plain.cleanup_hours.is_none());
             assert_eq!(plain.max_jobs_per_key, 2);
             assert_eq!(plain.history_rows(), crate::launcher::MAX_HISTORY_ROWS);
-            assert!(!plain.screen_view, "{extra}");
+            assert!(!plain.screen_view && !plain.quick_scripts, "{extra}");
         }
         let server = load("resource_profile = \"server\"").unwrap();
         assert!(server.server && !server.shared_pc && server.commits_memory());
@@ -1947,6 +1959,7 @@ mod tests {
         assert!(server.poll_url.is_none());
         // The owner's machine: its jobs' screens are on unless set off.
         assert!(server.screen_view);
+        assert!(server.quick_scripts);
         assert!(
             !load("resource_profile = \"server\"\nscreen_view = false")
                 .unwrap()

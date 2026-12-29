@@ -550,7 +550,10 @@ On the web panel, `POST https://PANEL/mcp` is an MCP server
 `server_status`, `ended_jobs`, `coming_up` (0.4.6) and, when the key allows
 it, `job_log`, `start_early`, `saved_requests` with `run_again`, `job_screen`
 and `cancel_job` (0.4.3), `screenshot` (0.4.5), `pause_server` with
-`resume_server`, and `output_files` with `file_link` (0.4.6). A client's key starts with `my_jobs` instead and reaches
+`resume_server`, `output_files` with `file_link` (0.4.6), and `find_docs`
+(0.4.10), which says where each thing is written. A key for small scripts has
+`run_script`, `run_servers`, `run_status`, `run_cancel` and `find_docs`, and
+nothing else ([small scripts](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410)). A client's key starts with `my_jobs` instead and reaches
 that client's jobs only. `tools/list` says what a key has.
 [What each answers](MONITOR-WEB.md#an-ai-agent-that-asks-by-itself-mcp-0310).
 

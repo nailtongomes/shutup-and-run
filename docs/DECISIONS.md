@@ -2154,3 +2154,38 @@ Docker stops one at its limit, not at its reservation, and the kernel may have t
 quarter, the memory kept and the check of what is really free make that rare, not impossible.
 A task whose use grows is known only after it has run. And the config at the machine no longer
 says everything in force: the panel shows where each value came from.
+
+## Small scripts on whichever server has room (2026-12-29, 0.4.10)
+
+**Context.** The owner writes systems and notebooks that need a small Python script run on a
+server of theirs, often because a site answers only to some countries: a few requests, under
+two minutes. Each took an image of its own, an entry on every allowlist, each server's token
+in the caller, and the caller's own choice of server. What was asked for is what a cloud's
+functions give: send the script, be told it started, or when to try again.
+
+**Decision.**
+
+- **The panel chooses, and keeps no queue.** It is the only part that sees every server. A
+  request that finds no room gets `Retry-After`. The last slot of a server is not given.
+- **One image of the project's, one request for every server.** The script travels in `env`,
+  by address or as text. A server takes that exact name with no allowlist entry, by push only,
+  while `quick_scripts` is on. The allowlist protects from someone else's image; whoever holds
+  a server's token could already run Python there in any allowed one.
+- **A label opts a server in**, a word typed in its form instead of one more switch. An update
+  alone exposes nothing through the panel.
+- **A key of its own**, that runs scripts and nothing else, and never with the reading rights:
+  it sits in another system, and what leaks with it should be small. The panel's Values are not
+  filled in for it.
+- **A doubt never moves.** When a server was asked and did not answer, the same `job_key` goes
+  to that server only, until it says. Twice is worse than late.
+- **Whose a run is, without a list.** The key's id is in the job's `job_key` at the server, and
+  the server in the run's id: the panel stores nothing, and a restart loses only the memory of
+  which server a `job_key` went to.
+- **Windows runs it too, without isolation**, by the owner's choice: its scripts always ran as
+  that user. The libraries go in a virtual environment, so the machine's Python stays as it is.
+- **Three libraries.** Not a browser, not `pip install` at each run: that is an image.
+
+**What it costs.** An exception to the allowlist, the first for a push. A key that leaks runs
+code on the labelled servers until it is revoked. The image is one more thing to publish, by a
+number of its own that must move when it changes (a test holds it). And a restart of the panel
+between two sendings of one request may run it twice.

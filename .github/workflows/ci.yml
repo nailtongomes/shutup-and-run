@@ -1046,6 +1046,11 @@ jobs:
         run: |
           bash tests/monitor/web-image.sh "target/${TARGET}/release/shutup-and-run"
           python3 tests/monitor/web-load.py "target/${TARGET}/release/shutup-and-run" --servers 4 --jobs 5 --viewers 20 --secs 20
+      # Small scripts (0.4.10): the light image on this processor, the server
+      # that takes it with no allowlist entry, and the panel's POST /api/run.
+      - name: small scripts, from the panel to the light image
+        timeout-minutes: 5
+        run: python3 tests/server/quick.py "target/${TARGET}/release/shutup-and-run"
       # What a release does, with the binary just built: install.sh downloads
       # the asset and SHA256SUMS, checks them, and starts the systemd service
       # over HTTPS. Then every smoke scenario runs against that service.

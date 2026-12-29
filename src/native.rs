@@ -467,6 +467,8 @@ pub struct ProcessRuntime {
     /// One script is written at a time: two jobs may fetch the same one.
     writing: Mutex<()>,
     jobs: Mutex<HashMap<String, Run>>,
+    /// The light image's scripts (0.4.10).
+    quick: crate::quick::Environment,
     exits: tokio::sync::mpsc::UnboundedSender<(String, i64)>,
     receiver: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, i64)>>>,
 }
@@ -482,6 +484,7 @@ impl ProcessRuntime {
         let client = fetcher().map_err(RuntimeError::new)?;
         let (exits, receiver) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
+            quick: crate::quick::Environment::new(&scripts, &python),
             scripts,
             local: None,
             python,
@@ -712,6 +715,9 @@ impl Runtime for ProcessRuntime {
         if crate::local::is(image) {
             return self.own_script(image).map(|_| ());
         }
+        if crate::quick::is(image) {
+            return self.quick.prepare().await;
+        }
         let (script, local) = self.script(image)?;
         self.fetch(&script, &local, progress).await
     }
@@ -719,6 +725,9 @@ impl Runtime for ProcessRuntime {
     async fn has_image(&self, image: &str) -> bool {
         if crate::local::is(image) {
             return self.own_script(image).is_ok();
+        }
+        if crate::quick::is(image) {
+            return self.quick.is_ready();
         }
         self.script(image)
             .map(|(script, local)| present(&local, &script))
@@ -738,7 +747,10 @@ impl Runtime for ProcessRuntime {
         if !spec.binds.is_empty() {
             return Err(RuntimeError::new("a Windows server mounts nothing"));
         }
-        let (extension, local) = if crate::local::is(&spec.image) {
+        let quick = crate::quick::is(&spec.image).then(|| self.quick.command());
+        let (extension, local) = if let Some((_, runner)) = &quick {
+            ("py".to_string(), runner.clone())
+        } else if crate::local::is(&spec.image) {
             self.own_script(&spec.image)?
         } else {
             let (script, local) = self.script(&spec.image)?;
@@ -754,7 +766,11 @@ impl Runtime for ProcessRuntime {
         let (printed, stdout) = std::io::pipe().map_err(pipe)?;
         let stderr = stdout.try_clone().map_err(pipe)?;
         let args = spec.command.clone().unwrap_or_default();
-        let (program, argv) = command_for(&local, &extension, &self.python, &args);
+        let python = match &quick {
+            Some((python, _)) => python.to_string_lossy().into_owned(),
+            None => self.python.clone(),
+        };
+        let (program, argv) = command_for(&local, &extension, &python, &args);
         let mut command = std::process::Command::new(&program);
         command
             .args(&argv)
@@ -927,6 +943,10 @@ impl Runtime for ProcessRuntime {
     async fn remove_image(&self, image: &str) -> Result<(), RuntimeError> {
         if crate::local::is(image) {
             return Err(RuntimeError::new("a script of the machine's own stays"));
+        }
+        if crate::quick::is(image) {
+            self.quick.remove().await;
+            return Ok(());
         }
         let (_, local) = self.script(image)?;
         let _ = std::fs::remove_file(meta_path(&local));

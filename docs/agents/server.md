@@ -50,3 +50,10 @@ EN/PT desktop/mobile browser regressions aligned with this behavior.
 - **Short jobs (0.4.2).** `sample_early` reads a new job at 3, 9 and 18 seconds; a Windows
   server reads it again after it ended, since the Job Object keeps the totals. Those readings
   never count in the hourly CPU (`Sampled::ticked_ns`), whose interval is 30 seconds.
+- **The light image (0.4.10, `src/quick.rs`, `images/python/`, approved by the owner)** is the one
+  image a push may name with no allowlist entry: that exact name with a tag or none, never a
+  digest or a neighbour, only on a server with `quick_scripts` on (its config, at the machine:
+  never from the panel), and never by a poll. A change in `images/python` is the next `TAG` (a
+  test holds its hash), pushed by `release.yml`. Its libraries are pure Python, pinned by hash:
+  one list for the image and for a Windows server's virtual environment (`scripts_dir\.python`).
+  `tests/server/quick.py` runs it whole, from the panel to the container, on both processors.

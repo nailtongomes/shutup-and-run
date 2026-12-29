@@ -442,7 +442,8 @@ async fn a_key_in_a_loop_waits_and_does_not_fill_the_access_log() {
     assert!(log.contains(&format!("agent:{id}")));
     // Its minute over, it calls again; five minutes over, it is written again.
     let now = crate::status::now_unix();
-    assert!(web.agent_waits(&id, now + 61).is_none());
+    let agent = web.agent_by_id(&id, now).unwrap();
+    assert!(web.agent_waits(&agent, now + 61).is_none());
     web.note_agent(
         "198.51.100.9".parse().unwrap(),
         &HeaderMap::new(),
@@ -507,7 +508,8 @@ async fn a_client_of_the_earlier_revisions_opens_with_initialize() {
             "server_status",
             "ended_jobs",
             "coming_up",
-            "screenshot"
+            "screenshot",
+            "find_docs"
         ]
     );
     assert!(answer["result"].get("resultType").is_none());
@@ -540,7 +542,7 @@ async fn a_client_of_the_sessionless_revision_needs_no_opening() {
     let (headers, body) = modern("tools/list", json!({}));
     let (_, answer) = send_modern(&web, &key, &headers, &body).await;
     let tools = answer["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
     assert_eq!(answer["result"]["cacheScope"], "private");
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");

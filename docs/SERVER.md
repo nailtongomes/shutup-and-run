@@ -41,6 +41,7 @@ any time          GET /health                               slots, disk, memory,
 | Finished jobs kept in the history | 500 | 500 | 50 000 |
 | Safety assessment and the owner's consent | no | yes | no: nobody uses the machine |
 | A job's image (`pull_policy`) | `always` pulled | `always` pulled | `never`: prepared ahead, else `409` |
+| Small scripts of the web panel (`quick_scripts`, 0.4.10) | refused | refused | taken by push, with no allowlist entry ([what they are](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410)) |
 | Poll URL (`poll_url`) | allowed | allowed | refused: push only |
 | Cleanup | once a day, images unused for 30 days | once a day, also untagged images, then `fstrim` | `cleanup_hours` when idle, and `POST /v1/maintenance/cleanup` |
 

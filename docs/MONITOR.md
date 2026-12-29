@@ -22,6 +22,8 @@ shutup-and-run monitor off
 | Change a repeat | **Edit** (0.4.8, one button): times and client, or image, command, limits and environment, at its next run or now, without stopping it. **Pause**, beside it, holds it for an hour, four, until tomorrow or until you resume. |
 | Pause a server | **Pause server**, for 1 hour, 4 hours, until tomorrow or until someone resumes (0.4.8). With an end, it resumes by itself. |
 | Fit more jobs on a server, or give them more memory | **Server administration**, **Capacity** (0.4.9): what each task used in 7 days, how many fit at once, and a suggestion to apply, change by hand or undo. No restart. |
+| Find how to do something | **How to** (0.4.10), at the top: what people do most, with snippets to copy and the page of each. |
+| Choose who takes small scripts | **Labels**, in **Edit server** on the web panel (0.4.10). [Small scripts](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410). |
 | Read what a job printed | **Log**, live while it runs, with **Copy for AI**. |
 | Pass a captcha, a second factor or a dialog | **Take control** of the job's screen. The image serves noVNC: `rpa-worker-selenium` with `USE_XVFB=1`, `USE_VNC=1`, `USE_NOVNC=1` in its env. |
 | Add a machine with no open port | **+ New server** on a relay's card gives the install line, Linux or Windows. |

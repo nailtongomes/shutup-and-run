@@ -62,6 +62,13 @@ impl Default for Acts {
 }
 
 impl Acts {
+    pub(super) fn none() -> Self {
+        Acts {
+            print: false,
+            ..Self::default()
+        }
+    }
+
     /// As a new key's: nothing to write in its file.
     pub(super) fn usual(&self) -> bool {
         *self == Self::default()
@@ -80,10 +87,20 @@ pub(super) struct Rights {
     pub(super) share: Option<Share>,
     pub(super) logs: bool,
     pub(super) acts: Acts,
+    /// It runs small scripts, and nothing else (0.4.10).
+    pub(super) run: bool,
 }
 
 impl Rights {
+    /// A key of the owner's that reads the monitor.
+    pub(super) fn owner(&self) -> bool {
+        self.share.is_none() && !self.run
+    }
+
     pub(super) fn instructions(&self) -> String {
+        if self.run {
+            return super::run_tools::INSTRUCTIONS.into();
+        }
         let mut text = String::from(match self.share {
             Some(_) => "One client's jobs (robots that run in containers or on Windows machines). Start with my_jobs.",
             None => "The owner's shutup-and-run servers: machines that run jobs (robots) in a fixed number of slots. Start with fleet_status; use ended_jobs for what failed and why, server_status for one machine, coming_up for what starts next.",
@@ -113,10 +130,10 @@ pub(super) fn allowed(rights: &Rights, tool: &str) -> bool {
         "start_early" => rights.acts.advance,
         "run_again" | "saved_requests" => rights.acts.rerun,
         "job_screen" => rights.acts.screen,
-        "screenshot" => rights.acts.print && rights.share.is_none(),
+        "screenshot" => rights.acts.print && rights.owner(),
         "cancel_job" => rights.acts.cancel,
-        "pause_server" | "resume_server" => rights.acts.pause && rights.share.is_none(),
-        "output_files" | "file_link" => rights.acts.files && rights.share.is_none(),
+        "pause_server" | "resume_server" => rights.acts.pause && rights.owner(),
+        "output_files" | "file_link" => rights.acts.files && rights.owner(),
         _ => false,
     }
 }
@@ -365,8 +382,12 @@ impl Web {
         let Some(link) = &agent.link else {
             return Some(Rights {
                 share: None,
-                logs: agent.logs,
-                acts: agent.acts,
+                logs: agent.logs && agent.run.is_none(),
+                acts: match agent.run {
+                    Some(_) => Acts::none(),
+                    None => agent.acts,
+                },
+                run: agent.run.is_some(),
             });
         };
         let share = self
@@ -383,6 +404,7 @@ impl Web {
         let live = self.state_of(&share, now) == "live";
         let can = share.can;
         Some(Rights {
+            run: false,
             logs: live && can.logs,
             acts: Acts {
                 advance: live && can.advance,

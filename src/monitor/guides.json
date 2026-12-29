@@ -1,0 +1,232 @@
+[
+ {
+  "id": "run-script",
+  "title": {
+   "en": "Run a small script on whichever server has room",
+   "pt": "Rodar um script curto em qualquer servidor com vaga"
+  },
+  "what": {
+   "en": "For a system of yours: one POST with the script's address or its text. It answers at once with the server and an id; `429` says how long to wait. Label the servers `scripts` first, and make a key for scripts on the Web panel page.",
+   "pt": "Para um sistema seu: um POST com o endereço do script ou o texto dele. A resposta vem na hora, com o servidor e um id; o `429` diz quanto esperar. Antes, ponha a etiqueta `scripts` nos servidores e crie uma chave de scripts na página Painel web."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410",
+   "pt": "docs/runbooks/rodar-scripts.md"
+  },
+  "words": "script scripts python gist url api lambda job captura httpx requests frota fleet run rodar start notebook",
+  "snippet": "curl -sS PANEL/api/run -H \"Authorization: Bearer $KEY\" -H 'Content-Type: application/json' \\\n  -d '{\"script_url\": \"https://gist.github.com/you/0123abcd\", \"env\": {\"CASE\": \"123\"}, \"where\": \"any\"}'"
+ },
+ {
+  "id": "run-batch",
+  "title": {
+   "en": "Send a list of small scripts from threads",
+   "pt": "Mandar uma lista de scripts com threads"
+  },
+  "what": {
+   "en": "From a notebook or a script on your PC: each item of the list is one run, and the ones that find no room wait what `Retry-After` says.",
+   "pt": "De um notebook ou de um script no seu PC: cada item da lista é uma execução, e a que não achar vaga espera o que o `Retry-After` disser."
+  },
+  "page": {
+   "en": "docs/runbooks/rodar-scripts.md#uma-lista-com-threads",
+   "pt": "docs/runbooks/rodar-scripts.md#uma-lista-com-threads"
+  },
+  "words": "jupyter threads lote batch lista list parallel paralelo concurrent",
+  "snippet": "import os, random, time, requests\nfrom concurrent.futures import ThreadPoolExecutor\n\nURL, KEY = \"PANEL\", os.environ[\"RUN_KEY\"]\n\ndef run(url, env, key):\n    while True:\n        r = requests.post(f\"{URL}/api/run\", timeout=60, headers={\"Authorization\": f\"Bearer {KEY}\"},\n                          json={\"script_url\": url, \"env\": env, \"job_key\": key})\n        if \"Retry-After\" not in r.headers:\n            return r.json()\n        time.sleep(int(r.headers[\"Retry-After\"]) + random.random() * 3)\n\nwith ThreadPoolExecutor(20) as pool:\n    for answer in pool.map(lambda n: run(\"https://gist.github.com/you/0123abcd\", {\"CASE\": n}, f\"case-{n}\"), range(100)):\n        print(answer)"
+ },
+ {
+  "id": "ai",
+  "title": {
+   "en": "Connect an AI agent (MCP)",
+   "pt": "Ligar um agente de IA (MCP)"
+  },
+  "what": {
+   "en": "Claude, Claude Code or n8n reads the panel, and does what the key's ticks allow. A key for scripts gives it `run_script` and nothing else.",
+   "pt": "Claude, Claude Code ou n8n leem o painel e fazem o que as marcas da chave deixam. Uma chave de scripts dá a eles o `run_script` e nada mais."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#an-ai-agent-that-asks-by-itself-mcp-0310",
+   "pt": "docs/runbooks/painel-web.md#ligar-uma-ia"
+  },
+  "words": "mcp claude chatgpt n8n agent agente chave key ia",
+  "snippet": "claude mcp add --transport http shutup-and-run PANEL/mcp --header \"Authorization: Bearer $KEY\""
+ },
+ {
+  "id": "push",
+  "title": {
+   "en": "Run a robot once",
+   "pt": "Rodar um robô uma vez"
+  },
+  "what": {
+   "en": "From the page, **Push jobs to**; or from a system, straight to one server with its token.",
+   "pt": "Pela página, em **Empurrar tarefas para**; ou de um sistema, direto num servidor com o token dele."
+  },
+  "page": {
+   "en": "docs/API.md",
+   "pt": "docs/runbooks/robo.md#rodar-uma-vez"
+  },
+  "words": "push empurrar robo robot container image imagem job tarefa once uma vez",
+  "snippet": "{\n  \"image\": \"ghcr.io/you/robot:latest\",\n  \"env\": {\"BATCH\": \"1\"},\n  \"job_key\": \"acme-1\",\n  \"timeout_secs\": 1800,\n  \"memory\": \"2g\"\n}"
+ },
+ {
+  "id": "repeat",
+  "title": {
+   "en": "Make a robot come back by itself",
+   "pt": "Fazer um robô voltar sozinho"
+  },
+  "what": {
+   "en": "`repeat` in the request: every so many minutes, or at set hours with a cron expression. Pause, edit and start early are on its row.",
+   "pt": "`repeat` no pedido: de tantos em tantos minutos, ou em horas marcadas com uma expressão cron. Pausar, editar e antecipar ficam na linha dela."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#repeats-and-reuse-0260",
+   "pt": "docs/runbooks/robo.md#fazer-voltar-sozinho"
+  },
+  "words": "repeat repetir repeticao cron agendar schedule noite night every toda",
+  "snippet": "\"repeat\": {\"after_secs\": 300}\n\"repeat\": {\"cron\": \"0 23 * * *\"}"
+ },
+ {
+  "id": "failed",
+  "title": {
+   "en": "A robot failed or is stuck",
+   "pt": "Um robô falhou ou travou"
+  },
+  "what": {
+   "en": "What each reason means, and what to do with it.",
+   "pt": "O que cada motivo quer dizer, e o que fazer."
+  },
+  "page": {
+   "en": "docs/FAQ.md",
+   "pt": "docs/runbooks/robo-falhou.md"
+  },
+  "words": "failed falhou travou stuck erro error reason motivo oom memory memoria exit"
+ },
+ {
+  "id": "server",
+  "title": {
+   "en": "Add a Linux server",
+   "pt": "Pôr um servidor Linux novo"
+  },
+  "what": {
+   "en": "One line on the machine; then its address and token here.",
+   "pt": "Uma linha na máquina; depois o endereço e o token aqui."
+  },
+  "page": {
+   "en": "docs/SERVER.md",
+   "pt": "docs/runbooks/servidor-linux.md"
+  },
+  "words": "server servidor linux install instalar vps arm new novo"
+ },
+ {
+  "id": "windows",
+  "title": {
+   "en": "A Windows machine that runs scripts",
+   "pt": "Uma máquina Windows que roda scripts"
+  },
+  "what": {
+   "en": "Scripts of its own folder or of an address, its files and its desktop from here.",
+   "pt": "Scripts da pasta dela ou de um endereço, os arquivos e a tela dela por aqui."
+  },
+  "page": {
+   "en": "docs/SERVER.md#a-windows-server-scripts-no-wsl-0251",
+   "pt": "docs/runbooks/vm-windows.md"
+  },
+  "words": "windows vm powershell desktop tela pasta folder"
+ },
+ {
+  "id": "client-link",
+  "title": {
+   "en": "A link for a client",
+   "pt": "Um link para um cliente"
+  },
+  "what": {
+   "en": "What a client sees and may do of their own jobs, with no password.",
+   "pt": "O que um cliente vê e pode fazer das tarefas dele, sem senha."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#a-link-for-a-client",
+   "pt": "docs/runbooks/painel-web.md#dar-um-link-a-um-cliente"
+  },
+  "words": "client cliente link share compartilhar"
+ },
+ {
+  "id": "internet",
+  "title": {
+   "en": "Leave through a client's internet",
+   "pt": "Sair com a internet de um cliente"
+  },
+  "what": {
+   "en": "A container whose requests come out of someone's home or office, for a site that refuses datacenters.",
+   "pt": "Um contêiner cujos pedidos saem da casa ou do escritório de alguém, para um site que recusa datacenter."
+  },
+  "page": {
+   "en": "docs/INTERNET.md",
+   "pt": "docs/runbooks/internet-do-cliente.md"
+  },
+  "words": "internet proxy ip residencial residential relay datacenter"
+ },
+ {
+  "id": "beat",
+  "title": {
+   "en": "Know whether a script elsewhere ran",
+   "pt": "Saber se um script de fora rodou"
+  },
+  "what": {
+   "en": "One request at its end, with no key: the panel learns how often it comes and warns when it stops.",
+   "pt": "Um pedido no fim dele, sem chave: o painel aprende de quanto em quanto tempo ele vem e avisa quando para."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#signs-of-life-from-scripts-elsewhere-0265",
+   "pt": "docs/runbooks/painel-web.md#saber-se-um-script-de-fora-rodou"
+  },
+  "words": "beat sinal vida sign life heartbeat fora",
+  "snippet": "curl -sS \"PANEL/beat?script=report&machine=office&event=done&ok=1\""
+ },
+ {
+  "id": "update",
+  "title": {
+   "en": "Update everything",
+   "pt": "Atualizar tudo"
+  },
+  "what": {
+   "en": "The panel, then the servers from **Update all**; nothing that runs is stopped.",
+   "pt": "O painel, depois os servidores em **Atualizar todos**; nada que roda é parado."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#update-when-empty-and-update-all-0315",
+   "pt": "docs/runbooks/atualizar.md"
+  },
+  "words": "update atualizar atualizacao version versao upgrade"
+ },
+ {
+  "id": "undo",
+  "title": {
+   "en": "Undo a mistake",
+   "pt": "Desfazer um engano"
+  },
+  "what": {
+   "en": "What was removed or written over comes back for 30 days.",
+   "pt": "O que foi removido ou trocado volta por 30 dias."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#undoing-a-mistake-047",
+   "pt": "docs/runbooks/desfazer.md"
+  },
+  "words": "undo desfazer recover recuperar removed removi engano mistake"
+ },
+ {
+  "id": "backup",
+  "title": {
+   "en": "Keep a copy, and change a secret",
+   "pt": "Guardar uma cópia e trocar um segredo"
+  },
+  "what": {
+   "en": "A sealed snapshot of the monitor, and what to do when a token leaks.",
+   "pt": "Um snapshot com senha do monitor, e o que fazer quando um token vaza."
+  },
+  "page": {
+   "en": "docs/MONITOR.md",
+   "pt": "docs/runbooks/copia-e-segredos.md"
+  },
+  "words": "backup copia snapshot secret segredo token vazou leak credential credencial"
+ }
+]

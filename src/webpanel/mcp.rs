@@ -52,7 +52,10 @@ const META_SERVER: &str = "io.modelcontextprotocol/serverInfo";
 const INVALID_REQUEST: i64 = -32600;
 /// Whether a line of the access log is of a tool that acts.
 pub(super) fn acts(call: &str) -> bool {
-    ACTS.iter().any(|name| call.starts_with(name))
+    // A small script is one of many: it acts, and is written once in a while.
+    ACTS.iter()
+        .chain(&["run_script", "run_cancel"])
+        .any(|name| call.starts_with(name))
 }
 
 /// The tools that change something, or make a link to a screen, a picture or
@@ -99,6 +102,37 @@ pub(super) struct Agent {
     /// may do; `logs` and `acts` then say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) link: Option<String>,
+    /// A key that runs small scripts and does nothing else (0.4.10, `run`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) run: Option<RunKey>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RunKey {
+    /// Runs it may start in an hour.
+    #[serde(default = "usual_hour")]
+    pub(super) per_hour: u32,
+}
+
+fn usual_hour() -> u32 {
+    super::run::PER_HOUR
+}
+
+impl Agent {
+    pub(super) fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+fn per_hour_ok(per_hour: u32) -> Result<(), Box<Response>> {
+    if (1..=super::run::PER_HOUR_MAX).contains(&per_hour) {
+        return Ok(());
+    }
+    Err(Box::new(refused(
+        StatusCode::BAD_REQUEST,
+        format!("1 to {} runs an hour", super::run::PER_HOUR_MAX),
+    )))
 }
 
 /// What `/mcp` keeps in memory: nothing of it is a session.
@@ -207,6 +241,7 @@ impl Web {
             "logs": a.logs,
             "acts": a.acts,
             "link": a.link,
+            "run": a.run,
             "client": a.link.as_ref().map(|link| {
                 let shares = self.shares.lock().expect("shares");
                 shares.iter().find(|s| s.id == *link).map(|s| s.label.clone())
@@ -217,15 +252,51 @@ impl Web {
     }
 
     /// Counts one call of a key: how long it waits when it made too many.
-    fn agent_waits(&self, id: &str, now: i64) -> Option<i64> {
+    fn agent_waits(&self, agent: &Agent, now: i64) -> Option<i64> {
+        let most = match agent.run {
+            Some(_) => super::run::PER_MINUTE,
+            None => PER_MINUTE,
+        };
         let mut calls = self.mcp.calls.lock().expect("agent calls");
         calls.retain(|_, (since, _)| *since + 60 > now);
-        let entry = calls.entry(id.to_string()).or_insert((now, 0));
+        let entry = calls.entry(agent.id.clone()).or_insert((now, 0));
         entry.1 += 1;
-        (entry.1 > PER_MINUTE).then(|| (entry.0 + 60 - now).max(1))
+        (entry.1 > most).then(|| (entry.0 + 60 - now).max(1))
     }
 
-    fn note_agent(&self, ip: IpAddr, headers: &HeaderMap, id: &str, what: &str, now: i64) {
+    /// The agent of a request's `Authorization`, held by its calls a minute;
+    /// or the answer that turns it away. For the routes beside `/mcp`.
+    pub(super) fn agent_from(
+        &self,
+        ip: IpAddr,
+        headers: &HeaderMap,
+        now: i64,
+    ) -> Result<Agent, Box<Response>> {
+        let key = header(headers, header::AUTHORIZATION.as_str())
+            .map(crate::auth::bearer_token)
+            .unwrap_or("");
+        let Some(agent) = self.agent_of(key, now) else {
+            return Err(Box::new(no_key(self, ip, headers, key, now)));
+        };
+        if let Some(wait) = self.agent_waits(&agent, now) {
+            return Err(Box::new(too_many(wait)));
+        }
+        self.mcp
+            .seen
+            .lock()
+            .expect("agents seen")
+            .insert(agent.id.clone(), now);
+        Ok(agent)
+    }
+
+    pub(super) fn note_agent(
+        &self,
+        ip: IpAddr,
+        headers: &HeaderMap,
+        id: &str,
+        what: &str,
+        now: i64,
+    ) {
         {
             let mut noted = self.mcp.noted.lock().expect("agent notes");
             noted.retain(|_, at| *at + NOTE_SECS > now);
@@ -237,6 +308,15 @@ impl Web {
         }
         self.note(ip, headers, &format!("agent:{id}"), what);
     }
+}
+
+fn too_many(wait: i64) -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, wait.to_string())],
+        Json(json!({"ok": false, "code": "TOO_MANY_CALLS", "retry_after": wait, "error": "too many calls with this key: wait"})),
+    )
+        .into_response()
 }
 
 fn new_key() -> Result<String, String> {
@@ -264,6 +344,9 @@ pub(super) struct NewAgent {
     /// For a client: the id of their link.
     #[serde(default)]
     link: Option<String>,
+    /// A key that only runs small scripts (0.4.10).
+    #[serde(default)]
+    run: Option<RunKey>,
 }
 
 pub(super) async fn create(
@@ -291,6 +374,19 @@ pub(super) async fn create(
             );
         }
     }
+    let mut acts = form.acts;
+    if let Some(run) = form.run {
+        if let Err(answer) = per_hour_ok(run.per_hour) {
+            return *answer;
+        }
+        if form.logs || form.link.is_some() {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                "a key that runs scripts does nothing else",
+            );
+        }
+        acts = Acts::none();
+    }
     let (Ok(id), Ok(key)) = (random_hex(4), new_key()) else {
         return refused(StatusCode::INTERNAL_SERVER_ERROR, "no random source");
     };
@@ -303,8 +399,9 @@ pub(super) async fn create(
         rotated: None,
         expires: (form.days > 0).then(|| now + i64::from(form.days) * 86_400),
         logs: form.logs,
-        acts: form.acts,
+        acts,
         link: form.link,
+        run: form.run,
     };
     let made = web.change_agents(|agents| {
         if agents.len() >= MAX_AGENTS {
@@ -397,6 +494,9 @@ pub(super) struct AgentRights {
     logs: bool,
     #[serde(default)]
     acts: Acts,
+    /// Of a key that runs scripts, the one thing to change.
+    #[serde(default)]
+    run: Option<RunKey>,
 }
 
 /// What a key of the owner's may do: it holds from its next call, and a
@@ -417,6 +517,20 @@ pub(super) async fn permissions(
                 StatusCode::CONFLICT,
                 "a client's key may do what their link allows: change it there",
             )));
+        }
+        match (agent.run.is_some(), form.run) {
+            (true, Some(run)) => {
+                per_hour_ok(run.per_hour)?;
+                agent.run = Some(run);
+                return Ok(agent.clone());
+            }
+            (false, None) => {}
+            _ => {
+                return Err(Box::new(refused(
+                    StatusCode::CONFLICT,
+                    "a key runs scripts or reads the monitor, never both: make another",
+                )))
+            }
         }
         agent.logs = form.logs;
         agent.acts = form.acts;
@@ -439,7 +553,11 @@ pub(super) async fn permissions(
             .filter(|(_, on)| *on)
             .map(|(name, _)| *name)
             .collect();
-            let what = format!("agent_permissions:{}:{}", form.id, flags.join("+"));
+            let flags = match form.run {
+                Some(run) => format!("run_{}_an_hour", run.per_hour),
+                None => flags.join("+"),
+            };
+            let what = format!("agent_permissions:{}:{flags}", form.id);
             web.note(ip, &headers, "admin", &what);
             let now = crate::status::now_unix();
             Json(json!({"ok": true, "agent": web.agent_public(&agent, now)})).into_response()
@@ -606,6 +724,9 @@ const KEY_START: &str = "job_key_starts";
 
 /// The tools a key may call, always in this order.
 fn tools(rights: &Rights) -> Vec<Value> {
+    if rights.run {
+        return super::run_tools::tools(rights);
+    }
     if rights.share.is_some() {
         let mut out = super::actions::tools(rights);
         if rights.logs {
@@ -677,6 +798,7 @@ fn tools(rights: &Rights) -> Vec<Value> {
             json!({"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false});
     }
     out.extend(super::actions::tools(rights));
+    out.extend(super::run_tools::tools(rights));
     out
 }
 
@@ -703,13 +825,8 @@ pub(super) async fn serve(
     let Some((agent, rights)) = known else {
         return no_key(&web, ip, &headers, key, now);
     };
-    if let Some(wait) = web.agent_waits(&agent.id, now) {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, wait.to_string())],
-            Json(json!({"ok": false, "error": "too many calls with this key: wait"})),
-        )
-            .into_response();
+    if let Some(wait) = web.agent_waits(&agent, now) {
+        return too_many(wait);
     }
     web.mcp
         .seen
@@ -891,8 +1008,11 @@ async fn call(
     now: i64,
 ) -> Result<Value, Wrong> {
     let name = params["name"].as_str().unwrap_or("");
-    let owner = rights.share.is_none();
+    let owner = rights.owner();
     let answer = match name {
+        name if super::run_tools::has(rights, name) => {
+            super::run_tools::call(web, agent, name, params, now).await
+        }
         // As unknown as any other to a key without it: so is its list.
         name if super::actions::allowed(rights, name) => {
             web.act(agent, rights, headers, name, params, now).await

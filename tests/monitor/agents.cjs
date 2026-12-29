@@ -10,7 +10,8 @@ async function mcp(key, method, params = {}) {
     body:JSON.stringify({jsonrpc:'2.0', id:1, method, params})});
   return {status:r.status, body:r.status === 200 ? await r.json() : null};
 }
-const names = async key => (await mcp(key, 'tools/list')).body.result.tools.map(t => t.name);
+// find_docs comes with every key of the owner's (quick.cjs).
+const names = async key => (await mcp(key, 'tools/list')).body.result.tools.map(t => t.name).filter(n => n !== 'find_docs');
 const tool = async (key, name, args = {}) => {
   const {body} = await mcp(key, 'tools/call', {name, arguments:args});
   assert.equal(body.result.isError, false, JSON.stringify(body));

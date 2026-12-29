@@ -110,6 +110,7 @@ fn server(name: &str, url: &str, token: &str) -> Server {
         url: url.to_string(),
         token: token.to_string(),
         fingerprint: FP.to_string(),
+        labels: Vec::new(),
     }
 }
 
