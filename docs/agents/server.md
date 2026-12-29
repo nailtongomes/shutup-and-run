@@ -56,4 +56,8 @@ EN/PT desktop/mobile browser regressions aligned with this behavior.
   never from the panel), and never by a poll. A change in `images/python` is the next `TAG` (a
   test holds its hash), pushed by `release.yml`. Its libraries are pure Python, pinned by hash:
   one list for the image and for a Windows server's virtual environment (`scripts_dir\.python`).
-  `tests/server/quick.py` runs it whole, from the panel to the container, on both processors.
+  `tests/server/quick.py` runs it whole, from the panel to the container, on both processors, and
+  `tests/server/conferir.py` runs `examples/scripts` as a person would, there and on Windows.
+- **`run` in a callback (0.4.12)** is only for a small script the panel sent (`quick::known_as`): the
+  panel's mark comes in `env` as `SCRIPT_MARK`, since an older server refuses a new field, and
+  stays in the job's row (`run_mark`), so a callback tried again after a restart has it too.

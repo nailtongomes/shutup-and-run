@@ -11,6 +11,7 @@
 //! Python stays as it is.
 
 use crate::runtime::RuntimeError;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,32 @@ pub const TAG: &str = "1";
 /// Where the script goes in a request's `env`.
 pub const URL_ENV: &str = "SCRIPT_URL";
 pub const CODE_ENV: &str = "SCRIPT_CODE";
+/// The panel's mark of the server it sent the script to (0.4.12): the end of
+/// the run's id there, so that the callback can say that id. It travels in
+/// `env` because a server before 0.4.12 refuses a field it does not know.
+pub const MARK_ENV: &str = "SCRIPT_MARK";
+
+/// How the `job_key` of a panel's run starts, before the caller's own.
+pub fn key_start(agent: &str) -> String {
+    format!("run:{agent}:")
+}
+
+/// The panel's mark in a request of a small script.
+pub fn mark(image: &str, env: &HashMap<String, String>) -> Option<String> {
+    let mark = env.get(MARK_ENV).filter(|_| is(image))?;
+    (mark.len() == 8 && mark.chars().all(|c| c.is_ascii_hexdigit())).then(|| mark.clone())
+}
+
+/// The id and the `job_key` a panel's caller knows a run by.
+pub fn known_as(job: &crate::store::JobRecord) -> Option<(String, &str)> {
+    let mark = job.run_mark.as_deref()?;
+    let (_, key) = job
+        .job_key
+        .as_deref()?
+        .strip_prefix("run:")?
+        .split_once(':')?;
+    Some((format!("{}-{mark}", job.id), key))
+}
 
 const RUNNER: &str = include_str!("../images/python/run.py");
 const LIBRARIES: &str = include_str!("../images/python/requirements.txt");

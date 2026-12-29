@@ -34,6 +34,40 @@
   "snippet": "import os, random, time, requests\nfrom concurrent.futures import ThreadPoolExecutor\n\nURL, KEY = \"PANEL\", os.environ[\"RUN_KEY\"]\n\ndef run(url, env, key):\n    while True:\n        r = requests.post(f\"{URL}/api/run\", timeout=60, headers={\"Authorization\": f\"Bearer {KEY}\"},\n                          json={\"script_url\": url, \"env\": env, \"job_key\": key})\n        if \"Retry-After\" not in r.headers:\n            return r.json()\n        time.sleep(int(r.headers[\"Retry-After\"]) + random.random() * 3)\n\nwith ThreadPoolExecutor(20) as pool:\n    for answer in pool.map(lambda n: run(\"https://gist.github.com/you/0123abcd\", {\"CASE\": n}, f\"case-{n}\"), range(100)):\n        print(answer)"
  },
  {
+  "id": "check-production",
+  "title": {
+   "en": "Check in production that scripts run, on Linux and Windows",
+   "pt": "Testar em produção se os scripts rodam, no Linux e no Windows"
+  },
+  "what": {
+   "en": "A Python file to run on your PC with a key for scripts. On each server labelled `scripts` it runs harmless scripts and says OK, FALHOU (failed) or SEM VAGA (no room), and why.",
+   "pt": "Um arquivo de Python para rodar no seu PC, com uma chave de scripts. Em cada servidor com a etiqueta `scripts`, ele roda scripts inofensivos e diz OK, FALHOU ou SEM VAGA, e o motivo."
+  },
+  "page": {
+   "en": "docs/runbooks/testar-e-integrar.md#testar-em-produção",
+   "pt": "docs/runbooks/testar-e-integrar.md#testar-em-produção"
+  },
+  "words": "smoke testar conferir producao production check verificar windows linux funciona",
+  "snippet": "curl -fsSLO https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/examples/scripts/conferir.py\nexport PAINEL=PANEL\nexport RUN_KEY=...\npython3 conferir.py"
+ },
+ {
+  "id": "integrate",
+  "title": {
+   "en": "Join a system of yours: send, be told, ask",
+   "pt": "Integrar um sistema seu: mandar, ser avisado, perguntar"
+  },
+  "what": {
+   "en": "Send with a `job_key` of yours and a `callback_url`; in doubt, send the same again. The callback's `run` has your `job_key`. If it does not come, ask with `?wait=25`. There is a Python example to copy, and schemas for other languages.",
+   "pt": "Mande com um `job_key` seu e um `callback_url`; na dúvida, mande o mesmo de novo. No aviso, `run` traz o seu `job_key`. Se ele não vier, pergunte com `?wait=25`. Há um exemplo em Python para copiar e os formatos para outras linguagens."
+  },
+  "page": {
+   "en": "docs/runbooks/testar-e-integrar.md#integrar-o-seu-sistema",
+   "pt": "docs/runbooks/testar-e-integrar.md#integrar-o-seu-sistema"
+  },
+  "words": "integrar integracao integration sistema system webhook callback aviso schema job_key",
+  "snippet": "POST PANEL/api/run\n{\"script_url\": \"https://gist.github.com/you/0123abcd\", \"job_key\": \"order-123\",\n \"callback_url\": \"https://system.example.com/end/A-LONG-PASSWORD\"}\n\nGET PANEL/api/run/ID?wait=25&output=all"
+ },
+ {
   "id": "ai",
   "title": {
    "en": "Connect an AI agent (MCP)",

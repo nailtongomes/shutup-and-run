@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/docs/schemas/run-request.schema.json",
+  "title": "RunRequest",
+  "description": "The body of POST /api/run on the web panel (0.4.10): one small Python script, on whichever of the labelled servers has room. The key goes in `Authorization: Bearer`.",
+  "type": "object",
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "required": [
+        "script_url"
+      ]
+    },
+    {
+      "required": [
+        "code"
+      ]
+    }
+  ],
+  "properties": {
+    "script_url": {
+      "description": "The script's address: a file, or the page of a public gist or GitHub file. #sha256=HEX at the end holds its content. The script is at most 1 MiB.",
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^\\s*https?://\\S+\\s*$"
+    },
+    "code": {
+      "description": "The script itself, at most 16384 bytes.",
+      "type": "string",
+      "maxLength": 16384,
+      "pattern": "\\S"
+    },
+    "env": {
+      "description": "What the script reads from its environment. SCRIPT_URL, SCRIPT_CODE and SCRIPT_MARK are the panel's. The panel adds JOB_KEY (0.4.12), CALLBACK_URL when there is a callback_url, and COMPUTERNAME, unless they are here.",
+      "type": "object",
+      "maxProperties": 100,
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$",
+        "not": {
+          "enum": [
+            "SCRIPT_URL",
+            "SCRIPT_CODE",
+            "SCRIPT_MARK"
+          ]
+        }
+      },
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean"
+        ],
+        "maxLength": 16384
+      }
+    },
+    "where": {
+      "description": "Where it may run: a server's name, linux, windows, arm, amd64 or a label. With commas, all must hold. any, the default, is every labelled server.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "timeout": {
+      "description": "Seconds before it is stopped. 900 when missing.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "maximum": 3600
+    },
+    "memory": {
+      "description": "From 64m to 2g. 512m when missing.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "job_key": {
+      "description": "Your own name for this run. The same one again within 24 hours starts nothing and answers how that run went. Send the same request, with the same job_key, whenever you are in doubt.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9._:-]{1,120}$"
+    },
+    "callback_url": {
+      "description": "Gets a POST when it ends: job-result.schema.json#/$defs/callback, with `run` (0.4.12).",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 2048,
+      "pattern": "^[hH][tT][tT][pP][sS]?://\\S+$"
+    }
+  }
+}

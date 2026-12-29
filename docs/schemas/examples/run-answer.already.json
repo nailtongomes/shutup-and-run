@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "id": "5f479abd3087cf193ed4c1da8460784d-1a2b3c4d",
+  "server": "sp-1",
+  "job_key": "case-0001",
+  "status": "done",
+  "exit_code": 0,
+  "reason": "exited",
+  "out_of_memory": false,
+  "started_at": 1700000000,
+  "ended_at": 1700000004,
+  "seconds": 4,
+  "output": "found 3\n",
+  "already": true
+}

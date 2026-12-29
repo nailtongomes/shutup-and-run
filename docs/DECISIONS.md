@@ -2221,3 +2221,30 @@ instructions, the limit an hour and a client that asks before acting are what ho
 callback's address, with a secret if it has one, is now in the job's env, where the job's code,
 and the user of a client's PC, can read it. Two posts may reach one address, told apart by
 their bodies.
+
+## Checking production, and a run its caller can follow (2026-12-29, 0.4.12)
+
+**Context.** The owner is joining a system of his own to `POST /api/run`, and wanted harmless
+scripts to see in production that Linux and Windows do what they should. Writing them showed two
+faults: the callback named the run by the server's `id` and `job_key`, which the caller never saw,
+and a restart of the panel forgot where a `job_key` went, so that a request sent again could run
+twice.
+
+**Decision.**
+
+- **The checker is a caller like any other**: a key for scripts, the public API, scripts by their
+  address. It proves the path a system will use, not one of its own, and CI runs the same file on
+  Linux and Windows. It is a file to run, not a button nor a job of GitHub's with a production key.
+- **`run` in the callback, beside what was there.** Changing `job_key` would break who reads it
+  now. The panel's mark travels in `env`, since a server before 0.4.12 refuses an unknown field.
+- **A file of lines for what the panel remembers**, one added before each push. A push must not
+  wait for a whole file to be written, and SQLite would be a second database. It holds names, not
+  scripts: the server's history is still where a run is.
+- **A status that waits, at most 25 seconds.** One question instead of one every few seconds, under
+  the minute a proxy usually gives. The panel asks the server meanwhile; there is still no queue.
+- **Labels are chips, and two have a colour.** `scripts` and `sandbox` open a server to code from
+  outside, which is worth seeing without opening it. The word is always there: the colour only helps.
+
+**What it costs.** A `job_key` stays in a file for up to a day, or until the panel next opens. Two
+names more in a script's env. The scripts are fetched from this repository's `main`: who checks
+production runs what is there that day.

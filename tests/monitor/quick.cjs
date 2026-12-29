@@ -23,15 +23,29 @@ async function check(browser, lang, width) {
   await page.goto(URL + '/');
   await page.locator('#servers [data-select="rpa-server"]').click();
   await page.locator('[data-edit="rpa-server"]').click();
-  await page.locator('[name=labels]').fill(' Scripts, br,, br ');
+  await page.locator('[name=labels]').fill(' br, Scripts,, br, Sandbox, escritorio-2 ');
   await page.locator('#form-save').click();
   await page.locator('#server-labels').waitFor();
-  assert.equal(await page.locator('#server-labels').textContent(), 'scripts · br');
+  // Chips on the big card and small ones among the servers (0.4.12): the two
+  // that let scripts in come first, and look different when they do not.
+  const chips = where => page.locator(where + ' .label-chip').evaluateAll(all => all.map(c => c.textContent + (c.classList.contains('off') ? ' off' : '')));
+  const card = '.server-card:has([data-select="rpa-server"])';
+  assert.deepEqual(await chips('#server-labels'), ['scripts', 'sandbox', 'br', 'escritorio-2']);
+  assert.deepEqual(await chips(card), ['scripts', 'sandbox', 'br', '+1']);
+  assert.equal(await page.locator('.server-card .label-chips:not(:empty)').count(), 1, 'a server without labels shows none');
+  await narrow('chips');
+  for (const view of ['list', 'cards']) {
+    await page.locator(`[data-view="${view}"]`).click();
+    assert(await page.locator(card + ' .label-chip.scripts').isVisible(), view);
+    const inside = await page.locator(card).evaluate(c => [...c.querySelectorAll('.label-chip')].every(l => l.getBoundingClientRect().right <= c.getBoundingClientRect().right));
+    assert(inside, `the chips stay in the card: ${view}, ${width}`);
+    await narrow('chips, ' + view);
+  }
   await page.locator('#server-search').fill('scripts');
   await page.waitForFunction(() => document.querySelectorAll('.server-card:not([hidden])').length === 1);
   await narrow('monitor');
   await page.locator('[data-edit="rpa-server"]').click();
-  assert.equal(await page.locator('[name=labels]').inputValue(), 'scripts, br');
+  assert.equal(await page.locator('[name=labels]').inputValue(), 'br, scripts, sandbox, escritorio-2');
   await page.locator('[name=labels]').fill('');
   await page.locator('#form-save').click();
   await page.locator('#server-labels').waitFor({state:'detached'});

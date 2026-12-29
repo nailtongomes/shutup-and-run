@@ -540,6 +540,7 @@ mod tests {
             network_bytes: None,
             disk_bytes: None,
             pull: None,
+            run_mark: None,
         };
         let may = |plan: &Plan, job: JobRecord| account(&row, plan, Some(&job), 5_000).2;
         assert!(may(&yields, run(40, crate::REASON_EXITED)));

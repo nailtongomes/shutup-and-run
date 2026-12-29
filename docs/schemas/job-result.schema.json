@@ -104,6 +104,25 @@
       "description": "Optional immutable Docker image configuration digest actually used by this container (0.3.2). Recorded after start; absent for old history or unavailable inspection. Not a registry manifest digest. Never added to callbacks.",
       "type": "string",
       "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "run": {
+      "description": "0.4.12. Only in the callback of a small script the web panel sent (POST /api/run): the id and the job_key its caller knows it by, which the id and job_key above are not.",
+      "type": "object",
+      "required": [
+        "id",
+        "job_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "As POST /api/run answered it, and as GET /api/run/{id} takes it.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}-[0-9a-f]{8}$"
+        },
+        "job_key": {
+          "type": "string"
+        }
+      }
     }
   },
   "$defs": {

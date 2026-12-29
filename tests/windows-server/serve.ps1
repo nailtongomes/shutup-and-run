@@ -224,6 +224,10 @@ try {
   if ($left.Count -eq 0) { Pass "a cancelled one leaves no process" } else { Bad "left: $($left.CommandLine)" }
   if ((Api POST "/v1/jobs" @{ image = "$($light.Replace(':1', '-other:1'))" }).Status -ge 400) { Pass "no other image runs here" } else { Bad "another image was taken" }
 
+  # The scripts a person checks production with (0.4.12), from a panel here.
+  python (Join-Path $PSScriptRoot "..\server\conferir.py") $Exe $base $token | Out-Host
+  if ($LASTEXITCODE -eq 0) { Pass "conferir.py and integrar.py do what they say" } else { Bad "conferir.py ended with $LASTEXITCODE" }
+
   $restart = Api POST "/v1/restart" $null
   if ($restart.Status -eq 409 -and $restart.Json.code -eq "RESTART_OFF") { Pass "the machine is not restarted unless its own config says so" } else { Bad "restart: $($restart.Status) $($restart.Json | ConvertTo-Json -Compress)" }
   $up = (Api GET "/health" $null).Json.uptime_secs

@@ -11,12 +11,12 @@ Você manda o endereço do script, ou o texto dele. O painel escolhe o servidor 
 ## Preparar, uma vez
 
 1. [Atualize](atualizar.md) o painel e os servidores para a 0.4.10 ou mais nova.
-2. No painel, em cada servidor que vai receber: **Editar servidor**, **Etiquetas**, escreva `scripts` e salve. Outras palavras ajudam a escolher depois: `scripts, br, casa`.
+2. No painel, em cada servidor que vai receber: **Editar servidor**, **Etiquetas**, escreva `scripts` e salve. Outras palavras ajudam a escolher depois: `scripts, br, casa`. As etiquetas aparecem como chips no cartão do servidor: `scripts` e `sandbox` têm cor própria, e a borda fica tracejada quando o servidor não roda scripts agora.
 3. Em **Links de clientes e acessos**, **Chaves para scripts curtos**, dê o nome do sistema e clique em **Criar chave de scripts**. Copie a chave: ela aparece uma vez.
 
 Faça uma chave para cada sistema. Assim você troca ou encerra uma sem mexer nas outras. **Quem tem a chave roda código nos servidores com a etiqueta:** guarde como uma senha.
 
-**Confira:** clique em **Copiar um curl de teste** e cole num terminal. A resposta tem `"ok":true` e o nome do servidor.
+**Confira:** clique em **Copiar um curl de teste** e cole num terminal. A resposta tem `"ok":true` e o nome do servidor. Para testar todos os servidores de uma vez, Linux e Windows, use o [conferir.py](testar-e-integrar.md#testar-em-produção).
 
 ## Mandar um script
 
@@ -39,7 +39,9 @@ import os, httpx
 httpx.post(os.environ["CALLBACK_URL"], json={"processo": os.environ["PROCESSO"], "achou": 3})
 ```
 
-Nesse caso chegam dois avisos: o do script, com o que você escreveu, e o do servidor, que tem `job_key` e `exit_code`.
+Nesse caso chegam dois avisos: o do script, com o que você escreveu, e o do servidor, que tem `status` e `exit_code`. No do servidor, `run` traz o `id` e o `job_key` que você conhece (0.4.12). O script encontra o `job_key` em `JOB_KEY`.
+
+O passo a passo para um sistema está em [Integrar o seu sistema](testar-e-integrar.md#integrar-o-seu-sistema).
 
 | Campo | O que é | Se faltar |
 |---|---|---|
@@ -93,8 +95,8 @@ def rodar(script, env, nome):
     """Manda, espera terminar e devolve como foi."""
     run = pedir("POST", "/api/run", {"script_url": script, "env": env, "job_key": nome})
     while run.get("ok") and run.get("status") not in ("done", "failed"):
-        time.sleep(5)
-        run = pedir("GET", "/api/run/" + run["id"])
+        time.sleep(1)
+        run = pedir("GET", "/api/run/" + run["id"] + "?wait=25")
     return run
 
 
@@ -106,7 +108,7 @@ with ThreadPoolExecutor(20) as pool:
 
 Se você não precisa do resultado aqui, troque `rodar` por um só `pedir("POST", ...)`: ele volta assim que há vaga.
 
-Rodou a célula duas vezes? Com o mesmo `job_key`, nada roda de novo por 24 horas. Para rodar outra vez, mude o nome: `f"captura-{p}-tarde"`. Se o painel reiniciar nesse meio tempo, ele esquece para onde mandou cada nome, e um pedido repetido pode rodar em outro servidor.
+Rodou a célula duas vezes? Com o mesmo `job_key`, nada roda de novo por 24 horas. Para rodar outra vez, mude o nome: `f"captura-{p}-tarde"`. O painel lembra disso mesmo se reiniciar (0.4.12).
 
 ## Saber como terminou
 
@@ -114,7 +116,7 @@ Rodou a célula duas vezes? Com o mesmo `job_key`, nada roda de novo por 24 hora
 curl -sS https://painel.example.com/api/run/ID -H "Authorization: Bearer $RUN_KEY"
 ```
 
-`status` é `running`, `done` ou `failed`. Vêm também `exit_code`, `reason`, `seconds` e o fim do que ele imprimiu, em `output`. `DELETE` no mesmo endereço cancela. `GET /api/run/servers` mostra os servidores e quantos scripts cabem agora.
+`status` é `running`, `done` ou `failed`. Vêm também `exit_code`, `reason`, `seconds` e as últimas linhas do que ele imprimiu, em `output`. Com `?output=all`, vem tudo, até 256 KB. Com `?wait=25`, a resposta espera o script terminar, por até 25 segundos (0.4.12). `DELETE` no mesmo endereço cancela. `GET /api/run/servers` mostra os servidores e quantos scripts cabem agora.
 
 | `failed` com | O que houve |
 |---|---|

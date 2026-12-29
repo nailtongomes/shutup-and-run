@@ -117,6 +117,7 @@ def health(server):
         "slots_used": jobs,
         "slots_free": total - jobs,
         "mode": "jobs",
+        "quick_scripts": server == 0,
         "version": "0.2.47",
         "repeats": len(repeats(server)),
         "repeats_waiting": 1 if server == 0 else 0,

@@ -6,12 +6,13 @@
 //! those servers' `/health`, picks the one with most room and pushes one
 //! job of the light image (`crate::quick`) to it; a refusal goes to the
 //! next. There is no queue: without room the caller hears `429` with
-//! `Retry-After` and asks again. Nothing of a run is kept here but, in
-//! memory, which `job_key` went where: the server's history has the rest,
-//! and the job's own `job_key` there says whose it is.
+//! `Retry-After` and asks again. Nothing of a run is kept here but which
+//! `job_key` went where, for a day (`KEPT_FILE`, 0.4.12): the server's
+//! history has the rest, and the job's own `job_key` there says whose it is.
 
 use super::mcp::{plain, Agent};
 use super::*;
+use crate::quick::key_start;
 use std::collections::{BTreeMap, HashSet};
 
 /// The label that makes a server take small scripts.
@@ -34,7 +35,15 @@ const MEMORY_MAX: u64 = 2 * 1024 * 1024 * 1024;
 const CODE_MAX: usize = 16 * 1024;
 /// A `job_key` answers for the same run this long.
 const KEPT_SECS: i64 = 86_400;
-const KEPT_MAX: usize = 50_000;
+/// Where each `job_key` went, one line for each thing learned: a restart of
+/// the panel must not start a script a second time (0.4.12). Never the
+/// script, its address or its env.
+const KEPT_FILE: &str = "web-runs.jsonl";
+/// Lines the file takes, at the least, before it is written anew without the
+/// old ones.
+const KEPT_LINES: usize = 20_000;
+/// The longest `?wait=` holds an answer: under a proxy's usual minute.
+const WAIT_MAX: u64 = 25;
 /// One reading of the servers serves every request that long.
 const ROOM_FRESH: Duration = Duration::from_secs(2);
 const ROOM_WAIT: Duration = Duration::from_secs(5);
@@ -46,12 +55,110 @@ const SAME_SECS: u64 = 3;
 const AGENT_OUTPUT: usize = 24 * 1024;
 
 /// Where a `job_key` went.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Kept {
     server: String,
     /// `None`: sent, and no answer came: it may be running.
     job: Option<String>,
     at: i64,
+}
+
+/// A line of [`KEPT_FILE`]; without the rest, the `job_key` is forgotten.
+#[derive(Serialize, Deserialize)]
+struct Line {
+    key: String,
+    #[serde(flatten)]
+    kept: Option<Kept>,
+}
+
+/// Every `job_key` of the last day, here and in the file.
+#[derive(Default)]
+struct Memory {
+    dir: PathBuf,
+    all: HashMap<String, Kept>,
+    /// Lines written since the file was last written anew.
+    added: usize,
+}
+
+impl Memory {
+    /// A line that does not read is skipped: the last one, when the machine
+    /// went down.
+    fn open(dir: &Path, now: i64) -> Memory {
+        let text = std::fs::read(dir.join(KEPT_FILE)).unwrap_or_default();
+        let mut memory = Memory {
+            dir: dir.to_path_buf(),
+            ..Default::default()
+        };
+        for line in String::from_utf8_lossy(&text).lines() {
+            match serde_json::from_str::<Line>(line) {
+                Ok(Line {
+                    key,
+                    kept: Some(kept),
+                }) => memory.all.insert(key, kept),
+                Ok(Line { key, kept: None }) => memory.all.remove(&key),
+                Err(_) => None,
+            };
+        }
+        if !text.is_empty() {
+            memory.write_anew(now);
+        }
+        memory
+    }
+
+    fn get(&self, key: &str, now: i64) -> Option<Kept> {
+        let kept = self.all.get(key)?;
+        (kept.at + KEPT_SECS > now).then(|| kept.clone())
+    }
+
+    fn put(&mut self, key: &str, kept: Kept) {
+        let now = kept.at;
+        self.all.insert(key.to_string(), kept.clone());
+        self.append(key, Some(kept));
+        if self.added >= KEPT_LINES.max(self.all.len()) {
+            self.write_anew(now);
+        }
+    }
+
+    fn forget(&mut self, key: &str) {
+        self.all.remove(key);
+        self.append(key, None);
+    }
+
+    /// Before the request goes out. A disk that does not take it is no
+    /// reason to refuse the run: it is remembered here until a restart.
+    fn append(&mut self, key: &str, kept: Option<Kept>) {
+        let key = key.to_string();
+        let line = serde_json::to_string(&Line { key, kept }).expect("a line") + "\n";
+        let mut options = std::fs::OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let wrote = options.open(self.dir.join(KEPT_FILE)).and_then(|mut file| {
+            use std::io::Write;
+            file.write_all(line.as_bytes())
+        });
+        match wrote {
+            Ok(()) => self.added += 1,
+            Err(e) => tracing::warn!("web panel: {KEPT_FILE}: {e}"),
+        }
+    }
+
+    fn write_anew(&mut self, now: i64) {
+        self.all.retain(|_, kept| kept.at + KEPT_SECS > now);
+        let mut text = String::new();
+        for (key, kept) in &self.all {
+            let (key, kept) = (key.clone(), Some(kept.clone()));
+            text += &serde_json::to_string(&Line { key, kept }).expect("a line");
+            text.push('\n');
+        }
+        self.added = 0;
+        if let Err(e) = write_private(&self.dir, KEPT_FILE, &text) {
+            tracing::warn!("web panel: {e}");
+        }
+    }
 }
 
 #[derive(Default)]
@@ -78,11 +185,20 @@ type Read = (Labelled, Option<Value>);
 pub(super) struct Runs {
     room: tokio::sync::Mutex<Room>,
     load: Mutex<HashMap<String, Load>>,
-    kept: Mutex<HashMap<String, Kept>>,
+    kept: Mutex<Memory>,
     /// The `job_key`s being sent now.
     sending: Mutex<HashSet<String>>,
     /// By key: when each run of the last hour was taken.
     hour: Mutex<HashMap<String, Vec<i64>>>,
+}
+
+impl Runs {
+    pub(super) fn open(dir: &Path, now: i64) -> Runs {
+        Runs {
+            kept: Mutex::new(Memory::open(dir, now)),
+            ..Default::default()
+        }
+    }
 }
 
 /// What a caller asks for: only the script is a must.
@@ -98,6 +214,15 @@ pub(super) struct Ask {
     memory: Option<String>,
     job_key: Option<String>,
     callback_url: Option<String>,
+}
+
+/// What of a run's output is read: none, its last lines, or all its server
+/// keeps.
+#[derive(Clone, Copy, PartialEq)]
+enum Logs {
+    No,
+    End,
+    All,
 }
 
 /// Why nothing was started. `retry` says it is worth asking again.
@@ -204,7 +329,12 @@ fn checked(ask: Ask) -> Result<Checked, Refused> {
                 .next()
                 .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
             && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !named || key == crate::quick::URL_ENV || key == crate::quick::CODE_ENV {
+        let ours = [
+            crate::quick::URL_ENV,
+            crate::quick::CODE_ENV,
+            crate::quick::MARK_ENV,
+        ];
+        if !named || ours.contains(&key.as_str()) {
             return Err(bad(format!(
                 "env: {:?} is not a name a script can have",
                 plain(&key, 60)
@@ -351,10 +481,6 @@ fn room(health: &Value, load: Option<&Load>, read_at: Instant, memory: u64) -> u
 /// address keeps it.
 pub(super) fn server_mark(name: &str) -> String {
     sha256_hex(name)[..8].to_string()
-}
-
-fn key_start(agent: &str) -> String {
-    format!("run:{agent}:")
 }
 
 /// Takes the flight back when the request ends, however it does.
@@ -514,13 +640,7 @@ impl Web {
             runs: &self.runs,
             key: key.clone(),
         };
-        let before = {
-            let mut kept = self.runs.kept.lock().expect("kept");
-            if kept.len() >= KEPT_MAX {
-                kept.retain(|_, k| k.at + KEPT_SECS > now);
-            }
-            kept.get(&key).filter(|k| k.at + KEPT_SECS > now).cloned()
-        };
+        let before = self.runs.kept.lock().expect("kept").get(&key, now);
         if let Some(Kept {
             server,
             job: Some(job),
@@ -609,6 +729,9 @@ impl Web {
             // The name people see on the monitor, unless the script has one.
             env.entry("COMPUTERNAME")
                 .or_insert_with(|| json!(agent.label()));
+            // For what the script itself posts, and for the callback.
+            env.entry("JOB_KEY").or_insert_with(|| json!(shown));
+            env.insert(crate::quick::MARK_ENV.into(), json!(server_mark(&server)));
             let mut body = json!({
                 "image": crate::quick::image(),
                 "env": env,
@@ -646,7 +769,7 @@ impl Web {
                     return Err(unconfirmed("it does not answer now"))
                 }
                 crate::monitor::RunSent::Never => {
-                    self.runs.kept.lock().expect("kept").remove(&key);
+                    self.runs.kept.lock().expect("kept").forget(&key);
                     waits.get_or_insert(RETRY_SECS);
                     why.push(json!({"server": server, "why": "it does not answer now"}));
                     continue;
@@ -683,7 +806,7 @@ impl Web {
                 return Err(unconfirmed("it takes nothing now"));
             }
             // Refused: nothing started there.
-            self.runs.kept.lock().expect("kept").remove(&key);
+            self.runs.kept.lock().expect("kept").forget(&key);
             let text = match status {
                 429 | 503 => {
                     let after = retry.unwrap_or(RETRY_SECS);
@@ -751,8 +874,8 @@ impl Web {
     }
 
     fn keep(&self, key: &str, server: &str, job: Option<String>, now: i64) {
-        self.runs.kept.lock().expect("kept").insert(
-            key.to_string(),
+        self.runs.kept.lock().expect("kept").put(
+            key,
             Kept {
                 server: server.to_string(),
                 job,
@@ -792,7 +915,7 @@ impl Web {
         &self,
         agent: &Agent,
         id: &str,
-        logs: bool,
+        logs: Logs,
     ) -> Result<(String, String, Value), Refused> {
         let unknown = || {
             no(
@@ -811,8 +934,17 @@ impl Web {
             .into_iter()
             .find(|name| server_mark(name) == mark)
             .ok_or_else(unknown)?;
-        let path = format!("/v1/jobs/{job}{}", if logs { "?logs=true" } else { "" });
+        let query = match logs {
+            Logs::No => "",
+            Logs::End => "?logs=true",
+            Logs::All => "?logs=all",
+        };
+        let path = format!("/v1/jobs/{job}{query}");
         match self.monitor.get_json(&server, &path).await {
+            // One before 0.4.11 does not know `all`.
+            Ok((200, body)) if logs == Logs::All && body["logs"].is_null() => {
+                Box::pin(self.run_of(agent, id, Logs::End)).await
+            }
             Ok((200, body)) => {
                 let key = body["job_key"].as_str().unwrap_or("");
                 if !key.starts_with(&key_start(&agent.id)) {
@@ -832,8 +964,29 @@ impl Web {
         }
     }
 
+    /// Returns when the run ended, or after `secs` (0.4.12): a caller that
+    /// waits asks once instead of every few seconds.
+    async fn run_wait(&self, agent: &Agent, id: &str, secs: u64) -> Result<(), Refused> {
+        let began = Instant::now();
+        let most = Duration::from_secs(secs.min(WAIT_MAX));
+        while began.elapsed() < most {
+            let (.., job) = self.run_of(agent, id, Logs::No).await?;
+            if !job["ended_at"].is_null() {
+                break;
+            }
+            let gone = began.elapsed();
+            let pause = Duration::from_secs(if gone.as_secs() < 5 { 1 } else { 2 });
+            tokio::time::sleep(pause.min(most.saturating_sub(gone))).await;
+        }
+        Ok(())
+    }
+
     pub(super) async fn run_status(&self, agent: &Agent, id: &str) -> Result<Value, Refused> {
-        let (server, _, job) = self.run_of(agent, id, true).await?;
+        self.run_told(agent, id, Logs::End).await
+    }
+
+    async fn run_told(&self, agent: &Agent, id: &str, logs: Logs) -> Result<Value, Refused> {
+        let (server, _, job) = self.run_of(agent, id, logs).await?;
         let ended = !job["ended_at"].is_null();
         let secs = match (job["started_at"].as_i64(), job["ended_at"].as_i64()) {
             (Some(from), Some(to)) => Some((to - from).max(0)),
@@ -859,7 +1012,7 @@ impl Web {
     }
 
     pub(super) async fn run_cancel(&self, agent: &Agent, id: &str) -> Result<Value, Refused> {
-        let (server, job, body) = self.run_of(agent, id, false).await?;
+        let (server, job, body) = self.run_of(agent, id, Logs::No).await?;
         if !body["ended_at"].is_null() {
             return Ok(json!({"ok": true, "id": id, "server": server, "status": "ended"}));
         }
@@ -953,17 +1106,34 @@ pub(super) async fn servers(
     }
 }
 
+/// How a run's status is asked (0.4.12).
+#[derive(Deserialize)]
+pub(super) struct StatusQuery {
+    /// Seconds to wait for the end, at most [`WAIT_MAX`].
+    wait: Option<u64>,
+    output: Option<String>,
+}
+
 pub(super) async fn status(
     State(web): State<Arc<Web>>,
     axum::Extension(ip): axum::Extension<IpAddr>,
     UrlPath(id): UrlPath<String>,
+    Query(asked): Query<StatusQuery>,
     headers: HeaderMap,
 ) -> Response {
     let agent = match asker(&web, ip, &headers, crate::status::now_unix()) {
         Ok(agent) => agent,
         Err(answer) => return *answer,
     };
-    match web.run_status(&agent, &id).await {
+    let logs = match asked.output.as_deref() {
+        None => Logs::End,
+        Some("all") => Logs::All,
+        Some(_) => return bad("output is `all`, or is not given").into_response(),
+    };
+    if let Err(refusal) = web.run_wait(&agent, &id, asked.wait.unwrap_or(0)).await {
+        return refusal.into_response();
+    }
+    match web.run_told(&agent, &id, logs).await {
         Ok(answer) => Json(answer).into_response(),
         Err(refusal) => refusal.into_response(),
     }

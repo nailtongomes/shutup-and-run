@@ -1,0 +1,11 @@
+{
+  "script_url": "https://github.com/nailtongomes/shutup-and-run/blob/main/examples/scripts/ola.py",
+  "env": {
+    "TESTE": "case 123"
+  },
+  "where": "br, linux",
+  "timeout": 300,
+  "memory": "256m",
+  "job_key": "case-0001",
+  "callback_url": "https://system.example.com/end/REPLACE_WITH_CALLBACK_SECRET"
+}

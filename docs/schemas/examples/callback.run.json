@@ -1,0 +1,15 @@
+{
+  "id": "5f479abd3087cf193ed4c1da8460784d",
+  "job_key": "run:0a1b2c3d4e5f:case-0001",
+  "image": "ghcr.io/nailtongomes/shutup-and-run-python:1",
+  "status": "exited",
+  "exit_code": 0,
+  "reason": "exited",
+  "started_at": 1700000000,
+  "ended_at": 1700000004,
+  "duration_secs": 4,
+  "run": {
+    "id": "5f479abd3087cf193ed4c1da8460784d-1a2b3c4d",
+    "job_key": "case-0001"
+  }
+}

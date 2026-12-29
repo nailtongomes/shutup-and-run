@@ -295,6 +295,21 @@ function lowRoom(m) {
   return [near(m.disk_free_bytes, m.min_free_disk_bytes, "card_disk_low"), near(m.memory_available_bytes, m.min_free_memory_bytes, "card_ram_low")].filter(Boolean);
 }
 
+// A server's labels as chips (0.4.12): first the two that let scripts in, each
+// with its colour; dashed when the server does not run them, whatever it says.
+const LETS_IN = ["scripts", "sandbox"];
+function labelChips(server, most = Infinity) {
+  const all = [...(server.labels || [])].sort((a, b) => LETS_IN.includes(b) - LETS_IN.includes(a));
+  const chip = (label) => {
+    const known = LETS_IN.includes(label);
+    const off = known && server.health && server.health.quick_scripts !== true;
+    const title = known ? T["label_" + label] + (off ? " " + T.label_off : "") : label;
+    return `<span class="label-chip${known ? " " + label : ""}${off ? " off" : ""}" title="${esc(title)}">${esc(label)}</span>`;
+  };
+  const rest = all.slice(most);
+  return all.slice(0, most).map(chip).join("") + (rest.length ? `<span class="label-chip more" title="${esc(rest.join(", "))}">+${rest.length}</span>` : "");
+}
+
 function serverItem({ server, tone, label, rank }) {
   const h = server.health;
   const id = esc(server.name);
@@ -323,6 +338,7 @@ function serverItem({ server, tone, label, rank }) {
       <p class="server-slots">${h ? esc(fmt(T.slots_in_use, `${h.slots_used}/${h.slots_total}`)) : "–"}${h ? bar(h.slots_used, h.slots_total, null, tone === "ok" ? "ok" : "warn") : ""}</p>
       <p class="server-work${names.length ? "" : " muted"}" title="${esc(names.join(", "))}">${esc(work)}</p>
       <p class="server-facts small muted">${facts.join(" · ") || "&nbsp;"}</p>
+      <div class="label-chips">${labelChips(server, 3)}</div>
     </article>`;
 }
 
@@ -721,7 +737,7 @@ function detail(s) {
   const panel = (card, text) => `<button type="button" data-panel="${card}" aria-controls="${card}" aria-expanded="${$(card).open}">${esc(text)}</button>`;
   return `<div class="selected-server">
     <div><h2 id="server-heading">${systemMark(s)}${name}</h2><p class="server-health ${status.tone}"><span class="dot ${status.tone}" aria-hidden="true"></span>${esc(status.label)}
-      <span class="server-facts-line"><span class="mono">${esc(s.url)}</span>${h ? ` · ${serverVersion(h.version)}` : ""}</span>${s.labels?.length ? ` <span class="small muted" id="server-labels">${esc(s.labels.join(" · "))}</span>` : ""}</p></div>
+      <span class="server-facts-line"><span class="mono">${esc(s.url)}</span>${h ? ` · ${serverVersion(h.version)}` : ""}</span></p>${s.labels?.length ? `<div class="label-chips" id="server-labels" role="group" aria-label="${esc(T.labels)}">${labelChips(s)}</div>` : ""}</div>
     <button type="button" data-whole-fleet>${esc(T.whole_fleet)}</button>
   </div>
   <div class="server-actions" role="group" aria-label="${esc(T.server_actions)}">

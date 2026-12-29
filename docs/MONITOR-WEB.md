@@ -259,9 +259,9 @@ Behind the proxy nothing changes: `/mcp` is one more path of the panel's name. I
 
 ### Small scripts on whichever server has room (0.4.10)
 
-`POST /api/run` starts one small Python script on a server of yours that has room, and answers at once: for a system in a datacenter whose sites answer only to servers elsewhere, a notebook that sends a hundred captures from threads, or an AI. The step by step, with Python to copy, is [in Portuguese](runbooks/rodar-scripts.md).
+`POST /api/run` starts one small Python script on a server of yours that has room, and answers at once: for a system in a datacenter whose sites answer only to servers elsewhere, a notebook that sends a hundred captures from threads, or an AI. The step by step, with Python to copy, is [in Portuguese](runbooks/rodar-scripts.md), and so is [checking it in production and joining a system to it](runbooks/testar-e-integrar.md) (0.4.12). For another language there are the schemas of [the request](schemas/run-request.schema.json) and [the answers](schemas/run-answer.schema.json).
 
-**Turn it on.** In **Edit server**, write `scripts` under **Labels**: only a server with that label takes them, so an update alone changes nothing. Other labels (`br`, `home`) are for choosing where. Then, on `/web`, **Keys for small scripts** makes a key, shown once, with a limit of runs an hour (1,000; up to 10,000). The key starts scripts and sees how its own went: nothing else of the panel. The only other key that runs scripts is [an operations agent's](#an-operations-agent-0411), on the servers labelled `sandbox`, never on these.
+**Turn it on.** In **Edit server**, write `scripts` under **Labels**: only a server with that label takes them, so an update alone changes nothing. Other labels (`br`, `home`) are for choosing where. They are chips on the server's card, and small ones among the servers (0.4.12): `scripts` and `sandbox` have a colour of their own, and a dashed edge on a server that does not run small scripts now. Then, on `/web`, **Keys for small scripts** makes a key, shown once, with a limit of runs an hour (1,000; up to 10,000). The key starts scripts and sees how its own went: nothing else of the panel. The only other key that runs scripts is [an operations agent's](#an-operations-agent-0411), on the servers labelled `sandbox`, never on these.
 
 ```bash
 curl -sS https://monitor.example.com/api/run -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
@@ -277,7 +277,7 @@ curl -sS https://monitor.example.com/api/run -H "Authorization: Bearer $KEY" -H 
 | `timeout` | Seconds, 1 to 3600; 900 when missing. |
 | `memory` | `64m` to `2g`; `512m` when missing. Less on a server whose limit is less. |
 | `job_key` | The same one again within 24 hours is the same run, and starts nothing. Since 0.4.11 the answer says how it went. |
-| `callback_url` | Gets [the result](INTEGRATION-CONTRACT.md) when it ends; its `id` is the first part of the run's. The script reads it in `CALLBACK_URL` (0.4.11), to send a result of its own there. |
+| `callback_url` | Gets [the result](INTEGRATION-CONTRACT.md) when it ends; its `run` has the `id` and the `job_key` of this API (0.4.12, from a server of 0.4.12), which its own `id` and `job_key` are not. The script reads the address in `CALLBACK_URL` (0.4.11), to send a result of its own there, and its `job_key` in `JOB_KEY` (0.4.12). |
 
 | Answer | |
 |---|---|
@@ -287,13 +287,14 @@ curl -sS https://monitor.example.com/api/run -H "Authorization: Bearer $KEY" -H 
 | `409` | `NO_SERVER`: none fits, whatever the wait. `servers` says why of each. |
 | `400`, `401`, `403` | `BAD_REQUEST`; a wrong key; `NOT_A_RUN_KEY`. |
 
-`GET /api/run/ID` says `running`, `done` or `failed`, with `exit_code`, `reason`, `out_of_memory`, `seconds` and `output`, the end of what it printed. `DELETE /api/run/ID` cancels. `GET /api/run/servers` lists who takes scripts and how many more now. At `/mcp`, the same key has `run_script`, `run_status`, `run_cancel`, `run_servers` and `find_docs`.
+`GET /api/run/ID` says `running`, `done` or `failed`, with `exit_code`, `reason`, `out_of_memory`, `seconds` and `output`, the last lines it printed. `?output=all` (0.4.12) gives all its server keeps, up to 256 KiB, and `?wait=25` answers when the run ends, or after those seconds (25 at the most). `DELETE /api/run/ID` cancels. `GET /api/run/servers` lists who takes scripts and how many more now. At `/mcp`, the same key has `run_script`, `run_status`, `run_cancel`, `run_servers` and `find_docs`.
 
 - **The panel chooses** the server with most room, and leaves one slot of each server of two or more for its robots. It keeps no queue: the caller waits.
 - **On Linux** the script runs in `ghcr.io/nailtongomes/shutup-and-run-python` (24 MB, amd64 and arm64): Python 3.13 with httpx, requests and beautifulsoup4, as nobody, with the limits of any job. The server fetches it by itself the first time.
 - **On a Windows server there is no container.** The same script runs as the server's user, on the machine's own Python (3.10 or later), in a virtual environment made at the first one (about a minute). It can read that user's files: label only a machine where that is acceptable.
 - **The label is the panel's.** Whoever holds a server's token can send it the same image without a panel. `quick_scripts = false`, at the machine, refuses it to everyone.
-- **What the panel remembers** is which server a `job_key` went to, in memory, for 24 hours: after a restart of the panel, a request sent again may run on another server.
+- **What the panel remembers** is which server a `job_key` went to and its `id`, for 24 hours, in `web-runs.jsonl` beside its other files (0.4.12; before, a restart forgot it, and a request sent again could run on another server). Never the script, its address or its env.
+- **Check it in production** with [examples/scripts/conferir.py](../examples/scripts/conferir.py): on each labelled server it runs a script that says where it ran, one that fails, one stopped by its limit and one canceled, sends a `job_key` twice, and says what did not go as it should.
 - **Logged** as `agent:ID` with `run:SERVER`, once in five minutes, never the script, its address or its env.
 
 **How to do the usual things** is on the page **How to** (`/guides`), with snippets that already name your panel. An AI asks the same list with `find_docs`, which every key of yours has.

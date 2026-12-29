@@ -1,0 +1,307 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/docs/schemas/run-answer.schema.json",
+  "title": "RunAnswer",
+  "description": "What the web panel answers under /api/run. 202: accepted. 200 of a POST: run, with already. 200 of GET /api/run/{id}: run. 200 of DELETE: canceled. 200 of GET /api/run/servers: servers. Any other status: refusal. A field may be added: ignore one you do not know.",
+  "type": "object",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/accepted"
+    },
+    {
+      "$ref": "#/$defs/run"
+    },
+    {
+      "$ref": "#/$defs/canceled"
+    },
+    {
+      "$ref": "#/$defs/servers"
+    },
+    {
+      "$ref": "#/$defs/refusal"
+    }
+  ],
+  "$defs": {
+    "accepted": {
+      "description": "202 of POST /api/run: a server took it, and it starts now.",
+      "type": "object",
+      "required": [
+        "ok",
+        "id",
+        "server",
+        "job_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "id": {
+          "description": "The run's id, for GET and DELETE /api/run/{id}.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}-[0-9a-f]{8}$"
+        },
+        "server": {
+          "description": "The server's name on the panel.",
+          "type": "string"
+        },
+        "job_key": {
+          "description": "Yours, or the one the panel made.",
+          "type": "string"
+        }
+      }
+    },
+    "run": {
+      "description": "How a run went.",
+      "type": "object",
+      "required": [
+        "ok",
+        "id",
+        "server",
+        "job_key"
+      ],
+      "dependentRequired": {
+        "status": [
+          "exit_code",
+          "reason",
+          "out_of_memory",
+          "started_at",
+          "ended_at",
+          "seconds",
+          "output"
+        ]
+      },
+      "anyOf": [
+        {
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "required": [
+            "already"
+          ]
+        }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "id": {
+          "description": "The run's id, for GET and DELETE /api/run/{id}.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}-[0-9a-f]{8}$"
+        },
+        "server": {
+          "description": "The server's name on the panel.",
+          "type": "string"
+        },
+        "job_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "already": {
+          "description": "Only in the 200 of POST /api/run: this job_key ran before, and nothing was started. Without status when its server does not answer now.",
+          "const": true
+        },
+        "status": {
+          "description": "done: it ended with exit code 0. failed: any other end.",
+          "enum": [
+            "running",
+            "done",
+            "failed"
+          ]
+        },
+        "exit_code": {
+          "description": "The script's own. 78: there was no script to run, and output says why. null while it runs, or when it never started.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "null while it runs. exited: it ended by itself. timeout_kill: its timeout. launcher_kill: it was canceled. start_failed: it never started. interrupted: the machine stopped under it, and how far it went is not known.",
+          "enum": [
+            "exited",
+            "timeout_kill",
+            "start_failed",
+            "interrupted",
+            "launcher_kill",
+            null
+          ]
+        },
+        "out_of_memory": {
+          "type": "boolean"
+        },
+        "started_at": {
+          "description": "Unix seconds, UTC.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ended_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "seconds": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output": {
+          "description": "The last lines it printed. With ?output=all (0.4.12) all its server keeps, at most the last 256 KiB; a server before 0.4.11, and one that no longer has the file (7 days), gives the last lines.",
+          "type": "string"
+        }
+      }
+    },
+    "canceled": {
+      "description": "200 of DELETE /api/run/{id}. ended: it had ended before.",
+      "type": "object",
+      "required": [
+        "ok",
+        "id",
+        "server",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "id": {
+          "description": "The run's id, for GET and DELETE /api/run/{id}.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}-[0-9a-f]{8}$"
+        },
+        "server": {
+          "description": "The server's name on the panel.",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "cancelling",
+            "ended"
+          ]
+        }
+      }
+    },
+    "servers": {
+      "description": "200 of GET /api/run/servers.",
+      "type": "object",
+      "required": [
+        "ok",
+        "free",
+        "servers"
+      ],
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "free": {
+          "description": "How many small scripts of the usual memory start now, on all of them.",
+          "type": "integer"
+        },
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "labels",
+              "free"
+            ],
+            "properties": {
+              "server": {
+                "description": "The server's name on the panel.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "os": {
+                "enum": [
+                  "linux",
+                  "windows"
+                ]
+              },
+              "arch": {
+                "enum": [
+                  "amd64",
+                  "arm"
+                ]
+              },
+              "free": {
+                "type": "integer"
+              },
+              "why": {
+                "description": "Why it takes none now.",
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "refusal": {
+      "description": "Nothing was started, except as UNCONFIRMED says. With retry_after, and the header Retry-After, wait those seconds and send the same request again; without it, waiting does not help.",
+      "type": "object",
+      "required": [
+        "error"
+      ],
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "code": {
+          "description": "NO_ROOM, HOURLY_LIMIT, SENDING: 429. UNCONFIRMED, SERVER_SILENT: 503, and the script of an UNCONFIRMED may be running. NO_SERVER: 409. BAD_REQUEST: 400. NOT_A_RUN_KEY: 403. NOT_FOUND: 404. NOT_CANCELLED: 502.",
+          "type": "string"
+        },
+        "error": {
+          "description": "For people.",
+          "type": "string"
+        },
+        "retry_after": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "job_key": {
+          "description": "The one to send again.",
+          "type": "string"
+        },
+        "servers": {
+          "description": "Why each server did not take it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "why"
+            ],
+            "properties": {
+              "server": {
+                "description": "The server's name on the panel.",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
