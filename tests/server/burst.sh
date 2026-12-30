@@ -162,8 +162,10 @@ done
 DESC="the image created its own anonymous volume"
 check test -n "$OWN"
 code="$(api -o "$WORK/clean.json" -w '%{http_code}' -X POST "$URL/v1/maintenance/cleanup")"
-DESC="the cleanup is refused while a job runs (409 JOBS_RUNNING)"
-check is "$code $(jq -r .code "$WORK/clean.json")" "409 JOBS_RUNNING"
+DESC="the cleanup runs beside a job (200, 1.0.0)"
+check is "$code $(jq -r .status "$WORK/clean.json")" "200 success"
+DESC="the job, its image and its volume stay"
+check is "$(docker inspect -f '{{.State.Running}}' "shutup-and-run-$running_id" 2>/dev/null) $(docker image inspect -f ok "$TEST_IMAGE" 2>/dev/null) $(docker volume ls -q | grep -cxF "${OWN:-none}" || true)" "true ok 1"
 api -o /dev/null -X DELETE "$URL/v1/jobs/$running_id"
 wait_idle || true
 for _ in $(seq 1 100); do
@@ -173,7 +175,7 @@ done
 DESC="the job's anonymous volume goes with its container"
 check is "$(docker volume ls -q | grep -cxF "${OWN:-none}" || true)" 0
 code="$(api -o "$WORK/clean.json" -w '%{http_code}' -X POST "$URL/v1/maintenance/cleanup")"
-DESC="once idle the cleanup runs (200) without global volume pruning"
+DESC="with none running it does the same (200), without global volume pruning"
 check is "$code $(jq -r '.volumes == 0 and .status == "success"' "$WORK/clean.json")" "200 true"
 DESC="there is an unrelated anonymous volume"
 check test -n "$ANON"
