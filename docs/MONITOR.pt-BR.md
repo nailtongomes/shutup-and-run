@@ -21,7 +21,7 @@ shutup-and-run monitor off
 | Fazer uma tarefa voltar sozinha | **+ Repetir** (depois de cada execução) ou **+ Agendar (cron)** (em horários marcados), no formulário de envio. |
 | Mudar uma repetição | **Editar** (0.4.8, um botão só): horário e cliente, ou imagem, comando, limites e ambiente, na próxima execução ou agora, sem pará-la. **Pausar**, ao lado, segura por uma hora, quatro, até amanhã ou até você retomar. |
 | Pausar um servidor | **Pausar servidor**, por 1 hora, 4 horas, até amanhã ou até alguém retomar (0.4.8). Com hora marcada, ele volta sozinho. |
-| Caber mais tarefas em um servidor, ou dar mais memória a elas | **Administração do servidor**, **Capacidade** (0.4.9): quanto cada tarefa usou em 7 dias, quantas cabem ao mesmo tempo, e uma sugestão para aplicar, mudar à mão ou desfazer. Sem reiniciar. |
+| Caber mais tarefas em um servidor, ou dar mais memória a elas | **Administração do servidor**, **Capacidade** (0.4.9): quanto cada tarefa usou em 7 dias, quantas cabem ao mesmo tempo, e uma sugestão para aplicar, mudar à mão (`1,7`, `1,7g`, `512m`: a tela diz o que entendeu, 0.4.13) ou desfazer. Sem reiniciar. |
 | Achar como fazer algo | **Como fazer** (0.4.10), no topo: o que mais se faz, com trechos para copiar e a página de cada um. |
 | Perguntar a uma IA se um robô rodou e receber o log por um link | **Agente de operações**, onde se cria a chave de um agente no painel web (0.4.11). [Passo a passo](runbooks/agente-de-operacoes.md). |
 | Escolher quem recebe scripts curtos, e ver isso num olhar | **Etiquetas**, em **Editar servidor** no painel web (0.4.10). Elas aparecem como chips no cartão do servidor, `scripts` e `sandbox` cada uma com a sua cor (0.4.12). [Passo a passo](runbooks/rodar-scripts.md). |

@@ -38,7 +38,7 @@ const NEAR_LIMIT: u64 = 32 * 1024 * 1024;
 const FETCH_SECS: u64 = 120;
 /// How much of what a job prints is kept while it runs: its end, in memory.
 /// A script that prints in a loop costs this and no disk.
-const KEEP_OUTPUT: usize = 1024 * 1024;
+const KEEP_OUTPUT: usize = crate::joblogs::MAX_BYTES;
 /// How long the end of the output is waited for once every process of the
 /// job is gone. It is there at once; this only keeps a pipe that something
 /// else holds from holding the job.
@@ -662,9 +662,14 @@ struct Output(
 impl Output {
     fn push(&self, bytes: &[u8]) {
         let mut kept = self.0.lock().expect("output");
-        kept.extend(bytes);
-        let over = kept.len().saturating_sub(KEEP_OUTPUT);
+        let bytes = &bytes[bytes.len().saturating_sub(KEEP_OUTPUT)..];
+        let over = (kept.len() + bytes.len()).saturating_sub(KEEP_OUTPUT);
         kept.drain(..over);
+        // Never more room than what is kept: it doubles on its own.
+        let room = KEEP_OUTPUT.min(2 * (kept.len() + bytes.len()));
+        let more = room - kept.len();
+        kept.reserve_exact(more);
+        kept.extend(bytes);
         self.1.store(
             crate::status::now_unix(),
             std::sync::atomic::Ordering::Relaxed,

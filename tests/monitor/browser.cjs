@@ -642,6 +642,16 @@ async function checkFleet(browser, lang, width) {
       assert.match(await page.locator('#repeat-req-command-now').textContent(),/2/);
       assert(await page.locator('#repeat-req-command').isDisabled(),'the command is never shown, only replaced');
       await page.locator('#repeat-req-image').fill('ghcr.io/example/rpa-worker:2.5');
+      // 0.4.13: what was understood of a size, and one that says nothing
+      // stops here, in the page's language, before anything is sent.
+      const memory = page.locator('#repeat-req-memory'), held = await memory.inputValue();
+      await memory.fill('1,7');
+      assert.match(await page.locator('#repeat-req-memory-is').innerText(), /^= 1[.,]7 GiB$/);
+      await memory.fill('2048');
+      await page.locator('#repeat-env-save').click();
+      assert.match(await page.locator('#repeat-env-note').innerText(), /1[.,]7g/);
+      await memory.fill(held);
+      assert.equal(await page.locator('#repeat-req-memory-is.bad').count(), 0);
       await page.locator('#repeat-req-command-mode').selectOption('remove');
       await page.locator('[name=repeat-apply][value=now]').check();
       await page.locator('#repeat-env-save').click();

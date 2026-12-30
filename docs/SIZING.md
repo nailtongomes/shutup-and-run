@@ -1,8 +1,30 @@
 # Sizing
 
-How much RAM and CPU the shutup-and-run process uses, measured with `scripts/size.sh`. This is the launcher, not the job containers. The script is not part of CI.
+How much RAM and CPU shutup-and-run uses: its own process, not the jobs. How much to leave to it is in [What to reserve](#what-to-reserve).
 
-## Machine
+## The service
+
+Measured by `tests/server/ram.py`, in CI on every commit on Linux and Windows since 0.4.13, on a server (`resource_profile = "server"`) over HTTPS. It is the system's own peak of the process (`VmHWM`; the peak working set on Windows), a new process for each case. **Any case above 100 MiB fails the build.**
+
+| Case | Linux | Windows | 0.4.12, Linux | 0.4.12, Windows |
+| --- | --- | --- | --- | --- |
+| Every day: 4 slots, short jobs one after another, a panel reading | 17 MiB | 21 MiB | 17 MiB | 19 MiB |
+| 16 slots printing without a stop, 16 logs open | 24 MiB | 28 MiB | 26 MiB | **54 MiB** |
+| 4 jobs printing 50 MiB each | 20 MiB | 21 MiB | 20 MiB | 28 MiB |
+| 100 downloads of a whole log at once | 22 MiB | 23 MiB | 21 MiB | 24 MiB |
+| 5,000 jobs in the history, 10 lists of 2,000 at once | 19 MiB | 23 MiB | **78 MiB** | **57 MiB**, with logs of one line |
+| 1,000 connections open at once | 30 MiB | 27 MiB | 30 MiB | 27 MiB |
+
+- An idle service holds about 15 MiB, and more slots alone do not change it: 64 jobs that only waited added 0.2 MiB when `scripts/size.sh` counted them, before the beta. What moves it is what is asked of it at the same time.
+- The history was the peak until 0.4.12: a list read each job's log to throw it away. In the test each of the 5,000 rows has a log of some 8 KiB, as a common robot's.
+- The memory goes down again after each peak, not always to where it was: the allocator keeps some.
+- **To see yours:** `GET /health` has `own_use.service` with `memory_bytes` and `memory_peak_bytes` (since the service started), and the panel's **Capacity** shows both.
+
+CPU is close to nothing while idle: a reaper every 2 seconds and a poll every 30 are below what the kernel counts.
+
+## Docker, per running slot
+
+Measured by hand with `scripts/size.sh` before the beta, on this machine:
 
 | | |
 | --- | --- |
@@ -12,26 +34,7 @@ How much RAM and CPU the shutup-and-run process uses, measured with `scripts/siz
 | Docker | 29.1.3, cgroupfs, overlayfs. This daemon was started with iptables off, because the machine has no systemd. |
 | Binary | release, `x86_64-unknown-linux-musl`, static-pie, stripped. rustc 1.99.1. |
 
-CPU below is percent of one core, from `utime+stime` in `/proc/<pid>/stat`. RSS is `VmRSS`. Each scenario is a fresh process except the slot ladder, which adds containers to one process. Jobs were `busybox:1.36` running `sleep`, with `memory` set to `32m`.
-
-## Launcher
-
-| Scenario | RSS avg | RSS max | CPU avg | CPU max in 1s |
-| --- | --- | --- | --- | --- |
-| Idle, reaper every 2s, no jobs | 7.2 MiB | 7.2 MiB | 0.00% | 0.00% |
-| 200 POSTs at once, `max_slots` 4 (4 accepted, 196 `429`) | 7.3 MiB | 7.4 MiB | 0.62% | 4.97% |
-| 1 running slot | 7.2 MiB | 7.2 MiB | 0.00% | 0.00% |
-| 8 running slots | 7.3 MiB | 7.3 MiB | 0.00% | 0.00% |
-| 32 running slots | 7.3 MiB | 7.3 MiB | 0.00% | 0.00% |
-| 64 running slots | 7.4 MiB | 7.4 MiB | 0.00% | 0.00% |
-| Poll every 1s, empty `{}` | 8.0 MiB | 8.0 MiB | 0.13% | 0.99% |
-| Reaper every 1s, 32 jobs with `timeout_secs` 2 (all killed in the window) | 7.4 MiB | 7.5 MiB | 0.33% | 1.98% |
-| 10,000 finished rows in SQLite, no reads | 7.1 MiB | 7.1 MiB | 0.00% | 0.00% |
-| Same history, reading `GET /v1/jobs/{id}?logs=true` as fast as one client can | 9.3 MiB | 9.4 MiB | 49.60% | 63.54% |
-
-The history file was 47,407,104 bytes for 10,000 rows, each with 4,608 bytes of logs. Opening it did not raise RSS. The read row is 22,176 GETs in about 8 seconds from localhost, plus `/metrics`. That is a hammer, not what an orchestrator does. A 15 second idle sample recorded no CPU tick at all.
-
-## Docker, per running slot
+RSS is `VmRSS`. Jobs were `busybox:1.36` running `sleep`, with `memory` set to `32m`.
 
 `containerd-shim` RSS, and the growth of `dockerd` plus `containerd` over the idle baseline of 169,396 KiB. The container column is the job's own cgroup usage (`docker stats`), which for `sleep` is not the launcher and not the shim.
 
@@ -46,9 +49,17 @@ The shim is about 11 MiB for every slot. The daemon's extra cost is about 0.6 Mi
 
 ## What to reserve
 
-Reserve **64 MiB of RAM and 0.25 CPU** for the shutup-and-run process on a worker. The process stayed under 10 MiB RSS in every scenario here, and under 5% of one core except while a local client read logs as fast as it could. 64 MiB is about seven times the measured RSS. 0.25 CPU covers the `429` burst and a busy status poller, and it is more than the reaper or an empty poll used.
+Leave **100 MiB of RAM and 0.25 CPU** to the service, on Linux and on Windows. That is well above every peak in the table, which are bursts a person's use does not reach.
 
-Keep that separate from the jobs. Each running slot also costs about **12 MiB** of Docker (one shim, plus a share of the daemon) before the container uses any of its `memory` limit. A host with `max_slots = 32` and a 2 GiB limit on each job needs room for the 32 limits, about 384 MiB of Docker overhead, and the 64 MiB above. The launcher does not get smaller or larger with `max_slots`.
+On Linux, Docker is the larger part: about **165 MiB** for `dockerd` and `containerd` at rest, and about **12 MiB** for each running slot (one shim, plus a share of the daemon) before the container uses any of its `memory`. So, beside the system itself:
+
+| Server | Service | Docker | Leave in all |
+| --- | --- | --- | --- |
+| Linux, 4 slots | 100 MiB | 215 MiB | about 320 MiB |
+| Linux, 16 slots | 100 MiB | 360 MiB | about 460 MiB |
+| Windows (scripts, no Docker), any slots | 100 MiB | none | 100 MiB |
+
+`min_free_memory` already covers it by default: 1 GiB on a Linux server of up to 8 GiB, 512 MiB or more on a Windows one. TightVNC, when the desktop is on, is apart: `own_use.remote` says what it takes. The jobs come on top, each up to its `memory`.
 
 ## The relay
 

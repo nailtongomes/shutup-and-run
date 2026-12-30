@@ -710,7 +710,8 @@ impl Settings {
                 let bytes = parse_size("max_job_memory", &raw)?;
                 if bytes < MIN_JOB_MEMORY {
                     return Err(ConfigError(
-                        "max_job_memory must be at least 6m, the least Docker gives a container"
+                        "max_job_memory must be at least 6m, the least Docker gives a container: \
+                         a size needs its unit, as in \"2g\" or \"1.7g\""
                             .into(),
                     ));
                 }
@@ -1074,7 +1075,14 @@ impl PullPolicy {
 /// Jobs that have not ended with the same `concurrency_key`, by default.
 const DEFAULT_JOBS_PER_KEY: u64 = 2;
 /// Docker refuses a container with less.
-const MIN_JOB_MEMORY: u64 = 6 * 1024 * 1024;
+pub(crate) const MIN_JOB_MEMORY: u64 = 6 * 1024 * 1024;
+/// The keys that hold a size (`parse_size`).
+const SIZE_KEYS: [&str; 4] = [
+    "max_job_memory",
+    "min_free_memory",
+    "min_free_disk",
+    "default_job_shm",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -1458,7 +1466,15 @@ pub fn to_text(map: &JsonMap) -> String {
 /// Validate, then replace the file and its backup copy. Nothing invalid is
 /// ever written, so the file on disk always starts the service.
 pub fn save_json(path: &Path, map: &JsonMap) -> Result<(), ConfigError> {
-    let map = &with_poll_minimum(map, read_json(path).ok().as_ref())?;
+    let mut map = with_poll_minimum(map, read_json(path).ok().as_ref())?;
+    // `1,7g`, as many people write it (0.4.13), is kept as `1.7g`: a version
+    // before it, put back, still reads the file.
+    for key in SIZE_KEYS {
+        if let Some(serde_json::Value::String(size)) = map.get_mut(key) {
+            *size = size.replace(',', ".");
+        }
+    }
+    let map = &map;
     Settings::from_json_map(map)?;
     let text = to_text(map);
     for target in [path.to_path_buf(), backup_path(path)] {

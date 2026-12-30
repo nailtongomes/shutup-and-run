@@ -143,8 +143,14 @@ impl Meter {
     pub(crate) fn health(&self) -> Value {
         let seen = self.0.lock().expect("usage");
         seen.rates.map_or(Value::Null, |rates| {
+            let now = rates.service;
             json!({
-                "service": rates.service,
+                "service": {
+                    "memory_bytes": now.memory_bytes,
+                    "cpu_cores": now.cpu_cores,
+                    // 0.4.13: since the process started.
+                    "memory_peak_bytes": own_peak().map(|peak| peak.max(now.memory_bytes)),
+                },
                 "remote": rates.remote,
                 "screens_open": seen.open,
                 "last_screen": seen.screen,
@@ -251,6 +257,27 @@ fn sort(programs: impl IntoIterator<Item = Program>, own: u32) -> (Spent, Option
         }
     }
     (service, remote)
+}
+
+/// The most memory this process held since it started, for the person who
+/// decides how much of the machine to leave to it: what `VmHWM` says, and
+/// Windows' peak working set.
+#[cfg(target_os = "linux")]
+fn own_peak() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kib * 1024)
+}
+
+#[cfg(windows)]
+fn own_peak() -> Option<u64> {
+    crate::wsl::own_memory_peak()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn own_peak() -> Option<u64> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -469,6 +496,21 @@ mod tests {
             ..was
         };
         assert_eq!(rates(&was, &now).unwrap().remote.unwrap().cpu_cores, 0.0);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn the_services_peak_is_read_and_never_below_what_it_holds_now() {
+        let peak = own_peak().unwrap();
+        assert!((1 << 20..1 << 40).contains(&peak), "{peak}");
+        let meter = Meter::default();
+        meter.tick();
+        std::thread::sleep(Duration::from_millis(600));
+        meter.tick();
+        let own = &meter.health()["service"];
+        assert!(
+            own["memory_peak_bytes"].as_u64().unwrap() >= own["memory_bytes"].as_u64().unwrap()
+        );
     }
 
     #[test]

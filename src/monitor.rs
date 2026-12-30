@@ -597,12 +597,43 @@ pub fn normalize_fingerprint(raw: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 // Talking to a server
 
+/// How long a reading's connection waits for the next one. Less than the 10
+/// seconds after which a server closes one that says nothing
+/// (`HEADER_READ_TIMEOUT` in `src/main.rs`): a request sent on a connection
+/// that is being closed fails.
+const KEPT_IDLE: Duration = Duration::from_secs(6);
+
+/// What reads one server again and again (0.4.13): the same client, so that
+/// a page's calls share a connection and a later reading resumes the TLS
+/// session, which costs the server a third of a new one, through a relay
+/// (one request per connection) too. Never for what starts or changes
+/// something: that goes on a connection of its own, as ever.
+struct Reader {
+    url: String,
+    fingerprint: String,
+    client: reqwest::Client,
+    seen: Arc<Mutex<Option<String>>>,
+}
+
+/// A client, and where it notes the certificate a server showed.
+type Asking = (reqwest::Client, Arc<Mutex<Option<String>>>);
+
 /// Straight to the server: no proxy from the environment, no redirect.
 fn client(
     url: &str,
     fingerprint: &str,
     seen: Arc<Mutex<Option<String>>>,
 ) -> Result<reqwest::Client, String> {
+    client_builder(url, fingerprint, seen)?
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn client_builder(
+    url: &str,
+    fingerprint: &str,
+    seen: Arc<Mutex<Option<String>>>,
+) -> Result<reqwest::ClientBuilder, String> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -626,7 +657,7 @@ fn client(
             .with_no_client_auth();
         builder = builder.use_preconfigured_tls(config);
     }
-    builder.build().map_err(|e| e.to_string())
+    Ok(builder)
 }
 
 /// Where GitHub sends `upgrade::LATEST_URL`. Not through `client`, whose
@@ -818,10 +849,13 @@ struct Before {
     ended_at: Option<i64>,
 }
 
-async fn read(server: &Server, diagnose: bool, before: Before, now: i64) -> Result<Answer, Fail> {
-    let seen = Arc::new(Mutex::new(None));
-    let client = client(&server.url, &server.fingerprint, seen.clone())
-        .map_err(|e| Fail::Keep(UNREACHABLE, e))?;
+async fn read(
+    (client, seen): Asking,
+    server: &Server,
+    diagnose: bool,
+    before: Before,
+    now: i64,
+) -> Result<Answer, Fail> {
     let json = |bytes: Vec<u8>, path: &str| {
         serde_json::from_slice::<Value>(&bytes)
             .map_err(|e| Fail::Keep(SERVER_ERROR, format!("{path}: not JSON: {e}")))
@@ -1085,6 +1119,8 @@ pub struct Monitor {
     // Lock order: `book`, then `seen`.
     book: Mutex<Book>,
     seen: Mutex<HashMap<String, Seen>>,
+    /// What reads each server, by name. Dropped when a reading fails.
+    readers: Mutex<HashMap<String, Reader>>,
     /// The last `GET /pcs` of each relay, by name.
     relays_seen: Mutex<HashMap<String, RelaySeen>>,
     wake: tokio::sync::Notify,
@@ -1155,6 +1191,7 @@ impl Monitor {
             dir: dir.to_path_buf(),
             book: Mutex::new(copies::open_book(dir)?),
             seen: Mutex::new(HashMap::new()),
+            readers: Mutex::new(HashMap::new()),
             relays_seen: Mutex::new(HashMap::new()),
             wake: tokio::sync::Notify::new(),
             log,
@@ -1211,17 +1248,23 @@ impl Monitor {
         let relays: Vec<RelayServer> = self.book.lock().expect("book").relays.clone();
         let server_reads = futures_util::stream::iter(servers.into_iter().zip(plan))
             .map(|(server, (due, before))| async move {
-                let result = tokio::time::timeout(
-                    Duration::from_secs(POLL_SECS),
-                    read(&server, due, before, started),
-                )
-                .await
-                .unwrap_or_else(|_| {
-                    Err(Fail::Keep(
-                        UNREACHABLE,
-                        "server read exceeded its time budget".into(),
-                    ))
-                });
+                let result = match self.reader(&server) {
+                    Ok(reader) => tokio::time::timeout(
+                        Duration::from_secs(POLL_SECS),
+                        read(reader, &server, due, before, started),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(Fail::Keep(
+                            UNREACHABLE,
+                            "server read exceeded its time budget".into(),
+                        ))
+                    }),
+                    Err(e) => Err(Fail::Keep(UNREACHABLE, e)),
+                };
+                if result.is_err() {
+                    self.forget_reader(&server.name);
+                }
                 self.apply_server(&server, result, crate::status::now_unix());
             })
             .buffer_unordered(POLL_PARALLEL)
@@ -1623,6 +1666,65 @@ impl Monitor {
         })
     }
 
+    /// What reads this server: the one kept, while its address and its pin
+    /// are the same.
+    fn reader(&self, server: &Server) -> Result<Asking, String> {
+        let mut readers = self.readers.lock().expect("readers");
+        if let Some(kept) = readers
+            .get(&server.name)
+            .filter(|r| r.url == server.url && r.fingerprint == server.fingerprint)
+        {
+            return Ok((kept.client.clone(), kept.seen.clone()));
+        }
+        let seen = Arc::new(Mutex::new(None));
+        let client = client_builder(&server.url, &server.fingerprint, seen.clone())?
+            .pool_idle_timeout(KEPT_IDLE)
+            .pool_max_idle_per_host(2)
+            .build()
+            .map_err(|e| e.to_string())?;
+        readers.insert(
+            server.name.clone(),
+            Reader {
+                url: server.url.clone(),
+                fingerprint: server.fingerprint.clone(),
+                client: client.clone(),
+                seen: seen.clone(),
+            },
+        );
+        Ok((client, seen))
+    }
+
+    /// `send`: a GET by what reads this server, anything else on a
+    /// connection of its own. The outer error is a client that could not
+    /// be made.
+    async fn send_to(
+        &self,
+        server: &Server,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Result<(u16, Option<u64>, Vec<u8>), Fail>, String> {
+        let reads = method == reqwest::Method::GET;
+        let (client, seen) = if reads {
+            self.reader(server)?
+        } else {
+            let seen = Arc::new(Mutex::new(None));
+            let client = client(&server.url, &server.fingerprint, seen.clone())?;
+            (client, seen)
+        };
+        let answer = send(&client, server, method, path, body, &seen).await;
+        if reads && answer.is_err() {
+            self.forget_reader(&server.name);
+        }
+        Ok(answer)
+    }
+
+    /// The next reading starts from nothing: a new connection, a new
+    /// handshake, and the certificate checked again.
+    fn forget_reader(&self, name: &str) {
+        self.readers.lock().expect("readers").remove(name);
+    }
+
     /// One GET to a server, with its token, its pin and the same stop on a
     /// `401` or `403` as the page's calls: the status and the JSON body.
     pub(crate) async fn get_json(&self, name: &str, path: &str) -> Result<(u16, Value), String> {
@@ -1643,9 +1745,7 @@ impl Monitor {
         if self.stopped(&server.name).is_some() {
             return Err("this server is not read until its token is fixed".to_string());
         }
-        let seen = Arc::new(Mutex::new(None));
-        let client = client(&server.url, &server.fingerprint, seen.clone())?;
-        match send(&client, &server, method, path, body.as_ref(), &seen).await {
+        match self.send_to(&server, method, path, body.as_ref()).await? {
             Ok((status, _, body)) => {
                 let code = match status {
                     401 => Some(TOKEN_REJECTED),
@@ -1796,6 +1896,7 @@ impl Monitor {
         let mut seen = self.seen.lock().expect("seen");
         if everything {
             seen.remove(name);
+            self.forget_reader(name);
         } else if let Some(s) = seen.get_mut(name) {
             s.code = None;
             s.detail.clear();
@@ -3167,12 +3268,10 @@ async fn relay_server(
     if let Some(answer) = monitor.stopped(&server.name) {
         return answer;
     }
-    let seen = Arc::new(Mutex::new(None));
-    let client = match client(&server.url, &server.fingerprint, seen.clone()) {
-        Ok(client) => client,
+    let answer = match monitor.send_to(&server, method, path, json.as_ref()).await {
+        Ok(answer) => answer,
         Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
     };
-    let answer = send(&client, &server, method, path, json.as_ref(), &seen).await;
     match answer {
         Ok((status, _, body)) => {
             let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);

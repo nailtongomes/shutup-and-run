@@ -64,6 +64,7 @@ async function check(browser, lang, width) {
     const state = await response.json();
     const health = state.servers.find(x => x.name === 'rpa-server').health;
     health.capacity_admin = true;
+    health.own_use = {service:{memory_bytes:18 * MIB, cpu_cores:0.01, memory_peak_bytes:41 * MIB}, remote:null, screens_open:0, last_screen:null};
     Object.assign(health.machine, {jobs_fit:{min:2, max:2}, memory_reserved_bytes:3 * GIB, memory_for_jobs_bytes:5 * GIB});
     await route.fulfill({json:state});
   });
@@ -101,9 +102,23 @@ async function check(browser, lang, width) {
   assert.match(await fit.innerText(), say(/2 to 4/, /de 2 a 4/));
   await page.locator('#capacity-slots').fill('1');
   assert.match(await fit.innerText(), /: 1$/);
+  // Every way people write a size, and what was understood below it (0.4.13).
+  const job = page.locator('#capacity-job'), jobIs = page.locator('#capacity-job-is');
+  assert.equal(await job.getAttribute('placeholder'), say('e.g. 1.7g', 'ex.: 1,7g'));
+  for (const [text, is] of [['1,7', '1.7 GiB'], ['1.7', '1.7 GiB'], ['1,7g', '1.7 GiB'], ['2g', '2 GiB'], ['2 GB', '2 GiB'], ['512m', '512 MiB']]) {
+    await job.fill(text);
+    assert.equal(await jobIs.innerText(), `= ${say(is, is.replace('.', ','))}`, text);
+  }
+  await job.fill('2048');
+  assert.match(await jobIs.innerText(), say(/^Write 1\.7/, /^Escreva 1,7/));
+  assert.match(await jobIs.getAttribute('class'), /bad/);
+  await job.fill('2,5');
+  // The service's own share, to know what is left (0.4.13).
+  assert.equal(await page.locator('#capacity-own').innerText(), say('This service itself: 18 MiB now, 41 MiB at its most since it started. It is part of what is kept for the machine.',
+    'O próprio serviço: 18 MiB agora, 41 MiB no máximo desde que iniciou. Isso sai do que fica guardado para a máquina.'));
   // What cannot be is said here, and never sent.
   const wrong = page.locator('#capacity-error');
-  for (const [field, value, text] of [['slots', '0', say(/from 1 to 256/, /de 1 a 256/)], ['job', '6', say(/does not fit/, /Não cabe/)], ['job', 'x', say(/does not fit/, /Não cabe/)], ['free', '0', say(/does not fit/, /Não cabe/)]]) {
+  for (const [field, value, text] of [['slots', '0', say(/from 1 to 256/, /de 1 a 256/)], ['job', '6', say(/does not fit/, /Não cabe/)], ['job', 'x', say(/^Write 1/, /^Escreva 1/)], ['free', '0,1', say(/does not fit/, /Não cabe/)]]) {
     const input = page.locator(`#capacity-${field}`), before = await input.inputValue();
     await input.fill(value);
     await input.press('Enter');

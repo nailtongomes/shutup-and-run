@@ -61,3 +61,8 @@ EN/PT desktop/mobile browser regressions aligned with this behavior.
 - **`run` in a callback (0.4.12)** is only for a small script the panel sent (`quick::known_as`): the
   panel's mark comes in `env` as `SCRIPT_MARK`, since an older server refuses a new field, and
   stays in the job's row (`run_mark`), so a callback tried again after a restart has it too.
+- **The service's own memory (0.4.13).** `tests/server/ram.py` runs on Linux and Windows in CI and
+  fails above 100 MiB, the figure [SIZING.md](../SIZING.md#what-to-reserve) tells people to leave.
+  A new way to hold a lot at once (a list, a download, a buffer a job) goes in it as a case; the
+  limit is not raised to pass. A long list is written as its rows come (`Store::ended`), never
+  gathered, and does not read a job's `logs`.

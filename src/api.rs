@@ -8,7 +8,7 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -275,6 +275,9 @@ async fn create_job(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Respo
             )
         }
     };
+    if let Some(message) = bad_size(&value) {
+        return bad_request(&message);
+    }
     if let Some(plan) = value.as_object_mut().and_then(|map| map.remove("repeat")) {
         return create_repeat(&launcher, value, plan).await;
     }
@@ -303,6 +306,29 @@ async fn create_job(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Respo
         }
         Err(err) => refusal(err),
     }
+}
+
+/// The size that cannot be read, by name: "invalid JSON" sent people to look
+/// for a missing comma (0.4.13). And a memory of a few bytes, which is one
+/// written without its unit: with the number as it was written.
+fn bad_size(request: &Value) -> Option<String> {
+    let memory = match &request["memory"] {
+        Value::String(text) => text.trim().replace(',', "."),
+        Value::Number(number) if number.is_u64() => number.to_string(),
+        _ => String::new(),
+    };
+    if memory.parse().is_ok_and(|n: f64| n > 0.0 && n <= 1024.0) {
+        return Some(format!(
+            "memory {memory} has no unit, and is bytes: did you mean \"{memory}g\"?"
+        ));
+    }
+    ["memory", "shm"].into_iter().find_map(|field| {
+        let value = request.get(field).filter(|v| !v.is_null())?;
+        ByteQty::deserialize(value).err()?;
+        Some(format!(
+            "{field} is not a size: write \"2g\", \"1.7g\" or \"512m\", or a whole number of bytes"
+        ))
+    })
 }
 
 fn bad_request(message: &str) -> Response {
@@ -1172,40 +1198,68 @@ fn list_ended(launcher: &Launcher, limit: Option<&str>) -> Response {
             }
         },
     };
-    let rows = match launcher.ended(limit) {
-        Ok(rows) => rows,
-        Err(err) => return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None),
-    };
-    let jobs: Vec<Value> = rows
-        .iter()
-        .map(|row| {
-            let job = &row.job;
-            json!({
-                "id": job.id,
-                "image": job.image,
-                "image_id": job.image_id,
-                "job_key": job.job_key,
-                "concurrency_key": row.concurrency_key,
-                "repeat_id": row.repeat,
-                "label": row.label,
-                "started_at": job.started_at,
-                "ended_at": job.ended_at,
-                "duration_secs": job.duration_secs(),
-                "exit_code": job.exit_code,
-                "reason": job.reason,
-                "oom_killed": job.oom_killed,
-                "cpu_ms": job.cpu_ms,
-                "memory_peak_bytes": job.memory_peak,
-                "network_bytes": job.network_bytes,
-                "disk_bytes": job.disk_bytes,
-            })
-        })
-        .collect();
+    // Written as the rows come: neither the rows nor a tree of values is
+    // held, only the text to send.
+    let mut out = format!(r#"{{"state":"ended","limit":{limit},"jobs":["#).into_bytes();
+    let first = out.len();
+    let listed = launcher.ended(limit, |row| {
+        let job = &row.job;
+        if out.len() > first {
+            out.push(b',');
+        }
+        let line = EndedLine {
+            id: &job.id,
+            image: &job.image,
+            image_id: job.image_id.as_deref(),
+            job_key: job.job_key.as_deref(),
+            concurrency_key: row.concurrency_key.as_deref(),
+            repeat_id: row.repeat.as_deref(),
+            label: row.label.as_deref(),
+            started_at: job.started_at,
+            ended_at: job.ended_at,
+            duration_secs: job.duration_secs(),
+            exit_code: job.exit_code,
+            reason: job.reason.as_deref(),
+            oom_killed: job.oom_killed,
+            cpu_ms: job.cpu_ms,
+            memory_peak_bytes: job.memory_peak,
+            network_bytes: job.network_bytes,
+            disk_bytes: job.disk_bytes,
+        };
+        serde_json::to_writer(&mut out, &line).expect("a line of plain values");
+    });
+    if let Err(err) = listed {
+        return error_body(StatusCode::BAD_GATEWAY, &err.to_string(), None);
+    }
+    out.extend_from_slice(b"]}");
     (
         StatusCode::OK,
-        Json(json!({"state": "ended", "limit": limit, "jobs": jobs})),
+        [(header::CONTENT_TYPE, "application/json")],
+        out,
     )
         .into_response()
+}
+
+/// One job of `GET /v1/jobs?state=ended`.
+#[derive(Serialize)]
+struct EndedLine<'a> {
+    id: &'a str,
+    image: &'a str,
+    image_id: Option<&'a str>,
+    job_key: Option<&'a str>,
+    concurrency_key: Option<&'a str>,
+    repeat_id: Option<&'a str>,
+    label: Option<&'a str>,
+    started_at: i64,
+    ended_at: Option<i64>,
+    duration_secs: Option<i64>,
+    exit_code: Option<i64>,
+    reason: Option<&'a str>,
+    oom_killed: bool,
+    cpu_ms: Option<u64>,
+    memory_peak_bytes: Option<u64>,
+    network_bytes: Option<u64>,
+    disk_bytes: Option<u64>,
 }
 
 async fn set_drain(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Response {

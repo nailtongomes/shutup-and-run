@@ -31,6 +31,21 @@ export function environmentDelta(rows, optional = false) {
   if (!optional && !Object.keys(set).length && !remove.length) throw new Error('no changes');
   return {set, remove};
 }
+// 0.4.13: a size as people write it: 1,7 or 1.7 (GiB), 1,7g, 2 GB, 512m.
+// A bare number of 6 MiB or more is bytes, as a request may have it; one
+// between the two is neither, and is refused. `text` is what a server of any
+// version reads.
+const SIZE_UNITS = {b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3};
+const LEAST_BYTES = 6 * 1024 ** 2;
+export function readSize(raw) {
+  const m = /^(\d+(?:[.,]\d+)?)\s*(?:([kmg])(?:i?b)?|(b))?$/i.exec(String(raw ?? '').trim());
+  if (!m) return null;
+  const number = m[1].replace(',', '.'), unit = (m[2] || m[3] || '').toLowerCase();
+  const n = Number(number);
+  if (unit) return n > 0 ? {bytes: Math.round(n * SIZE_UNITS[unit]), text: number + unit} : null;
+  if (n > 0 && n <= 1024) return {bytes: Math.round(n * SIZE_UNITS.g), text: number + 'g'};
+  return Number.isSafeInteger(n) && n >= LEAST_BYTES ? {bytes: n, text: number} : null;
+}
 // 0.3.8: the rest of the request. A field left as shown is kept; a changed
 // one is sent; an emptied one is removed (null), but the image. The command
 // and the callback are never shown: only an explicit Replace or Remove
@@ -47,9 +62,12 @@ export function requestDelta(current, form) {
       out[field] = null;
       continue;
     }
-    const number = ['timeout_secs', 'cpu'].includes(field) || (['memory', 'shm'].includes(field) && /^\d+$/.test(now));
-    if (number) {
-      const n = Number(now);
+    if (field === 'memory' || field === 'shm') {
+      const size = readSize(now);
+      if (!size) throw new Error(`invalid ${field}`);
+      out[field] = /^\d+$/.test(size.text) ? size.bytes : size.text;
+    } else if (field === 'timeout_secs' || field === 'cpu') {
+      const n = Number(field === 'cpu' ? now.replace(',', '.') : now);
       if (!Number.isFinite(n) || n <= 0 || (field !== 'cpu' && !Number.isInteger(n))) throw new Error(`invalid ${field}`);
       out[field] = n;
     } else out[field] = now;

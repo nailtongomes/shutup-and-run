@@ -2248,3 +2248,34 @@ twice.
 **What it costs.** A `job_key` stays in a file for up to a day, or until the panel next opens. Two
 names more in a script's env. The scripts are fetched from this repository's `main`: who checks
 production runs what is there that day.
+
+## A size as people write it, and a peak with a limit (2026-12-30, 0.4.13)
+
+**Context.** The owner did not know whether a memory is `1.7`, `1,7` or `2g`, and each place took a
+different one: the Capacity screen a bare number of GiB, the request `1.7g`, and `"2"` was 2 bytes,
+taken with a `202` and dead a second later. He also asked how much memory the service may take, to
+know what to leave to it. Measured, the peak was not the jobs: it was the history, whose list read
+two thousand rows whole, each with its log, and built a tree of values from them.
+
+**Decision.**
+
+- **The page reads every form and says what it understood.** `1,7` is GiB, as the number a person
+  has in mind; a bare number of bytes is still taken, since requests hold them; what falls between
+  is refused. The request takes the comma, but a bare number there is still bytes: other systems
+  send it.
+- **Below what a container needs is refused at the door**, with the likely `"2g"`. No request that
+  ran is refused.
+- **The list is written as the rows come from the database**, without the logs. No cache, no page
+  by page: the same answer for less.
+- **A Windows script's output is kept at 256 KiB while it runs**, the size its log is cut to when
+  it ends.
+- **CI measures the peak on both systems and fails above 100 MiB**, the figure the owner is told to
+  leave. A promise nobody measures goes stale: SIZING.md still said 10 MiB.
+- **The panel keeps one client per server for readings.** A server closes an idle connection after
+  10 seconds and the relay after each request, so what is really reused is the TLS session: a third
+  of the server's CPU for a handshake (1.29 ms to 0.45). Pushes and changes keep a connection of
+  their own: a library that sends a request again on a broken one must never have a job to send.
+
+**What it costs.** A `.bat` that needs less than 1 MiB is refused. `max_job_memory` written
+`1,7g` is kept as `1.7g`. A connection stays up to 6 seconds more on a server that is reached with
+no relay.

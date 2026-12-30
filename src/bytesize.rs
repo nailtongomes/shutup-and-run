@@ -1,4 +1,4 @@
-//! Docker-style byte sizes: `512m`, `1g`, `64mb`, or a raw byte count.
+//! Docker-style byte sizes: `512m`, `1.7g`, `1,7g`, `64mb`, or a raw byte count.
 
 use serde::de::{self, Deserializer, Visitor};
 use serde::Deserialize;
@@ -38,7 +38,11 @@ pub fn parse_qty(raw: &str) -> Result<i64, String> {
     if number.is_empty() {
         return Err(format!("invalid size: {raw}"));
     }
-    let value: f64 = number.parse().map_err(|_| format!("invalid size: {raw}"))?;
+    // `1,7g` is 1.7g (0.4.13): the comma is the decimal point of many people.
+    let value: f64 = number
+        .replace(',', ".")
+        .parse()
+        .map_err(|_| format!("invalid size: {raw}"))?;
     if !value.is_finite() || value <= 0.0 {
         return Err("size must be positive".into());
     }
@@ -88,6 +92,13 @@ impl<'de> Deserialize<'de> for ByteQty {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comma_is_a_decimal_point() {
+        assert_eq!(parse_qty("1,7g"), parse_qty("1.7g"));
+        assert_eq!(parse_qty(" 0,5 GB ").unwrap(), 512 * 1024 * 1024);
+        assert!(parse_qty("1.024,5m").is_err() && parse_qty("1,2,3g").is_err());
+    }
 
     #[test]
     fn parses_docker_units() {

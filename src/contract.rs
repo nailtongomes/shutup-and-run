@@ -965,6 +965,9 @@ async fn invalid_job_requests_are_rejected() {
         r#"{{"image":"alpine","command":[{}]}}"#,
         vec![r#""a""#; 33].join(",")
     );
+    let not_a_size =
+        r#"memory is not a size: write "2g", "1.7g" or "512m", or a whole number of bytes"#;
+    let shm_not_a_size = &not_a_size.replace("memory", "shm");
     // (body, the error the runner answers with)
     let cases: Vec<(&str, &str)> = vec![
         (r#"{}"#, "invalid JSON"),
@@ -1005,10 +1008,10 @@ async fn invalid_job_requests_are_rejected() {
         (r#"{"image":"alpine","timeout_secs":1.5}"#, "invalid JSON"),
         (r#"{"image":"alpine","command":"sleep 1"}"#, "invalid JSON"),
         (r#"{"image":"alpine","cpu":"2"}"#, "invalid JSON"),
-        (r#"{"image":"alpine","memory":0}"#, "invalid JSON"),
-        (r#"{"image":"alpine","memory":1.5}"#, "invalid JSON"),
-        (r#"{"image":"alpine","memory":"lots"}"#, "invalid JSON"),
-        (r#"{"image":"alpine","shm":"-1m"}"#, "invalid JSON"),
+        (r#"{"image":"alpine","memory":0}"#, not_a_size),
+        (r#"{"image":"alpine","memory":1.5}"#, not_a_size),
+        (r#"{"image":"alpine","memory":"lots"}"#, not_a_size),
+        (r#"{"image":"alpine","shm":"-1m"}"#, shm_not_a_size),
         (r#"{"image":"alpine","job_key":7}"#, "invalid JSON"),
         (r#"{"image":""}"#, "invalid image name"),
         (r#"{"image":"Alpine"}"#, "invalid image name"),
@@ -1077,6 +1080,24 @@ async fn invalid_job_requests_are_rejected() {
         answer,
         json!({"error": "invalid JSON", "reason": "bad_request"})
     );
+
+    // Valid by the schema, and too little to start anything (0.4.13).
+    for (memory, meant) in [
+        (r#""2""#, r#"did you mean "2g"?"#),
+        ("2", r#"did you mean "2g"?"#),
+        (r#""1,7""#, r#"did you mean "1.7g"?"#),
+        // 6 MiB, Docker's least; 1 MiB on a Windows server.
+        (r#""512k""#, "MiB a job needs. A size"),
+    ] {
+        let body = format!(r#"{{"image":"alpine","memory":{memory}}}"#);
+        assert!(request.is_valid(&parse(&body, &body)), "{body}");
+        let (status, answer) = push(&m.app, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            answer["error"].as_str().unwrap().contains(meant),
+            "{answer}"
+        );
+    }
 
     // Valid by the schema, refused by this machine: limits that are its config.
     let above = r#"{"image":"alpine","timeout_secs":3601}"#;

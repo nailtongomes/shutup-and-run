@@ -134,22 +134,22 @@
     },
     "max_job_cpus": {
       "type": "string",
-      "pattern": "^[0-9]+(\\.[0-9]+)?$",
+      "pattern": "^[0-9]+([.,][0-9]+)?$",
       "description": "The most CPU one job may ask for, and what a job that asks for none gets, as `docker run --cpus` counts: \"1\", \"0.5\". From 0.01 to 128. A job that asks for more is refused. A string, so it reads the same in the CLI and the file."
     },
     "max_job_memory": {
       "type": "string",
-      "pattern": "^(0|[0-9]+(\\.[0-9]+)?\\s*([kKmMgG]([iI]?[bB])?|[bB])?)$",
-      "description": "The same for memory: \"2g\", \"512m\". At least 6m. The container gets no swap beyond it."
+      "pattern": "^(0|[0-9]+([.,][0-9]+)?\\s*([kKmMgG]([iI]?[bB])?|[bB])?)$",
+      "description": "The same for memory: \"2g\", \"1.7g\", \"512m\". At least 6m. The container gets no swap beyond it."
     },
     "min_free_memory": {
       "type": "string",
-      "pattern": "^(0|[0-9]+(\\.[0-9]+)?\\s*([kKmMgG]([iI]?[bB])?|[bB])?)$",
+      "pattern": "^(0|[0-9]+([.,][0-9]+)?\\s*([kKmMgG]([iI]?[bB])?|[bB])?)$",
       "description": "No new job starts while less memory than this is available (MemAvailable where the service runs; on Windows that is the WSL2 VM, not the PC). \"0\" turns the check off."
     },
     "min_free_disk": {
       "type": "string",
-      "pattern": "^(0|[0-9]+(\\.[0-9]+)?\\s*([kKmMgG]([iI]?[bB])?|[bB])?)$",
+      "pattern": "^(0|[0-9]+([.,][0-9]+)?\\s*([kKmMgG]([iI]?[bB])?|[bB])?)$",
       "description": "No new job starts while the disk Docker writes to has less than this free. \"0\" turns the check off."
     },
     "max_starting": {
@@ -167,7 +167,7 @@
     },
     "default_job_shm": {
       "type": "string",
-      "pattern": "^(0|[0-9]+(\\.[0-9]+)?\\s*([kKmMgG]([iI]?[bB])?|[bB])?)$",
+      "pattern": "^(0|[0-9]+([.,][0-9]+)?\\s*([kKmMgG]([iI]?[bB])?|[bB])?)$",
       "description": "Size of /dev/shm of a job whose request names no shm. \"0\": Docker's 64 MiB. Default: 1g under the server profile, otherwise Docker's."
     },
     "pull_policy": {
