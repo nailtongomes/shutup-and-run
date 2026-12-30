@@ -2279,3 +2279,36 @@ two thousand rows whole, each with its log, and built a tree of values from them
 **What it costs.** A `.bat` that needs less than 1 MiB is refused. `max_job_memory` written
 `1,7g` is kept as `1.7g`. A connection stays up to 6 seconds more on a server that is reached with
 no relay.
+
+## A repeat goes to another server (2026-12-30, 0.4.14)
+
+**Context.** The owner has servers with something the others lack, such as a residential address,
+and wanted to take a repeat there, to stay or to try. By hand it is five steps with a password in
+the middle, and the likely mistake is the worst one: the same robot running in two places.
+
+**Decision.**
+
+- **The copy is made first, and paused.** What refuses it (the allowlist, the image, the memory, a
+  name already there) says so before anything changes here. The order is: copy paused, this one
+  paused, its run ended, copy resumed, this one removed. Between any two steps at most one is on.
+- **The monitor does it, not the servers.** Servers do not know each other and hold no token of
+  another. This is not coordination between machines in the runner: it is a person's clicks, done in
+  order, kept in `moves.json` so a restart goes on. The page asks a server only what the API has.
+- **`paused` at the top of a push, not inside `repeat`.** An older server refuses an unknown field,
+  so a copy is never started by one that did not understand. `repeat` is the plan, and is stored.
+- **A route that gives the whole request.** The environment could already be read with the token
+  (0.3.11); the command and the callback could not, and a copy without them is another job. It is
+  its own route, `no-store`, and the monitor never sends it to the page nor writes it.
+- **An answer that did not come is asked for, never guessed.** Each step first reads how things are.
+  What a person changed meanwhile wins: resumed, edited or removed by hand, the move is undone and
+  says why.
+- **A test has no time limit.** It waits for the person. What ends a trial is a decision, and a
+  clock would take it at night.
+- **Not for an agent's key**, and one at a time. An agent may pause and resume; it is refused to
+  resume a repeat that is being moved or tested.
+- **The cards have one order, by system and name.** They were sorted by state, so a card moved
+  when its server got busy: the person's memory of where things are is worth more. What needs
+  attention has its own figure at the top.
+
+**What it costs.** Three requests more to the code of a server. A monitor on a PC that is turned off
+halfway leaves the repeat paused in both until it is back. The history does not follow.

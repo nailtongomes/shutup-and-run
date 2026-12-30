@@ -104,6 +104,9 @@ const LOCAL_EXAMPLE: (&str, &str) = example!("job-request.local-script.json");
 const REPEAT_EXAMPLE: (&str, &str) = example!("job-request.repeat.json");
 /// A job a server starts at set times (0.3.1).
 const CRON_EXAMPLE: (&str, &str) = example!("job-request.cron.json");
+/// A repeat made paused, and one read whole to be made elsewhere (0.4.14).
+const PAUSED_EXAMPLE: (&str, &str) = example!("job-request.paused.json");
+const WHOLE_EXAMPLE: (&str, &str) = example!("repeat-request.json");
 const POLL_ANSWER_EXAMPLES: &[(&str, &str)] = &[
     example!("poll-response.task.json"),
     example!("poll-response.bare-task.json"),
@@ -547,6 +550,81 @@ async fn a_server_schedules_the_example_as_documented() {
     let (status, refused) = push(&m.app, &bad.to_string()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert!(refused["error"].as_str().unwrap().contains("five fields"));
+}
+
+// 1b2. A repeat made paused starts nothing, and is read whole as the push
+// that would make it again (0.4.14); one with no repeat is refused.
+#[tokio::test]
+async fn a_repeat_is_made_paused_and_read_whole_as_documented() {
+    let request = schema("job-request.schema.json");
+    let whole = schema("job-result.schema.json#/$defs/repeat-request");
+    let example = parse(WHOLE_EXAMPLE.1, WHOLE_EXAMPLE.0);
+    assert_valid(&whole, &example, WHOLE_EXAMPLE.0);
+    assert_valid(&request, &example["request"], "its request");
+    let (name, text) = PAUSED_EXAMPLE;
+    let body = parse(text, name);
+    assert_valid(&request, &body, name);
+    let m = machine(
+        2,
+        "pull_policy = \"missing\"",
+        &[
+            ("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server"),
+            ("SHUTUP_AND_RUN_MAX_JOB_MEMORY", "1g"),
+            ("SHUTUP_AND_RUN_MIN_FREE_MEMORY", "0"),
+            ("SHUTUP_AND_RUN_MIN_FREE_DISK", "0"),
+        ],
+    );
+    let get = |path: String| {
+        let app = m.app.clone();
+        async move { call(&app, "GET", &path, Some(TOKEN), Vec::new()).await }
+    };
+    for (key, plan) in [
+        ("cron", json!({"cron": "0 22 * * 1-5"})),
+        ("wait", json!({"after_secs": 120})),
+        ("wait-2", json!({"after_secs": 120})),
+    ] {
+        let mut one = body.clone();
+        one["job_key"] = json!(key);
+        one["repeat"] = plan;
+        let (status, made) = push(&m.app, &one.to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        let view = schema("job-result.schema.json#/$defs/repeat");
+        assert_valid(&view, &made, key);
+        assert_eq!(
+            (&made["state"], &made["runs"]),
+            (&json!("paused"), &json!(0))
+        );
+        let path = format!("/v1/repeats/{}/request", made["id"].as_str().unwrap());
+        let (status, read) = get(path).await;
+        assert_eq!(status, StatusCode::OK, "{read}");
+        assert_valid(&whole, &read, "GET /v1/repeats/{id}/request");
+        assert_eq!(
+            (&read["paused"], &read["paused_until"]),
+            (&json!(true), &Value::Null)
+        );
+        // The push that made it, less the pause.
+        one.as_object_mut().unwrap().remove("paused");
+        assert_eq!(read["request"], one);
+    }
+    let (_, running) = get("/v1/jobs?state=running".into()).await;
+    assert_eq!(running["jobs"], json!([]), "nothing started");
+    let (status, _) = get("/v1/repeats/unknown/request".into()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // The limit of one with a wait per slot holds for a paused one too.
+    let mut third = body.clone();
+    third["job_key"] = json!("wait-3");
+    third["repeat"] = json!({"after_secs": 120});
+    let (status, refused) = push(&m.app, &third.to_string()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "REPEATS_FULL");
+    for bad in [
+        json!({"image": "alpine", "paused": true}),
+        json!({"image": "alpine", "paused": "yes", "repeat": {"after_secs": 60}}),
+    ] {
+        assert!(!request.is_valid(&bad), "{bad}");
+        let (status, _) = push(&m.app, &bad.to_string()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
 }
 
 // 1c. A server's diagnostics of its host answer as documented; a machine

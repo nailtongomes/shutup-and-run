@@ -178,7 +178,17 @@ impl Web {
         names
             .into_iter()
             .filter_map(|name| {
-                let reading = self.monitor.last_reading(&name)?;
+                let mut reading = self.monitor.last_reading(&name)?;
+                // A repeat that moves is on two servers for a while (0.4.14):
+                // the paused one is not a second robot of the client's.
+                let held = reading.repeats.as_mut().filter(|_| share.by_name());
+                if let Some(rows) = held.and_then(|r| r["repeats"].as_array_mut()) {
+                    rows.retain(|r| {
+                        !self
+                            .monitor
+                            .move_hides(&name, r["id"].as_str().unwrap_or_default())
+                    });
+                }
                 Some((name, reading))
             })
             .collect()

@@ -361,6 +361,21 @@ A server's jobs pushed with `repeat` come back by themselves after each run ([SE
 
 **Reuse**, on a running or ended job and on a repeat, puts back in the push form the request it was pushed with from this monitor, as written: `{{kv.NAME}}`, `{i}` and `{run}` unfilled. The last 100 bursts are kept in `pushed.json`, next to `monitor.json` (mode 600, out of the snapshot; a value of the store stays its name, but what was typed in the form as it is, a password included, is kept as typed: put a secret in Values); a server removed takes its bursts with it. For a job pushed by another caller it fills what the server's lists show (image, `concurrency_key`, `repeat`) and says that env and command are yours to write. The **Runs** column counts today's runs (0.3.0, `runs_today`), back to 0 at midnight on the server's clock. Neither goes in the analysis link, which only counts the repeats (`repeats`, `repeats_waiting` in a server's health).
 
+### Move a repeat to another server (0.4.14)
+
+For a server with a residential address, or a better place to test. **Move**, on the repeat's row, lists your other servers with their labels, and says why one cannot take it: an older release, another system, the same name there, no room for one more repeat.
+
+- **Test it there:** the repeat here stays paused and its copy runs there. At the top of the page, choose **Back to** (the copy is removed, this one goes on) or **Keep it on** (this one is removed).
+- **Move it for good:** the one here is removed once the other server has it.
+- **It never runs in both.** The other server is asked first and keeps the copy paused: refused there, nothing changes here. Then this one is paused, its run ends (or is cancelled, if you say so), and only then the copy is resumed. The worst that a lost connection does is leave both paused, and the page says so and asks again until it knows.
+- **What goes:** the request whole (image, command, environment, memory, callback), its times and its client. A repeat you had paused stays paused there. One with a wait starts as soon as there is a slot; one with set times, at its next time.
+- **What stays:** the history, the logs and the files it made. If n8n or another system creates the repeat, change the server there too, or it is made again on the old one. A client's link by name follows it, and shows it once; a link of one server does not.
+- **Linux and Windows do not swap:** an image runs on Linux, a script on Windows. The light image of [small scripts](#small-scripts-on-whichever-server-has-room-0410) goes to either.
+- **Its secrets are not shown.** The monitor carries the request from one server to the other in memory: it is not on the page, in a file nor in the access log. `moves.json`, next to `monitor.json`, keeps only which repeat goes where, so a restart goes on from there.
+- **The page may be closed.** On your PC, the monitor must be running for the move to go on.
+- **Resuming one that is on elsewhere** is warned about, on this page and under **Automations**.
+- The monitor and both servers need `0.4.14`.
+
 ### Undoing a mistake (0.4.7)
 
 - **A copy before each loss.** Before a change that removes a server, a Value, a template or a relay, or writes over one, the monitor saves its list as it was in `copies/`, next to `monitor.json`. It also saves one a day, when the list changed. If the copy cannot be written, the change is not made.

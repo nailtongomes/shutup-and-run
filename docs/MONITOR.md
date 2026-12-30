@@ -16,10 +16,11 @@ shutup-and-run monitor off
 
 | To | Use |
 | --- | --- |
-| See every server at once | No server chosen: what runs on all of them, and what failed in the last hour. A figure at the top filters the servers. |
+| See every server at once | The cards keep their place: Linux first, then Windows, by name (0.4.14). No server chosen: what runs on all of them, and what failed in the last hour. A figure at the top filters the servers. |
 | Send a job, or many | **Push job** on a server's card. A template keeps a request for next time; **Reuse** brings back the one a job was pushed with. |
 | Keep a job coming back | **+ Repeat** (after each run) or **+ Schedule (cron)** (at set times) in the push form. |
 | Change a repeat | **Edit** (0.4.8, one button): times and client, or image, command, limits and environment, at its next run or now, without stopping it. **Pause**, beside it, holds it for an hour, four, until tomorrow or until you resume. |
+| Move a repeat to another server | **Move**, on its row (0.4.14): test it there and choose later which one stays, or move it for good. [How it goes](MONITOR-WEB.md#move-a-repeat-to-another-server-0414). |
 | Pause a server | **Pause server**, for 1 hour, 4 hours, until tomorrow or until someone resumes (0.4.8). With an end, it resumes by itself. |
 | Fit more jobs on a server, or give them more memory | **Server administration**, **Capacity** (0.4.9): what each task used in 7 days, how many fit at once, and a suggestion to apply, change by hand (`1.7`, `1,7g`, `512m`: the page says what it understood, 0.4.13) or undo. No restart. |
 | Find how to do something | **How to** (0.4.10), at the top: what people do most, with snippets to copy and the page of each. |

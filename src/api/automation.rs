@@ -57,6 +57,38 @@ pub(super) async fn inspect(State(l): State<Arc<Launcher>>, Path(id): Path<Strin
     ([(header::CACHE_CONTROL,"no-store")],Json(json!({"id":id,"revision":row.env_revision,"definition":definition,"history":history,"paused":row.paused_until>l.now(),"paused_until":(row.paused_until>l.now() && row.paused_until<NOT_DUE).then_some(row.paused_until),"needs_command":!request["command"].is_null(),"needs_callback":!request["callback_url"].is_null()}))).into_response()
 }
 
+/// `GET /v1/repeats/{id}/request` (0.4.14): the repeat as a push would make
+/// it again, its env, command and callback included, for whoever moves it to
+/// another server. Secrets are in it: no other answer has them together, and
+/// nothing here logs it.
+pub(super) async fn whole(State(l): State<Arc<Launcher>>, Path(id): Path<String>) -> Response {
+    let row = match l.store().repeat(&id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return error_body(StatusCode::NOT_FOUND, "no such repeat", None),
+        Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+    };
+    let (Ok(mut request), Ok(plan)) = (
+        serde_json::from_str::<Value>(&row.request),
+        serde_json::from_str::<Value>(&row.plan),
+    ) else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    request["repeat"] = plan;
+    if let Some(key) = &row.job_key {
+        request["job_key"] = json!(key);
+    }
+    let paused = row.paused_until > l.now();
+    let until = (paused && row.paused_until < NOT_DUE).then_some(row.paused_until);
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(
+            json!({"id": id, "revision": row.env_revision, "paused": paused,
+            "paused_until": until, "request": request}),
+        ),
+    )
+        .into_response()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Edit {

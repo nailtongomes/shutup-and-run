@@ -136,6 +136,22 @@
   "snippet": "\"repeat\": {\"after_secs\": 300}\n\"repeat\": {\"cron\": \"0 23 * * *\"}"
  },
  {
+  "id": "move-repeat",
+  "title": {
+   "en": "Move a robot to another server, or test it there",
+   "pt": "Mover um robô para outro servidor, ou testar lá"
+  },
+  "what": {
+   "en": "Move, on the repeat's row. In a test the one here stays paused, and you choose later which one stays. It never runs in both.",
+   "pt": "Mover, na linha da repetição. No teste a daqui fica pausada, e você decide depois qual fica. Nunca roda nos dois."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#move-a-repeat-to-another-server-0414",
+   "pt": "docs/runbooks/mover-repeticao.md"
+  },
+  "words": "move mover migrar transferir servidor server test testar residencial residential ip"
+ },
+ {
   "id": "failed",
   "title": {
    "en": "A robot failed or is stuck",

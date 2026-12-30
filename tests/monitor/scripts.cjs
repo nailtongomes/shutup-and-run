@@ -146,8 +146,9 @@ async function check(browser, lang, width) {
   assert.equal(pushes.length, 0, 'nothing before the confirmation');
   await ask.locator('button[type=submit]').click();
   const row = dialog.locator('#scripts-results tr');
-  await row.nth(0).filter({ hasText: 'last <b>line</b>' }).waitFor();
-  assert.match(await row.nth(0).textContent(), /3 — last/);
+  const own = row.filter({ hasNot: page.getByText('office-box', { exact: true }) });
+  await own.filter({ hasText: 'last <b>line</b>' }).waitFor();
+  assert.match(await own.textContent(), /3 — last/);
   const texts = (await row.allTextContents()).join(' ');
   assert.match(texts, /not in that server|não está na pasta/);
   assert.deepEqual(pushes.map(p => p.name).sort(), ['office-box', 'rpa-server']);
@@ -185,6 +186,7 @@ async function check(browser, lang, width) {
   // More options: the whole request, in the push form.
   await dialog.locator('#scripts-full').click();
   assert.equal(await dialog.evaluate(el => el.open), false);
+  assert.match(await page.locator('#server-heading').textContent(), /RPA/, 'on the server it was opened on');
   assert.deepEqual(JSON.parse(await page.locator('#push-request').inputValue()).command, ['--day', 'two words', 'say "hi"', 'C:\\a']);
 
   await page.locator('[data-scripts]').click();
@@ -206,6 +208,7 @@ async function check(browser, lang, width) {
   await Promise.all([page.waitForResponse('**/api/rollout'), ask.locator('button[type=submit]').click()]);
   assert.deepEqual(restart, { names: ['rpa-server'], restart: true });
   assert.deepEqual(errors, []);
+  await page.unrouteAll({behavior:'ignoreErrors'});
   await context.close();
 }
 

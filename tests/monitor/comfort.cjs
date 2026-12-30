@@ -141,6 +141,7 @@ async function check(browser, lang, width, sink) {
   await shot('access');
   assert.deepEqual(errors, []);
   sink.got.length = 0;
+  await page.unrouteAll({behavior:'ignoreErrors'});
   await context.close();
 }
 

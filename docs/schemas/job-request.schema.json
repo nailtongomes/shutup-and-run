@@ -212,6 +212,10 @@
           }
         }
       }
+    },
+    "paused": {
+      "description": "0.4.14. With `repeat`, on a server only: true keeps it paused, with no run, until it is resumed (`POST /v1/repeats/{id}/manage`). An older server refuses the field, so it never starts there by mistake.",
+      "type": "boolean"
     }
   },
   "$defs": {
@@ -235,6 +239,9 @@
   },
   "dependentRequired": {
     "metadata": [
+      "repeat"
+    ],
+    "paused": [
       "repeat"
     ]
   }

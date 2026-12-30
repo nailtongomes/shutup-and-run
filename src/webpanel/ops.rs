@@ -314,6 +314,10 @@ impl Web {
         }
         let (server, repeat) = self.one_repeat(rights, &a.repeat, a.server.as_deref())?;
         let id = repeat["id"].as_str().unwrap_or_default().to_string();
+        // Resumed here while it runs there, it would run in both (0.4.14).
+        if !hold && self.monitor.move_holds(&server, &id) {
+            return Err("it is being moved to another server, or tested there: a person decides on the panel. Nothing was done".into());
+        }
         let path = format!("/v1/repeats/{id}/manage");
         let silent = "the server does not answer now: nothing was done";
         let (status, seen) = self
