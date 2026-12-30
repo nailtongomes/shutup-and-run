@@ -3467,3 +3467,59 @@ async fn a_file_of_a_server_passes_through_and_a_refusal_says_the_next_step() {
     );
     assert!(refused["hint"].is_string(), "{refused}");
 }
+
+/// 0.4.13: readings of a server share a connection, and what changes
+/// something never goes on it.
+#[tokio::test]
+async fn readings_share_a_connection_and_a_change_has_its_own() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = connections.clone();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 4096];
+                while tcp.read(&mut buffer).await.is_ok_and(|n| n > 0) {
+                    let cut = buffer.starts_with(b"GET /cut ");
+                    if cut
+                        || tcp
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                            .await
+                            .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let dir = temp_dir("kept");
+    let monitor = Monitor::open(&dir, None).unwrap();
+    let made = || connections.load(Ordering::SeqCst);
+    let one = Server {
+        fingerprint: String::new(),
+        ..server("vm1", &url, TOKEN)
+    };
+    let ask = |method: reqwest::Method, path: &'static str| {
+        let (monitor, one) = (&monitor, &one);
+        async move { monitor.send_to(one, method, path, None).await.unwrap() }
+    };
+    for _ in 0..3 {
+        assert!(ask(reqwest::Method::GET, "/health").await.is_ok());
+    }
+    assert_eq!(made(), 1);
+    assert!(ask(reqwest::Method::POST, "/v1/drain").await.is_ok());
+    assert!(ask(reqwest::Method::DELETE, "/v1/jobs/x").await.is_ok());
+    assert_eq!(made(), 3);
+    assert!(ask(reqwest::Method::GET, "/health").await.is_ok());
+    assert_eq!(made(), 3);
+    // One that failed is not tried on the same connection again, and
+    // another address is another server.
+    assert!(ask(reqwest::Method::GET, "/cut").await.is_err());
+    assert!(monitor.readers.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

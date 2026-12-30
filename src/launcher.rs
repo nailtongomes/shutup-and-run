@@ -1725,8 +1725,12 @@ impl Launcher {
     }
 
     /// The jobs that ended last, newest first, at most `limit`.
-    pub fn ended(&self, limit: usize) -> Result<Vec<crate::store::Unfinished>, LaunchError> {
-        self.store.ended(limit).map_err(store_err)
+    pub fn ended(
+        &self,
+        limit: usize,
+        each: impl FnMut(&crate::store::Unfinished),
+    ) -> Result<(), LaunchError> {
+        self.store.ended(limit, each).map_err(store_err)
     }
 
     /// The lines `/metrics` adds to `metrics_text`: refusals by reason since
@@ -3383,7 +3387,28 @@ fn limit_cpu(requested: Option<f64>, max: Option<f64>) -> Result<Option<i64>, La
     requested.or(max).map(nano_cpus).transpose()
 }
 
+/// Below this no job starts: Docker's own least, and on a Windows server
+/// less than any program there needs (a small `.bat` may do with little).
+const LEAST_MEMORY: i64 = if cfg!(windows) {
+    1 << 20
+} else {
+    crate::config::MIN_JOB_MEMORY as i64
+};
+
 fn limit_memory(requested: Option<i64>, max: Option<u64>) -> Result<Option<i64>, LaunchError> {
+    // "2" is 2 bytes: accepted until 0.4.12, and the job then ended as
+    // `start_failed`.
+    if let Some(bytes) = requested.filter(|bytes| *bytes < LEAST_MEMORY) {
+        let meant = if (2..=1024).contains(&bytes) {
+            format!(": did you mean \"{bytes}g\"?")
+        } else {
+            String::from(".")
+        };
+        return Err(LaunchError::BadRequest(format!(
+            "memory of {bytes} bytes is below the {} MiB a job needs{meant} A size needs its unit, as in \"2g\", \"1.7g\" or \"512m\"",
+            LEAST_MEMORY >> 20
+        )));
+    }
     if let (Some(bytes), Some(max)) = (requested, max) {
         if bytes as u64 > max {
             return Err(LaunchError::BadRequest(format!(

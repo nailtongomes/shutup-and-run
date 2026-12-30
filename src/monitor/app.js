@@ -1,4 +1,4 @@
-import { environmentDelta, editOutcome, requestDelta, rowMode, shownValue, SHOWN_FIELDS } from "/ui/repeat-env.js";
+import { environmentDelta, editOutcome, readSize, requestDelta, rowMode, shownValue, SHOWN_FIELDS } from "/ui/repeat-env.js";
 // shutup-and-run monitor: the page. It talks only to this process
 // (/api/...), which talks to the servers. No library, nothing from outside.
 import { $, LANG, ask, bytes, clock, dismiss, esc, every, fmt, iso, notify, onUnauthorized, openDialog, pauseFor, pauseSecs, request, span, stamp, store, texts, when } from "/ui/core.js";
@@ -3407,6 +3407,27 @@ for (const what of ["command", "callback"]) {
   $(`repeat-req-${what}`).setAttribute("aria-label", T.repeat_env_value);
   $(`repeat-req-${what}-mode`).addEventListener("change", () => { $(`repeat-req-${what}`).disabled = $(`repeat-req-${what}-mode`).value !== "set"; });
 }
+// 0.4.13: under a field, what was understood of it, before it is saved.
+const sizeSaid = (n) => fmt(T.size_is, `${(n >= GIB ? n / GIB : n / 1024 ** 2).toLocaleString(LANG === "pt" ? "pt-BR" : "en-US", { maximumFractionDigits: 2, useGrouping: false })} ${n >= GIB ? "GiB" : "MiB"}`);
+function sayField(field, text, bad) {
+  const at = $(`repeat-req-${field}-is`);
+  at.textContent = text;
+  at.classList.toggle("bad", !!bad);
+}
+function requestSaid() {
+  for (const field of ["memory", "shm"]) {
+    const text = $(`repeat-req-${field}`).value.trim(), size = readSize(text);
+    // What the server already holds is shown as it is, whatever it is.
+    const kept = text === String(repeatEditor?.request?.[field] ?? "");
+    sayField(field, size ? sizeSaid(size.bytes) : text && !kept ? T.size_bad : "", !size && !kept);
+  }
+  const secs = $("repeat-req-timeout_secs").value.trim();
+  sayField("timeout_secs", /^[1-9]\d*$/.test(secs) ? fmt(T.size_is, span(Number(secs))) : "");
+}
+for (const [field, text] of [["memory", "size_example"], ["shm", "size_example_shm"], ["cpu", "cpu_example"], ["timeout_secs", "secs_example"]]) {
+  $(`repeat-req-${field}`).placeholder = T[text];
+}
+for (const field of ["memory", "shm", "timeout_secs"]) $(`repeat-req-${field}`).addEventListener("input", requestSaid);
 function fillRequest(e, request) {
   e.request = request || null;
   $("repeat-req").hidden = $("repeat-apply").hidden = !request;
@@ -3416,6 +3437,7 @@ function fillRequest(e, request) {
   $("repeat-req-command-now").textContent = request.command_args ? fmt(T.repeat_req_args, request.command_args) : T.repeat_req_none;
   $("repeat-req-callback-now").textContent = request.callback ? T.repeat_req_set : T.repeat_req_none;
   document.querySelector("[name=repeat-apply][value=next]").checked = true;
+  requestSaid();
 }
 function requestForm() {
   const form = { command_mode: $("repeat-req-command-mode").value, command: $("repeat-req-command").value,
@@ -3482,6 +3504,8 @@ $("repeat-env-save").addEventListener("click",async()=>{
   const e=repeatEditor;
   if (!e || e.busy || e.pending || !e.binding) return;
   let delta, request = {};
+  const size = e.request && ["memory", "shm"].find((field) => $(`repeat-req-${field}-is`).classList.contains("bad"));
+  if (size) { note("repeat-env-note", T.size_bad, "bad"); $(`repeat-req-${size}`).focus(); return; }
   try {
     if (e.request) request = requestDelta(e.request, requestForm());
     delta = environmentDelta(repeatRows(), Object.keys(request).length > 0);
@@ -3797,7 +3821,7 @@ function capacityChanges(from, to) {
   return [
     from.slots !== to.slots && `${T.capacity_slots}: ${from.slots} → ${to.slots}`,
     to.job != null && from.job !== to.job && `${T.per_job}: ${bytes(from.job)} → ${bytes(to.job)}`,
-    to.free != null && from.free !== to.free && `${T.capacity_free.replace(" (GiB)", "")}: ${bytes(from.free)} → ${bytes(to.free)}`,
+    to.free != null && from.free !== to.free && `${T.capacity_free}: ${bytes(from.free)} → ${bytes(to.free)}`,
   ].filter(Boolean);
 }
 const changeBefore = (c) => ({ slots: c.previous, job: c.previous_max_job_memory_bytes, free: c.previous_min_free_memory_bytes });
@@ -3826,11 +3850,12 @@ function capacityView(server, answer, changes, message) {
   const memory = c.memory_total_bytes != null && c.max_job_memory_bytes != null;
   const said = memory ? answer.suggestion : null;
   const week = answer.worker?.week;
+  const own = server.health?.own_use?.service;
   const from = (value, config, text = String) => value === config ? T.capacity_from_config : fmt(T.capacity_from_panel, text(config));
   const fields = [
     { key: "slots", label: T.capacity_slots, value: String(now.slots), said: said && String(said.max_slots), from: from(now.slots, c.configured_max_slots) },
-    memory && { key: "job", label: T.capacity_job, value: inGib(now.job), said: said && inGib(said.max_job_memory_bytes), from: from(now.job, c.configured_max_job_memory_bytes, bytes) },
-    memory && { key: "free", label: T.capacity_free, value: inGib(now.free), said: said && inGib(said.min_free_memory_bytes), from: from(now.free, c.configured_min_free_memory_bytes, bytes),
+    memory && { key: "job", label: T.capacity_job, value: inGib(now.job), unit: " GiB", said: said && inGib(said.max_job_memory_bytes), from: from(now.job, c.configured_max_job_memory_bytes, bytes) },
+    memory && { key: "free", label: T.capacity_free, value: inGib(now.free), unit: " GiB", said: said && inGib(said.min_free_memory_bytes), from: from(now.free, c.configured_min_free_memory_bytes, bytes),
       note: now.free === c.default_min_free_memory_bytes ? "" : fmt(T.capacity_default, bytes(c.default_min_free_memory_bytes)) },
   ].filter(Boolean);
   const box = document.createElement("div");
@@ -3838,12 +3863,13 @@ function capacityView(server, answer, changes, message) {
   box.innerHTML = `<h3>${esc(T.capacity)}${memory ? ` <span class="muted small">${esc(fmt(T.capacity_of, bytes(c.memory_total_bytes), fmt(T.cpus, answer.checks.cpus ?? "–")))}</span>` : ""}</h3>
     ${message ? `<p class="small ok" id="capacity-note">${esc(message)}</p>` : ""}
     ${week ? `<p class="small">${esc(fmt(T.capacity_week, week.slots_peak ?? "–", now.slots, week.memory_refusals, week.oom_killed, bytes(week.memory_min_bytes)))}</p>` : ""}
+    ${own?.memory_peak_bytes ? `<p class="small" id="capacity-own">${esc(fmt(T.capacity_own, bytes(own.memory_bytes), bytes(own.memory_peak_bytes)))}</p>` : ""}
     ${memory ? capacityTasks(server, answer) : `<p class="small muted">${esc(T.capacity_old)}</p>`}
     <form id="capacity-form"><fieldset ${c.local_max_slots ? "" : "disabled"}>
       <table class="capacity-fields"><thead><tr><th>${esc(T.capacity_setting)}</th><th>${esc(T.capacity_now)}</th>${said ? `<th>${esc(T.capacity_suggested)}</th>` : ""}<th>${esc(T.capacity_from)}</th></tr></thead><tbody>
       ${fields.map((f) => `<tr><td><label for="capacity-${f.key}">${esc(f.label)}</label></td>
-        <td><input id="capacity-${f.key}" inputmode="${f.key === "slots" ? "numeric" : "decimal"}" value="${esc(f.value)}" size="6" autocomplete="off" required></td>
-        ${said ? `<td data-label="${esc(T.capacity_suggested)}">${f.said === f.value ? esc(f.said) : `<b>${esc(f.said)}</b>`}</td>` : ""}
+        <td><input id="capacity-${f.key}" ${f.key === "slots" ? 'inputmode="numeric"' : `placeholder="${esc(T.size_example)}"`} value="${esc(f.value)}" size="8" autocomplete="off" required>${f.key === "slots" ? "" : `<div class="small muted" id="capacity-${f.key}-is"></div>`}</td>
+        ${said ? `<td data-label="${esc(T.capacity_suggested)}">${f.said === f.value ? esc(f.said + (f.unit || "")) : `<b>${esc(f.said + (f.unit || ""))}</b>`}</td>` : ""}
         <td class="small muted" data-label="${esc(T.capacity_from)}">${esc(f.from)}${f.note ? `<br>${esc(f.note)}` : ""}</td></tr>`).join("")}
       </tbody></table>
       ${memory ? `<p id="capacity-fit"><b></b></p>
@@ -3860,12 +3886,18 @@ function capacityView(server, answer, changes, message) {
     const text = box.querySelector(`#capacity-${f.key}`).value.trim();
     if (text === f.value) return [f.key, now[f.key]];
     if (f.key === "slots") return [f.key, /^\d{1,3}$/.test(text) ? Number(text) : NaN];
-    return [f.key, /^\d+([.,]\d+)?$/.test(text) ? Math.round(Number(text.replace(",", ".")) * 1024) * 1024 ** 2 : NaN];
+    const size = readSize(text);
+    return [f.key, size ? Math.round(size.bytes / 1024 ** 2) * 1024 ** 2 : NaN];
   }));
   const paint = () => {
     box.querySelector("#capacity-error").textContent = "";
     if (!memory) return;
     const want = read();
+    for (const key of ["job", "free"]) {
+      const at = box.querySelector(`#capacity-${key}-is`);
+      at.textContent = Number.isNaN(want[key]) ? T.size_bad : sizeSaid(want[key]);
+      at.classList.toggle("bad", Number.isNaN(want[key]));
+    }
     box.querySelector("#capacity-fit b").textContent = fmt(T.capacity_fit, Object.values(want).some(Number.isNaN) ? "–" : capacityFit(want, answer));
   };
   paint();
@@ -3884,6 +3916,7 @@ function capacityView(server, answer, changes, message) {
 function capacityWrong(want, c) {
   if (!(want.slots >= 1 && want.slots <= c.local_max_slots)) return fmt(T.capacity_bad_slots, c.local_max_slots);
   const now = capacityNow(c);
+  if (Number.isNaN(want.job) || Number.isNaN(want.free)) return T.size_bad;
   if (want.job === undefined || (want.job === now.job && want.free === now.free)) return "";
   const fits = (want.job === now.job || want.job >= c.least_job_memory_bytes) && (want.free === now.free || want.free >= c.least_free_memory_bytes)
     && want.job + want.free <= c.memory_total_bytes;

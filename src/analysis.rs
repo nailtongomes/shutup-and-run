@@ -127,7 +127,7 @@ fn own_use(health: &Value) -> Value {
     let figures = |of: &Value, keys: &[&str]| of.is_object().then(|| pick(of, keys));
     let used = ["memory_bytes", "cpu_cores"];
     json!({
-        "service": figures(&own["service"], &used),
+        "service": figures(&own["service"], &["memory_bytes", "cpu_cores", "memory_peak_bytes"]),
         "remote": figures(&own["remote"], &used),
         "screens_open": own["screens_open"].as_u64(),
         "last_screen": figures(

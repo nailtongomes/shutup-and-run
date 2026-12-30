@@ -3375,6 +3375,45 @@ pub(crate) fn power_of(ac_line: u8, flag: u8, percent: u8) -> (Option<bool>, Opt
     (on_battery, percent)
 }
 
+/// `PROCESS_MEMORY_COUNTERS`.
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct MemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+
+#[cfg(windows)]
+extern "system" {
+    fn K32GetProcessMemoryInfo(process: isize, counters: *mut MemoryCounters, cb: u32) -> i32;
+}
+
+/// The most memory this process held since it started: its peak working set.
+#[cfg(windows)]
+pub(crate) fn own_memory_peak() -> Option<u64> {
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+    }
+    let mut counters = MemoryCounters {
+        cb: std::mem::size_of::<MemoryCounters>() as u32,
+        ..MemoryCounters::default()
+    };
+    // SAFETY: the struct is our own, sized in its first field as documented
+    // and read only after a call that succeeded; the handle is this process's
+    // own and needs no closing.
+    let read = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+    (read != 0).then_some(counters.peak_working_set_size as u64)
+}
+
 /// Each process of the PC this user may read: its executable and the memory
 /// only it holds (the smaller of its working set and its private bytes).
 /// Processes of another user or of the system are skipped.
@@ -3393,26 +3432,11 @@ fn host_processes() -> Vec<(String, u64)> {
         flags: u32,
         exe_file: [u16; 260],
     }
-    #[repr(C)]
-    #[derive(Default)]
-    struct MemoryCounters {
-        cb: u32,
-        page_fault_count: u32,
-        peak_working_set_size: usize,
-        working_set_size: usize,
-        quota_peak_paged_pool_usage: usize,
-        quota_paged_pool_usage: usize,
-        quota_peak_non_paged_pool_usage: usize,
-        quota_non_paged_pool_usage: usize,
-        pagefile_usage: usize,
-        peak_pagefile_usage: usize,
-    }
     extern "system" {
         fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> isize;
         fn Process32FirstW(snapshot: isize, entry: *mut ProcessEntry) -> i32;
         fn Process32NextW(snapshot: isize, entry: *mut ProcessEntry) -> i32;
         fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> isize;
-        fn K32GetProcessMemoryInfo(process: isize, counters: *mut MemoryCounters, cb: u32) -> i32;
         fn CloseHandle(handle: isize) -> i32;
     }
     const TH32CS_SNAPPROCESS: u32 = 0x2;

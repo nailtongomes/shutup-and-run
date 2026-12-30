@@ -728,6 +728,14 @@ jobs:
         with:
           name: shutup-and-run-musl-x86_64
           path: build
+      # The service's own peak on Windows (0.4.13, docs/SIZING.md), before
+      # anything is installed here. bash, for the openssl of Git.
+      - name: the most memory the service takes
+        shell: bash
+        timeout-minutes: 6
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/server/ram.py build/shutup-and-run.exe
       - name: install.ps1 over a running older release, and a rollback
         shell: powershell
         timeout-minutes: 20
@@ -1148,3 +1156,9 @@ jobs:
       - name: relay of TLS, its clients and rpa-worker-selenium
         timeout-minutes: 30
         run: sudo bash tests/internet/tls.sh "target/${TARGET}/release/shutup-and-run"
+      # The service's own peak, case by case (0.4.13, docs/SIZING.md): over
+      # 100 MiB it fails. Here since this is the shortest job with Docker.
+      - name: the most memory the service takes
+        if: matrix.arch == 'x86_64'
+        timeout-minutes: 6
+        run: python3 tests/server/ram.py "target/${TARGET}/release/shutup-and-run"

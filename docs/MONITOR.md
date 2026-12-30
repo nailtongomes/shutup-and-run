@@ -21,7 +21,7 @@ shutup-and-run monitor off
 | Keep a job coming back | **+ Repeat** (after each run) or **+ Schedule (cron)** (at set times) in the push form. |
 | Change a repeat | **Edit** (0.4.8, one button): times and client, or image, command, limits and environment, at its next run or now, without stopping it. **Pause**, beside it, holds it for an hour, four, until tomorrow or until you resume. |
 | Pause a server | **Pause server**, for 1 hour, 4 hours, until tomorrow or until someone resumes (0.4.8). With an end, it resumes by itself. |
-| Fit more jobs on a server, or give them more memory | **Server administration**, **Capacity** (0.4.9): what each task used in 7 days, how many fit at once, and a suggestion to apply, change by hand or undo. No restart. |
+| Fit more jobs on a server, or give them more memory | **Server administration**, **Capacity** (0.4.9): what each task used in 7 days, how many fit at once, and a suggestion to apply, change by hand (`1.7`, `1,7g`, `512m`: the page says what it understood, 0.4.13) or undo. No restart. |
 | Find how to do something | **How to** (0.4.10), at the top: what people do most, with snippets to copy and the page of each. |
 | Ask an AI whether a robot ran, and get its log by a link | **Operations agent**, where an agent's key is made on the web panel (0.4.11). [What it does](MONITOR-WEB.md#an-operations-agent-0411). |
 | Choose who takes small scripts, and see it at a glance | **Labels**, in **Edit server** on the web panel (0.4.10). They are chips on the server's card, `scripts` and `sandbox` each in its colour (0.4.12). [Small scripts](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410). |

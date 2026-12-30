@@ -584,7 +584,9 @@ right below (0.4.9).
 
 **Capacity** (0.4.9) shows the last 7 days, what each task used and reserves, and the
 slots, the memory of one task and the memory kept for the machine, each beside what
-would serve better and where the value came from. **Fit at once** changes as you type,
+would serve better and where the value came from, and what the service itself takes now
+and took at its most (0.4.13). A memory may be written `1.7`, `1,7`, `1,7g`, `2g` or `512m`; below
+the field the page says what it understood, and a recurring job's form does the same. **Fit at once** changes as you type,
 before anything is saved. **Apply the suggestion**, **Save these values** and **Undo the last
 change** ask first and apply at once to new jobs; none that runs is touched, and nothing is ever applied
 by itself. With fewer than 3 readings of a task there is no suggestion. When the

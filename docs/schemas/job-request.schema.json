@@ -91,7 +91,7 @@
       "maximum": 128
     },
     "memory": {
-      "description": "Memory limit. Swap is set to the same value. Omitted: the machine's max_job_memory, or no cap when the machine has none. Above the machine's max_job_memory the request is refused with 400.",
+      "description": "Memory limit. Swap is set to the same value. Omitted: the machine's max_job_memory, or no cap when the machine has none. Above the machine's max_job_memory the request is refused with 400, and so it is below 6 MiB (0.4.13; 1 MiB on a Windows server), which starts nothing: \"2\" is 2 bytes, \"2g\" is 2 GiB.",
       "$ref": "#/$defs/byteQuantity"
     },
     "shm": {
@@ -216,7 +216,7 @@
   },
   "$defs": {
     "byteQuantity": {
-      "description": "A positive integer number of bytes, or a string with a binary unit: b, k, kb, kib, m, mb, mib, g, gb, gib, in either case. Every unit is a power of 1024. '512m', '1.5g', '2GiB'. A JSON number with a fraction is rejected; write it as a string.",
+      "description": "A positive integer number of bytes, or a string with a binary unit: b, k, kb, kib, m, mb, mib, g, gb, gib, in either case. Every unit is a power of 1024. '512m', '1.5g', '2GiB'; a comma works as the point (0.4.13: '1,5g'). A JSON number with a fraction is rejected; write it as a string.",
       "anyOf": [
         {
           "type": "integer",
@@ -225,7 +225,7 @@
         },
         {
           "type": "string",
-          "pattern": "^[0-9]+(\\.[0-9]+)?([kKmMgG]([iI]?[bB])?|[bB])?$"
+          "pattern": "^[0-9]+([.,][0-9]+)?([kKmMgG]([iI]?[bB])?|[bB])?$"
         },
         {
           "type": "null"

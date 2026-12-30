@@ -35,6 +35,8 @@ The release also has `aarch64-unknown-linux-musl`, for an ARM server, built nati
 
 The GitHub-hosted image already has shellcheck. CI installs `musl-tools` with `scripts/ci-apt.sh`. Each `apt-get` is capped. If it fails, the script leaves `azure.archive.ubuntu.com` and retries against `archive.ubuntu.com`, then `mirrors.kernel.org`.
 
+`tests/server/ram.py` (Python 3, 0.4.13) is the service's own peak of memory, case by case, on Linux and Windows: over 100 MiB fails.
+
 `tests/windows-server/estresse.py` (Python 3, standard library) loads a Windows server of its own, on a temporary folder, port and token: bursts, short jobs, crashes, hostile requests, the folder of scripts. CI runs it short, in `windows-tests`; [RUNBOOK-ESTRESSE.pt-BR.md](../RUNBOOK-ESTRESSE.pt-BR.md) is the long form, for an agent on a test VM. An `OK`/`FALHA` line is a rule of the service: a new limit gets one there. On Linux it needs a build with `config::WINDOWS_EXE` true, which is never committed.
 
 `tests/internet/relay-load.py` (Python 3, a hand test, not CI) sends a burst of streams through a real relay from simulated PCs, or freezes one PC of a login of several (`--scenario fall`), and prints what opened, how fast, and the relay's memory, files and CPU; its numbers are in docs/INTERNET.md, "How many at once".

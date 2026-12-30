@@ -867,27 +867,27 @@ impl Store {
 
     /// The jobs that ended last, newest first, with their `concurrency_key`,
     /// for `GET /v1/jobs?state=ended`: the same shape as `unfinished`.
-    pub fn ended(&self, limit: usize) -> Result<Vec<Unfinished>, StoreError> {
+    ///
+    /// One at a time to `each`, and with no log (0.4.13): two thousand rows
+    /// held at once, each with its last lines, were the service's peak.
+    pub fn ended(&self, limit: usize, mut each: impl FnMut(&Unfinished)) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("sqlite");
         let mut stmt = conn
             .prepare(
-                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, logs, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id, run_mark
+                "SELECT id, image, job_key, started_at, ended_at, exit_code, reason, callback_url, NULL, oom_killed, cpu_ms, memory_peak, network_bytes, disk_bytes, pull_done, pull_total, concurrency_key, repeat, label, image_id, run_mark
                  FROM jobs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(sql)?;
-        let rows = stmt
-            .query_map([limit as i64], |row| {
-                Ok(Unfinished {
-                    job: map_job(row)?,
-                    concurrency_key: row.get(16)?,
-                    repeat: row.get(17)?,
-                    label: row.get(18)?,
-                })
-            })
-            .map_err(sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql)?;
-        Ok(rows)
+        let mut rows = stmt.query([limit as i64]).map_err(sql)?;
+        while let Some(row) = rows.next().map_err(sql)? {
+            each(&Unfinished {
+                job: map_job(row).map_err(sql)?,
+                concurrency_key: row.get(16).map_err(sql)?,
+                repeat: row.get(17).map_err(sql)?,
+                label: row.get(18).map_err(sql)?,
+            });
+        }
+        Ok(())
     }
 
     /// How many ended jobs the history holds, by `reason`.
