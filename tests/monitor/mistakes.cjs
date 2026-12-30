@@ -97,6 +97,7 @@ async function check(browser, lang, width) {
   await line.scrollIntoViewIfNeeded();
   await shot('access');
   assert.deepEqual(errors, []);
+  await page.unrouteAll({behavior:'ignoreErrors'});
   await context.close();
   console.log(`PASS: ${lang} ${width}: a mistake and its way back`);
 }

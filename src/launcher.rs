@@ -1885,8 +1885,9 @@ impl Launcher {
         }
     }
 
-    /// A push with `repeat.cron` (0.3.1): checked like a push, its image
-    /// there, and kept with its first start at the schedule's next time.
+    /// A push with `repeat.cron` (0.3.1), or of a repeat already paused
+    /// (0.4.14): checked like a push, its image there, and kept with its
+    /// first start at the schedule's next time, or once it is resumed.
     /// Nothing starts now and no slot is taken: when it is due, the pass
     /// starts it like any repeat, owed the next free slot.
     pub async fn schedule_repeat(
@@ -1923,12 +1924,23 @@ impl Launcher {
         if self.managed_mode()? {
             return Err(LaunchError::ManagedMode);
         }
-        let limit = crate::repeat::MAX_SCHEDULED;
-        if self.store.repeats_scheduled().map_err(store_err)? >= limit {
-            return Err(LaunchError::RepeatsFull {
-                limit,
-                scheduled: true,
-            });
+        // Each kind has its own limit, as when it starts at once.
+        let scheduled = serde_json::from_str::<crate::repeat::Plan>(&row.plan)
+            .is_ok_and(|plan| plan.schedule().is_some());
+        let of_cron = self.store.repeats_scheduled().map_err(store_err)?;
+        let (have, limit) = if scheduled {
+            (of_cron, crate::repeat::MAX_SCHEDULED)
+        } else {
+            let all = self.store.repeat_count().map_err(store_err)?;
+            (all - of_cron, self.effective().max_slots)
+        };
+        if have >= limit {
+            return Err(LaunchError::RepeatsFull { limit, scheduled });
+        }
+        // One that would never start is said now, not when it is resumed.
+        if row.paused_until > 0 {
+            let machine = self.read_machine();
+            never_fits(self.committed_for(spec.memory_bytes, &machine)?)?;
         }
         match self.store.insert_repeat(&row) {
             Ok(()) => Ok(row),
@@ -2110,12 +2122,7 @@ impl Launcher {
         // A job whose limit alone is more than the machine commits to all
         // its jobs would wait forever, here or on the memory free: refused,
         // never cut down.
-        if let Some(over) = whole.filter(|c| c.needed_bytes > c.quota_bytes) {
-            return Err(LaunchError::BadRequest(format!(
-                "memory {} is above the {} bytes this machine commits to all its jobs",
-                over.needed_bytes, over.quota_bytes
-            )));
-        }
+        never_fits(whole)?;
         if let Some(shortage) = self.shortage_for(spec.memory_bytes, &machine) {
             return Err(LaunchError::LowResources(shortage));
         }
@@ -3286,6 +3293,17 @@ pub struct Checked {
     pub job_key: Option<String>,
     pub callback_url: Option<String>,
     pub concurrency_key: Option<String>,
+}
+
+/// A memory limit above what the machine commits to all its jobs.
+fn never_fits(whole: Option<Committed>) -> Result<(), LaunchError> {
+    match whole.filter(|c| c.needed_bytes > c.quota_bytes) {
+        Some(over) => Err(LaunchError::BadRequest(format!(
+            "memory {} is above the {} bytes this machine commits to all its jobs",
+            over.needed_bytes, over.quota_bytes
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The static half of admission: the image name, the allowlist, the timeout,

@@ -303,7 +303,7 @@
       backdrop-filter: none;
     }
 
-    & :is(#detail, #push-card, #attention, #observe-card) { scroll-margin-top: 88px; }
+    & :is(#detail, #push-card, #attention, #observe-card, #moves) { scroll-margin-top: 88px; }
     & #monitor-main { max-width: 1640px; margin-inline: auto; }
     & .fleet { margin-bottom: 16px; }
     & .fleet-heading, & .selected-server, & .work-heading {
@@ -475,7 +475,7 @@
     body:has(#monitor-header) {
       & #monitor-header { position: static; }
       & #monitor-header nav > .version { display: none; }
-      & :is(#detail, #push-card, #attention, #observe-card) { scroll-margin-top: 10px; }
+      & :is(#detail, #push-card, #attention, #observe-card, #moves) { scroll-margin-top: 10px; }
       & #servers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       & .fleet-tile { padding: 5px 8px; }
       & .fleet-tile b { font-size: 16px; }
@@ -614,6 +614,8 @@
 /* One choice of `ask`: a line each, easy to tap. */
 .choices { border: 0; margin: 0 0 12px; padding: 0; display: grid; gap: 4px; }
 .choices label { padding: 6px 0; }
+#move-to .label-chips { display: inline-flex; vertical-align: middle; }
+#moves-list li { margin: 6px 0; & .row { margin-top: 4px; } }
 
 /* A screenshot: whole on a phone, at its own size where it fits. */
 .shot { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); }

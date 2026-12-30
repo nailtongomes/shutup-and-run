@@ -84,6 +84,20 @@ function systemMark(s) {
 }
 const WINDOWS_LINE = "irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex";
 
+// Where a server is among the others (0.4.14): Linux first, then Windows,
+// each by name, and never by what it is doing. The system each one last said
+// is remembered here, so one that does not answer stays where it was.
+const SYSTEMS = "monitor.systems";
+let systems = {};
+try { systems = JSON.parse(store.get(SYSTEMS)) || {}; } catch { /* as if none */ }
+const byName = new Intl.Collator(LANG, { numeric: true, sensitivity: "base" }).compare;
+function inOrder(servers) {
+  const said = Object.fromEntries(servers.map((s) => [s.name, system(s) || systems[s.name]]).filter(([, os]) => os));
+  if (JSON.stringify(said) !== JSON.stringify(systems)) store.set(SYSTEMS, JSON.stringify(systems = said));
+  const group = (s) => ({ linux: 0, windows: 1 })[said[s.name]] ?? 2;
+  return [...servers].sort((a, b) => group(a) - group(b) || byName(serverName(a), serverName(b)) || byName(a.name, b.name));
+}
+
 // What a server should run: the newest release when the monitor knows of one
 // after its own (`latest`, 0.3.15), else the monitor's own.
 const newest = () => state.latest || state.version;
@@ -165,7 +179,8 @@ async function refresh() {
   // Nothing changed since the state held: only the time comes (0.3.13).
   const r = await request(`/api/state?lang=${LANG}${state?.tag ? `&since=${state.tag}` : ""}`);
   if (r.ok) {
-    if (r.data.same) state.now = r.data.now; else state = r.data;
+    if (r.data.same) state.now = r.data.now;
+    else { state = r.data; state.servers = inOrder(state.servers || []); }
     stateReceivedAt = performance.now(); dismiss("local_down");
   }
   else if (r.status === 0) notify(T.local_down, "bad", { key: "local_down" });
@@ -344,7 +359,6 @@ function serverItem({ server, tone, label, rank }) {
 
 function renderServers(servers) {
   const cards = servers.map(server => ({ server, ...serverStatus(server) }));
-  cards.sort((a, b) => a.rank - b.rank || serverName(a.server).localeCompare(serverName(b.server)));
   let reporting = 0, repeatsReporting = 0;
   const t = { attention: 0, full: 0, idle: 0, used: 0, total: 0, running: 0, failed: 0, failing: 0, partial: false };
   for (const { server, rank } of cards) {
@@ -620,6 +634,7 @@ function render() {
   const sc = state.screen;
   $("screen-bar").hidden = !sc;
   renderRollout();
+  renderMoves();
   $("monitor-update").hidden = !state.latest;
   if (state.latest) $("monitor-update").innerHTML = `${esc(fmt(state.web ? T.latest_web : T.latest_pc, state.latest, state.version))} <a href="https://github.com/nailtongomes/shutup-and-run/releases/tag/v${esc(state.latest)}" rel="noreferrer" target="_blank">${esc(T.latest_news)}</a>${state.web ? `
     <span class="copy-line"><code>${esc(panelUpdate())}</code> <button type="button" class="small" data-copy-update="1">${esc(T.copy_command)}</button></span>` : ""}`;
@@ -846,13 +861,16 @@ function repeatsCard(s) {
   const turns = [s.repeats.yielding ? fmt(T.repeats_yielding, s.repeats.yielding) : "", s.repeats.lent ? fmt(T.repeats_lent, s.repeats.lent) : ""].filter(Boolean).join(" · ");
   const sched = s.repeats.scheduled || 0;
   const counts = (s.repeats_failed || stale(s) || s.code ? T.stale_data+" · " : "") + `${list.length - sched}/${s.repeats.limit ?? "–"}${sched ? " · " + fmt(T.repeats_scheduled, sched) : ""}`;
+  const canMove = state.servers.length > 1;
   let out = `<section class="card work-card" id="repeats-card"><div class="work-heading">
     <h2>${esc(T.repeats_title)} <span class="muted">${esc(counts)}${turns ? " · " + esc(turns) : ""}</span></h2>
     <label class="small">${esc(T.repeat_search)} <input id="repeat-search" type="search" autocomplete="off" value="${esc(repeatSearch)}"></label>
     </div><ul class="work-list">`;
   for (const r of list) {
     const id = esc(r.id);
-    const status = T.repeat_states?.[r.state] || r.state;
+    const move = moveOf(s.name, r.id);
+    const tested = move?.phase === "testing" && move.from === s.name;
+    const status = tested ? fmt(T.move_tested_in, shownName(move.to)) : T.repeat_states?.[r.state] || r.state;
     const failed = failingRepeat(r) && !s.health.draining && !s.health.upgrading && !s.repeats_failed && !s.code && !stale(s);
     // Its next start as a time; one already due is said by its state.
     const next = r.next_at > state.now ? clock(r.next_at) : "";
@@ -874,11 +892,123 @@ function repeatsCard(s) {
         ${r.stats ? `<button type="button" data-manage="${id}" title="${esc(T.edit_repeat_title)}">${esc(T.edit)}</button>
         <button type="button" data-pause-repeat="${id}">${esc(r.state === "paused" ? T.task_resume : T.task_pause)}</button>`
     : r.revision !== undefined ? `<button type="button" data-edit-repeat="${id}" title="${esc(T.edit_repeat_title)}">${esc(T.edit)}</button>` : ""}
+        ${canMove ? `<button type="button" data-move-repeat="${id}"${move || oldForMove(s) ? ` disabled title="${esc(move ? T.move_why.BUSY : fmt(T.move_why.OLD, serverName(s)))}"` : ""}>${esc(T.move)}</button>` : ""}
         <button type="button" data-run-repeat="${id}" data-name="${esc(r.label || r.job_key || r.image || "")}"${whyNot ? ` disabled title="${esc(whyNot)}"` : ""}>${esc(T.run_repeat)}</button>
         <button type="button" class="danger" data-stop-repeat="${id}" data-name="${esc(r.label || r.job_key || r.image || r.id)}">${esc(T.stop_repeat)}</button>
       </div></li>`;
   }
   return out + "</ul>" + stopped + "</section>";
+}
+
+// ---- a repeat to another server (0.4.14, `src/monitor/moves.rs`)
+
+const MOVES_SINCE = "0.4.14";
+const LIGHT_IMAGE = "ghcr.io/nailtongomes/shutup-and-run-python";
+const oldForMove = (s) => s.health?.machine?.profile !== "server" || !atLeast(s.health.version, MOVES_SINCE);
+const moveEnded = (m) => ["done", "failed", "back"].includes(m.phase);
+// The move that has this repeat, here or as its copy, until it ends.
+const moveOf = (server, id) => (state.moves || []).find((m) => !moveEnded(m)
+  && ((m.from === server && m.repeat === id) || (m.to === server && m.copy === id)));
+
+// Why this server cannot take it, from what the last readings say; the
+// server itself has the last word.
+function moveBlock(from, r, to) {
+  if (!to.health || to.code || to.stopped || stale(to)) return T.move_off;
+  if (to.health.machine?.profile !== "server") return T.move_not_server;
+  if (!atLeast(to.health.version, MOVES_SINCE)) return fmt(T.move_old, to.health.version ?? "–");
+  if (onWindows(from) !== onWindows(to) && !String(r.image).startsWith(LIGHT_IMAGE + ":") && r.image !== LIGHT_IMAGE) return T.move_other_system;
+  const there = to.repeats?.repeats || [];
+  if (r.job_key && there.some((x) => x.job_key === r.job_key)) return T.move_name_taken;
+  if (!r.repeat?.cron && to.repeats?.limit != null && there.filter((x) => !x.repeat?.cron).length >= to.repeats.limit) return fmt(T.move_full, to.repeats.limit);
+  return "";
+}
+
+let moving = null;
+function openMove(name, id) {
+  const from = state.servers.find((s) => s.name === name);
+  const r = from?.repeats?.repeats.find((x) => x.id === id);
+  if (!r) return;
+  moving = { from, r };
+  $("move-title").textContent = fmt(T.move_title, r.label || r.job_key || r.image || r.id);
+  $("move-from").textContent = fmt(T.move_from, serverName(from));
+  $("move-to").innerHTML = `<legend>${esc(T.move_to)}</legend>` + state.servers.filter((s) => s.name !== name).map((s) => {
+    const why = moveBlock(from, r, s), h = s.health;
+    const room = why || [fmt(T.slots_in_use, `${h.slots_used}/${h.slots_total}`), h.draining ? T.move_there_paused : ""].filter(Boolean).join(" · ");
+    return `<label class="choice${why ? " muted" : ""}"><input type="radio" name="to" value="${esc(s.name)}" required${why ? " disabled" : ""}>
+      <span>${systemMark(s)}${esc(serverName(s))} <span class="label-chips">${labelChips(s)}</span> <span class="small muted">${esc(room)}</span></span></label>`;
+  }).join("");
+  $("move-run").hidden = !r.active;
+  $("move-paused").hidden = r.state !== "paused";
+  $("move-form").reset();
+  $("move-prepare").hidden = true;
+  $("move-go").disabled = false;
+  note("move-note", "");
+  openDialog($("move-dialog"));
+}
+$("move-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const form = new FormData($("move-form")), at = moving;
+  const to = state.servers.find((s) => s.name === form.get("to"));
+  if (!at || !to) return;
+  $("move-go").disabled = true;
+  note("move-note", T.move_asking);
+  const r = await call("/api/repeats/move", { name: at.from.name, id: at.r.id, binding: at.from.binding, to: to.name, to_binding: to.binding,
+    test: form.get("how") === "test", cancel: at.r.active === true && form.get("run") === "cancel" });
+  $("move-go").disabled = false;
+  if (moving !== at) return;
+  if (r.ok) {
+    $("move-dialog").close();
+    flash(T.move_started);
+    await refresh();
+    $("moves").scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const why = r.data.why, words = T.move_why[why];
+  note("move-note", words ? fmt(words, ["OLD", "HERE", "GONE"].includes(why) ? shownName(why === "OLD" ? r.data.error : at.from.name) : serverName(to))
+    + (["REFUSED", "UNKNOWN", "HERE"].includes(why) ? " " + r.data.error : "") : r.data.error || `HTTP ${r.status}`, "bad");
+  $("move-prepare").hidden = why !== "NO_IMAGE" || onWindows(to);
+  $("move-prepare").textContent = fmt(T.move_prepare, serverName(to));
+  $("move-prepare").onclick = async () => {
+    const p = await call("/api/images/pull", { name: to.name, image: at.r.image });
+    $("move-prepare").hidden = true;
+    note("move-note", p.ok ? fmt(T.move_preparing, serverName(to)) : p.data.error || `HTTP ${p.status}`, p.ok ? "ok" : "bad");
+  };
+};
+$("move-dialog").onclose = () => { moving = null; };
+
+function renderMoves() {
+  const moves = state.moves || [];
+  $("moves").hidden = !moves.length;
+  $("moves-list").innerHTML = moves.map((m) => {
+    const from = shownName(m.from), to = shownName(m.to), key = `data-of="${esc(m.from)}" data-move="${esc(m.repeat)}"`;
+    const tone = m.phase === "failed" ? "bad" : m.phase === "done" ? "ok" : m.trouble_since ? "warn" : "";
+    const button = (act, words, cls = "") => `<button type="button" class="small ${cls}" ${key} data-act="${act}">${esc(words)}</button>`;
+    const buttons = m.phase === "testing" ? button("back", fmt(T.move_back, from), "primary") + button("keep", fmt(T.move_keep, to))
+      : moveEnded(m) ? button("close", T.close) : ["pausing", "waiting", "starting"].includes(m.phase) ? button("back", T.move_give_up) : "";
+    return `<li><b>${esc(m.name)}</b> ${esc(from)} → ${esc(to)} · <span class="${tone}">${esc(fmt(T.move_phase[m.phase] || m.phase, m.phase === "back" || m.phase === "failed" ? from : to))}</span>
+      <span class="small muted">${esc(clock(m.since))}</span>
+      ${m.why ? `<br><span class="small">${esc(fmt(T.move_ended[m.why] || m.why, from, to))}</span>` : ""}
+      ${m.trouble_since ? `<br><span class="small warn">${esc(fmt(T.move_trouble, span(state.now - m.trouble_since)))} <span class="mono">${esc(m.trouble || "")}</span></span>` : ""}
+      ${m.was_paused && ["done", "testing"].includes(m.phase) ? `<br><span class="small">${esc(T.move_stays_paused)}</span>` : ""}
+      <span class="row">${buttons}</span></li>`;
+  }).join("");
+}
+async function moveAct(from, id, act) {
+  const m = (state.moves || []).find((x) => x.from === from && x.repeat === id);
+  if (!m) return;
+  const names = [m.name, shownName(m.from), shownName(m.to)];
+  if (act === "keep" && !(await ask({ text: fmt(T.confirm_move_keep, ...names), ok: fmt(T.move_keep, names[2]), danger: true }))) return;
+  if (act === "back" && m.phase === "testing" && !(await ask({ text: fmt(T.confirm_move_back, ...names), ok: fmt(T.move_back, names[1]) }))) return;
+  const r = await call("/api/repeats/move/act", { name: from, id, act });
+  if (!r.ok) flash(T.move_why[r.data.why] ? fmt(T.move_why[r.data.why], names[1]) : r.data.error || `HTTP ${r.status}`, "warn");
+  await refresh();
+}
+
+// The servers where the same repeat is on: resuming this one runs it twice.
+function onElsewhere(name, r) {
+  const pair = moveOf(name, r.id);
+  return state.servers.filter((s) => s.name !== name && (s.repeats?.repeats || []).some((x) => x.state !== "paused"
+    && ((r.job_key && x.job_key === r.job_key) || (pair && (x.id === pair.copy || x.id === pair.repeat))))).map(serverName).join(", ");
 }
 
 // ---- reuse: a job's request back in the push form
@@ -1464,6 +1594,10 @@ document.addEventListener("click", async (event) => {
     recoverFrom(d.recover);
   } else if (d.manage) {
     await manageTask(selected,d.manage);
+  } else if (d.moveRepeat) {
+    openMove(selected, d.moveRepeat);
+  } else if (d.move) {
+    await moveAct(d.of, d.move, d.act);
   } else if (d.pauseRepeat) {
     await pauseRepeat(selected, d.pauseRepeat);
   } else if (d.copyUpdate) {
@@ -2466,7 +2600,8 @@ $("scripts-full").addEventListener("click", () => {
   const asked = scriptAsked();
   if (!asked) return;
   $("scripts-dialog").close();
-  if (!selectServer(asked.servers[0])) return;
+  // The one it was opened on, when it is among those chosen.
+  if (!selectServer(asked.servers.includes(selected) ? selected : asked.servers[0])) return;
   $("push-request").value = JSON.stringify(asked.request, null, 2);
   $("push-count").value = 1;
   repeatButton();
@@ -3672,7 +3807,8 @@ async function pauseRepeat(name,id) {
   if (!read.ok || current?.revision===undefined) {flash(T.task_error,"warn");refresh();return;}
   const paused=current.paused ?? (r.state==="paused");
   const label=r.label||r.job_key||r.image||r.id;
-  const answer=await ask({text:fmt(paused?T.confirm_resume_repeat:T.confirm_pause_repeat,label),ok:paused?T.task_resume:T.task_pause,choices:paused?undefined:pauseFor()});
+  const twice=paused?onElsewhere(name,r):"";
+  const answer=await ask({text:fmt(paused?T.confirm_resume_repeat:T.confirm_pause_repeat,label)+(twice?" "+fmt(T.resume_twice,twice):""),danger:!!twice,ok:paused?T.task_resume:T.task_pause,choices:paused?undefined:pauseFor()});
   if (!answer) return;
   const secs=paused?null:pauseSecs(answer);
   const edit={revision:current.revision,paused:!paused,...(secs?{until:state.now+secs}:{})};
@@ -3694,6 +3830,9 @@ async function changeTask(pause) {
     if (pause) {
       edit.paused=!a.paused;
       details+=$("auto-pause").textContent;
+      const row=a.paused&&state.servers.find(s=>s.name===a.name)?.repeats?.repeats.find(r=>r.id===a.id);
+      const twice=row?onElsewhere(a.name,row):"";
+      if (twice) details+="\n\n"+fmt(T.resume_twice,twice);
       if (edit.paused && $("auto-until").value) {
         edit.until=Math.floor(new Date($("auto-until").value).getTime()/1000);
         if (!(edit.until>state.now)) {note("auto-note",T.task_error,"bad");return;}

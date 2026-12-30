@@ -26,6 +26,7 @@
 pub(crate) mod automation;
 pub(crate) mod copies;
 mod env_check;
+mod moves;
 mod push;
 mod relays;
 mod repeat_edit;
@@ -1152,6 +1153,8 @@ pub struct Monitor {
     latest: Mutex<Option<String>>,
     /// The updates asked for when each server empties (0.3.15).
     rollout: Mutex<Vec<rollout::Step>>,
+    moves: Mutex<Vec<moves::Move>>,
+    moves_wake: tokio::sync::Notify,
     /// The bursts this monitor sent, newest last (`SENT_FILE`).
     sent: Mutex<Vec<Sent>>,
     /// The repeats stopped from here (`copies::STOPPED_FILE`), newest last.
@@ -1205,6 +1208,8 @@ impl Monitor {
             desktops: Mutex::new(Vec::new()),
             latest: Mutex::new(None),
             rollout: Mutex::new(rollout::read(dir)),
+            moves: Mutex::new(moves::read(dir)),
+            moves_wake: tokio::sync::Notify::new(),
             links: std::sync::OnceLock::new(),
             own: std::sync::OnceLock::new(),
             observe: Mutex::new(crate::observe::Observer::open(dir)),
@@ -1423,6 +1428,8 @@ impl Monitor {
         crate::alive::keep("copies", move || monitor.clone().keep_copies());
         let monitor = self.clone();
         crate::alive::keep("updates", move || monitor.clone().run_rollout());
+        let monitor = self.clone();
+        crate::alive::keep("moves", move || monitor.clone().run_moves());
     }
 
     pub async fn run(self: Arc<Self>) {
@@ -1543,6 +1550,7 @@ impl Monitor {
         json!({
             "version": env!("CARGO_PKG_VERSION"),
             "updates": self.rollout_view(),
+            "moves": self.moves_view(),
             "latest": *self.latest.lock().expect("latest"),
             "now": crate::status::now_unix(),
             "poll_secs": POLL_SECS,
@@ -1995,6 +2003,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/images/state", post(image_state))
         .route("/api/drain", post(set_drain))
         .route("/api/upgrade", post(upgrade_server))
+        .route("/api/repeats/move", post(moves::start))
+        .route("/api/repeats/move/act", post(moves::act))
         .route("/api/rollout", post(rollout::start))
         .route("/api/rollout/stop", post(rollout::stop))
         .route("/api/server-admin", post(server_admin))

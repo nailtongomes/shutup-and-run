@@ -28,6 +28,10 @@
   <ul id="updates-list"></ul>
   <button type="button" id="updates-stop"></button>
 </section>
+<section class="card" id="moves" aria-labelledby="moves-title" hidden>
+  <h2 id="moves-title" data-t="moves_title"></h2>
+  <ul id="moves-list"></ul>
+</section>
 <main id="monitor-main">
   <section class="fleet" aria-labelledby="fleet-title">
     <div class="fleet-heading">
@@ -452,6 +456,32 @@
     <button type="button" id="repeat-env-reload" data-t="repeat_env_reload"></button>
     <button type="button" id="repeat-env-close" data-close data-t="close"></button>
   </div>
+</dialog>
+
+<dialog id="move-dialog">
+  <form id="move-form" method="dialog">
+    <h2 id="move-title"></h2>
+    <p id="move-from" class="small muted"></p>
+    <fieldset id="move-to" class="choices"></fieldset>
+    <fieldset class="choices">
+      <legend data-t="move_how"></legend>
+      <label class="choice"><input type="radio" name="how" value="test" checked> <span data-t="move_test"></span></label>
+      <label class="choice"><input type="radio" name="how" value="move"> <span data-t="move_for_good"></span></label>
+    </fieldset>
+    <fieldset class="choices" id="move-run">
+      <legend data-t="move_running"></legend>
+      <label class="choice"><input type="radio" name="run" value="wait" checked> <span data-t="move_wait"></span></label>
+      <label class="choice"><input type="radio" name="run" value="cancel"> <span data-t="move_cancel"></span></label>
+    </fieldset>
+    <p id="move-paused" class="small" data-t="move_paused_here"></p>
+    <details><summary data-t="move_what"></summary><p class="small" data-t="move_what_text"></p></details>
+    <p id="move-note" role="status"></p>
+    <div class="row">
+      <button type="submit" id="move-go" class="primary" data-t="move"></button>
+      <button type="button" id="move-prepare" hidden></button>
+      <button type="button" data-close data-t="cancel"></button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="automation-dialog" class="wide">

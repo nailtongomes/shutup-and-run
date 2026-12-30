@@ -483,6 +483,8 @@ On a server of 8 slots: two such pushes for system X (`queue-x-copy-1`, `-2`), t
 - **See.** `GET /v1/repeats`: each one's state (`running`, `interval`, `waiting` for a slot, `backoff`, `yielding`, `lent`), runs, last end and next start, and its name (`label`, 0.2.68: `COMPUTERNAME` of its env, as a job's). The monitor shows them under the server, with **Stop repeating**; a client's link of the web panel shows when each starts again ([MONITOR-WEB.md](MONITOR-WEB.md)).
 - **Cleanup.** The automatic cleanup waits for 30 idle minutes inside `cleanup_hours`, which a server that always has repeats running never gets. Run it by hand: pause (`POST /v1/drain` with the body `{"draining":true}`; without a body it is `400`), wait for the runs to end, `POST /v1/maintenance/cleanup`, resume (`{"draining":false}`).
 
+**To another server (0.4.14):** **Move**, on its row in the monitor ([MONITOR-WEB.md](MONITOR-WEB.md#move-a-repeat-to-another-server-0414)). By the API: a push with `paused`, and `GET /v1/repeats/{id}/request` ([INTEGRATION-CONTRACT.md](INTEGRATION-CONTRACT.md#a-job-that-comes-back-by-itself-repeat-0260)).
+
 ## Jobs at set times: `repeat.cron` (0.3.1)
 
 A job that only runs at night, or on some days, should not hold a slot the rest of the time. Push it once with `repeat.cron` instead of `after_secs`:

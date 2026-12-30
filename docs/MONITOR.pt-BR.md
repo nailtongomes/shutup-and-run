@@ -16,10 +16,11 @@ shutup-and-run monitor off
 
 | Para | Use |
 | --- | --- |
-| Ver todos os servidores de uma vez | Nenhum servidor escolhido: o que roda em todos e o que falhou na última hora. Um número no topo filtra os servidores. |
+| Ver todos os servidores de uma vez | Os cartões ficam no lugar: Linux primeiro, depois Windows, por nome (0.4.14). Nenhum servidor escolhido: o que roda em todos e o que falhou na última hora. Um número no topo filtra os servidores. |
 | Enviar uma tarefa, ou muitas | **Empurrar tarefa** no cartão do servidor. Um modelo guarda o pedido para a próxima vez; **Reaproveitar** traz de volta o de uma tarefa já enviada. |
 | Fazer uma tarefa voltar sozinha | **+ Repetir** (depois de cada execução) ou **+ Agendar (cron)** (em horários marcados), no formulário de envio. |
 | Mudar uma repetição | **Editar** (0.4.8, um botão só): horário e cliente, ou imagem, comando, limites e ambiente, na próxima execução ou agora, sem pará-la. **Pausar**, ao lado, segura por uma hora, quatro, até amanhã ou até você retomar. |
+| Mover uma repetição para outro servidor | **Mover**, na linha dela (0.4.14): testar lá e decidir depois qual fica, ou mover de vez. [Passo a passo](runbooks/mover-repeticao.md). |
 | Pausar um servidor | **Pausar servidor**, por 1 hora, 4 horas, até amanhã ou até alguém retomar (0.4.8). Com hora marcada, ele volta sozinho. |
 | Caber mais tarefas em um servidor, ou dar mais memória a elas | **Administração do servidor**, **Capacidade** (0.4.9): quanto cada tarefa usou em 7 dias, quantas cabem ao mesmo tempo, e uma sugestão para aplicar, mudar à mão (`1,7`, `1,7g`, `512m`: a tela diz o que entendeu, 0.4.13) ou desfazer. Sem reiniciar. |
 | Achar como fazer algo | **Como fazer** (0.4.10), no topo: o que mais se faz, com trechos para copiar e a página de cada um. |

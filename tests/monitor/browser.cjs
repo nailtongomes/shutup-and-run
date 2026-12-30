@@ -122,8 +122,11 @@ async function checkFleet(browser, lang, width) {
     assert.equal(await page.locator('#observe-card').evaluate(el => el.open), false);
     assert.equal(await page.locator('#overview').count(), 0, 'no second fleet list');
     assert.equal(await page.locator('#servers .server-card').count(), 20);
-    const ranks = await page.locator('#servers .server-card').evaluateAll(rows => rows.map(row => Number(row.dataset.rank)));
-    assert.deepEqual(ranks, [...ranks].sort((a,b) => a-b));
+    // 0.4.14: a card keeps its place, whatever its server is doing: by system, then by name.
+    const placed = () => page.locator('#servers .server-card [data-select]').evaluateAll(rows => rows.map(row => row.dataset.select));
+    const order = await placed();
+    const numbered = order.filter(name => name.startsWith('worker-'));
+    assert.deepEqual(numbered, [...numbered].sort((a, b) => Number(a.slice(7)) - Number(b.slice(7))));
     assert.match(await page.locator('#servers [data-select="worker-2"]').locator('..').textContent(), /Disk below minimum|Disco abaixo do mínimo/);
     assert.match(await page.locator('#servers [data-select="rpa-server"]').locator('../..').textContent(), /4\/8 (in use|em uso)/);
     assert.match(await page.locator('#coverage').textContent(), /19.*20/);

@@ -1852,6 +1852,7 @@ fn target_in(monitor: &Monitor, body: &Value) -> Option<String> {
             None => id,
         });
     }
+    said.extend(plain(&body["to"]).map(|to| format!("→ {to}")));
     said.extend(plain(&body["copy"]));
     for key in ["names", "ids"] {
         let all = body[key].as_array().into_iter().flatten();
@@ -1859,6 +1860,14 @@ fn target_in(monitor: &Monitor, body: &Value) -> Option<String> {
     }
     if let Some(on) = body["draining"].as_bool() {
         said.push(if on { "pause" } else { "resume" }.into());
+    }
+    if let Some(act) = body["act"].as_str() {
+        said.extend(
+            ["back", "keep", "close"]
+                .iter()
+                .find(|known| **known == act)
+                .map(|a| a.to_string()),
+        );
     }
     if body["edit"].is_object() {
         said.push("edit".into());
@@ -5722,6 +5731,14 @@ mod tests {
             ),
             (json!({"name": "s1", "id": "ffff"}), "s1 · ffff"),
             (json!({"name": "s1", "draining": true}), "s1 · pause"),
+            (
+                json!({"name": "s1", "id": "ffff", "to": "s2", "test": true}),
+                "s1 · ffff · → s2",
+            ),
+            (
+                json!({"name": "s1", "id": "ffff", "act": "keep"}),
+                "s1 · ffff · keep",
+            ),
             (
                 json!({"names": ["s1", "s2"], "restart": true}),
                 "s1 · s2 · restart",

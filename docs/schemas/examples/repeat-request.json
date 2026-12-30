@@ -1,0 +1,26 @@
+{
+  "id": "0123456789abcdef0123456789abcdef",
+  "revision": 2,
+  "paused": false,
+  "paused_until": null,
+  "request": {
+    "image": "ghcr.io/you/worker:1.4.2",
+    "job_key": "acme-daily",
+    "command": [
+      "python",
+      "daily.py"
+    ],
+    "env": {
+      "QUEUE_URL": "https://queue.example.com/system-x",
+      "QUEUE_TOKEN": "REPLACE_WITH_QUEUE_TOKEN"
+    },
+    "callback_url": "https://example.com/hooks/daily",
+    "memory": "1g",
+    "metadata": {
+      "client": "Acme"
+    },
+    "repeat": {
+      "cron": "0 22 * * 1-5"
+    }
+  }
+}

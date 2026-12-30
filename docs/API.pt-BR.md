@@ -25,6 +25,7 @@ Num servidor (`resource_profile = "server"`), também:
 | --- | --- |
 | `GET /v1/repeats` | As tarefas que voltam sozinhas ou em horários marcados. |
 | `POST /v1/repeats/{id}/run`, `PATCH`, `DELETE /v1/repeats/{id}` | Inicia agora, muda sem parar, encerra. |
+| `GET /v1/repeats/{id}/request` | O pedido inteiro de uma, com os segredos, para criá-la em outro servidor (0.4.14). |
 | `POST /v1/maintenance/cleanup` | Limpa imagens, containers e logs agora, sem tarefa rodando; num servidor Windows, também os temporários antigos. |
 | `GET /v1/diagnostics`, `GET /v1/admin/checks` | A própria máquina; a capacidade e as limpezas da semana. |
 | `POST /v1/upgrade` | Atualiza o servidor para a versão mais nova, sem tarefa rodando. |

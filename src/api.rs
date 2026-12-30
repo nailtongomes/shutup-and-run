@@ -55,6 +55,7 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
                     .patch(edit_repeat_env),
             )
             .route("/v1/repeats/{id}/environment", get(repeat_environment))
+            .route("/v1/repeats/{id}/request", get(automation::whole))
             .route("/v1/repeats/{id}/run", post(run_repeat))
             .route("/v1/upgrade", post(upgrade));
     }
@@ -353,6 +354,12 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
         Ok(plan) => plan,
         Err(message) => return bad_request(&message),
     };
+    // 0.4.14: kept, and not started until it is resumed.
+    let paused = match value.as_object_mut().and_then(|map| map.remove("paused")) {
+        None => false,
+        Some(Value::Bool(paused)) => paused,
+        Some(_) => return bad_request("paused is true or false"),
+    };
     let key = match value.as_object_mut().and_then(|map| map.remove("job_key")) {
         None | Some(Value::Null) => None,
         Some(Value::String(key)) => match crate::launcher::validate_job_key(Some(key)) {
@@ -391,11 +398,14 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
     let stored = value.to_string();
     let plan_text = serde_json::to_string(&plan).unwrap_or_default();
     // 0.3.1: a schedule starts nothing now. It is kept with its first
-    // start, `201` with the repeat; when that comes it is owed a slot.
-    if let Some(cron) = plan.schedule() {
+    // start, `201` with the repeat; when that comes it is owed a slot. A
+    // paused one (0.4.14) is kept the same way, whatever its kind.
+    let cron = plan.schedule();
+    if paused || cron.is_some() {
         let now = launcher.now();
+        let next_at = cron.map_or(now, |c| crate::repeat::next_scheduled(&c, now));
         let row = crate::store::RepeatRow {
-            paused_until: 0,
+            paused_until: if paused { crate::repeat::NOT_DUE } else { 0 },
             env_revision: 0,
             env_edit_id: None,
             id: id.clone(),
@@ -407,14 +417,14 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
             failures: 0,
             last_job: None,
             accounted_job: None,
-            next_at: crate::repeat::next_scheduled(&cron, now),
+            next_at,
             note: None,
             lent_to: None,
             may_yield: false,
         };
         return match launcher.schedule_repeat(request, row).await {
             Ok(row) => {
-                tracing::info!(repeat = %id, next_at = row.next_at, "scheduled repeat created");
+                tracing::info!(repeat = %id, next_at = row.next_at, "repeat created, nothing started");
                 let view = crate::repeat::view(store, &row, now, launcher.demand());
                 (StatusCode::CREATED, Json(view)).into_response()
             }
@@ -1421,11 +1431,11 @@ pub(crate) mod tests {
     use tokio::net::TcpListener;
     use tower::ServiceExt;
 
-    struct Harness {
-        app: Router,
-        launcher: Arc<Launcher>,
-        mock: Arc<MockRuntime>,
-        clock: Arc<FakeClock>,
+    pub(crate) struct Harness {
+        pub(crate) app: Router,
+        pub(crate) launcher: Arc<Launcher>,
+        pub(crate) mock: Arc<MockRuntime>,
+        pub(crate) clock: Arc<FakeClock>,
     }
 
     fn settings(slots: usize) -> Settings {
@@ -3425,9 +3435,9 @@ pub(crate) mod tests {
     // pushes, the cleanup. The figures are the test's, small; the shape is
     // the one in docs/SERVER.md.
 
-    const WORKER: &str = "ghcr.io/owner/selenium-worker:latest";
+    pub(crate) const WORKER: &str = "ghcr.io/owner/selenium-worker:latest";
 
-    fn server_harness(slots: usize, extra: &str) -> Harness {
+    pub(crate) fn server_harness(slots: usize, extra: &str) -> Harness {
         static N: AtomicU64 = AtomicU64::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
         let dir =
@@ -3628,7 +3638,7 @@ pub(crate) mod tests {
         json_of(app.clone().oneshot(request).await.unwrap()).await
     }
 
-    async fn prepared(app: &Router, image: &str) -> Value {
+    pub(crate) async fn prepared(app: &Router, image: &str) -> Value {
         let (status, body) = send(
             app,
             "POST",
