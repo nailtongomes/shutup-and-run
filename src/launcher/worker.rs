@@ -359,8 +359,8 @@ impl Launcher {
         Ok(())
     }
 
-    /// Empties the logs of the other containers that nothing bounds and that
-    /// passed `container_log_limit` ([`crate::cutlogs`]). How many.
+    /// Frees all but the end of the logs of the other containers that nothing
+    /// bounds and that passed `container_log_limit` ([`crate::cutlogs`]). How many.
     pub async fn cut_logs(&self) -> Result<usize, LaunchError> {
         let Some(limit) = self.settings.container_log_limit else {
             return Ok(0);

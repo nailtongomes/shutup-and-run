@@ -5675,6 +5675,7 @@ mod tests {
         assert_eq!(mock.removed_images().await, ["sha256:old"]);
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_log_nothing_bounds_is_cut_and_said_and_the_others_are_left() {
         use crate::cutlogs::tests::docker_log;
@@ -5705,17 +5706,18 @@ mod tests {
         mock.set_containers(list.collect()).await;
         assert_eq!(launcher.cut_logs().await.unwrap(), 1);
         assert_eq!(launcher.cut_logs().await.unwrap(), 0, "nothing left to cut");
-        let size = |i: usize| std::fs::metadata(&logs[i].1 .2).unwrap().len();
-        assert_eq!(
-            [size(0), size(1), size(2), size(3)],
-            [0, LIMIT + 9, LIMIT + 9, LIMIT]
-        );
+        let size = |i: usize| {
+            let meta = std::fs::metadata(&logs[i].1 .2).unwrap();
+            crate::cutlogs::on_disk(&meta)
+        };
+        assert_eq!([size(1), size(2), size(3)], [LIMIT + 9, LIMIT + 9, LIMIT]);
+        assert!(size(0) < LIMIT / 4);
         let machine = launcher.machine_health();
         assert_eq!(
             machine["maintenance"]["last_cut"],
             json!({"at": at_hour(3), "container": "wild",
                 "image": "registry.example.com/tool:1",
-                "before_bytes": LIMIT + 9, "freed_bytes": LIMIT + 9, "kept": true})
+                "before_bytes": LIMIT + 9, "freed_bytes": LIMIT + 9 - size(0), "kept": true})
         );
         assert_eq!(machine["maintenance"]["log_limit_bytes"], LIMIT);
 

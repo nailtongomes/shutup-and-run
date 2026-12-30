@@ -588,7 +588,7 @@ A disk fills slowly and stops everything at once. A server takes care of what us
 | Its images | unused for 30 days | removed; 7 days when the disk is near its minimum |
 | Old copies of images, with no name and no container | 7 days so | removed, whoever pulled them |
 | Its stopped containers, its job logs | ended; older than 7 days | removed |
-| The log of a container that is not a job (Linux) | past 500 MiB, looked at every 10 minutes | the last 10 MiB are kept for 7 days, and the log is emptied |
+| The log of a container that is not a job (Linux) | past 500 MiB, looked at every 10 minutes | all but its last 10 MiB is given back to the disk |
 | Old files of the Windows user | 3 days; pip and npm, 30 | [deleted](#temporary-files-0314) |
 
 - **Every 12 hours,** at 01:00 and 13:00 of the server's clock. One missed while the server was off runs when it is back. An update does not start one. Your own `cleanup_hours` is kept, and runs once each time its window opens.
@@ -596,7 +596,9 @@ A disk fills slowly and stops everything at once. A server takes care of what us
 - **A disk near its minimum** (under twice `min_free_disk`) is cleaned at once, then at most every 6 hours while it stays so.
 - **Never touched:** volumes, other projects' containers, images with a name that the server did not pull, firewall rules. Nothing is restarted or recreated.
 
-**The logs of other containers.** Docker keeps a container's log with no limit unless told otherwise, and one that writes a lot fills a disk in weeks. The server empties such a log in place: the container goes on, and `docker logs` goes on from there. The end of it is in `container-logs/`, beside the job history (root, mode 600, the last 3 of each container). Only a log Docker itself writes (`json-file`), of a container with no `max-size` of its own: a limit you set is respected. `container_log_limit` changes the size, and `0` turns it off.
+**The logs of other containers.** Docker keeps a container's log with no limit unless told otherwise, and one that writes a lot fills a disk in weeks. The server gives the space of such a log back in place: the container goes on, and nothing it prints is lost. Its last 10 MiB stay in the log, and a copy of them is kept for 7 days in `container-logs/`, beside the job history (root, mode 600, the last 3 of each container). Only a log Docker itself writes (`json-file`), of a container with no `max-size` of its own: a limit you set is respected.
+
+After a cut, read that container's log with `docker logs --tail 1000 NAME` or `docker logs -f NAME`. Without `--tail` or `-f`, and with `--since`, Docker starts at the space that was freed and shows nothing, until the container is recreated. Never empty such a file yourself with `truncate`: on Docker 29, the next `docker logs --tail` hangs and holds a CPU until Docker restarts. `container_log_limit` changes the size, and `0` turns it off. A file system that cannot free part of a file is left as it is, and `HOST_LOG_UNBOUNDED` says so past 1 GiB.
 
 The fix that lasts is a limit in the container's Compose file. `shutup-and-run doctor` names the ones without it:
 

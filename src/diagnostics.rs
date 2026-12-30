@@ -684,7 +684,7 @@ fn foreign(containers: &[Container]) -> (Value, Vec<Value>) {
             .log_path
             .as_deref()
             .and_then(|p| std::fs::metadata(p).ok())
-            .map(|m| m.len());
+            .map(|m| crate::cutlogs::on_disk(&m));
         rows.push(json!({
             "id": short,
             "image": image,

@@ -183,7 +183,7 @@
     "container_log_limit": {
       "type": "string",
       "minLength": 1,
-      "description": "A Linux server only (1.0.0): the json-file log of a container that is not a job, and that sets no max-size of its own, is emptied where it is past this size, looked at every 10 minutes; its last 10 MiB are kept for 7 days in container-logs, beside the job history. The container is neither restarted nor recreated. At least '50m'; '0' never cuts. Default '500m'."
+      "description": "A Linux server only (1.0.0): the json-file log of a container that is not a job, and that sets no max-size of its own, gives its space back where it is past this size, looked at every 10 minutes; its last 10 MiB stay, and are copied for 7 days to container-logs, beside the job history. The container is neither restarted nor recreated. At least '50m'; '0' never cuts. Default '500m'."
     },
     "scripts_dir": {
       "type": "string",

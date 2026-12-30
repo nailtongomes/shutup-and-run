@@ -2329,11 +2329,13 @@ the project to leave its beta.
   theirs.
 - **A window missed is made up, one that passed before an update is not.** An update by day must not
   start a cleanup the owner did not expect.
-- **A log is emptied in place.** Docker writes a `json-file` in append mode, so after a truncate the
-  next line goes to the start: tested by hand, the space is back at once, the container is not
-  touched and `docker logs` works. Docker's own way, a limit, only takes effect on a container that
-  is recreated, and recreating somebody's gateway is not the runner's to do. So the server cuts, and
-  `doctor` gives the lines that solve it for good.
+- **The space of a log is freed in place, and the file is not truncated.** The first version emptied
+  it, which is the usual advice, and plain `docker logs` worked. But Docker 29 keeps the size of the
+  file in memory: `docker logs --tail` then never ended, and held a CPU of the daemon after the
+  command was gone and the container restarted. So a hole is punched up to the last 10 MiB and the
+  size stays: `--tail` and `-f` answer, and nothing printed meanwhile is lost. Docker's own way, a
+  limit, only takes effect on a container that is recreated, and recreating somebody's gateway is
+  not the runner's to do. So the server cuts, and `doctor` gives the lines that solve it for good.
 - **Only what is certain is cut:** the driver is `json-file`, Docker says there is no `max-size`, the
   file is where Docker keeps it and is not a link. Anything else is left and `HOST_LOG_UNBOUNDED`
   says so.
@@ -2347,8 +2349,8 @@ the project to leave its beta.
   address nothing leaves the panel, and the page says so until there is one.
 - **1.0.0 is a promise, not a feature:** no `1.x` breaks an integration or a config.
 
-**What it costs.** What was in a log before its last 10 MiB is gone, and lines written while it is
-being emptied may be lost. A log can pass the limit by what is written in 10 minutes. An image used
+**What it costs.** What was in a log before its last 10 MiB is gone, and `docker logs` with neither
+`--tail` nor `-f` shows nothing for that container until it is recreated. A log can pass the limit by what is written in 10 minutes. An image used
 less than once in 30 days is fetched again; with a disk near its minimum, once in 7. The panel names
 only the newest cut of each look; the others are in the server's list. An image without a name that
 somebody else keeps on purpose, with no container on it, goes after a week: give it a tag.

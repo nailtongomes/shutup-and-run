@@ -43,7 +43,7 @@ journalctl -u shutup-and-run -n 100
 O servidor se limpa sozinho todo dia, à 1h e às 13h, e na hora em que o disco chega perto do mínimo. Também corta o log de container que passa de 500 MB sem limite. Se o aviso diz "precisa de você", isso não bastou:
 
 1. Em **Administração do servidor**, clique em **Limpar agora** (**Limpar todos**, acima da lista, faz o mesmo em cada servidor). As tarefas continuam rodando; só um servidor anterior à 1.0.0 precisa estar vazio. Num servidor Windows ele também apaga os [temporários antigos](vm-windows.md#limpar-o-lixo-do-windows).
-2. **Executar diagnóstico**, no mesmo lugar, mostra as últimas limpezas e os logs cortados.
+2. **Executar diagnóstico**, no mesmo lugar, mostra as últimas limpezas e os logs cortados. Para ler o log de um container depois do corte, use `docker logs --tail 1000 NOME`: sem o `--tail` ele aparece vazio.
 3. Ainda cheio? Veja o que ocupa: `sudo docker system df` e `sudo du -xh --max-depth=2 / | sort -h | tail`. O servidor nunca apaga volumes nem containers que não são dele: isso é com você.
 4. `sudo shutup-and-run doctor` diz quais containers estão sem limite de log, com as linhas para o Compose.
 

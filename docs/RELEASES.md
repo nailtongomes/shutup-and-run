@@ -19,7 +19,7 @@ A release is a new `version` in `Cargo.toml` reaching `main`: the `release` work
 
 What each one changes:
 
-- **`1.0.0` breaks nothing** that worked on `0.4.14`, and changes what a server does by itself ([SERVER.md](SERVER.md#what-keeps-the-disk-from-filling-100)). The cleanup runs every day at 01:00 and 13:00, with jobs running, instead of Sundays on an idle server; a `cleanup_hours` you set stays. On Linux, **the log of another container that is past 500 MiB with no limit is cut 10 minutes after the update**, its last 10 MiB kept for 7 days. If you do not want it, run `shutup-and-run config set container_log_limit 0 --apply` right after the update. The cleanup's route no longer answers `409` `JOBS_RUNNING`. The web panel's notices gain `disk_full`, `cleaned` and `log_cut`, and the event `solved`. Going back: an older server refuses a config with `container_log_limit` (unset it first).
+- **`1.0.0` breaks nothing** that worked on `0.4.14`, and changes what a server does by itself ([SERVER.md](SERVER.md#what-keeps-the-disk-from-filling-100)). The cleanup runs every day at 01:00 and 13:00, with jobs running, instead of Sundays on an idle server; a `cleanup_hours` you set stays. On Linux, **the log of another container that is past 500 MiB with no limit is cut 10 minutes after the update**: its last 10 MiB stay, read with `docker logs --tail`. If you do not want it, run `shutup-and-run config set container_log_limit 0 --apply` right after the update. The cleanup's route no longer answers `409` `JOBS_RUNNING`. The web panel's notices gain `disk_full`, `cleaned` and `log_cut`, and the event `solved`. Going back: an older server refuses a config with `container_log_limit` (unset it first).
 
 ## The beta
 
