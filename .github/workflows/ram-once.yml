@@ -1,0 +1,25 @@
+# Temporary: measures the published .exe's peak memory once, and goes away.
+name: ram-once
+on:
+  push:
+    branches: [ccr-a2a76b9c-c4wbey]
+    paths: [tests/ram/**, .github/workflows/ram-once.yml]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - shell: bash
+        env:
+          MSYS_NO_PATHCONV: "1"
+          PYTHONUTF8: "1"
+        run: |
+          curl -fsSLo sar.exe https://github.com/nailtongomes/shutup-and-run/releases/download/v0.4.12/shutup-and-run-x86_64-pc-windows-msvc.exe
+          ./sar.exe --version
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 2 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 2>/dev/null
+          CRT="$(cygpath -m "$PWD/c.pem")" KEY="$(cygpath -m "$PWD/k.pem")" python tests/ram/windows.py sar.exe
