@@ -1866,8 +1866,15 @@ fn field_text(name: &str, lang: Lang) -> (&'static str, &'static str) {
         "cleanup_hours" => (
             lang.t("When the server cleans up", "Quando o servidor faz a limpeza"),
             lang.t(
-                "Like sun 01-03, after 30 idle minutes: stopped containers, unused images and volumes, old logs.",
-                "Como sun 01-03, após 30 minutos ociosa: containers parados, imagens e volumes sem uso, logs antigos.",
+                "Like 01-02; 13-14, with jobs running too: stopped containers, unused images, old logs.",
+                "Como 01-02; 13-14, mesmo com tarefas rodando: containers parados, imagens sem uso, logs antigos.",
+            ),
+        ),
+        "container_log_limit" => (
+            lang.t("Cut other containers' logs past", "Cortar o log de outros containers acima de"),
+            lang.t(
+                "For a container that sets no limit of its own. Its last 10 MB are kept for 7 days. 0: never.",
+                "Para o container que não define limite próprio. Os últimos 10 MB ficam por 7 dias. 0: nunca.",
             ),
         ),
         "token" => (
@@ -1939,6 +1946,7 @@ fn field_groups(lang: Lang) -> [(&'static str, &'static [&'static str]); 7] {
                 "default_job_shm",
                 "pull_policy",
                 "cleanup_hours",
+                "container_log_limit",
             ],
         ),
         (
@@ -1990,6 +1998,7 @@ pub(crate) fn in_force(name: &str, settings: &config::Settings) -> String {
             .as_ref()
             .map(|hours| hours.text.clone())
             .unwrap_or_else(|| "-".to_string()),
+        "container_log_limit" => size(settings.container_log_limit.unwrap_or(0)),
         _ => String::new(),
     }
 }

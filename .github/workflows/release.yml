@@ -65,9 +65,9 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           tag="v${version}"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          # The phase in the release's name (docs/RELEASES.md): 0.3.0 on
-          # is beta until 1.0.0. The tag stays plain, and the release is
-          # never a pre-release: the installers follow the latest one.
+          # The phase in the release's name (docs/RELEASES.md): 0.3.0 to
+          # 0.4.14 were beta. The tag stays plain, and the release is never
+          # a pre-release: the installers follow the latest one.
           IFS=. read -r major minor _ <<< "${version}"
           if (( major == 0 && minor >= 3 )); then
             echo "name=${tag} (beta)" >> "$GITHUB_OUTPUT"

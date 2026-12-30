@@ -8,12 +8,20 @@
 //! first, which Windows refuses while anything in it is open, so a program
 //! that has run for days never loses half of its files. Links and junctions
 //! are never followed, and never removed as an entry.
+//!
+//! The downloads pip and npm keep (1.0.0) go file by file after
+//! [`CACHE_DAYS`]: each stands alone, and both fetch again what is missing.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// An entry stays until nothing in it changed for this long.
 pub const KEEP_DAYS: u64 = 3;
+/// A file of a cache of downloads stays for this long.
+pub const CACHE_DAYS: u64 = 30;
+/// What pywin32 writes for Excel and the like: small, shared by the robots,
+/// and made while they run, so one that goes may break another's start.
+const SHARED: &str = "gen_py";
 
 /// The name an entry gets once it was found unused. One left by a pass that
 /// was cut short is removed by the next, whatever its age.
@@ -34,6 +42,7 @@ pub struct Swept {
 #[derive(Debug, Clone, Default)]
 pub struct Places {
     roots: Vec<PathBuf>,
+    caches: Vec<PathBuf>,
     keep: Vec<PathBuf>,
 }
 
@@ -56,6 +65,17 @@ impl Places {
             ],
             keep,
         )
+        .with_caches(vec![
+            local.join("pip").join("Cache"),
+            // Not `_npx` beside them: programs installed to run from there.
+            local.join("npm-cache").join("_cacache"),
+            local.join("npm-cache").join("_logs"),
+        ])
+    }
+
+    fn with_caches(mut self, caches: Vec<PathBuf>) -> Self {
+        self.caches = caches;
+        self
     }
 
     pub(crate) fn new(roots: Vec<PathBuf>, keep: &[&Path]) -> Self {
@@ -63,6 +83,7 @@ impl Places {
         let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         Self {
             roots,
+            caches: Vec::new(),
             keep: keep.iter().map(|p| real(p)).collect(),
         }
     }
@@ -80,7 +101,34 @@ impl Places {
         for root in &self.roots {
             self.sweep_folder(root, before, true, &mut swept);
         }
+        if let Some(before) = now.checked_sub(Duration::from_secs(CACHE_DAYS * 86_400)) {
+            for cache in &self.caches {
+                self.sweep_files(cache, before, &mut swept);
+            }
+        }
         swept
+    }
+
+    /// The files under `dir` older than `before`, one by one. The folders
+    /// stay.
+    fn sweep_files(&self, dir: &Path, before: SystemTime, swept: &mut Swept) {
+        if std::fs::symlink_metadata(dir).map_or(true, |m| is_link(&m) || !m.is_dir()) {
+            return;
+        }
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_link(&meta) || self.kept(&path) {
+                continue;
+            }
+            if meta.is_dir() {
+                self.sweep_files(&path, before, swept);
+            } else if matches!(look(&path, &meta, before), Look::Unused) {
+                discard(&path, &meta, swept);
+            }
+        }
     }
 
     fn sweep_folder(&self, dir: &Path, before: SystemTime, sessions: bool, swept: &mut Swept) {
@@ -100,6 +148,9 @@ impl Places {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
+            if name.eq_ignore_ascii_case(SHARED) {
+                continue;
+            }
             // Temp\1, Temp\2: the Temp of each Remote Desktop session.
             if sessions
                 && meta.is_dir()
@@ -370,6 +421,27 @@ mod tests {
         let swept = Places::new(vec![root.clone()], &[&keep]).sweep(in_days(9));
         assert_eq!(swept.removed, 1);
         assert!(keep.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_cache_goes_file_by_file_after_30_days_and_what_robots_share_stays() {
+        let root = folder("cache");
+        let (temp, cache) = (root.join("Temp"), root.join("pip/Cache"));
+        write(&temp.join("gen_py/3.12/excel.py"), 4);
+        write(&temp.join("2/GEN_PY/a.py"), 4);
+        write(&temp.join("old/a"), 1);
+        write(&cache.join("http-v2/a/b/old"), 10);
+        write(&cache.join("http-v2/a/b/new"), 20);
+        touched(&cache.join("http-v2/a/b/new"), in_days(20));
+        let places = Places::new(vec![temp.clone()], &[]).with_caches(vec![cache.clone()]);
+        // A week later the temporary folder goes, the downloads stay.
+        assert_eq!(places.sweep(in_days(7)).removed, 1);
+        let swept = places.sweep(in_days(31));
+        assert_eq!((swept.removed, swept.freed_bytes), (1, 10), "{swept:?}");
+        assert!(cache.join("http-v2/a/b/new").exists());
+        assert!(temp.join("gen_py/3.12/excel.py").exists());
+        assert!(temp.join("2/GEN_PY/a.py").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 

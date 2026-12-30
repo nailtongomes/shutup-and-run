@@ -320,6 +320,22 @@ impl LendHours {
             .find(|secs| self.allows(Local::of(local_secs + secs)))
     }
 
+    /// Seconds since the newest opening of a window, whether it closed since
+    /// or not. None when none opened in the last week: one that is always
+    /// open.
+    pub fn secs_since_open(&self, local_secs: i64) -> Option<i64> {
+        let into_minute = local_secs.rem_euclid(60);
+        let mut open = self.allows(Local::of(local_secs));
+        for minutes in 1..=7 * 24 * 60 {
+            let before = self.allows(Local::of(local_secs - minutes * 60));
+            if open && !before {
+                return Some((minutes - 1) * 60 + into_minute);
+            }
+            open = before;
+        }
+        None
+    }
+
     pub fn allows(&self, now: Local) -> bool {
         let yesterday = (now.weekday + 6) % 7;
         self.windows.iter().any(|w| {
@@ -437,6 +453,22 @@ mod tests {
             weekday,
             minute: hour * 60 + minute,
         }
+    }
+
+    #[test]
+    fn the_newest_opening_is_found_inside_a_window_and_after_it() {
+        let hours = LendHours::parse("01-02; 13-14").unwrap();
+        // 1970-01-05 was a Monday.
+        let monday = |h: i64, m: i64, s: i64| 4 * 86_400 + h * 3600 + m * 60 + s;
+        assert_eq!(hours.secs_since_open(monday(1, 0, 0)), Some(0));
+        assert_eq!(hours.secs_since_open(monday(1, 20, 7)), Some(1207));
+        assert_eq!(hours.secs_since_open(monday(9, 0, 0)), Some(8 * 3600));
+        assert_eq!(hours.secs_since_open(monday(0, 30, 0)), Some(41_400));
+        assert_eq!(hours.secs_since_open(monday(23, 0, 0)), Some(10 * 3600));
+        let sunday = LendHours::parse("sun 01-03").unwrap();
+        assert_eq!(sunday.secs_since_open(monday(1, 0, 0)), Some(86_400));
+        let always = LendHours::parse("mon-sun").unwrap();
+        assert_eq!(always.secs_since_open(monday(1, 0, 0)), None);
     }
 
     #[test]

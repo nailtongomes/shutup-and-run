@@ -369,7 +369,8 @@ impl Web {
         })
     }
 
-    /// `clean_server`: the page's Clean, of a server with nothing running.
+    /// `clean_server`: the page's Clean. A server before 1.0.0 refuses it
+    /// while it has jobs.
     pub(super) async fn clean_server(
         &self,
         agent: &Agent,
@@ -387,7 +388,7 @@ impl Web {
             .as_u64()
             .unwrap_or(u64::from(status.as_u16()));
         if status == 409 && answer["code"] == "JOBS_RUNNING" {
-            return Err("it has jobs running, and cleans only when it is empty: nothing was done. pause_server, when you have it, empties it".into());
+            return Err("it has jobs running, and before 1.0.0 a server cleans only when it is empty: nothing was done. pause_server, when you have it, empties it".into());
         }
         if status != 200 {
             return Err(format!(

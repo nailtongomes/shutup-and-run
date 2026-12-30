@@ -1831,8 +1831,34 @@ pub fn memory_checks(memory: &Value) -> Vec<Check> {
 
 /// The daily pass over images no job used for 30 days: always on, so this
 /// line only says when it last ran and what it gave back.
-/// A server's cleanup that has not run for this many days: its window
-/// passed a week with the machine never 30 minutes idle in it.
+/// The containers that are not jobs and whose log nothing bounds.
+pub fn log_limit_check(list: &[crate::runtime::Container], limit: Option<u64>) -> Option<Check> {
+    const NAMED: usize = 5;
+    let names: Vec<String> = list
+        .iter()
+        .filter(|c| !c.ours && c.log_json && !c.log_bounded)
+        .map(|c| crate::diagnostics::clean(&c.name))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let more = match names.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let cut = match limit {
+        Some(bytes) => format!("cut past {}", crate::resources::human(bytes)),
+        None => "never cut (container_log_limit 0)".into(),
+    };
+    let detail = format!(
+        "no limit on the log of {}{more}: {cut}",
+        names[..names.len().min(NAMED)].join(", ")
+    );
+    Some(soft("container-logs", false, detail).coded("CONTAINER_LOG_UNLIMITED"))
+}
+
+/// A server's cleanup that has not run for this many days: it runs by
+/// itself every 12 hours, so passes have been failing.
 pub const CLEANUP_OVERDUE_DAYS: i64 = 8;
 
 /// On a server with `cleanup_hours`, a last cleanup older than
@@ -1854,7 +1880,7 @@ pub fn cleanup_overdue_check(
             "cleanup",
             false,
             format!(
-                "the last cleanup was {days} days ago ({}): the machine was never 30 minutes idle inside cleanup_hours {}",
+                "the last cleanup that ended well was {days} days ago ({}); it runs by itself in cleanup_hours {}",
                 crate::status::unix_to_iso(last.at),
                 hours.text
             ),
@@ -1984,6 +2010,14 @@ async fn service_checks(found: &mut Found, settings: &Settings) {
         checks.push(cgroup_check(std::path::Path::new(
             "/sys/fs/cgroup/cgroup.controllers",
         )));
+        if let Ok(docker) = crate::bollard_rt::connect_docker() {
+            use crate::runtime::Runtime;
+            let docker = crate::bollard_rt::BollardRuntime::new(docker, None);
+            let list = tokio::time::timeout(Duration::from_secs(10), docker.containers());
+            if let Ok(Ok(list)) = list.await {
+                checks.extend(log_limit_check(&list, settings.container_log_limit));
+            }
+        }
     }
     if let Some(report) = fresh
         .and_then(|s| serde_json::from_value::<crate::safety::Report>(s["safety"].clone()).ok())
@@ -2500,6 +2534,35 @@ mod tests {
     }
 
     #[test]
+    fn a_container_whose_log_has_no_limit_is_named_and_a_job_is_not() {
+        let one = |name: &str| crate::runtime::Container {
+            name: name.into(),
+            log_json: true,
+            ..Default::default()
+        };
+        let mut list: Vec<_> = ["a", "b", "c", "d", "e", "f"].map(one).into();
+        let bounded = crate::runtime::Container {
+            log_bounded: true,
+            ..one("bounded")
+        };
+        let job = crate::runtime::Container {
+            ours: true,
+            ..one("job")
+        };
+        assert!(log_limit_check(&[bounded.clone(), job.clone()], None).is_none());
+        list.extend([bounded, job]);
+        let said = log_limit_check(&list, Some(500 << 20)).unwrap();
+        assert!(!said.ok && said.soft);
+        assert_eq!(said.code(), "CONTAINER_LOG_UNLIMITED");
+        assert_eq!(
+            said.detail,
+            "no limit on the log of a, b, c, d, e and 1 more: cut past 500 MiB"
+        );
+        let off = log_limit_check(&list[..1], None).unwrap();
+        assert!(off.detail.ends_with("never cut (container_log_limit 0)"));
+    }
+
+    #[test]
     fn a_server_whose_cleanup_has_not_run_for_8_days_says_so() {
         let mut settings = Settings::from_toml_and_env(
             "token = \"test-token-value-ok\"\nmax_slots = 2\nresource_profile = \"server\"\nallowlist = [\"alpine\"]",
@@ -2520,9 +2583,11 @@ mod tests {
         let late = cleanup_overdue_check(&settings, ago(9), now).unwrap();
         assert!(!late.ok && late.soft);
         assert_eq!(late.code(), "CLEANUP_OVERDUE");
-        assert!(late.detail.starts_with("the last cleanup was 9 days ago"));
+        assert!(late
+            .detail
+            .starts_with("the last cleanup that ended well was 9 days ago"));
         assert!(
-            late.detail.ends_with("cleanup_hours sun 01-03"),
+            late.detail.ends_with("cleanup_hours 01-02; 13-14"),
             "{}",
             late.detail
         );

@@ -187,7 +187,7 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 | **send a log's link** (0.4.11) | `log_link` | [Below](#an-operations-agent-0411), as the four after it. Your keys only. |
 | **try scripts on the servers labelled “sandbox”** (0.4.11) | `run_script`, `run_status`, `run_cancel`, `run_servers` | Small Python scripts, on those servers and no other. |
 | **pause and resume a repeat** (0.4.11) | `pause_repeat`, `resume_repeat` | One repeat, for some `hours` or until someone resumes it. A run going on ends as usual. |
-| **clean a server's disk** (0.4.11) | `clean_server` | As **Clean** on the page: unused images, stopped containers and old logs, only with no job running. |
+| **clean a server's disk** (0.4.11) | `clean_server` | As **Clean** on the page: unused images, stopped containers and old logs. A server before 1.0.0 only with no job running. |
 | **see the signs of life** (0.4.11) | `signs_of_life` | The scripts elsewhere, by the last sign of each, without the senders' addresses. |
 
 - **It writes no request**, but for the scripts of a key with the `sandbox` tick (0.4.11). No other tool takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
@@ -395,21 +395,24 @@ It guards against a mistake, not against a person: whoever holds the credential,
 
 ### Notices outside the panel (0.4.8)
 
-On `/web`, **Notices outside the panel** takes an address of yours, such as an n8n webhook, and sends it one `POST` when something starts to be wrong and one when it is over. It is off until you save an address, and works with the page closed.
+On `/web`, **Notices outside the panel** takes an address of yours, such as an n8n webhook, and sends it one `POST` when something starts to be wrong and one when it is over. What a server solved by itself (1.0.0) is one notice, after it is done. It is off until you save an address, and works with the page closed; until then a line at the top of the panel says that nobody is told.
 
 | `kind` | When |
 | --- | --- |
 | `server_down` | A server has not answered for 3 minutes. |
-| `disk_low` | Its free disk is under twice the minimum it keeps. |
+| `disk_low` | Its free disk is under twice the minimum it keeps, and its own cleanup did not solve it (a server from 1.0.0 has 15 minutes to). |
+| `disk_full` | Its disk is under the minimum: it refuses jobs. Said at once. |
 | `repeat_failing` | A repeat failed 3 times in a row. |
 | `paused` | A pause with no end is over a day old. |
+| `cleaned` | 1.0.0, `solved`: its disk was low, its cleanup ran and there is room again. `freed_bytes` says how much. |
+| `log_cut` | 1.0.0, `solved`: the log of a container (`task`) went past the limit and was cut ([why](SERVER.md#what-keeps-the-disk-from-filling-100)). |
 | `test` | **Send a test**. |
 
 ```json
-{"event":"problem","kind":"server_down","server":"vm-1","task":null,"code":"MONITOR_UNREACHABLE","since":1700000000,"at":1700000200,"text":"vm-1 has not answered for 3 min"}
+{"event":"problem","kind":"server_down","server":"vm-1","task":null,"code":"MONITOR_UNREACHABLE","since":1700000000,"freed_bytes":null,"at":1700000200,"text":"vm-1 has not answered for 3 min"}
 ```
 
-`event` is `problem`, `resolved` or `test`; `text` is ready for a chat, in the language the page was in when you saved. Only names and the reason go: no address, token, environment, command or log. An address that does not answer `2xx` is tried again every minute, and **resolved** is given up after an hour. The address must be `https`, or `http` on your own network. It is a secret, since whoever has it can write there: the page never shows it again, only the host. It cannot say that the panel itself is down: for that, have something outside open `/login` now and then.
+`event` is `problem`, `resolved`, `solved` (1.0.0) or `test`; `text` is ready for a chat, in the language the page was in when you saved. Only names and the reason go: no address, token, environment, command or log. An address that does not answer `2xx` is tried again every minute, and **resolved** is given up after an hour. The address must be `https`, or `http` on your own network. It is a secret, since whoever has it can write there: the page never shows it again, only the host. It cannot say that the panel itself is down: for that, have something outside open `/login` now and then.
 
 ### Secrets (0.2.61)
 

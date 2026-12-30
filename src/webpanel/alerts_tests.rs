@@ -47,6 +47,7 @@ async fn a_server_down_is_said_once_and_so_is_its_return() {
     let (web, dir) = panel("alerts-down");
     let (url, got, refuse) = receiver().await;
     let session = admin(&web).await;
+    assert_eq!(web.monitor.alert_state()["no_alerts"], true);
     let (status, _, view, _) = call(
         &web,
         Call::post("/api/web/alerts", json!({"url": url, "pt": true})).cookie(&session),
@@ -55,6 +56,7 @@ async fn a_server_down_is_said_once_and_so_is_its_return() {
     assert_eq!(status, StatusCode::OK);
     // Where, never the whole address: it is a secret.
     assert_eq!(view["host"], "127.0.0.1");
+    assert_eq!(web.monitor.alert_state()["no_alerts"], false);
     assert!(!view.to_string().contains("SECRET-PATH"));
     let log = std::fs::read_to_string(dir.join(ACCESS_FILE)).unwrap();
     assert!(!log.contains("SECRET-PATH"));
@@ -147,6 +149,90 @@ async fn a_failing_repeat_a_full_disk_and_a_forgotten_pause_are_said() {
     healthy(&web, paused(Value::Null), json!([]));
     web.look_for_alerts(now + 9).await;
     assert_eq!(events(&got), pair("problem", "paused"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_disk_a_server_frees_by_itself_is_said_as_solved_and_one_it_cannot_needs_a_person() {
+    let (web, dir) = panel("alerts-solved");
+    let (url, got, refuse) = receiver().await;
+    let now = crate::status::now_unix();
+    *web.alerts.0.lock().unwrap() = Kept {
+        url,
+        ..Default::default()
+    };
+    let gib = 1u64 << 30;
+    let machine = |free: u64, trigger: &str, at: i64, cut: Value| {
+        json!({"machine": {"min_free_disk_bytes": 10 * gib, "disk_free_bytes": free * gib,
+            "shortage": if free < 10 { json!({"resource": "disk"}) } else { Value::Null },
+            "maintenance": {"log_limit_bytes": 500 << 20, "last_cut": cut, "last_attempt":
+                {"at": at, "trigger": trigger, "untagged": 0, "freed_bytes": 12 * gib}}}})
+    };
+    let cut = |at: i64| json!({"at": at, "container": "Acme_gateway", "freed_bytes": 3 * gib});
+    let look = |health: Value, at: i64| {
+        healthy(&web, health, json!([]));
+        web.look_for_alerts(at)
+    };
+    // Every look is within a reading's life (`STALE_SECS`).
+    // What it did last week is not news, nor is the pass of every day.
+    look(
+        machine(80, "low_disk", now - 90_000, cut(now - 90_000)),
+        now,
+    )
+    .await;
+    look(machine(80, "automatic", now, Value::Null), now).await;
+    assert!(events(&got).is_empty());
+    // Low: its own cleanup is on the way, then it is done.
+    look(machine(15, "automatic", now, Value::Null), now + 1).await;
+    assert!(events(&got).is_empty());
+    refuse.store(true, Ordering::Relaxed);
+    look(machine(27, "low_disk", now + 2, cut(now + 2)), now + 3).await;
+    refuse.store(false, Ordering::Relaxed);
+    web.alerts.0.lock().unwrap().last_failed = None;
+    look(machine(27, "low_disk", now + 2, cut(now + 2)), now + 4).await;
+    let sent = got.lock().unwrap().clone();
+    assert_eq!(
+        sent[0]["text"],
+        "s1 was low on disk and solved it by itself: 12.0 GiB freed"
+    );
+    assert_eq!(
+        sent[1]["text"],
+        "The log of container Acme_gateway (s1) went past the limit and was cut: 3.0 GiB freed"
+    );
+    assert_eq!(sent[1]["freed_bytes"], 3 * gib);
+    let both = [pair("solved", "cleaned"), pair("solved", "log_cut")].concat();
+    assert_eq!(events(&got), both);
+    // Once, a restart of the panel included.
+    let kept = Alerts::open(&dir).0.lock().unwrap().clone();
+    assert_eq!(kept.done.len(), 2);
+    look(machine(27, "low_disk", now + 2, cut(now + 2)), now + 13).await;
+    assert!(events(&got).is_empty());
+
+    // Low again, and the pass was not enough.
+    look(machine(15, "low_disk", now + 2, Value::Null), now + 5).await;
+    assert!(events(&got).is_empty());
+    look(machine(16, "low_disk", now + 6, Value::Null), now + 7).await;
+    assert_eq!(events(&got), pair("problem", "disk_low"));
+    // Full: said at once, and over only with some room.
+    look(machine(9, "low_disk", now + 6, Value::Null), now + 8).await;
+    let text = got.lock().unwrap()[0]["text"].clone();
+    assert_eq!(text, "s1 needs you: its disk is full and it refuses jobs");
+    assert_eq!(events(&got), pair("problem", "disk_full"));
+    look(machine(10, "low_disk", now + 6, Value::Null), now + 9).await;
+    assert!(events(&got).is_empty());
+    look(machine(12, "low_disk", now + 6, Value::Null), now + 10).await;
+    let text = got.lock().unwrap()[0]["text"].clone();
+    assert_eq!(text, "s1 takes jobs again");
+    assert_eq!(events(&got), pair("resolved", "disk_full"));
+    look(machine(60, "low_disk", now + 6, Value::Null), now + 11).await;
+    assert_eq!(events(&got).len(), 2, "back to normal, and what it freed");
+    // A cleanup that does not come does not keep it quiet.
+    look(machine(15, "automatic", now, Value::Null), now + 12).await;
+    assert!(events(&got).is_empty());
+    let since = now + 12 - CLEANING_SECS;
+    web.alerts.0.lock().unwrap().low.insert("s1".into(), since);
+    look(machine(15, "automatic", since - 1, Value::Null), now + 12).await;
+    assert_eq!(events(&got), pair("problem", "disk_low"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

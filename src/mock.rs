@@ -32,6 +32,8 @@ struct Inner {
     stats: Option<crate::runtime::Stats>,
     disk: Option<u64>,
     screens: HashMap<String, std::net::SocketAddr>,
+    containers: Vec<crate::runtime::Container>,
+    untagged: Vec<String>,
 }
 
 pub struct MockRuntime {
@@ -75,6 +77,8 @@ impl MockRuntime {
                 stats: None,
                 disk: None,
                 screens: HashMap::new(),
+                containers: Vec::new(),
+                untagged: Vec::new(),
             }),
         }
     }
@@ -85,6 +89,16 @@ impl MockRuntime {
             .await
             .running
             .insert(id.to_string(), deadline);
+    }
+
+    /// The containers that are not jobs, as the daemon lists them.
+    pub async fn set_containers(&self, list: Vec<crate::runtime::Container>) {
+        self.inner.lock().await.containers = list;
+    }
+
+    /// The images with no tag and no container.
+    pub async fn set_untagged(&self, ids: &[&str]) {
+        self.inner.lock().await.untagged = ids.iter().map(|id| id.to_string()).collect();
     }
 
     /// Where the container of `id` serves its screen while it runs.
@@ -392,6 +406,14 @@ impl Runtime for MockRuntime {
         inner.pulls.retain(|i| i != image);
         inner.removed_images.push(image.to_string());
         Ok(())
+    }
+
+    async fn containers(&self) -> Result<Vec<crate::runtime::Container>, RuntimeError> {
+        Ok(self.inner.lock().await.containers.clone())
+    }
+
+    async fn untagged_images(&self) -> Result<Vec<String>, RuntimeError> {
+        Ok(self.inner.lock().await.untagged.clone())
     }
 
     async fn cleanup_created(&self) -> Result<usize, RuntimeError> {

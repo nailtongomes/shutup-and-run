@@ -112,6 +112,8 @@ function paintAlerts(d) {
     : d.last_failed > (d.last_ok || 0) ? fmt(T.alerts_failed, d.host, when(d.last_failed))
       : fmt(T.alerts_on, d.host, d.last_ok ? when(d.last_ok) : T.never);
 }
+// Asked for by the page's own line about it (1.0.0): the card is below.
+if (location.hash === "#alerts-card") $("alerts-card").scrollIntoView();
 const alerts = async () => paintAlerts(await call("/api/web/alerts"));
 $("alerts-save").addEventListener("click", async () => {
   const url = $("alerts-url").value.trim();

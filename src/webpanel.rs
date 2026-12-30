@@ -614,6 +614,7 @@ impl Web {
             ops: ops::Ops::default(),
             oauth: oauth::Oauth::open(dir),
         });
+        web.tell_no_alerts();
         if bound {
             let shares = web.shares.lock().expect("shares").clone();
             web.save_shares(&shares)?;

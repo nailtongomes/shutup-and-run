@@ -191,6 +191,9 @@ pub struct Settings {
     /// Server only: when the cleanup of what no job uses runs by itself,
     /// on an idle machine. `sun 01-03` unless set.
     pub cleanup_hours: Option<crate::lending::LendHours>,
+    /// A Linux server (1.0.0): the log of a container that is not a job and
+    /// has no limit of its own is cut past this many bytes. None: never.
+    pub container_log_limit: Option<u64>,
     /// Windows only: no new job starts until the person has not touched the
     /// keyboard or mouse for this many seconds. Zero: off.
     pub min_idle_secs: u64,
@@ -301,6 +304,7 @@ struct FileConfig {
     default_job_shm: Option<String>,
     pull_policy: Option<String>,
     cleanup_hours: Option<String>,
+    container_log_limit: Option<String>,
     scripts_dir: Option<String>,
     local_scripts: Option<String>,
     local_outputs: Option<String>,
@@ -787,6 +791,27 @@ impl Settings {
             ),
             None => None,
         };
+        let container_log_limit = match take_string(
+            env,
+            "SHUTUP_AND_RUN_CONTAINER_LOG_LIMIT",
+            file.container_log_limit,
+        ) {
+            Some(_) if !server || scripts => {
+                return Err(ConfigError(
+                    "container_log_limit is for a Linux server (resource_profile server)".into(),
+                ))
+            }
+            Some(raw) => match parse_size("container_log_limit", &raw)? {
+                0 => None,
+                bytes if bytes < crate::cutlogs::MIN_LIMIT => {
+                    return Err(ConfigError(
+                        "container_log_limit must be 0 (never) or at least 50m".into(),
+                    ))
+                }
+                bytes => Some(bytes),
+            },
+            None => (server && !scripts).then_some(DEFAULT_CONTAINER_LOG_LIMIT),
+        };
         let min_idle_secs =
             take_u64(env, "SHUTUP_AND_RUN_MIN_IDLE_SECS", file.min_idle_secs)?.unwrap_or(0);
         if min_idle_secs > 86_400 {
@@ -990,6 +1015,7 @@ impl Settings {
             default_job_shm,
             pull_policy,
             cleanup_hours,
+            container_log_limit,
             scripts,
             local_scripts,
             local_outputs,
@@ -1051,9 +1077,11 @@ pub const PROFILE_SERVER: &str = "server";
 pub const PULL_ALWAYS: &str = "always";
 pub const PULL_MISSING: &str = "missing";
 pub const PULL_NEVER: &str = "never";
-/// When a server cleans up by itself: Sunday night, once it has been idle
-/// for `launcher::CLEANUP_IDLE_SECS`.
-pub const DEFAULT_CLEANUP_HOURS: &str = "sun 01-03";
+/// When a server cleans up by itself: every 12 hours from one in the morning
+/// (1.0.0), on its own clock.
+pub const DEFAULT_CLEANUP_HOURS: &str = "01-02; 13-14";
+/// The log of another container that nothing bounds is cut past this size.
+pub const DEFAULT_CONTAINER_LOG_LIMIT: u64 = 500 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PullPolicy {
@@ -1161,6 +1189,7 @@ pub const KEYS: &[Key] = &[
     key("default_job_shm", Kind::Text, OnPage::Locked),
     key("pull_policy", Kind::Text, OnPage::Locked),
     key("cleanup_hours", Kind::Text, OnPage::Locked),
+    key("container_log_limit", Kind::Text, OnPage::Locked),
     key("scripts_dir", Kind::Text, OnPage::No),
     // What a job may run of this machine's own: at a terminal only.
     key("local_scripts", Kind::Text, OnPage::No),
@@ -1946,6 +1975,7 @@ mod tests {
             assert_eq!(plain.default_job_shm, None);
             assert_eq!(plain.pull_policy, PullPolicy::Always);
             assert!(plain.cleanup_hours.is_none());
+            assert!(plain.container_log_limit.is_none());
             assert_eq!(plain.max_jobs_per_key, 2);
             assert_eq!(plain.history_rows(), crate::launcher::MAX_HISTORY_ROWS);
             assert!(!plain.screen_view && !plain.quick_scripts, "{extra}");
@@ -1971,7 +2001,8 @@ mod tests {
         assert_eq!(crate::status::Limits::of(&server).profile, "server");
         // Push only, images prepared ahead, a cleanup on Sunday night.
         assert_eq!(server.pull_policy, PullPolicy::Never);
-        assert_eq!(server.cleanup_hours.as_ref().unwrap().text, "sun 01-03");
+        assert_eq!(server.cleanup_hours.as_ref().unwrap().text, "01-02; 13-14");
+        assert_eq!(server.container_log_limit, Some(500 * 1024 * 1024));
         assert!(server.poll_url.is_none());
         // The owner's machine: its jobs' screens are on unless set off.
         assert!(server.screen_view);
@@ -2016,6 +2047,8 @@ mod tests {
         .unwrap();
         assert_eq!(nightly.cleanup_hours.unwrap().text, "01-03");
         assert_eq!(nightly.pull_policy, PullPolicy::Always);
+        let never = load("resource_profile = \"server\"\ncontainer_log_limit = \"0\"").unwrap();
+        assert_eq!(never.container_log_limit, None);
 
         for (extra, message) in [
             (
@@ -2025,6 +2058,14 @@ mod tests {
             ("max_starting = 300", "max_starting must be"),
             ("max_jobs_per_key = 0", "max_jobs_per_key must be"),
             ("pull_policy = \"sometimes\"", "pull_policy must be"),
+            (
+                "container_log_limit = \"1g\"",
+                "container_log_limit is for a Linux server",
+            ),
+            (
+                "resource_profile = \"server\"\ncontainer_log_limit = \"1m\"",
+                "at least 50m",
+            ),
             (
                 "cleanup_hours = \"01-03\"",
                 "cleanup_hours is for resource_profile server",

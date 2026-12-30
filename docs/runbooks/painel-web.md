@@ -109,7 +109,7 @@ O painel avisa um endereço seu, e o n8n repassa. Funciona com a página fechada
 
 **Confira:** a mensagem de teste chega, e a página mostra a hora do último recebido.
 
-Ele avisa quando um servidor não responde há 3 minutos, o disco está acabando, uma repetição falha 3 vezes seguidas ou uma pausa sem hora para acabar passa de um dia. E avisa de novo quando volta ao normal. Vão só nomes e o motivo. Se o próprio painel cair, ele não tem como avisar.
+Ele avisa quando um servidor não responde há 3 minutos, o disco precisa de você (a limpeza do próprio servidor não bastou, ou ele parou de aceitar tarefas), uma repetição falha 3 vezes seguidas ou uma pausa sem hora para acabar passa de um dia. E avisa de novo quando volta ao normal. O que um servidor resolveu sozinho (liberou disco, cortou um log enorme) chega como um aviso só. Enquanto não houver endereço salvo, uma faixa no alto do painel lembra disso. Vão só nomes e o motivo. Se o próprio painel cair, ele não tem como avisar.
 
 ## Se falhar
 

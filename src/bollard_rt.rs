@@ -261,8 +261,8 @@ impl Runtime for BollardRuntime {
     }
 
     async fn containers(&self) -> Result<Vec<Container>, RuntimeError> {
-        // shortcut: at most 200 listed and 50 inspected, enough for a server
-        // of jobs; a host with more containers than that is said by count.
+        // shortcut: at most 200 listed and inspected, enough for a server of
+        // jobs; a host with more containers than that is said by count.
         let options = ListContainersOptionsBuilder::new().all(true).build();
         let list = self
             .docker
@@ -270,7 +270,6 @@ impl Runtime for BollardRuntime {
             .await
             .map_err(docker_err)?;
         let mut out = Vec::new();
-        let mut inspected = 0;
         for c in list.into_iter().take(200) {
             let ours = is_ours(&c.labels);
             let running = matches!(
@@ -288,11 +287,17 @@ impl Runtime for BollardRuntime {
                 ours,
                 running,
                 image: c.image.clone().unwrap_or_default(),
+                name: c
+                    .names
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map(|n| n.trim_start_matches('/').to_string())
+                    .unwrap_or_default(),
                 published,
                 ..Container::default()
             };
-            if !ours && inspected < 50 {
-                inspected += 1;
+            if !ours {
                 if let Ok(info) = self
                     .docker
                     .inspect_container(&container.id, None::<InspectContainerOptions>)
@@ -304,10 +309,13 @@ impl Runtime for BollardRuntime {
                     let json_file = log
                         .and_then(|l| l.typ.as_deref())
                         .is_none_or(|t| t == "json-file");
+                    container.log_json = log.and_then(|l| l.typ.as_deref()) == Some("json-file");
+                    // `-1` is Docker's own word for no limit.
                     container.log_bounded = !json_file
                         || log
                             .and_then(|l| l.config.as_ref())
-                            .is_some_and(|c| c.contains_key("max-size"));
+                            .and_then(|c| c.get("max-size"))
+                            .is_some_and(|size| size.trim() != "-1");
                     container.log_path = info.log_path.filter(|p| !p.is_empty());
                 }
             }
@@ -635,6 +643,30 @@ impl Runtime for BollardRuntime {
             .await
             .map_err(docker_err)?;
         Ok(answer.space_reclaimed.unwrap_or(0).max(0) as u64)
+    }
+
+    async fn untagged_images(&self) -> Result<Vec<String>, RuntimeError> {
+        // Not `prune` nor its `dangling` filter: an image a job names by its
+        // digest has no tag either, and both would take it.
+        let images = self
+            .docker
+            .list_images(None::<bollard::query_parameters::ListImagesOptions>)
+            .await
+            .map_err(docker_err)?;
+        let used: std::collections::HashSet<String> = self
+            .docker
+            .list_containers(Some(ListContainersOptionsBuilder::new().all(true).build()))
+            .await
+            .map_err(docker_err)?
+            .into_iter()
+            .filter_map(|c| c.image_id)
+            .collect();
+        Ok(images
+            .into_iter()
+            .filter(|i| i.repo_tags.iter().all(|t| t == "<none>:<none>"))
+            .map(|i| i.id)
+            .filter(|id| !used.contains(id))
+            .collect())
     }
 
     async fn prune_volumes(&self) -> Result<u64, RuntimeError> {

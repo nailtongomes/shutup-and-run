@@ -137,6 +137,12 @@ pub trait Runtime: Send + Sync {
     async fn prune_dangling(&self) -> Result<u64, RuntimeError> {
         Ok(0)
     }
+    /// Images with no tag any more that no container uses, running or
+    /// stopped: a server's cleanup removes one only after it stayed so for
+    /// days (`launcher::UNTAGGED_DAYS`).
+    async fn untagged_images(&self) -> Result<Vec<String>, RuntimeError> {
+        Ok(Vec::new())
+    }
     /// Removes the anonymous volumes no container uses (a container's own
     /// go with it; these are what a crash or a hand left behind). Never a
     /// named volume. How many it removed.
@@ -174,13 +180,18 @@ pub struct Container {
     pub ours: bool,
     pub running: bool,
     pub image: String,
+    /// The name a person knows it by, without Docker's slash.
+    pub name: String,
     /// Inspected for containers that are not ours; None when not asked.
     pub privileged: Option<bool>,
     /// Ports published on the host: the address it listens on and the port.
     pub published: Vec<(String, u16)>,
-    /// Its `json-file` log, and whether a `max-size` bounds it.
+    /// Its `json-file` log, and whether a `max-size` bounds it. Another
+    /// driver counts as bounded: nothing here knows how it keeps its logs.
     pub log_path: Option<String>,
     pub log_bounded: bool,
+    /// Docker said the driver is `json-file`: only then is a log cut.
+    pub log_json: bool,
 }
 
 /// One reading of a running container. Each part is None where the daemon

@@ -178,7 +178,12 @@
     "cleanup_hours": {
       "type": "string",
       "minLength": 1,
-      "description": "resource_profile server only (0.2.35): when the server cleans up by itself, on its own clock, in the lend_hours form ('sun 01-03', '01-03' for every night). Inside the window, once, after 30 minutes with no job running or starting: stopped containers of jobs that ended, images no job used or prepared for 30 days, untagged images, anonymous volumes no container uses, job logs older than 7 days. POST /v1/maintenance/cleanup runs it at any time. Default 'sun 01-03'."
+      "description": "resource_profile server only (0.2.35): when the server cleans up by itself, on its own clock, in the lend_hours form ('sun 01-03', '01-03' for every night). Since 1.0.0 it runs with jobs running, once each time a window opens, and as soon as the server is back when it was off then: stopped containers of jobs that ended, images no job used or prepared for 30 days, images with no tag and no container for 7 days, job logs older than 7 days, and on a Windows server old temporary files. A disk under twice min_free_disk is cleaned at any time. POST /v1/maintenance/cleanup runs it now. Default '01-02; 13-14'."
+    },
+    "container_log_limit": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A Linux server only (1.0.0): the json-file log of a container that is not a job, and that sets no max-size of its own, gives its space back where it is past this size, looked at every 10 minutes; its last 10 MiB stay, and are copied for 7 days to container-logs, beside the job history. The container is neither restarted nor recreated. At least '50m'; '0' never cuts. Default '500m'."
     },
     "scripts_dir": {
       "type": "string",

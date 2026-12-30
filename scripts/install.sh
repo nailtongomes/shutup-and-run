@@ -224,6 +224,14 @@ if [[ -z "$internet_only" && -z "$relay_server" ]]; then
 fi
 if [[ "${#missing[@]}" -gt 0 ]]; then
   echo "installing: ${missing[*]}"
+  # A Docker that is new here starts with a limit on every container's log:
+  # its own default has none. One that is already here is its owner's.
+  if [[ " ${missing[*]} " == *" docker.io "* && ! -e /etc/docker/daemon.json ]]; then
+    install -d /etc/docker
+    printf '%s\n' '{"log-driver": "json-file", "log-opts": {"max-size": "50m", "max-file": "3"}}' \
+      >/etc/docker/daemon.json
+    echo "each container keeps at most 150 MB of its log (/etc/docker/daemon.json)"
+  fi
   apt-get update
   apt-get install -y "${missing[@]}"
 else

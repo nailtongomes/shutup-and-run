@@ -449,7 +449,8 @@ async function checkFleet(browser, lang, width) {
         if (command.action === 'checks') return route.fulfill({json:{ok:true, answer:{
           capacity:{effective_max_slots:4, local_max_slots:8, revision:2},
           checks:{docker_available:true, memory_available_bytes:1024},
-          worker:weekly ? {status:'healthy',maintenance:{last_success:1700000000},history:[{at:1700000000,status:'success',containers:2,images:0,logs:1,errors:0,freed_bytes:42}],
+          worker:weekly ? {status:'healthy',maintenance:{last_success:1700000000},history:[{at:1700000000,status:'success',containers:2,images:0,logs:1,errors:0,freed_bytes:42},{at:1699990000,status:'success',trigger:'low_disk',containers:0,images:3,untagged:5,logs:0,errors:0,freed_bytes:42}],
+            cuts:[{at:1700000000,container:'acme-gateway',image:'example/gateway:1',before_bytes:3 * 2 ** 30,freed_bytes:3 * 2 ** 30,kept:true}],
             week:{coverage_percent:94,slots_peak:4,no_slots:5,completed:12,application_failures:1,oom_killed:0,timeouts:0,decision:'KEEP_CURRENT'}} : undefined,
           recommendation:{sample_size:10,suggested_max_slots:6}
         }}});
@@ -476,8 +477,11 @@ async function checkFleet(browser, lang, width) {
       weekly = true;
       await page.locator('#admin-checks').click();
       await page.locator('#server-admin-result').getByText(/94%/).waitFor();
-      await page.locator('#server-admin-result summary').click();
+      await page.locator('#server-admin-result summary').first().click();
       await page.locator('#server-admin-result').getByText(/2 cont/).waitFor();
+      await page.locator('#server-admin-result').getByText(/5 (old image copies|cópias antigas de imagem)/).waitFor();
+      await page.locator('#server-admin-result summary').last().click();
+      await page.locator('#server-admin-result').getByText(/acme-gateway/).waitFor();
       assert.doesNotMatch(await page.locator('#server-admin-result').innerText(), /Suggested capacity|Capacidade sugerida/);
       // A server before 0.4.9: its slots alone; the reply lost, asked for once.
       await page.locator('#admin-capacity').click();

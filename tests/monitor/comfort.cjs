@@ -106,7 +106,8 @@ async function check(browser, lang, width, sink) {
   scene = state => ({recovered:[{file:'monitor.json', at:damaged, copy_at:damaged - 7200}], snapshot:{at:state.now - 20 * 86400, due:true}, latest:'99.0.0'});
   await page.reload();
   await page.locator('#notices [data-seen]').first().waitFor();
-  assert.equal(await page.locator('#notices p').count(), 2);
+  assert.equal(await page.locator('#notices p').count(), 3);
+  assert.equal(await page.locator('#no-alerts a').getAttribute('href'), '/web#alerts-card');
   assert.match(await page.locator('#notices').textContent(), /20 d/);
   assert.match(await page.locator('#monitor-update code').textContent(), /shutup-and-run-monitor:99\.0\.0/);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the page scrolls sideways');
@@ -114,7 +115,7 @@ async function check(browser, lang, width, sink) {
   while (await page.locator('#notices [data-seen]').count()) await page.locator('#notices [data-seen]').first().click();
   await page.reload();
   await page.locator('#monitor-update code').waitFor();
-  assert.equal(await page.locator('#notices p').count(), 0, 'said once');
+  assert.equal(await page.locator('#notices p').count(), 1, 'said once, but that nothing leaves the panel');
 
   // Notices to an address of the owner's, and what the log keeps of it.
   await page.goto(URL + '/web');
@@ -126,6 +127,10 @@ async function check(browser, lang, width, sink) {
   assert(!(await page.locator('body').innerHTML()).includes('hook-secret'));
   await page.locator('#alerts-card').scrollIntoViewIfNeeded();
   await shot('alerts');
+  await page.goto(URL + '/');
+  await page.locator('#servers [data-select]').first().waitFor();
+  assert.equal(await page.locator('#no-alerts').count(), 0, 'an address is saved');
+  await page.goto(URL + '/web');
   await page.locator('#alerts-off').click();
   await ok.click();
   await page.locator('#alerts-off').waitFor({state:'hidden'});

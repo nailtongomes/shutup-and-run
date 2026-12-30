@@ -129,6 +129,6 @@ Se você precisa de um plano de controle que distribui trabalho num cluster, vej
 
 - [Toda a documentação](docs/README.pt-BR.md), por assunto.
 - Um agente de IA que instala ou conserta uma máquina começa pelo [FOR-AGENTS.md](docs/FOR-AGENTS.md). Todo comando aceita `--json`, não faz perguntas e tem código de saída fixo.
-- Para mudar o código: [CONTRIBUTING.md](CONTRIBUTING.md). O projeto está em [beta](docs/RELEASES.md).
+- Para mudar o código: [CONTRIBUTING.md](CONTRIBUTING.md). Da 1.0.0 em diante, nenhuma `1.x` quebra as suas integrações ou configurações ([versões](docs/RELEASES.md)).
 
 Licença MIT.
