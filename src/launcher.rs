@@ -3399,13 +3399,8 @@ fn limit_memory(requested: Option<i64>, max: Option<u64>) -> Result<Option<i64>,
     // "2" is 2 bytes: accepted until 0.4.12, and the job then ended as
     // `start_failed`.
     if let Some(bytes) = requested.filter(|bytes| *bytes < LEAST_MEMORY) {
-        let meant = if (2..=1024).contains(&bytes) {
-            format!(": did you mean \"{bytes}g\"?")
-        } else {
-            String::from(".")
-        };
         return Err(LaunchError::BadRequest(format!(
-            "memory of {bytes} bytes is below the {} MiB a job needs{meant} A size needs its unit, as in \"2g\", \"1.7g\" or \"512m\"",
+            "memory of {bytes} bytes is below the {} MiB a job needs. A size needs its unit, as in \"2g\", \"1.7g\" or \"512m\"",
             LEAST_MEMORY >> 20
         )));
     }

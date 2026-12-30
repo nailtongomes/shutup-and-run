@@ -1085,8 +1085,9 @@ async fn invalid_job_requests_are_rejected() {
     for (memory, meant) in [
         (r#""2""#, r#"did you mean "2g"?"#),
         ("2", r#"did you mean "2g"?"#),
-        (r#""1,7""#, r#"as in "2g""#),
-        (r#""512k""#, r#"below the 6 MiB"#),
+        (r#""1,7""#, r#"did you mean "1.7g"?"#),
+        // 6 MiB, Docker's least; 1 MiB on a Windows server.
+        (r#""512k""#, "MiB a job needs. A size"),
     ] {
         let body = format!(r#"{{"image":"alpine","memory":{memory}}}"#);
         assert!(request.is_valid(&parse(&body, &body)), "{body}");

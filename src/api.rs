@@ -309,8 +309,19 @@ async fn create_job(State(launcher): State<Arc<Launcher>>, body: Bytes) -> Respo
 }
 
 /// The size that cannot be read, by name: "invalid JSON" sent people to look
-/// for a missing comma (0.4.13).
+/// for a missing comma (0.4.13). And a memory of a few bytes, which is one
+/// written without its unit: with the number as it was written.
 fn bad_size(request: &Value) -> Option<String> {
+    let memory = match &request["memory"] {
+        Value::String(text) => text.trim().replace(',', "."),
+        Value::Number(number) if number.is_u64() => number.to_string(),
+        _ => String::new(),
+    };
+    if memory.parse().is_ok_and(|n: f64| n > 0.0 && n <= 1024.0) {
+        return Some(format!(
+            "memory {memory} has no unit, and is bytes: did you mean \"{memory}g\"?"
+        ));
+    }
     ["memory", "shm"].into_iter().find_map(|field| {
         let value = request.get(field).filter(|v| !v.is_null())?;
         ByteQty::deserialize(value).err()?;
