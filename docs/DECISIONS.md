@@ -778,7 +778,7 @@ Decision:
 - **Push only.** A config with `resource_profile = "server"` and a `poll_url`, from the file or the environment, is refused when it is read. There is no way to turn the poll on there; the 30-second minimum is untouched for the machines that poll.
 - **`pull_policy = "never"`**, a third value, the server's default. A job whose image is not on the machine is refused before the slot lock, `409` `IMAGE_NOT_PRESENT` (`reason` `image_not_present`); nothing is pulled for a job. `POST /v1/images/pull` starts a pull and answers `202` at once, `GET /v1/images/pull?image=` says how it goes; a pull runs once per image at a time, and the image counts as used when it is there, so the cleanup keeps it. The state of a preparation is in memory: after a restart the machine says `ready` or `absent` from Docker. `409`, not `503`: it does not clear by waiting, only by the step the orchestrator skipped. An allowlist by prefix was asked as optional and left out: an entry already allows every tag and digest of its repository, and a prefix would allow `repo-evil`.
 - **`reason` on every refusal of a push**, the label `/metrics` already counted refusals by. One stable word per refusal; `error` and `code` stay as they were.
-- **The server's cleanup.** Inside `cleanup_hours` (a server's key, the `lend_hours` form, `sun 01-03` by default), at most once in six hours, after 30 minutes with no job running or starting and no image being prepared (`launcher::CLEANUP_IDLE_SECS`): stopped containers of this worker whose job ended, the images no job used or prepared for 30 days, the untagged images, the anonymous volumes no container uses (the filter `all=false`; an older Docker that would also remove named volumes refuses it, and nothing goes), and job logs older than 7 days. `POST /v1/maintenance/cleanup` runs it now or answers `409` `JOBS_RUNNING` with nothing done; it holds the slot lock, so no job is admitted while it runs. The route exists on a server only: elsewhere the daemon's untagged images and volumes are the owner's. A PC's daily cleanup is unchanged.
+- **The server's cleanup** (when it runs changed in 1.0.0, last entry). Inside `cleanup_hours` (a server's key, the `lend_hours` form, `sun 01-03` by default), at most once in six hours, after 30 minutes with no job running or starting and no image being prepared (`launcher::CLEANUP_IDLE_SECS`): stopped containers of this worker whose job ended, the images no job used or prepared for 30 days, the untagged images, the anonymous volumes no container uses (the filter `all=false`; an older Docker that would also remove named volumes refuses it, and nothing goes), and job logs older than 7 days. `POST /v1/maintenance/cleanup` runs it now or answers `409` `JOBS_RUNNING` with nothing done; it holds the slot lock, so no job is admitted while it runs. The route exists on a server only: elsewhere the daemon's untagged images and volumes are the owner's. A PC's daily cleanup is unchanged.
 - **`machine` in `/health`**: memory, disk, CPUs and load, the minimums, what is short now and the last cleanup, read fresh on each call.
 - **A job's env** goes into its container and nowhere else: not a row, an answer, a metric, a log line or a callback; an error names the variable, never its value. The `Debug` of a request and of a container's spec print the names only, so a log line added later cannot print a value. A test sends a fictitious value through every route and the log and looks for it.
 - **Tested as a day**: 200 concurrent pushes against 20 slots starting 5 at a time, on the mock runtime. Docker in CI runs the accept script, not this burst: two hundred real containers do not fit a hosted runner.
@@ -2312,3 +2312,43 @@ the middle, and the likely mistake is the worst one: the same robot running in t
 
 **What it costs.** Three requests more to the code of a server. A monitor on a PC that is turned off
 halfway leaves the repeat paused in both until it is back. The history does not follow.
+
+## A server takes care of its disk, and 1.0.0 (2026-12-30)
+
+**Context.** The disk of a server filled up and everything on it stopped with nobody told (issue
+#184): the log of a container that is not a job had grown for weeks with no limit, and the cleanup
+ran on Sundays, only on a server idle for 30 minutes, which one with repeats never is. The owner
+asked for a soft and frequent cleanup, a cut of logs past 500 MB, the same care on Windows, and for
+the project to leave its beta.
+
+**Decision.**
+
+- **Every 12 hours, beside jobs.** The rule of the idle server protected against removing an image a
+  job was about to use. The slot lock, taken for one image at a time, protects against the same with
+  nobody waiting. No new key: the default of `cleanup_hours` changed, and a value set by a person is
+  theirs.
+- **A window missed is made up, one that passed before an update is not.** An update by day must not
+  start a cleanup the owner did not expect.
+- **A log is emptied in place.** Docker writes a `json-file` in append mode, so after a truncate the
+  next line goes to the start: tested by hand, the space is back at once, the container is not
+  touched and `docker logs` works. Docker's own way, a limit, only takes effect on a container that
+  is recreated, and recreating somebody's gateway is not the runner's to do. So the server cuts, and
+  `doctor` gives the lines that solve it for good.
+- **Only what is certain is cut:** the driver is `json-file`, Docker says there is no `max-size`, the
+  file is where Docker keeps it and is not a link. Anything else is left and `HOST_LOG_UNBOUNDED`
+  says so.
+- **Untagged images one by one, after a week.** Docker's own prune calls an image pulled by digest
+  dangling too. The server lists them, remembers when it first saw each one so, and skips a digest
+  the history or a repeat names.
+- **People's folders are not cache.** Downloads, Documents, the recycle bin, a browser's profile and
+  Outlook's attachments may hold the only copy of something. pip's and npm's downloads do not.
+- **Notices say who has to act.** "Solved by itself" is said once, after it is done; "needs you" only
+  after the server's own cleanup had its 15 minutes, but at once when it refuses jobs. Without an
+  address nothing leaves the panel, and the page says so until there is one.
+- **1.0.0 is a promise, not a feature:** no `1.x` breaks an integration or a config.
+
+**What it costs.** What was in a log before its last 10 MiB is gone, and lines written while it is
+being emptied may be lost. A log can pass the limit by what is written in 10 minutes. An image used
+less than once in 30 days is fetched again; with a disk near its minimum, once in 7. The panel names
+only the newest cut of each look; the others are in the server's list. An image without a name that
+somebody else keeps on purpose, with no container on it, goes after a week: give it a tag.

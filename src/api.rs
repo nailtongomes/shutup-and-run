@@ -952,17 +952,11 @@ async fn image_state(
     }
 }
 
-/// `POST /v1/maintenance/cleanup` (server only): the cleanup, now, on an
-/// idle machine; `409` `JOBS_RUNNING` while anything runs, with nothing
-/// done. No job is admitted while it lasts.
+/// `POST /v1/maintenance/cleanup` (server only): the cleanup, now. Jobs run
+/// and start meanwhile (1.0.0; before it, `409` `JOBS_RUNNING`).
 async fn cleanup(State(launcher): State<Arc<Launcher>>) -> Response {
     match launcher.clean_now().await {
-        Ok(Ok(cleaned)) => (StatusCode::OK, Json(json!(cleaned))).into_response(),
-        Ok(Err(running)) => error_body(
-            StatusCode::CONFLICT,
-            "jobs running",
-            Some(json!({"code": "JOBS_RUNNING", "running": running})),
-        ),
+        Ok(cleaned) => (StatusCode::OK, Json(json!(cleaned))).into_response(),
         Err(LaunchError::Draining) => error_body(
             StatusCode::CONFLICT,
             "upgrade in progress",
@@ -4769,7 +4763,7 @@ pub(crate) mod tests {
             .to_string()
             .contains("CLEANUP_NEVER_COMPLETED"));
         for _ in 0..31 {
-            let cleaned = h.launcher.clean_now().await.unwrap().unwrap();
+            let cleaned = h.launcher.clean_now().await.unwrap();
             assert_eq!(cleaned.protected_images, 1);
         }
         assert_eq!(h.launcher.prune_once().await.unwrap(), (0, 0));
@@ -4799,7 +4793,7 @@ pub(crate) mod tests {
         h.mock.fail_remove(true).await;
         h.mock.stop(id, 0).await;
         h.launcher.job(id, false).await.unwrap();
-        let pass = h.launcher.clean_now().await.unwrap().unwrap();
+        let pass = h.launcher.clean_now().await.unwrap();
         assert_eq!(pass.status, "partial");
         assert_eq!(pass.errors, 1);
         assert!(h.launcher.last_cleanup().is_none());
@@ -4813,17 +4807,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn the_cleanup_waits_for_an_idle_server_and_keeps_what_was_prepared() {
+    async fn the_cleanup_runs_beside_a_job_and_keeps_what_was_prepared() {
         let h = server_harness(2, "pull_policy = \"always\"");
         let (status, job) = send(&h.app, "POST", "/v1/jobs", Some(ALPINE)).await;
         assert_eq!(status, StatusCode::ACCEPTED);
         h.launcher.settled().await;
         let (status, body) = send(&h.app, "POST", "/v1/maintenance/cleanup", None).await;
-        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
-            body,
-            json!({"error": "jobs running", "code": "JOBS_RUNNING", "running": 1})
+            (&body["status"], &body["images"]),
+            (&json!("success"), &json!(0))
         );
+        assert_eq!(h.launcher.slots().await.unwrap().used, 1);
         assert!(h.mock.removed_images().await.is_empty());
 
         // The job ends; a container someone left stopped; a month later the

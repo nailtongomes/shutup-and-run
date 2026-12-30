@@ -1,7 +1,8 @@
 //! Notices that leave the panel (0.4.8, approved by the owner): one `POST`
 //! to an address of the owner's (n8n, which passes it on to a chat or an
 //! e-mail) when a server stops answering, its disk runs out, a repeat keeps
-//! failing or a pause is forgotten, and one more when it is over.
+//! failing or a pause is forgotten, and one more when it is over. What a
+//! server solved by itself (1.0.0) is said once, after it is done.
 //!
 //! Off until an address is saved on `/web`. It says names and the reason:
 //! never an address, a token, an env, a command or a log line. The address
@@ -20,6 +21,11 @@ const PAUSED_SECS: i64 = 86_400;
 const AGAIN_SECS: i64 = 60;
 /// "It is over" is not sent any more after this long.
 const OVER_SECS: i64 = 3_600;
+/// A server that cleans up by itself gets this long to do it before its
+/// low disk needs a person (1.0.0).
+const CLEANING_SECS: i64 = 900;
+/// What a server did by itself longer ago than this is history, not news.
+const NEWS_SECS: i64 = 3_600;
 /// In one look; the others go in the next, 15 seconds later.
 const MAX_AT_ONCE: usize = 10;
 
@@ -34,6 +40,9 @@ struct Told {
     /// Over since then, and not said yet.
     #[serde(default)]
     over: Option<i64>,
+    /// What a server did by itself: the space it freed.
+    #[serde(default)]
+    freed: Option<u64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -45,6 +54,12 @@ struct Kept {
     pt: bool,
     #[serde(default)]
     told: BTreeMap<String, Told>,
+    /// Since when each server's disk is low, said or not.
+    #[serde(default)]
+    low: BTreeMap<String, i64>,
+    /// What each server did by itself last, by when it did it.
+    #[serde(default)]
+    done: BTreeMap<String, i64>,
     #[serde(default)]
     last_ok: Option<i64>,
     #[serde(default)]
@@ -105,6 +120,7 @@ fn rows(state: &Value, server: &str) -> Vec<Value> {
 fn problems(
     state: &Value,
     told: &BTreeMap<String, Told>,
+    low: &mut BTreeMap<String, i64>,
     now: i64,
 ) -> (BTreeMap<String, Told>, Vec<String>) {
     let mut found = BTreeMap::new();
@@ -117,6 +133,7 @@ fn problems(
             code: code.into(),
             since,
             over: None,
+            freed: None,
         };
         found.insert(key, one);
     };
@@ -145,18 +162,29 @@ fn problems(
             machine["disk_free_bytes"].as_u64(),
         ) {
             // A little more to be over than to begin, so it is said once.
-            let key = format!("disk {name}");
+            let (key, full) = (format!("disk {name}"), format!("full {name}"));
+            let refused = told.get(&full).map(|t| t.since);
+            let refuses = machine["shortage"]["resource"] == "disk";
+            if refuses || (refused.is_some() && free < least.saturating_add(least / 10)) {
+                let since = refused.unwrap_or(now);
+                add(full, "disk_full", name, None, "LOW_DISK", since);
+            }
             let line = least.saturating_mul(2);
-            let since = told.get(&key).map(|t| t.since);
-            if free < line || (since.is_some() && free < line + line / 10) {
-                add(
-                    key,
-                    "disk_low",
-                    name,
-                    None,
-                    "OBSERVE_DISK_RUNNING_OUT",
-                    since.unwrap_or(now),
-                );
+            let known = told.contains_key(&key);
+            if free < line || (known && free < line + line / 10) {
+                let since = *low.entry(name.into()).or_insert(now);
+                // One that cleans up by itself is doing it.
+                let care = &machine["maintenance"];
+                let last = &care["last_attempt"];
+                let tried = last["at"].as_i64().is_some_and(|at| at >= since)
+                    && last["temp"]["status"] != "running";
+                let waits = !care["log_limit_bytes"].is_null() || last.get("untagged").is_some();
+                if known || !waits || tried || now - since >= CLEANING_SECS {
+                    let code = "OBSERVE_DISK_RUNNING_OUT";
+                    add(key, "disk_low", name, None, code, since);
+                }
+            } else {
+                low.remove(name);
             }
         }
         if let Some(since) = s["health"]["draining_since"].as_i64() {
@@ -205,6 +233,50 @@ fn problems(
     (found, unknown)
 }
 
+/// What a server solved by itself, by a key with one entry a server: a low
+/// disk its cleanup freed, and a container's log that grew past the limit.
+fn solved(state: &Value) -> BTreeMap<String, Told> {
+    let mut done = BTreeMap::new();
+    for s in state["servers"].as_array().into_iter().flatten() {
+        let Some(name) = s["name"].as_str() else {
+            continue;
+        };
+        let machine = &s["health"]["machine"];
+        let (pass, cut) = (
+            &machine["maintenance"]["last_attempt"],
+            &machine["maintenance"]["last_cut"],
+        );
+        let mut add = |kind: &str, task: Option<&str>, at: i64, freed: u64| {
+            let one = Told {
+                kind: kind.into(),
+                server: name.into(),
+                task: task.map(String::from),
+                code: "".into(),
+                since: at,
+                over: None,
+                freed: Some(freed),
+            };
+            done.insert(format!("{kind} {name}"), one);
+        };
+        if let Some(at) = pass["at"].as_i64() {
+            let freed = pass["freed_bytes"].as_u64().unwrap_or(0)
+                + pass["temp"]["freed_bytes"].as_u64().unwrap_or(0);
+            let least = machine["min_free_disk_bytes"].as_u64().unwrap_or(0);
+            let room = machine["disk_free_bytes"]
+                .as_u64()
+                .is_some_and(|free| free >= least.saturating_mul(2));
+            let ended = pass["temp"]["status"] != "running";
+            if pass["trigger"] == "low_disk" && freed > 0 && room && ended {
+                add("cleaned", None, at, freed);
+            }
+        }
+        if let (Some(at), Some(freed)) = (cut["at"].as_i64(), cut["freed_bytes"].as_u64()) {
+            add("log_cut", cut["container"].as_str(), at, freed);
+        }
+    }
+    done
+}
+
 /// The notice as it is sent: fixed fields, and `text` ready for a chat.
 fn message(event: &str, t: &Told, now: i64, pt: bool) -> Value {
     let who = match &t.task {
@@ -216,13 +288,32 @@ fn message(event: &str, t: &Told, now: i64, pt: bool) -> Value {
         s if s >= 2 * 3_600 => format!("{} h", s / 3_600),
         s => format!("{} min", (s / 60).max(1)),
     };
+    let freed = crate::resources::human(t.freed.unwrap_or(0));
     let text = match (event, t.kind.as_str(), pt) {
+        (_, "cleaned", true) => {
+            format!("{who} estava com pouco disco e resolveu sozinho: liberou {freed}")
+        }
+        (_, "cleaned", _) => {
+            format!("{who} was low on disk and solved it by itself: {freed} freed")
+        }
+        (_, "log_cut", true) => {
+            format!("O log do container {who} passou do limite e foi cortado: liberou {freed}")
+        }
+        (_, "log_cut", _) => {
+            format!("The log of container {who} went past the limit and was cut: {freed} freed")
+        }
+        ("resolved", "disk_full", true) => format!("{who} voltou a aceitar tarefas"),
+        ("resolved", "disk_full", _) => format!("{who} takes jobs again"),
         ("resolved", _, true) => format!("Voltou ao normal: {who}"),
         ("resolved", ..) => format!("Back to normal: {who}"),
         (_, "server_down", true) => format!("{who} não responde há {long}"),
         (_, "server_down", _) => format!("{who} has not answered for {long}"),
-        (_, "disk_low", true) => format!("{who} está com pouco espaço em disco"),
-        (_, "disk_low", _) => format!("{who} is running out of disk space"),
+        (_, "disk_full", true) => {
+            format!("{who} precisa de você: disco cheio, parou de aceitar tarefas")
+        }
+        (_, "disk_full", _) => format!("{who} needs you: its disk is full and it refuses jobs"),
+        (_, "disk_low", true) => format!("{who} precisa de você: pouco espaço em disco"),
+        (_, "disk_low", _) => format!("{who} needs you: it is running out of disk space"),
         (_, "paused", true) => format!("{who} está pausado há {long} e recusa tarefas novas"),
         (_, "paused", _) => format!("{who} has been paused for {long} and refuses new jobs"),
         (_, "repeat_failing", true) => format!("{who} está falhando seguido"),
@@ -237,6 +328,7 @@ fn message(event: &str, t: &Told, now: i64, pt: bool) -> Value {
         "task": t.task,
         "code": t.code,
         "since": t.since,
+        "freed_bytes": t.freed,
         "at": now,
         "text": text,
     })
@@ -256,8 +348,9 @@ impl Web {
         }
         let state = self.monitor.alert_state();
         let mut kept = before.clone();
-        let (found, unknown) = problems(&state, &kept.told, now);
+        let (found, unknown) = problems(&state, &kept.told, &mut kept.low, now);
         let names = self.monitor.server_names();
+        kept.low.retain(|name, _| names.contains(name));
         // A server taken off the list, or a repeat stopped, is not "back".
         let repeats = |t: &Told, key: &str| {
             let mut ids = rows(&state, &t.server).into_iter();
@@ -280,7 +373,18 @@ impl Web {
             let begun = begun.map(|(key, t)| (key.clone(), t.clone(), "problem"));
             let over = kept.told.iter().filter(|(_, t)| t.over.is_some());
             let over = over.map(|(key, t)| (key.clone(), t.clone(), "resolved"));
-            let due: Vec<_> = over.chain(begun).take(MAX_AT_ONCE).collect();
+            let mut news = Vec::new();
+            for (key, t) in solved(&state) {
+                if kept.done.get(&key) == Some(&t.since) {
+                    continue;
+                }
+                if (now - t.since).abs() < NEWS_SECS {
+                    news.push((key, t, "solved"));
+                } else {
+                    kept.done.insert(key, t.since);
+                }
+            }
+            let due: Vec<_> = over.chain(begun).chain(news).take(MAX_AT_ONCE).collect();
             for (key, t, event) in due {
                 let body = message(event, &t, now, kept.pt);
                 if !crate::callback::deliver(&kept.url, &body, 1).await {
@@ -289,10 +393,16 @@ impl Web {
                 }
                 kept.last_ok = Some(now);
                 kept.last_failed = None;
-                if event == "problem" {
-                    kept.told.insert(key, t);
-                } else {
-                    kept.told.remove(&key);
+                match event {
+                    "problem" => {
+                        kept.told.insert(key, t);
+                    }
+                    "solved" => {
+                        kept.done.insert(key, t.since);
+                    }
+                    _ => {
+                        kept.told.remove(&key);
+                    }
                 }
             }
         }
@@ -307,6 +417,13 @@ impl Web {
             }
             *current = kept;
         }
+    }
+
+    /// The page says it while nothing leaves the panel.
+    pub(super) fn tell_no_alerts(&self) {
+        let off = self.alerts.0.lock().expect("alerts").url.is_empty();
+        let at = &self.monitor.no_alerts;
+        at.store(off, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn alerts_view(&self) -> Value {
@@ -355,6 +472,7 @@ pub(super) async fn save(State(web): State<Arc<Web>>, Json(form): Json<AlertsFor
         return refused(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     *web.alerts.0.lock().expect("alerts") = kept;
+    web.tell_no_alerts();
     Json(web.alerts_view()).into_response()
 }
 

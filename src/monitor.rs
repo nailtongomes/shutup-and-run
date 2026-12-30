@@ -1140,6 +1140,9 @@ pub struct Monitor {
     pub(crate) web: std::sync::atomic::AtomicBool,
     /// The web panel has a name for screens (`--screen-url`, 0.2.57).
     pub(crate) web_screen: std::sync::atomic::AtomicBool,
+    /// The web panel has no address for its notices (1.0.0): the page says
+    /// so until there is one.
+    pub(crate) no_alerts: std::sync::atomic::AtomicBool,
     /// The desktops of Windows servers open on the panel now (0.3.13).
     pub(crate) desktops: Mutex<Vec<OpenDesktop>>,
     /// The web panel's links of a server (0.2.58).
@@ -1205,6 +1208,7 @@ impl Monitor {
             screen_port: std::sync::OnceLock::new(),
             web: std::sync::atomic::AtomicBool::new(false),
             web_screen: std::sync::atomic::AtomicBool::new(false),
+            no_alerts: std::sync::atomic::AtomicBool::new(false),
             desktops: Mutex::new(Vec::new()),
             latest: Mutex::new(None),
             rollout: Mutex::new(rollout::read(dir)),
@@ -1564,6 +1568,7 @@ impl Monitor {
             "screen": self.screen.lock().expect("screen").as_ref().map(|(name, id)| json!({"name": name, "id": id})),
             "web": self.is_web(),
             "web_screen": self.web_screen.load(std::sync::atomic::Ordering::Relaxed),
+            "no_alerts": self.no_alerts.load(std::sync::atomic::Ordering::Relaxed),
             "desktops": *self.desktops.lock().expect("desktops"),
         })
     }

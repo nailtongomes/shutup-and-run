@@ -23,7 +23,7 @@
 | "Me manda um print da tela" | Vem um link com a imagem. No Linux, só enquanto a tarefa roda |
 | "Pausa essa repetição por 2 horas" | Ela para de iniciar e volta sozinha. Sem as horas, fica parada até alguém retomar |
 | "Adianta a próxima" ou "roda de novo" | A repetição começa na próxima vaga, ou o pedido vai de novo, igual |
-| "Limpa o disco do servidor X" | Apaga imagens sem uso e logs antigos, só se não houver nada rodando lá |
+| "Limpa o disco do servidor X" | Apaga imagens sem uso e logs antigos; o que está rodando continua (servidor anterior à 1.0.0: só com nada rodando) |
 | "Algum script de fora parou de dar sinal?" | Ele lista os que sumiram, atrasaram ou falharam |
 | "Escreve um script que testa se o site Y responde do servidor X" | Ele mostra o script e espera o seu ok. Depois roda no `sandbox`, te dá o link ao vivo e lê o resultado |
 

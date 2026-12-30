@@ -204,7 +204,7 @@ echo 'prune_interval_secs = 3600' | sudo tee -a /etc/shutup-and-run/config.toml 
 sudo systemctl restart shutup-and-run
 ```
 
-Container logs are Docker's. Limit them in `/etc/docker/daemon.json` with `"log-opts": {"max-size": "10m", "max-file": "3"}` and restart Docker.
+Container logs are Docker's. Limit each one in its Compose file ([how](SERVER.md#what-keeps-the-disk-from-filling-100)), or every new container in `/etc/docker/daemon.json` with `"log-opts": {"max-size": "50m", "max-file": "3"}` and a restart of Docker. A server also cuts a log with no limit past 500 MiB.
 
 ## Check a machine after any change
 

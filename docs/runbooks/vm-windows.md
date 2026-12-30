@@ -104,11 +104,12 @@ O Windows fecha tudo o que estiver aberto, inclusive trabalho não salvo.
 
 ## Limpar o lixo do Windows
 
-O Windows junta gigabytes em `AppData\Local\Temp`. Com nenhuma tarefa rodando, em **Administração do servidor**, clique em **Limpar agora**. Além dos logs antigos, ele apaga os temporários do usuário sem mudança há 3 dias:
+O Windows junta gigabytes em `AppData\Local\Temp`. O servidor limpa sozinho todo dia, à 1h e às 13h, mesmo com tarefas rodando. Para limpar na hora: em **Administração do servidor**, clique em **Limpar agora**. Além dos logs antigos, ele apaga os temporários do usuário sem mudança há 3 dias e o que o pip e o npm baixaram há mais de 30:
 
 - o que estiver aberto em algum programa fica, e aparece como em uso;
 - a limpeza segue em segundo plano, e o cartão mostra quanto foi liberado;
-- ela também roda sozinha aos domingos, entre 1h e 3h, se o servidor estiver parado há 30 minutos. Para toda noite: `shutup-and-run config set cleanup_hours 01-03 --apply`.
+- Downloads, Documentos, Área de Trabalho, Lixeira, perfis do Chrome e do Edge e anexos do Outlook nunca são tocados;
+- outro horário: `shutup-and-run config set cleanup_hours "02-03; 14-15" --apply`.
 
 `C:\Windows\Temp` e as sobras do Windows Update pedem administrador: ligue o Sensor de Armazenamento do Windows.
 

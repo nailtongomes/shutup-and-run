@@ -131,6 +131,6 @@ If you need a control plane that places work across a cluster, look at **Nomad**
 
 - [All docs](docs/README.md), by subject.
 - An AI agent that installs or repairs a machine starts at [FOR-AGENTS.md](docs/FOR-AGENTS.md). Every command takes `--json`, asks no question and has a fixed exit code.
-- To change the code: [CONTRIBUTING.md](CONTRIBUTING.md). The project is in [beta](docs/RELEASES.md).
+- To change the code: [CONTRIBUTING.md](CONTRIBUTING.md). From 1.0.0 on, no `1.x` breaks your integrations or configs ([releases](docs/RELEASES.md)).
 
 MIT license.

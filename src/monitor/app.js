@@ -151,7 +151,8 @@ $("updates-stop").onclick = async () => {
   refresh();
 };
 
-// Every server's cleanup, one after the other: a busy one is left and named.
+// Every server's cleanup, one after the other: a busy one (before 1.0.0) is
+// left and named.
 $("clean-all").onclick = async () => {
   const servers = state.servers.filter(cleanable), said = $("clean-all-result");
   if (!(await ask({ text: fmt(T.confirm_clean_all, servers.length), details: servers.map(serverName).join("\n"), ok: T.cleanup, danger: true }))) return;
@@ -570,6 +571,8 @@ const panelUpdate = () => `sed -i 's/shutup-and-run-monitor:${state.version}/shu
 // damaged and what stands in its place, and a snapshot that got old.
 function renderNotices() {
   const lines = [];
+  // Until an address is saved (1.0.0): it is not to be put aside.
+  if (state.no_alerts) lines.push(`<p class="flash warn" id="no-alerts">${esc(T.no_alerts)} <a href="/web#alerts-card">${esc(T.no_alerts_set)}</a></p>`);
   for (const r of state.recovered || []) {
     const key = `monitor.seen.${r.file}`;
     if (store.get(key) === String(r.at)) continue;
@@ -4074,7 +4077,7 @@ async function runServerAdmin(action, edit) {
   try {
     if (action === "cleanup") {
       const days = server.health?.machine?.maintenance?.temp_days;
-      const text = fmt(server.health?.machine?.maintenance ? T.worker_clean : T.admin_cleanup_confirm, serverName(server));
+      const text = fmt(atLeast(server.health?.version, "1.0.0") ? T.clean_beside : server.health?.machine?.maintenance ? T.worker_clean : T.admin_cleanup_confirm, serverName(server));
       if (!await ask({text, details: days ? fmt(T.temp_confirm, days) : undefined, ok:T.cleanup, danger:true}) || !visible()) return;
       const result = await adminCall(server, {action});
       const answer = result.data.answer;
@@ -4165,10 +4168,24 @@ async function runServerAdmin(action, edit) {
         history.append(title);
         for (const pass of worker.history || []) {
           const row = document.createElement("p");
-          row.textContent = [when(pass.at), status(pass.status), fmt(T.worker_pass, pass.containers, pass.images, pass.logs, pass.errors), bytes(pass.freed_bytes), pass.temp ? `${T.temp}: ${tempText(pass.temp)}` : ""].filter(Boolean).join(" · ");
+          row.textContent = [when(pass.at), status(pass.status), fmt(T.worker_pass, pass.containers, pass.images, pass.logs, pass.errors),
+            pass.untagged ? fmt(T.pass_untagged, pass.untagged) : "", bytes(pass.freed_bytes), pass.trigger === "low_disk" ? T.pass_low_disk : "", pass.temp ? `${T.temp}: ${tempText(pass.temp)}` : ""].filter(Boolean).join(" · ");
           history.append(row);
         }
         $("server-admin-result").append(history);
+      }
+      // The logs of other containers it cut (1.0.0).
+      if (worker?.cuts?.length) {
+        const cuts = document.createElement("details");
+        const heading = document.createElement("summary");
+        heading.textContent = fmt(T.cuts_title, when(worker.cuts[0].at));
+        cuts.append(heading);
+        for (const cut of worker.cuts) {
+          const row = document.createElement("p");
+          row.textContent = [when(cut.at), fmt(T.cut_line, cut.container, bytes(cut.before_bytes), bytes(cut.freed_bytes)), cut.kept ? T.cut_kept : ""].filter(Boolean).join(" · ");
+          cuts.append(row);
+        }
+        $("server-admin-result").append(cuts);
       }
       return;
     }

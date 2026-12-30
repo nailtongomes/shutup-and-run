@@ -39,7 +39,14 @@ struct History {
     missed: u64,
     window: bool,
     completed: bool,
-    busy: bool,
+    /// The `cleanup_hours` it runs on, and since when: a window that opened
+    /// before that was not missed.
+    hours_text: String,
+    hours_since: i64,
+    /// When an image with no tag was first seen with no container.
+    untagged: BTreeMap<String, i64>,
+    /// The last logs that were cut, the newest first.
+    cuts: VecDeque<Value>,
     failures: u64,
     reclaimed: u64,
     light_removed: u64,
@@ -88,8 +95,8 @@ impl Worker {
         &self.finishes[hash.finish() as usize % self.finishes.len()]
     }
 
-    pub(super) fn brief(&self, now: i64, enabled: bool) -> Value {
-        self.data.lock().expect("worker").brief(now, enabled)
+    pub(super) fn brief(&self, now: i64, settings: &Settings) -> Value {
+        self.data.lock().expect("worker").brief(now, settings)
     }
 }
 
@@ -115,7 +122,7 @@ impl History {
             tracing::warn!("worker health checkpoint unavailable");
         }
     }
-    fn brief(&self, now: i64, enabled: bool) -> Value {
+    fn brief(&self, now: i64, settings: &Settings) -> Value {
         let last = self.attempts.front();
         let status =
             last.and_then(|v| v["status"].as_str())
@@ -125,12 +132,9 @@ impl History {
                     "never"
                 });
         let mut codes = Vec::new();
-        if !enabled {
+        if settings.cleanup_hours.is_none() {
             codes.push("CLEANUP_DISABLED");
         } else {
-            if self.busy {
-                codes.push("CLEANUP_BUSY");
-            }
             if self.missed > 0 {
                 codes.push("CLEANUP_WINDOW_MISSED");
             }
@@ -153,7 +157,8 @@ impl History {
         json!({"status":status,"last_attempt":last,"last_success":self.last_success,
             "last_success_age_secs":self.last_success.map(|at|(now-at).max(0)),
             "missed_windows":self.missed,"findings":codes,"light_removed":self.light_removed,
-            "temp_days":self.temp_days})
+            "temp_days":self.temp_days,
+            "log_limit_bytes":settings.container_log_limit,"last_cut":self.cuts.front()})
     }
 }
 
@@ -213,11 +218,21 @@ impl Launcher {
         Ok(result.containers as usize)
     }
 
+    /// Under twice `min_free_disk`: where the doctor warns, before jobs are
+    /// refused.
+    fn disk_near_minimum(&self) -> bool {
+        let floor = self.settings.min_free_disk;
+        let free = self.read_machine().inner.disk_free;
+        floor > 0 && free.is_some_and(|free| free < floor.saturating_mul(2))
+    }
+
     async fn server_images(&self, cleaned: &mut Cleaned) -> Result<(), LaunchError> {
-        let old = self
-            .store
-            .images_unused_since(cleaned.at - UNUSED_DAYS * 86400)
-            .map_err(store_err)?;
+        let days = match self.disk_near_minimum() {
+            true => UNUSED_DAYS_LOW_DISK,
+            false => UNUSED_DAYS,
+        };
+        let cutoff = cleaned.at - days * 86400;
+        let old = self.store.images_unused_since(cutoff).map_err(store_err)?;
         if old.is_empty() {
             return Ok(());
         }
@@ -234,6 +249,22 @@ impl Launcher {
             protected.insert(name);
         }
         for name in old {
+            // Jobs go on starting: one image at a time under the slot lock,
+            // where a job writes that it uses its image before it needs it.
+            let _guard = self.slots.lock().await;
+            if self.upgrading() {
+                return Ok(());
+            }
+            let pulling = self
+                .prepares
+                .lock()
+                .expect("prepares")
+                .get(&name)
+                .is_some_and(|p| p.state == "pulling");
+            let still = self.store.images_unused_since(cutoff).map_err(store_err)?;
+            if pulling || !still.contains(&name) {
+                continue;
+            }
             // An old name alone is insufficient: its tag may have moved or
             // the image may have been supplied by another service.
             let key = format!("pull:{name}");
@@ -277,6 +308,103 @@ impl Launcher {
             self.store.forget_image(&name).map_err(store_err)?;
         }
         Ok(())
+    }
+
+    /// Images with no tag and no container, once seen so for
+    /// [`UNTAGGED_DAYS`]. One a job or a repeat names by its digest has no
+    /// tag either: it goes with the images of the jobs, not here.
+    async fn untagged_images(&self, cleaned: &mut Cleaned) -> Result<(), LaunchError> {
+        let now = self.runtime.untagged_images().await.map_err(unavailable)?;
+        let gone: Vec<String> = {
+            let mut d = self.worker.data.lock().expect("worker");
+            d.untagged.retain(|id, _| now.contains(id));
+            for id in now {
+                d.untagged.entry(id).or_insert(cleaned.at);
+            }
+            let cutoff = cleaned.at - UNTAGGED_DAYS * 86400;
+            let old = d.untagged.iter().filter(|(_, since)| **since <= cutoff);
+            old.map(|(id, _)| id.clone()).collect()
+        };
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let mut names = self
+            .store
+            .images_unused_since(i64::MAX)
+            .map_err(store_err)?;
+        names.extend(self.store.repeat_images().map_err(store_err)?);
+        let mut ours = HashSet::new();
+        for name in names.iter().filter(|name| name.contains('@')) {
+            let id = self.runtime.local_image_id(name).await;
+            ours.extend(id.map_err(unavailable)?);
+        }
+        for id in gone {
+            let _guard = self.slots.lock().await;
+            if self.upgrading() {
+                return Ok(());
+            }
+            // Docker refuses one that something uses after all: it stays.
+            if ours.contains(&id) || self.runtime.remove_image(&id).await.is_err() {
+                cleaned.protected_images += 1;
+                continue;
+            }
+            cleaned.untagged += 1;
+            self.worker
+                .data
+                .lock()
+                .expect("worker")
+                .untagged
+                .remove(&id);
+        }
+        Ok(())
+    }
+
+    /// Empties the logs of the other containers that nothing bounds and that
+    /// passed `container_log_limit` ([`crate::cutlogs`]). How many.
+    pub async fn cut_logs(&self) -> Result<usize, LaunchError> {
+        let Some(limit) = self.settings.container_log_limit else {
+            return Ok(0);
+        };
+        let list = self.runtime.containers().await.map_err(unavailable)?;
+        let keep = crate::cutlogs::dir(&self.settings.history_path);
+        let now = self.now();
+        let done = tokio::task::spawn_blocking(move || {
+            crate::cutlogs::purge(&keep, SystemTime::now());
+            let mut done = Vec::new();
+            for c in list {
+                let Some(path) = c.log_path.filter(|_| c.log_json && !c.log_bounded) else {
+                    continue;
+                };
+                let name = crate::diagnostics::clean(&c.name);
+                match crate::cutlogs::cut(path.as_ref(), &c.id, limit, &keep, now) {
+                    Ok(None) => {}
+                    Ok(Some(cut)) => done.push((name, crate::diagnostics::clean(&c.image), cut)),
+                    Err(err) => tracing::warn!(container = %name, error = %err, "log not cut"),
+                }
+            }
+            done
+        })
+        .await
+        .map_err(|e| LaunchError::Unavailable(e.to_string()))?;
+        if done.is_empty() {
+            return Ok(0);
+        }
+        let mut d = self.worker.data.lock().expect("worker");
+        for (container, image, cut) in &done {
+            tracing::warn!(
+                %container,
+                freed = %crate::resources::human(cut.freed),
+                kept = cut.kept,
+                "a log with no limit was cut"
+            );
+            d.reclaimed = d.reclaimed.saturating_add(cut.freed);
+            d.cuts
+                .push_front(json!({"at":now,"container":container,"image":image,
+                "before_bytes":cut.before,"freed_bytes":cut.freed,"kept":cut.kept}));
+        }
+        d.cuts.truncate(30);
+        d.save(&self.store, now);
+        Ok(done.len())
     }
 
     /// The cleanup also takes these folders from now on (a Windows server).
@@ -330,22 +458,15 @@ impl Launcher {
         Some(running)
     }
 
-    pub async fn clean_now(&self) -> Result<Result<Cleaned, usize>, LaunchError> {
+    pub async fn clean_now(&self) -> Result<Cleaned, LaunchError> {
         self.clean_server("manual").await
     }
 
-    async fn clean_server(
-        &self,
-        trigger: &'static str,
-    ) -> Result<Result<Cleaned, usize>, LaunchError> {
+    /// One pass. Jobs run and start meanwhile: nothing one uses is taken.
+    async fn clean_server(&self, trigger: &'static str) -> Result<Cleaned, LaunchError> {
         let _pass = self.worker.sweep.lock().await;
-        let _guard = self.slots.lock().await;
         if self.upgrading() {
             return Err(LaunchError::Draining);
-        }
-        let busy = self.used_slots().await? + self.preparing();
-        if busy > 0 {
-            return Ok(Err(busy));
         }
         let now = self.now();
         let start = Instant::now();
@@ -365,7 +486,8 @@ impl Launcher {
         let before = crate::resources::disk_free(&disk);
         let pass = async {
             self.sweep_stopped(&mut result).await?;
-            self.server_images(&mut result).await
+            self.server_images(&mut result).await?;
+            self.untagged_images(&mut result).await
         }
         .await;
         self.scan_logs(&mut result);
@@ -390,7 +512,6 @@ impl Launcher {
             d.last_success = Some(now);
             d.completed = true;
             d.missed = 0;
-            d.busy = false;
         } else {
             d.failures += 1;
         }
@@ -403,70 +524,76 @@ impl Launcher {
             ));
         }
         if result.errors > 0 {
-            return Ok(Ok(result));
+            return Ok(result);
         }
         self.store
             .set_cleanup(&crate::store::Cleanup {
                 at: now,
-                images: result.images,
+                images: result.images + result.untagged,
                 freed_bytes: result.freed_bytes,
             })
             .map_err(store_err)?;
-        Ok(Ok(result))
+        Ok(result)
     }
 
+    /// The pass that is due: once per opening of `cleanup_hours`, made up
+    /// when the server was off then, and at any time for a disk near its
+    /// minimum.
     pub async fn cleanup_if_due(&self) -> Result<Option<Cleaned>, LaunchError> {
         let Some(hours) = &self.settings.cleanup_hours else {
             return Ok(None);
         };
         let now = self.now();
-        let local = crate::lending::Local::at(now, crate::lending::offset_secs(None, now));
-        let allowed = hours.allows(local);
-        {
+        let offset = crate::lending::offset_secs(None, now);
+        let allowed = hours.allows(crate::lending::Local::at(now, offset));
+        let opened = hours.secs_since_open(now + offset).map(|secs| now - secs);
+        let done = self.store.cleanup().map_err(store_err)?.map(|c| c.at);
+        let low = self.disk_near_minimum();
+        let due = {
             let mut d = self.worker.data.lock().expect("worker");
+            if d.hours_text != hours.text {
+                d.hours_text = hours.text.clone();
+                d.hours_since = now;
+                d.save(&self.store, now);
+            }
             if d.window != allowed {
                 if !allowed && !d.completed {
                     d.missed += 1;
                 }
                 d.window = allowed;
                 d.completed = false;
-                d.busy = false;
                 d.save(&self.store, now);
             }
-            // A partial pass is not a success, but do not hammer Docker.
-            if d.attempts.front().is_some_and(|last| {
-                last["status"] != "success"
-                    && last["at"]
+            let after = |at: i64| done.is_none_or(|done| done < at);
+            let due = match opened {
+                Some(at) if allowed => after(at) || after(now - CLEANUP_ROUND_SECS + 1),
+                Some(at) => at >= d.hours_since && after(at),
+                None => after(now - CLEANUP_ROUND_SECS + 1),
+            };
+            d.completed |= allowed && !due;
+            // A pass that did not succeed is tried again, but does not
+            // hammer Docker; nor does a disk that stays low.
+            let last = d.attempts.front();
+            let recent = last
+                .and_then(|v| v["at"].as_i64())
+                .is_some_and(|at| now - at < CLEANUP_AGAIN_SECS);
+            let failed = last.is_some_and(|v| v["status"] != "success");
+            let low_done = d.attempts.iter().any(|v| {
+                v["trigger"] == "low_disk"
+                    && v["at"]
                         .as_i64()
                         .is_some_and(|at| now - at < CLEANUP_AGAIN_SECS)
-            }) {
-                return Ok(None);
+            });
+            match (due, low) {
+                (_, true) if !low_done => Some("low_disk"),
+                (true, _) if !(recent && failed) => Some("automatic"),
+                _ => None,
             }
-        }
-        if !allowed {
-            return Ok(None);
-        }
-        if self
-            .store
-            .cleanup()
-            .map_err(store_err)?
-            .is_some_and(|last| now - last.at < CLEANUP_AGAIN_SECS)
-        {
-            self.worker.data.lock().expect("worker").completed = true;
-            return Ok(None);
-        }
-        let recent = self
-            .store
-            .last_ended_at()
-            .map_err(store_err)?
-            .is_some_and(|at| now - at < CLEANUP_IDLE_SECS);
-        let result = if recent {
-            None
-        } else {
-            self.clean_server("automatic").await?.ok()
         };
-        self.worker.data.lock().expect("worker").busy = result.is_none();
-        Ok(result)
+        match due {
+            Some(trigger) => self.clean_server(trigger).await.map(Some),
+            None => Ok(None),
+        }
     }
 }
 
@@ -723,7 +850,7 @@ impl Launcher {
         let now = self.now();
         let mut d = self.worker.data.lock().expect("worker");
         d.trim(now);
-        let maintenance = d.brief(now, self.settings.cleanup_hours.is_some());
+        let maintenance = d.brief(now, &self.settings);
         let mut findings = maintenance["findings"]
             .as_array()
             .cloned()
@@ -781,7 +908,7 @@ impl Launcher {
             "healthy"
         };
         json!({"status":status,"evaluated_at":now,"uptime_secs":(now-self.started_at()).max(0),
-            "findings":findings,"maintenance":maintenance,"history":d.attempts,
+            "findings":findings,"maintenance":maintenance,"history":d.attempts,"cuts":d.cuts,
             "storage":{"database_bytes":d.db_bytes,"logs_bytes":d.logs_bytes,"log_files":d.log_files,
                 "logs_measured_at":d.storage_at,"free_inodes":inodes,"days_to_minimum":days},
             "week":plan})

@@ -7,10 +7,21 @@ A release is a new `version` in `Cargo.toml` reaching `main`: the `release` work
 | Versions | Phase | What it means |
 |---|---|---|
 | `0.1.x` to `0.2.68` | alpha | Anything could change from one release to the next. |
-| `0.3.0` and on | **beta** | In production on the owner's servers. The contract and the configs hold within a minor line. |
-| `1.0.0` | stable | When the owner says so. From then, plain semantic versioning. |
+| `0.3.0` to `0.4.14` | beta | In production on the owner's servers. The contract and the configs held within a minor line. |
+| `1.0.0` and on | **stable** | Plain semantic versioning: what is below. |
 
-## Within the beta
+## From 1.0.0 on
+
+- **No `1.x` breaks an integration or a config.** [The integration contract](INTEGRATION-CONTRACT.md), its schemas, the config's keys and the commands' `--json` keep working. A field may be added to an answer; none is removed or changes meaning. Servers, the monitor and PCs of any `1.x` work together in any mix.
+- **A patch (`1.0.1`)** fixes; **a minor (`1.1.0`)** adds. A default may change in a minor, and is said here.
+- **A break is `2.0.0`,** and so is an update that must happen in an order (servers before the monitor, for instance). Its news on the site and its release say what to do.
+- **A version names one release only.** A fix after a release is the next patch, never the same version again. A release is never marked a pre-release on GitHub: `install.sh`, `install.ps1` and `shutup-and-run upgrade` follow GitHub's latest release, which skips pre-releases.
+
+What each one changes:
+
+- **`1.0.0` breaks nothing** that worked on `0.4.14`, and changes what a server does by itself ([SERVER.md](SERVER.md#what-keeps-the-disk-from-filling-100)). The cleanup runs every day at 01:00 and 13:00, with jobs running, instead of Sundays on an idle server; a `cleanup_hours` you set stays. On Linux, **the log of another container that is past 500 MiB with no limit is cut 10 minutes after the update**, its last 10 MiB kept for 7 days. If you do not want it, run `shutup-and-run config set container_log_limit 0 --apply` right after the update. The cleanup's route no longer answers `409` `JOBS_RUNNING`. The web panel's notices gain `disk_full`, `cleaned` and `log_cut`, and the event `solved`. Going back: an older server refuses a config with `container_log_limit` (unset it first).
+
+## The beta
 
 - **`0.3.x` and `0.4.x`, a patch:** features and fixes that keep [the integration contract](INTEGRATION-CONTRACT.md), its schemas and every config working. A field may be added to an answer; none is removed or changes meaning. Servers, the monitor and PCs of one minor line work together in any mix, and an older server keeps answering a newer monitor.
 - **`0.4.1` breaks nothing.** The owner chose the number; there is no `0.3.17` nor `0.4.0`. A `0.3.x` server, monitor or PC works with it in any mix, and updates to it as to any patch.
@@ -27,9 +38,7 @@ A release is a new `version` in `Cargo.toml` reaching `main`: the `release` work
 - **`0.4.12` breaks nothing.** The panel remembers for a day, through a restart, where each `job_key` of `POST /api/run` went; a run's status can wait for the end and give its whole output; a server's labels are chips. The callback of a small script gains `run`, from a server of `0.4.12`. A script finds `JOB_KEY` in its env, and `SCRIPT_MARK`, which is the panel's: a request that names `SCRIPT_MARK` itself is refused. Going back: an older panel ignores `web-runs.jsonl`.
 - **`0.4.13` breaks nothing.** A `memory` in which no job starts (below 6 MiB, such as `"2"`, which is 2 bytes) is refused at once with `400`; before, it was taken and the job ended as `start_failed`. `1,7g` is read as `1.7g`. A Windows script's live output is its last 256 KiB instead of 1 MiB, what its saved log always was.
 - **`0.4.14` breaks nothing.** **Move** takes a repeat to another server, and needs the monitor and both servers on `0.4.14`; an older server shows the button off. A push may make a repeat `paused`, and a holder of a server's token can read a repeat's whole request, secrets included (`GET /v1/repeats/{id}/request`), as it already could its environment. The servers on the page keep a fixed order. Going back: an older monitor ignores `moves.json`; finish the moves first, or a repeat being tested stays paused where it was.
-- **`0.5.0`, the next minor:** a change that breaks something of the above, or an update that must happen in an order (servers before the monitor, for instance). Its news on the site and its release say what to do.
-- **The release's name on GitHub carries the phase:** `v0.3.0 (beta)`. The tag stays `v0.3.0`. It is never marked a pre-release on GitHub: `install.sh`, `install.ps1` and `shutup-and-run upgrade` follow GitHub's latest release, which skips pre-releases.
-- **A version names one release only.** A fix after a release is the next patch, never the same version again.
+- **The release's name on GitHub carried the phase:** `v0.3.0 (beta)`, with the tag `v0.3.0`.
 
 ## What every release has
 

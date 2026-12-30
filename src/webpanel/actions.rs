@@ -344,7 +344,7 @@ pub(super) fn tools(rights: &Rights) -> Vec<Value> {
         tool(
             "clean_server",
             "Clean a server's disk",
-            "Removes what a server no longer uses: old images, stopped containers and old logs. Only with no job running there. An image removed is fetched again when a job needs it.",
+            "Removes what a server no longer uses: old images, stopped containers and old logs. Jobs go on running (a server before 1.0.0 refuses while it has any). An image removed is fetched again when a job needs it.",
             json!({"server": one_server}),
             (false, false),
         ),

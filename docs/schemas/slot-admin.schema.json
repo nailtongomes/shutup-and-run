@@ -386,6 +386,14 @@
                 "$ref": "#/$defs/cleanup"
               }
             },
+            "cuts": {
+              "type": "array",
+              "maxItems": 30,
+              "description": "1.0.0: the logs of other containers that were cut, the newest first.",
+              "items": {
+                "$ref": "#/$defs/cut"
+              }
+            },
             "storage": {
               "type": "object"
             },
@@ -463,6 +471,42 @@
       ],
       "additionalProperties": false
     },
+    "cut": {
+      "type": "object",
+      "required": [
+        "at",
+        "container",
+        "image",
+        "before_bytes",
+        "freed_bytes",
+        "kept"
+      ],
+      "properties": {
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "container": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "before_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "freed_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kept": {
+          "type": "boolean",
+          "description": "Its last 10 MiB are in container-logs, beside the job history."
+        }
+      },
+      "additionalProperties": false
+    },
     "cleanup": {
       "type": "object",
       "required": [
@@ -495,8 +539,10 @@
         "trigger": {
           "enum": [
             "manual",
-            "automatic"
-          ]
+            "automatic",
+            "low_disk"
+          ],
+          "description": "low_disk (1.0.0): the disk came under twice min_free_disk."
         },
         "containers": {
           "type": "integer",
@@ -505,6 +551,11 @@
         "images": {
           "type": "integer",
           "minimum": 0
+        },
+        "untagged": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "1.0.0: old copies of images, with no tag and no container for 7 days."
         },
         "volumes": {
           "type": "integer",

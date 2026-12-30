@@ -15,14 +15,14 @@ The orchestrator decides what runs and when, keeps the queue, the state and the 
 ```text
 once a day        POST /v1/images/pull {"image": ...}     GET /v1/images/pull?image=... until "ready"
 every ~4 minutes  up to 200 x POST /v1/jobs                 202 accepted / 200 already here / 429, 409, 503 refused
-when idle         the cleanup (Sunday 01-03 by itself, or POST /v1/maintenance/cleanup)
+01:00 and 13:00   the cleanup, by itself, with jobs running (or POST /v1/maintenance/cleanup)
 any time          GET /health                               slots, disk, memory, what is short, the last cleanup
 ```
 
-1. **Prepare the image once a day.** `POST /v1/images/pull` starts the download and answers `202` at once. `GET /v1/images/pull?image=NAME` says `pulling`, `ready`, `failed` (with `error`) or `absent`. Under the server's `pull_policy` `never`, a job never pulls: a job whose image is not on the machine is refused with `409` `IMAGE_NOT_PRESENT`, so a burst never waits on a registry. Preparing a moving tag (`:latest`) every day is how the jobs follow it. Retagging can leave untagged layers. Review these with the Docker owner.
+1. **Prepare the image once a day.** `POST /v1/images/pull` starts the download and answers `202` at once. `GET /v1/images/pull?image=NAME` says `pulling`, `ready`, `failed` (with `error`) or `absent`. Under the server's `pull_policy` `never`, a job never pulls: a job whose image is not on the machine is refused with `409` `IMAGE_NOT_PRESENT`, so a burst never waits on a registry. Preparing a moving tag (`:latest`) every day is how the jobs follow it. Retagging leaves the old copy with no name: the cleanup takes it a week later.
 2. **Bursts.** The orchestrator sends what it has queued, up to 200 pushes at once, every few minutes. Each has `image`, `env`, `job_key` (the task and its attempt) and `concurrency_key` (whose work it is: the lawyer). The server accepts while it has free slots and answers the rest at once with the reason; it keeps no queue of its own. Answers may take a moment in a burst: admission is one at a time.
 3. **The repeat is harmless.** The next burst sends the same tasks again. A `job_key` already here answers `200` with its job and starts nothing; a new attempt of a lawyer whose two jobs still run is `429` `CONCURRENCY_KEY_BUSY`; a full machine is `429` `no free slots`. Nothing is stored for a refusal.
-4. **Cleanup.** Inside `cleanup_hours` (`sun 01-03` unless set; `01-03` for every night), once per window, after 30 minutes with no job running or starting and no image being prepared: stopped containers of jobs that ended, eligible worker images unused for 30 days and job logs older than 7 days. `POST /v1/maintenance/cleanup` does the same now, or answers `409` `JOBS_RUNNING` with nothing done. A Windows server's also deletes old [temporary files](#temporary-files-0314).
+4. **Cleanup.** At 01:00 and 13:00 of the server's clock (`cleanup_hours`, `01-02; 13-14` unless set), with jobs running too: stopped containers of jobs that ended, the server's images unused for 30 days, old copies of images with no name for 7 days, and job logs older than 7 days. `POST /v1/maintenance/cleanup` does the same now. A Windows server's also deletes old [temporary files](#temporary-files-0314). What it never touches, a disk near its minimum and the logs of other containers: [below](#what-keeps-the-disk-from-filling-100).
 
 `tests` in `src/api.rs` run that day on a fake Docker: 200 concurrent pushes against 20 slots that start 5 at a time are exactly 20 accepted and 180 refused with a reason, no slot counted twice, the same burst again starts nothing, every slot comes back after the cancels, and the env values reach the container and no answer, metric, log line or callback.
 
@@ -43,7 +43,7 @@ any time          GET /health                               slots, disk, memory,
 | A job's image (`pull_policy`) | `always` pulled | `always` pulled | `never`: prepared ahead, else `409` |
 | Small scripts of the web panel (`quick_scripts`, 0.4.10) | refused | refused | taken by push, with no allowlist entry ([what they are](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410)) |
 | Poll URL (`poll_url`) | allowed | allowed | refused: push only |
-| Cleanup | once a day, images unused for 30 days | once a day, also untagged images, then `fstrim` | `cleanup_hours` when idle, and `POST /v1/maintenance/cleanup` |
+| Cleanup | once a day, images unused for 30 days | once a day, also untagged images, then `fstrim` | every 12 hours (`cleanup_hours`), when the disk is near its minimum, and `POST /v1/maintenance/cleanup` |
 
 Each figure is a key of its own and can be set under any profile, except two: `poll_url` cannot be set on a server at all (the config is refused, from the file or the environment), and `cleanup_hours` is a server's only. `pull_policy` is `always`, `missing` (pull only what is not here) or `never`.
 
@@ -148,7 +148,7 @@ curl -fsSL https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/sc
 
 ### On a machine with other services
 
-The install changes these things on the machine, and nothing else: the binary in `/usr/local/bin`, `/etc/shutup-and-run`, `/var/lib/shutup-and-run`, the unit `shutup-and-run`, the journal cap above (not over the machine's own, nor with `SHUTUP_AND_RUN_NO_JOURNALD=1`; journald is restarted only when that file changes), the packages that were missing, and with `ufw` active and no `reach`, one rule for port 8787. It never replaces a Docker that is there (Docker CE, a pinned version), never writes Docker's `daemon.json`, and never restarts Docker: it starts Docker's service only when it is not running, and when Docker runs but `docker info` fails or does not answer in 30 seconds, it stops, says what Docker said, and changes nothing. A server's jobs are containers labeled `shutup-and-run=1`, and it stops no container it did not start. The server never asks Docker to prune all unused volumes or untagged images. Removing a finished job removes its own anonymous volumes. Other projects can leave unused resources on the host.
+The install changes these things on the machine, and nothing else: the binary in `/usr/local/bin`, `/etc/shutup-and-run`, `/var/lib/shutup-and-run`, the unit `shutup-and-run`, the journal cap above (not over the machine's own, nor with `SHUTUP_AND_RUN_NO_JOURNALD=1`; journald is restarted only when that file changes), the packages that were missing, and with `ufw` active and no `reach`, one rule for port 8787. It never replaces a Docker that is there (Docker CE, a pinned version), never writes the `daemon.json` of a Docker that is there, and never restarts Docker (when it installs Docker itself, it gives every container a log limit there, 1.0.0): it starts Docker's service only when it is not running, and when Docker runs but `docker info` fails or does not answer in 30 seconds, it stops, says what Docker said, and changes nothing. A server's jobs are containers labeled `shutup-and-run=1`, and it stops no container it did not start. The server never asks Docker to prune anything, and never removes a volume, a stopped container of another project or an image with a name that it did not pull. Removing a finished job removes its own anonymous volumes. What it does to other projects is two things (1.0.0, [below](#what-keeps-the-disk-from-filling-100)): an image with no name and no container goes after 7 days, and a log nothing bounds is cut past 500 MiB.
 
 `max_slots` is computed from the whole machine. When other containers run there, the install says how many and leaves the number to you. The keys that decide how much this server takes:
 
@@ -199,7 +199,7 @@ What the installer writes, plus the keys you would most often set. The values ar
   "max_starting": 5,
   "max_jobs_per_key": 2,
   "pull_policy": "never",
-  "cleanup_hours": "sun 01-03",
+  "cleanup_hours": "01-02; 13-14",
   "default_timeout_secs": 900,
   "max_timeout_secs": 3600
 }
@@ -481,7 +481,7 @@ On a server of 8 slots: two such pushes for system X (`queue-x-copy-1`, `-2`), t
 - **`job_key` is the repeat's.** Pushing the same request again (an orchestrator making sure its repeats are there) answers `200` with the repeat and starts nothing, whatever the new body says: a changed `env` or `repeat` is not taken. To change one (a password that rotates, another image), edit it in place: `PATCH /v1/repeats/{id}` (0.3.8, [the contract](INTEGRATION-CONTRACT.md#edit-an-existing-repeats-environment-033)), at its next run or now, keeping its id and history; or `DELETE /v1/repeats/{id}` and push it again. The runs have no `job_key`; each has its own `id`, row and callback.
 - **Stop.** `DELETE /v1/repeats/ID` ends the run and the repeat, and deletes the request it kept (env included: it is in the history, root, mode 600, while the repeat lives, and shown only to the token holder who asks for it, `GET /v1/repeats/ID/environment?values=true`, 0.3.11). `DELETE /v1/jobs/ID` on one run only ends that run: the repeat starts it again after its wait. A restart of the service interrupts the run (`interrupted`, as any job) and the repeat goes on.
 - **See.** `GET /v1/repeats`: each one's state (`running`, `interval`, `waiting` for a slot, `backoff`, `yielding`, `lent`), runs, last end and next start, and its name (`label`, 0.2.68: `COMPUTERNAME` of its env, as a job's). The monitor shows them under the server, with **Stop repeating**; a client's link of the web panel shows when each starts again ([MONITOR-WEB.md](MONITOR-WEB.md)).
-- **Cleanup.** The automatic cleanup waits for 30 idle minutes inside `cleanup_hours`, which a server that always has repeats running never gets. Run it by hand: pause (`POST /v1/drain` with the body `{"draining":true}`; without a body it is `400`), wait for the runs to end, `POST /v1/maintenance/cleanup`, resume (`{"draining":false}`).
+- **Cleanup.** It runs with repeats running, and keeps the image of every repeat, a paused one included.
 
 **To another server (0.4.14):** **Move**, on its row in the monitor ([MONITOR-WEB.md](MONITOR-WEB.md#move-a-repeat-to-another-server-0414)). By the API: a push with `paused`, and `GET /v1/repeats/{id}/request` ([INTEGRATION-CONTRACT.md](INTEGRATION-CONTRACT.md#a-job-that-comes-back-by-itself-repeat-0260)).
 
@@ -577,7 +577,40 @@ Two alerts that cover the daily cycle:
   expr: time() - max(shutup_and_run_image_prepared_timestamp_seconds) > 26 * 3600
 ```
 
-`shutup-and-run doctor` says the same on the machine: `DISK_NEAR_MINIMUM` under twice `min_free_disk`, and `CLEANUP_OVERDUE` when the last cleanup is 8 days old (the server was never 30 minutes idle inside `cleanup_hours`).
+`shutup-and-run doctor` says the same on the machine: `DISK_NEAR_MINIMUM` under twice `min_free_disk`, and `CLEANUP_OVERDUE` when the last cleanup that ended well is 8 days old. `CONTAINER_LOG_UNLIMITED` names the containers whose log nothing bounds.
+
+## What keeps the disk from filling (1.0.0)
+
+A disk fills slowly and stops everything at once. A server takes care of what usually fills it, by itself:
+
+| What | When | What it does |
+|---|---|---|
+| Its images | unused for 30 days | removed; 7 days when the disk is near its minimum |
+| Old copies of images, with no name and no container | 7 days so | removed, whoever pulled them |
+| Its stopped containers, its job logs | ended; older than 7 days | removed |
+| The log of a container that is not a job (Linux) | past 500 MiB, looked at every 10 minutes | the last 10 MiB are kept for 7 days, and the log is emptied |
+| Old files of the Windows user | 3 days; pip and npm, 30 | [deleted](#temporary-files-0314) |
+
+- **Every 12 hours,** at 01:00 and 13:00 of the server's clock. One missed while the server was off runs when it is back. An update does not start one. Your own `cleanup_hours` is kept, and runs once each time its window opens.
+- **Beside jobs.** An image goes under the same lock that starts a job, one at a time, and never with a container on it, in a repeat (paused ones too) or being prepared.
+- **A disk near its minimum** (under twice `min_free_disk`) is cleaned at once, then at most every 6 hours while it stays so.
+- **Never touched:** volumes, other projects' containers, images with a name that the server did not pull, firewall rules. Nothing is restarted or recreated.
+
+**The logs of other containers.** Docker keeps a container's log with no limit unless told otherwise, and one that writes a lot fills a disk in weeks. The server empties such a log in place: the container goes on, and `docker logs` goes on from there. The end of it is in `container-logs/`, beside the job history (root, mode 600, the last 3 of each container). Only a log Docker itself writes (`json-file`), of a container with no `max-size` of its own: a limit you set is respected. `container_log_limit` changes the size, and `0` turns it off.
+
+The fix that lasts is a limit in the container's Compose file. `shutup-and-run doctor` names the ones without it:
+
+```yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+```
+
+`docker compose up -d` then recreates the container, which is why the server does not do it for you. A server whose Docker was installed by `install.sh` from 1.0.0 on has this limit for every container already.
+
+The web panel says what a server solved by itself, and what [needs you](MONITOR-WEB.md#notices-outside-the-panel-048).
 
 ## Shared memory (`/dev/shm`)
 
@@ -700,12 +733,13 @@ With it, the server's card has **Restart machine** (`POST /v1/restart`). It is o
 Browsers, drivers and packed Python programs leave gigabytes in the user's `Temp`. The cleanup of a Windows server, by itself inside `cleanup_hours` or with **Clean now**, also deletes them:
 
 - **Where:** `%LOCALAPPDATA%\Temp`, `CrashDumps` and Windows' error reports (`Microsoft\Windows\WER`), of the user the server runs as. The folders are fixed in the program; no request, key or page names one.
-- **What:** what nothing changed for 3 days. A folder goes whole or stays whole: anything newer inside keeps all of it.
+- **What:** what nothing changed for 3 days. A folder goes whole or stays whole: anything newer inside keeps all of it. `Temp\gen_py` always stays: Python's Office automation breaks without it.
+- **Downloads of pip and npm (1.0.0):** in `pip\Cache` and `npm-cache` (only `_cacache` and `_logs`), file by file, what nothing changed for 30 days. Both fetch it again when they need it.
 - **In use, it stays.** Before a folder goes it is renamed, which Windows refuses while a program has something in it open. That is counted (`in_use`), not an error.
 - **Links and junctions** are not followed. A `Temp` that is itself a junction is left alone.
 - **It goes on after the answer.** Gigabytes take minutes, so the call answers with `temp.status` `running`, no slot is held and jobs start meanwhile. The result (`removed`, `freed_bytes`, `in_use`) is in `/health` `machine.maintenance.last_attempt.temp` and in the monitor. One cut short by a restart is finished by the next.
 
-It leaves `C:\Windows\Temp` and Windows Update alone (they need an administrator, and the server is not one): use Windows' Storage Sense. It also leaves the recycle bin, downloads and browser profiles. A client's PC is never cleaned this way.
+It leaves `C:\Windows\Temp` and Windows Update alone (they need an administrator, and the server is not one): use Windows' Storage Sense. It also leaves Downloads, Documents and the Desktop, the recycle bin, browser profiles, the browsers of Playwright and Selenium, and `INetCache`, where Outlook opens attachments. A client's PC is never cleaned this way.
 
 ### Cleanup scripts of your own
 
@@ -813,10 +847,9 @@ Then open the server on the web panel: **Watch screen** (the panel drops your mo
 In the monitor open **Server administration → Run checks**. For automation use the
 authenticated `GET /v1/admin/checks`. The compact `/health` summary includes
 `machine.maintenance`. Check the last **successful** time as well as the status
-of the latest attempt. A busy window can pass without a full cleanup. Review
-missed windows and the eight-day alert before choosing a quieter window.
-A manual pass needs an idle server. Drain first if necessary and restore the
-previous drain state afterwards. A partial pass leaves the last success intact.
+of the latest attempt. A pass runs beside jobs (1.0.0), and one missed while the
+server was off is made up when it is back. A partial pass leaves the last
+success intact and is tried again six hours later.
 Free-space gains are observations on the sampled filesystem, affected by
 other writes. The disk estimate requires declining daily lows and is advisory.
 
@@ -826,7 +859,8 @@ checks the ID recorded after a worker pull against Docker, skips images used
 by containers or any recurring definition (including paused schedules), and
 avoids forced removal. Older images without proof of a pull are retained.
 A shared daemon cannot prove another application's future need for a tag.
-Keep shared images under separate tags and review unclaimed leftovers locally.
+Keep shared images under separate tags: one with a name that the server did not
+pull is never removed. The logs it cut are listed below the passes.
 
 The worker stores up to 168 hourly aggregates and 30 full cleanup attempts
 in SQLite. The normal checkpoint interval is ten minutes. A crash can lose

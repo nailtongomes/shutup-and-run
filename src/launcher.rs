@@ -206,11 +206,18 @@ fn codes_of(findings: &[crate::safety::Finding]) -> String {
 pub const UNUSED_DAYS: i64 = 30;
 /// How often that is looked at.
 pub const CLEANUP_EVERY_SECS: i64 = 86_400;
-/// A server cleans up by itself only after this long with no job running
-/// or starting, and no image being prepared.
-pub const CLEANUP_IDLE_SECS: i64 = 1800;
-/// One cleanup per `cleanup_hours` window: the next waits this long.
+/// The same, on a server whose disk is near its minimum (1.0.0).
+pub const UNUSED_DAYS_LOW_DISK: i64 = 7;
+/// On a server, an image with no tag and no container goes after it was
+/// seen so for this many days: a tag pulled again leaves the old one.
+pub const UNTAGGED_DAYS: i64 = 7;
+/// Inside a `cleanup_hours` window that never closes, once in this long.
+pub const CLEANUP_ROUND_SECS: i64 = 12 * 3600;
+/// After a pass that failed, and between two for a disk that stays near its
+/// minimum, the next waits this long.
 pub const CLEANUP_AGAIN_SECS: i64 = 6 * 3600;
+/// How often a server looks at the size of the other containers' logs.
+pub const CUT_LOOK_SECS: u64 = 600;
 /// How often a server looks whether its cleanup is due.
 pub const CLEANUP_LOOK_SECS: u64 = 300;
 /// Under `pull_policy = "never"`, an image Docker said was here is taken
@@ -458,6 +465,9 @@ pub struct Cleaned {
     pub containers: u64,
     /// Images no job used, or that was prepared, for `UNUSED_DAYS`.
     pub images: u64,
+    /// Old copies of images, with no tag and no container for
+    /// `UNTAGGED_DAYS` (1.0.0).
+    pub untagged: u64,
     pub errors: u64,
     pub protected_images: u64,
     pub duration_ms: u64,
@@ -981,9 +991,7 @@ impl Launcher {
             health["max_job_memory_bytes"] = json!(self.effective().max_job_memory);
             health["cpu_busy_cores"] = json!(self.usage.busy_cores());
             health["network_bytes_per_sec"] = json!(self.usage.network_per_sec());
-            health["maintenance"] = self
-                .worker
-                .brief(self.now(), self.settings.cleanup_hours.is_some());
+            health["maintenance"] = self.worker.brief(self.now(), &self.settings);
         }
         health
     }
@@ -2949,9 +2957,34 @@ pub fn spawn_maintenance(launcher: Arc<Launcher>) {
             }
         }
     });
+    if launcher.settings.server {
+        let launcher = launcher.clone();
+        crate::alive::keep("cleanup", move || tidy(launcher.clone()));
+    }
     crate::alive::keep("maintenance", move || {
         maintain(launcher.clone(), reaper, purge, prune)
     });
+}
+
+/// A server's cleanup and the cut of logs, apart from `maintain`: a pass
+/// takes minutes, and jobs go on being timed meanwhile.
+async fn tidy(launcher: Arc<Launcher>) {
+    // Not at a start: right after an update there is time to say no.
+    let mut cut = std::time::Duration::from_secs(CUT_LOOK_SECS);
+    loop {
+        if let Err(err) = launcher.cleanup_if_due().await {
+            tracing::warn!(error = %err, "cleanup");
+        }
+        if cut.is_zero() {
+            cut = std::time::Duration::from_secs(CUT_LOOK_SECS);
+            if let Err(err) = launcher.cut_logs().await {
+                tracing::warn!(error = %err, "container logs");
+            }
+        }
+        let wait = std::time::Duration::from_secs(CLEANUP_LOOK_SECS);
+        tokio::time::sleep(wait).await;
+        cut = cut.saturating_sub(wait);
+    }
 }
 
 async fn maintain(
@@ -2965,8 +2998,8 @@ async fn maintain(
     let mut since_reap = std::time::Duration::ZERO;
     let mut since_purge = std::time::Duration::ZERO;
     let mut since_prune = std::time::Duration::ZERO;
-    // The first look ten minutes after a start, then every hour; the
-    // pass itself runs once a day.
+    // Anywhere but on a server, whose cleanup is `tidy`'s: the first look
+    // ten minutes after a start, then every hour; the pass once a day.
     let mut since_cleanup = std::time::Duration::from_secs(50 * 60);
     loop {
         ticks.tick().await;
@@ -2975,15 +3008,7 @@ async fn maintain(
         since_purge += step;
         since_prune += step;
         since_cleanup += step;
-        if launcher.settings.server {
-            // A server cleans in its own window, when idle.
-            if since_cleanup >= std::time::Duration::from_secs(CLEANUP_LOOK_SECS) {
-                since_cleanup = std::time::Duration::ZERO;
-                if let Err(err) = launcher.cleanup_if_due().await {
-                    tracing::warn!(error = %err, "cleanup");
-                }
-            }
-        } else if since_cleanup >= std::time::Duration::from_secs(3600) {
+        if since_cleanup >= std::time::Duration::from_secs(3600) {
             since_cleanup = std::time::Duration::ZERO;
             if let Err(err) = launcher.clean_unused().await {
                 tracing::warn!(error = %err, "cleanup");
@@ -5532,57 +5557,181 @@ mod tests {
         assert_eq!(mock.specs().await[0].shm_bytes, None);
     }
 
-    #[tokio::test]
-    async fn a_server_cleans_up_by_itself_only_in_its_window_after_30_idle_minutes_and_once() {
-        const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-        const NOW: u64 = 1_700_000_000;
-        let offset = crate::lending::offset_secs(None, NOW as i64);
-        let today = crate::lending::Local::at(NOW as i64, offset).weekday;
-        let server = |window: String| {
-            let mock = Arc::new(MockRuntime::new());
-            let clock = Arc::new(FakeClock::new(NOW));
-            let runtime: Arc<dyn Runtime> = mock.clone();
-            let mut settings = settings(2);
-            settings.server = true;
-            settings.cleanup_hours = Some(crate::lending::LendHours::parse(&window).unwrap());
-            let launcher = Launcher::with_clock(settings, runtime, clock.clone()).unwrap();
-            (launcher, mock, clock)
-        };
+    /// A server on a clock of the test's, with a history of its own.
+    fn tidy_server(
+        now: u64,
+        tweak: impl Fn(&mut Settings),
+    ) -> (Arc<Launcher>, Arc<MockRuntime>, Arc<FakeClock>) {
+        let mock = Arc::new(MockRuntime::new());
+        let clock = Arc::new(FakeClock::new(now));
+        let runtime: Arc<dyn Runtime> = mock.clone();
+        let mut settings = settings(2);
+        settings.server = true;
+        let hours = crate::config::DEFAULT_CLEANUP_HOURS;
+        settings.cleanup_hours = Some(crate::lending::LendHours::parse(hours).unwrap());
+        tweak(&mut settings);
+        let launcher = Launcher::with_clock(settings, runtime, clock.clone()).unwrap();
+        (launcher, mock, clock)
+    }
 
-        // Outside its window: nothing, however idle.
-        let (launcher, mock, _) = server(DAYS[(today + 2) % 7].to_string());
+    /// The Unix second of `hour` on this machine's clock, some day of 2023.
+    fn at_hour(hour: u64) -> u64 {
+        const MIDNIGHT: i64 = 1_700_006_400;
+        (MIDNIGHT - crate::lending::offset_secs(None, MIDNIGHT)) as u64 + hour * 3600
+    }
+
+    #[tokio::test]
+    async fn a_server_cleans_up_every_12_hours_with_jobs_running_and_makes_up_a_missed_time() {
+        // Installed or updated at 10: the time that passed is not owed.
+        let (launcher, mock, clock) = tidy_server(at_hour(10), |_| {});
+        let id = started(&launcher, job("alpine", None)).await;
         assert_eq!(launcher.cleanup_if_due().await.unwrap(), None);
+        clock.set(at_hour(13) - 1);
+        assert_eq!(launcher.cleanup_if_due().await.unwrap(), None);
+        // At 13, with a job running, once.
+        clock.set(at_hour(13) + 60);
+        let cleaned = launcher.cleanup_if_due().await.unwrap().unwrap();
+        assert_eq!((cleaned.trigger, cleaned.status), ("automatic", "success"));
+        assert_eq!(launcher.slots().await.unwrap().used, 1);
+        for later in [120, 1800, 3600, 11 * 3600] {
+            clock.set(at_hour(13) + later);
+            assert_eq!(launcher.cleanup_if_due().await.unwrap(), None, "{later}");
+        }
+        clock.set(at_hour(25));
+        assert!(launcher.cleanup_if_due().await.unwrap().is_some());
+        // The server was off at 13 of the next day, and came back at 20.
+        clock.set(at_hour(24 + 20));
+        assert!(launcher.cleanup_if_due().await.unwrap().is_some());
+        assert_eq!(launcher.cleanup_if_due().await.unwrap(), None);
+        assert_eq!(mock.running_ids().await, [id]);
         assert_eq!(mock.prunes().await, (0, 0));
 
-        // Inside it (today and tomorrow, whole days).
-        let (launcher, mock, clock) = server(format!("{},{}", DAYS[today], DAYS[(today + 1) % 7]));
+        // A window that never closes: once in 12 hours.
+        let (launcher, _, clock) = tidy_server(at_hour(10), |s| {
+            s.cleanup_hours = Some(crate::lending::LendHours::parse("mon-sun").unwrap());
+        });
+        assert!(launcher.cleanup_if_due().await.unwrap().is_some());
+        clock.set(at_hour(21));
+        assert_eq!(launcher.cleanup_if_due().await.unwrap(), None);
+        clock.set(at_hour(22));
+        assert!(launcher.cleanup_if_due().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_disk_near_its_minimum_is_cleaned_at_once_and_of_younger_images() {
+        const DAY: u64 = 86_400;
+        let reading = |disk| crate::safety::Readings {
+            inner: crate::safety::Inner {
+                disk_free: Some(disk),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (launcher, mock, clock) = tidy_server(at_hour(3), |s| s.min_free_disk = 10 * GIB);
+        launcher.set_readings(reading(50 * GIB));
+        assert!(launcher.cleanup_if_due().await.unwrap().is_none());
         let id = started(&launcher, job("alpine", None)).await;
-        assert_eq!(launcher.cleanup_if_due().await.unwrap(), None, "a job runs");
         mock.stop(&id, 0).await;
         launcher.job(&id, false).await.unwrap();
-        clock.set(NOW + 29 * 60);
-        assert_eq!(
-            launcher.cleanup_if_due().await.unwrap(),
-            None,
-            "idle 29 minutes"
-        );
-        assert_eq!(mock.prunes().await, (0, 0));
-        clock.set(NOW + 31 * 60);
-        let cleaned = launcher.cleanup_if_due().await.unwrap().unwrap();
-        assert_eq!(cleaned.at, (NOW + 31 * 60) as i64);
-        assert_eq!(mock.prunes().await, (0, 0));
-        // Once per window.
-        clock.set(NOW + 60 * 60);
+        clock.set(at_hour(3) + 8 * DAY);
+        // The time missed is made up; 8 days are not enough with room.
+        assert_eq!(launcher.cleanup_if_due().await.unwrap().unwrap().images, 0);
         assert_eq!(launcher.cleanup_if_due().await.unwrap(), None);
-        clock.set(NOW + 31 * 60 + CLEANUP_AGAIN_SECS as u64);
-        assert!(launcher.cleanup_if_due().await.unwrap().is_some());
-        assert_eq!(mock.prunes().await, (0, 0));
+        // At once, and not hours after the pass that found room.
+        launcher.set_readings(reading(19 * GIB));
+        let cleaned = launcher.cleanup_if_due().await.unwrap().unwrap();
+        assert_eq!((cleaned.trigger, cleaned.images), ("low_disk", 1));
+        assert_eq!(mock.removed_images().await, ["alpine"]);
+        // It stays low: not again at every look.
+        clock.set(at_hour(8) + 8 * DAY);
+        assert_eq!(launcher.cleanup_if_due().await.unwrap(), None);
+        clock.set(at_hour(9) + 8 * DAY);
+        let again = launcher.cleanup_if_due().await.unwrap().unwrap();
+        assert_eq!(again.trigger, "low_disk");
+    }
 
-        // An image being prepared holds it too.
-        let (launcher, mock, _) = server(DAYS[today].to_string());
-        mock.hold_pull(1, 2).await;
-        launcher.prepare_image("alpine").await.unwrap();
-        assert_eq!(launcher.clean_now().await.unwrap(), Err(1));
-        mock.release_pull().await;
+    #[tokio::test]
+    async fn an_image_with_no_tag_goes_after_a_week_so_and_one_named_by_digest_stays() {
+        const DAY: u64 = 86_400;
+        let (launcher, mock, clock) = tidy_server(at_hour(3), |_| {});
+        let pinned = format!("alpine@sha256:{}", "a".repeat(64));
+        launcher
+            .store
+            .touch_image(&pinned, at_hour(3) as i64)
+            .unwrap();
+        mock.set_untagged(&["sha256:old", &pinned, "sha256:back"])
+            .await;
+        assert_eq!(launcher.clean_now().await.unwrap().untagged, 0);
+        clock.set(at_hour(3) + 6 * DAY);
+        // One had a tag or a container again for a while: its week starts over.
+        mock.set_untagged(&["sha256:old", &pinned]).await;
+        assert_eq!(launcher.clean_now().await.unwrap().untagged, 0);
+        mock.set_untagged(&["sha256:old", &pinned, "sha256:back"])
+            .await;
+        clock.set(at_hour(3) + 7 * DAY);
+        let cleaned = launcher.clean_now().await.unwrap();
+        assert_eq!((cleaned.untagged, cleaned.errors), (1, 0));
+        assert_eq!(cleaned.protected_images, 1);
+        assert_eq!(mock.removed_images().await, ["sha256:old"]);
+    }
+
+    #[tokio::test]
+    async fn a_log_nothing_bounds_is_cut_and_said_and_the_others_are_left() {
+        use crate::cutlogs::tests::docker_log;
+        const LIMIT: u64 = crate::cutlogs::MIN_LIMIT;
+        let logs: Vec<_> = ["wild", "bounded", "driver", "small"]
+            .map(|name| {
+                let bytes = if name == "small" { LIMIT } else { LIMIT + 9 };
+                (name, docker_log(name, bytes))
+            })
+            .into();
+        let home = logs[0].1 .0.clone();
+        let (launcher, mock, _) = tidy_server(at_hour(3), |s| {
+            s.history_path = home.join("jobs.db");
+            s.container_log_limit = Some(LIMIT);
+        });
+        let list = logs
+            .iter()
+            .map(|(name, (_, id, path))| crate::runtime::Container {
+                id: id.clone(),
+                running: true,
+                name: name.to_string(),
+                image: "registry.example.com/tool:1".into(),
+                log_path: Some(path.display().to_string()),
+                log_bounded: *name == "bounded",
+                log_json: *name != "driver",
+                ..Default::default()
+            });
+        mock.set_containers(list.collect()).await;
+        assert_eq!(launcher.cut_logs().await.unwrap(), 1);
+        assert_eq!(launcher.cut_logs().await.unwrap(), 0, "nothing left to cut");
+        let size = |i: usize| std::fs::metadata(&logs[i].1 .2).unwrap().len();
+        assert_eq!(
+            [size(0), size(1), size(2), size(3)],
+            [0, LIMIT + 9, LIMIT + 9, LIMIT]
+        );
+        let machine = launcher.machine_health();
+        assert_eq!(
+            machine["maintenance"]["last_cut"],
+            json!({"at": at_hour(3), "container": "wild",
+                "image": "registry.example.com/tool:1",
+                "before_bytes": LIMIT + 9, "freed_bytes": LIMIT + 9, "kept": true})
+        );
+        assert_eq!(machine["maintenance"]["log_limit_bytes"], LIMIT);
+
+        // Turned off, nothing is looked at.
+        let (off, mock, _) = tidy_server(at_hour(3), |_| {});
+        mock.set_containers(vec![crate::runtime::Container {
+            id: logs[1].1 .1.clone(),
+            log_path: Some(logs[1].1 .2.display().to_string()),
+            log_json: true,
+            ..Default::default()
+        }])
+        .await;
+        assert_eq!(off.cut_logs().await.unwrap(), 0);
+        assert_eq!(size(1), LIMIT + 9);
+        for (_, (root, ..)) in &logs {
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 }
