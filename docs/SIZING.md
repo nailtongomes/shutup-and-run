@@ -6,14 +6,14 @@ How much RAM and CPU shutup-and-run uses: its own process, not the jobs. How muc
 
 Measured by `tests/server/ram.py`, in CI on every commit on Linux and Windows since 0.4.13, on a server (`resource_profile = "server"`) over HTTPS. It is the system's own peak of the process (`VmHWM`; the peak working set on Windows), a new process for each case. **Any case above 100 MiB fails the build.**
 
-| Case | Peak on Linux | 0.4.12 |
-| --- | --- | --- |
-| Every day: 4 slots, short jobs one after another, a panel reading | 17 MiB | 17 MiB |
-| 16 slots printing without a stop, 16 logs open | 24 MiB | 26 MiB |
-| 4 jobs printing 50 MiB each | 20 MiB | 20 MiB |
-| 100 downloads of a whole log at once | 21 MiB | 21 MiB |
-| 5,000 jobs in the history, 10 lists of 2,000 at once | 18 MiB | **78 MiB** |
-| 1,000 connections open at once | 30 MiB | 30 MiB |
+| Case | Linux | Windows | 0.4.12, Linux | 0.4.12, Windows |
+| --- | --- | --- | --- | --- |
+| Every day: 4 slots, short jobs one after another, a panel reading | 17 MiB | 21 MiB | 17 MiB | 19 MiB |
+| 16 slots printing without a stop, 16 logs open | 24 MiB | 28 MiB | 26 MiB | **54 MiB** |
+| 4 jobs printing 50 MiB each | 20 MiB | 21 MiB | 20 MiB | 28 MiB |
+| 100 downloads of a whole log at once | 22 MiB | 23 MiB | 21 MiB | 24 MiB |
+| 5,000 jobs in the history, 10 lists of 2,000 at once | 19 MiB | 23 MiB | **78 MiB** | **57 MiB**, with logs of one line |
+| 1,000 connections open at once | 30 MiB | 27 MiB | 30 MiB | 27 MiB |
 
 - An idle service holds about 15 MiB, and more slots alone do not change it: 64 jobs that only waited added 0.2 MiB when `scripts/size.sh` counted them, before the beta. What moves it is what is asked of it at the same time.
 - The history was the peak until 0.4.12: a list read each job's log to throw it away. In the test each of the 5,000 rows has a log of some 8 KiB, as a common robot's.
