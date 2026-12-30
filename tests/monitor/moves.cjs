@@ -120,7 +120,7 @@ async function check(browser, lang, width) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(process.env.CHROMIUM ? {executablePath:process.env.CHROMIUM} : {});
   try {
     await Promise.all(['en', 'pt'].flatMap(lang => [390, 1440].map(width => check(browser, lang, width))));
     console.log('moves: ok');
