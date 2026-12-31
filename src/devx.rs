@@ -446,7 +446,8 @@ pub fn job_cli(args: &[String]) -> ExitCode {
         Err(err) => return emit(Out::fail(EXIT_FAILED, format!("{file}: {err}")), as_json),
     };
     let settings = match Settings::load() {
-        Ok(settings) => settings,
+        // What the panel set of a server counts too.
+        Ok(settings) => crate::capacity::in_force(&settings),
         Err(err) => return emit(Out::fail(EXIT_INVALID, err.0), as_json),
     };
     let source = if args.has("--poll") {
@@ -1144,7 +1145,8 @@ pub async fn demo_cli(args: &[String]) -> ExitCode {
     };
     let as_json = args.has("--json");
     let settings = match Settings::load() {
-        Ok(settings) => settings,
+        // What the panel set of a server counts too.
+        Ok(settings) => crate::capacity::in_force(&settings),
         Err(err) => {
             return emit(
                 Out::fail(

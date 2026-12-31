@@ -110,6 +110,7 @@ pub fn in_force(config: &Settings) -> Settings {
                 overlay(&mut settings, &state);
             }
             crate::robotfiles::overlay(&mut settings, &store);
+            crate::permits::overlay(&mut settings, &store);
         }
     }
     settings

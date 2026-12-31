@@ -82,6 +82,8 @@ function systemMark(s) {
   const os = system(s), name = { windows: "Windows", linux: "Linux" }[os];
   return name ? `<svg class="system" viewBox="0 0 16 16" role="img" aria-label="${name}"><title>${name}</title>${SYSTEM_MARKS[os]}</svg>` : "";
 }
+// The same, with TightVNC: Windows asks for an administrator, once.
+const DESKTOP_LINE = '$env:SHUTUP_AND_RUN_DESKTOP = "1"; irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex';
 const WINDOWS_LINE = "irm https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/scripts/install.ps1 | iex";
 
 // Where a server is among the others (0.4.14): Linux first, then Windows,
@@ -768,6 +770,7 @@ function detail(s) {
     ${h?.remote_restart ? `<button type="button" data-restart="1">${esc(T.restart)}</button>` : ""}
     ${h?.local_scripts || (admin && onWindows(s) && h.local_scripts === false) ? `<button type="button" data-scripts="${id}">${esc(T.scripts_open)}</button>` : ""}
     ${h?.robot_files !== undefined && admin ? `<button type="button" data-files="${id}">${esc(T.files_open)}</button>` : ""}
+    ${admin ? `<button type="button" data-permits="${id}">${esc(T.permits_open)}</button>` : ""}
     ${onWindows(s) ? "" : panel("tools-card", T.image_pull)}
     ${admin ? panel("server-admin-card", T.server_admin) : ""}
     <button type="button" data-edit="${id}">${esc(T.edit_server)}</button>
@@ -977,6 +980,19 @@ $("move-form").onsubmit = async (e) => {
   const why = r.data.why, words = T.move_why[why];
   note("move-note", words ? fmt(words, ["OLD", "HERE", "GONE", "FILES_SHARED", "FILES_BIG", "FILES_MANY"].includes(why) ? shownName(why === "OLD" ? r.data.error : at.from.name) : serverName(to))
     + (["REFUSED", "UNKNOWN", "HERE"].includes(why) ? " " + r.data.error : "") : r.data.error || `HTTP ${r.status}`, "bad");
+  if (why === "NOT_ALLOWED" && atLeast(to.health?.version, PERMITS_SINCE)) {
+    // 1.4.0: let in from here, and the move asked again.
+    const entry = permitFor(String(at.r.image), onWindows(to));
+    $("move-prepare").hidden = false;
+    $("move-prepare").textContent = fmt(T.move_let, entry, serverName(to));
+    $("move-prepare").onclick = async () => {
+      $("move-prepare").hidden = true;
+      const no = await setPermits(to.name, { add: [entry] });
+      if (moving !== at) return;
+      if (no) note("move-note", no.text, "bad"); else $("move-form").requestSubmit($("move-go"));
+    };
+    return;
+  }
   $("move-prepare").hidden = why !== "NO_IMAGE" || onWindows(to);
   $("move-prepare").textContent = fmt(T.move_prepare, serverName(to));
   $("move-prepare").onclick = async () => {
@@ -1650,6 +1666,8 @@ document.addEventListener("click", async (event) => {
     const server = d.server || selected;
     if (!(await ask({ text: fmt(T.confirm_screen, d.name && d.name !== d.screen ? d.name : String(d.screen).slice(0, 12), shownName(server)), ok: T.take_control }))) return;
     takeScreen(server, d.screen, el);
+  } else if (d.permits) {
+    openPermits(d.permits);
   } else if (d.files) {
     openFiles(d.files);
   } else if (d.scripts) {
@@ -2540,6 +2558,109 @@ $("files-set-form").addEventListener("submit", async (event) => {
   if (on) await readFolders(); else { $("files-use").textContent = ""; $("files-bar").replaceChildren(); $("files-folders").replaceChildren(); }
   if (visit === robotFiles.visit) note("files-msg", T.files_set_done, "ok");
 });
+// What a server lets the holder of its token do (1.4.0): the images, and on
+// a Windows one its restart and its desktop. Read when it opens.
+const PERMITS_SINCE = "1.4.0";
+let permits = null;
+async function openPermits(server) {
+  const s = state.servers.find((x) => x.name === server);
+  if (!s) return;
+  const at = permits = { server, windows: onWindows(s), now: null };
+  $("permits-title").textContent = fmt(T.permits_title, serverName(s));
+  $("permits-now").hidden = $("permits-old").hidden = true;
+  $("permits-add").reset();
+  $("permits-old-line").textContent = `shutup-and-run config set allowlist ${at.windows ? "https://scripts.example.com/rpa/" : "ghcr.io/you/worker"} --apply`;
+  note("permits-msg", "…");
+  openDialog($("permits-dialog"));
+  const r = await call("/api/permissions", { name: server });
+  if (permits !== at) return;
+  if (r.ok && r.data.ok) { note("permits-msg", ""); return paintPermits(r.data.answer); }
+  // A server before it has no such route.
+  if (r.data?.status === 404 && !r.data.answer?.code) { note("permits-msg", ""); $("permits-old").hidden = false; }
+  else note("permits-msg", refusal(r.data, r.status), "bad");
+}
+function paintPermits(now) {
+  permits.now = now;
+  const { server, windows } = permits;
+  $("permits-now").hidden = false;
+  $("permits-images").textContent = windows ? T.permits_scripts : T.permits_images;
+  $("permits-lead").textContent = [windows ? T.permits_lead_windows : T.permits_lead, now.quick_scripts ? T.permits_quick : ""].filter(Boolean).join(" ");
+  $("permits-list").innerHTML = now.allowlist.map((entry) => `<li class="row"><span class="mono">${esc(entry)}</span>
+    <button type="button" class="small" data-permit-out="${esc(entry)}" aria-label="${esc(fmt(T.permits_out_of, entry))}">${esc(T.remove)}</button></li>`).join("") || `<li class="muted">${esc(T.permits_none)}</li>`;
+  $("permits-new").textContent = windows ? T.permits_new_windows : T.permits_new;
+  const field = $("permits-add").elements.entry;
+  field.placeholder = windows ? "https://scripts.example.com/rpa/" : "ghcr.io/you/worker";
+  // The other servers of the same system that know how.
+  const ticked = new Set([...$("permits-also").querySelectorAll("input:checked")].map((el) => el.value));
+  const others = inOrder(state.servers.filter((s) => s.name !== server && s.health?.machine?.profile === "server"
+    && onWindows(s) === windows && atLeast(s.health.version, PERMITS_SINCE)));
+  $("permits-also").innerHTML = others.length ? `<span class="small">${esc(T.permits_also)}</span>` + others.map((s) =>
+    `<label class="choice"><input type="checkbox" name="also" value="${esc(s.name)}"${ticked.has(s.name) ? " checked" : ""}> <span>${systemMark(s)}${esc(serverName(s))}</span></label>`).join("") : "";
+  $("permits-machine").hidden = !windows;
+  if (!windows) return;
+  $("permits-restart").checked = now.remote_restart;
+  $("permits-desktop").checked = now.desktop_view;
+  $("permits-desktop-on").hidden = !now.desktop_prepared;
+  $("permits-vnc").hidden = now.desktop_prepared;
+  $("permits-line").value = DESKTOP_LINE;
+  const without = inOrder(state.servers.filter((s) => s.name !== server && s.health?.desktop_prepared === false)).map(serverName);
+  $("permits-others").textContent = without.length ? fmt(T.permits_others, without.join(", ")) : "";
+}
+/** One change on one server; what it said when it was refused, else null. */
+async function setPermits(server, change) {
+  const r = await call("/api/permissions/set", { name: server, ...change });
+  if (r.ok && r.data.ok) { if (permits?.server === server) paintPermits(r.data.answer); return null; }
+  return { code: r.data?.answer?.code, repeats: r.data?.answer?.repeats || [], text: refusal(r.data, r.status) };
+}
+$("permits-add").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const at = permits, field = $("permits-add").elements.entry, entry = field.value.trim();
+  const names = [at.server, ...[...$("permits-also").querySelectorAll("input:checked")].map((el) => el.value)];
+  const button = $("permits-add").querySelector("button");
+  button.disabled = true;
+  const wrong = [];
+  for (const name of names) {
+    const no = await setPermits(name, { add: [entry] });
+    if (no) wrong.push(`${shownName(name)}: ${no.text}`);
+  }
+  button.disabled = false;
+  if (permits !== at) return;
+  if (!wrong.length) $("permits-add").reset();
+  if (!wrong.length) for (const el of $("permits-also").querySelectorAll("input")) el.checked = false;
+  note("permits-msg", wrong.length ? wrong.join(" · ") : names.length > 1 ? fmt(T.permits_let_many, entry, names.length) : fmt(T.permits_let_one, entry), wrong.length ? "bad" : "ok");
+});
+$("permits-list").addEventListener("click", async (event) => {
+  const entry = event.target.closest("[data-permit-out]")?.dataset.permitOut, at = permits;
+  if (!entry) return;
+  if (!(await ask({ text: fmt(T.confirm_permits_out, entry, shownName(at.server)), ok: T.remove, danger: true }))) return;
+  let no = await setPermits(at.server, { remove: [entry] });
+  if (no?.code === "PERMISSION_IN_USE") {
+    const rows = state.servers.find((s) => s.name === at.server)?.repeats?.repeats || [];
+    const named = no.repeats.map((x) => rows.find((r) => r.id === x.id)?.label || x.job_key || x.image);
+    if (!(await ask({ text: fmt(T.confirm_permits_used, entry), details: named.join("\n"), ok: T.permits_out_anyway, danger: true }))) return;
+    no = await setPermits(at.server, { remove: [entry], force: true });
+  }
+  if (permits === at) note("permits-msg", no ? no.text : fmt(T.permits_out, entry), no ? "bad" : "ok");
+});
+for (const [id, key] of [["permits-restart", "remote_restart"], ["permits-desktop", "desktop_view"]]) {
+  $(id).addEventListener("change", async () => {
+    const at = permits, on = $(id).checked;
+    if (key === "desktop_view" && on && !(await ask({ text: fmt(T.confirm_permits_desktop, shownName(at.server)), ok: T.permits_turn_on }))) { $(id).checked = false; return; }
+    const no = await setPermits(at.server, { [key]: on });
+    if (permits !== at) return;
+    if (no) $(id).checked = !on;
+    note("permits-msg", no ? no.text : T.permits_saved, no ? "bad" : "ok");
+    refresh();
+  });
+}
+$("permits-line-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(DESKTOP_LINE); note("permits-msg", T.env_copied, "ok"); } catch (_) { $("permits-line").select(); }
+});
+$("permits-close").addEventListener("click", () => $("permits-dialog").close());
+$("permits-dialog").addEventListener("close", () => { permits = null; });
+/** What lets this image in: its repository, or the script's own address. */
+const permitFor = (image, windows) => windows ? image.split("#")[0] : image.split("@")[0].replace(/:[^:/]+$/, "");
+
 async function readFolders() {
   const visit = robotFiles.visit;
   const r = await call("/api/files", { name: robotFiles.server });

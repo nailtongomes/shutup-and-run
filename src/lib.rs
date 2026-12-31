@@ -39,6 +39,7 @@ pub mod monitor;
 pub mod native;
 pub mod observe;
 pub mod outputs;
+pub mod permits;
 pub mod poll;
 pub(crate) mod quick;
 pub mod reach;

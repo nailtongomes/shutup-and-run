@@ -228,8 +228,22 @@ try {
   python (Join-Path $PSScriptRoot "..\server\conferir.py") $Exe $base $token | Out-Host
   if ($LASTEXITCODE -eq 0) { Pass "conferir.py and integrar.py do what they say" } else { Bad "conferir.py ended with $LASTEXITCODE" }
 
-  $restart = Api POST "/v1/restart" $null
-  if ($restart.Status -eq 409 -and $restart.Json.code -eq "RESTART_OFF") { Pass "the machine is not restarted unless its own config says so" } else { Bad "restart: $($restart.Status) $($restart.Json | ConvertTo-Json -Compress)" }
+  # What the panel changes of a server (1.4.0). A restart is on by default: it
+  # is asked for only once it is known to be off, or this machine would go.
+  $asked = "http://127.0.0.1:$filesPort/other/hi.py"
+  New-Item -ItemType Directory -Force -Path (Join-Path $work "published\other") | Out-Null
+  Set-Content -Encoding ascii -Path (Join-Path $work "published\other\hi.py") -Value "print('hi')"
+  $before = Api POST "/v1/jobs" @{ image = $asked }
+  $set = Api PUT "/v1/permissions" @{ add = @("http://127.0.0.1:$filesPort/other/"); remote_restart = $false }
+  $after = Api POST "/v1/jobs" @{ image = $asked }
+  if ($after.Json.id) { Ended $after.Json.id | Out-Null }
+  if ($before.Status -eq 403 -and $set.Status -eq 200 -and $after.Status -eq 202) { Pass "a folder allowed from the panel runs at once" } else { Bad "permissions: $($before.Status) $($set.Status) $($after.Status)" }
+  $desktop = Api PUT "/v1/permissions" @{ desktop_view = $true }
+  if ($desktop.Status -eq 409 -and $desktop.Json.code -eq "DESKTOP_NOT_PREPARED") { Pass "a desktop with no VNC server set up here is not opened from outside" } else { Bad "desktop: $($desktop.Status) $($desktop.Json | ConvertTo-Json -Compress)" }
+  if ($set.Status -eq 200 -and $set.Json.remote_restart -eq $false) {
+    $restart = Api POST "/v1/restart" $null
+    if ($restart.Status -eq 409 -and $restart.Json.code -eq "RESTART_OFF") { Pass "the machine is not restarted once the panel said so" } else { Bad "restart: $($restart.Status) $($restart.Json | ConvertTo-Json -Compress)" }
+  } else { Bad "the restart was not turned off, and is not asked for: $($set.Status)" }
   $up = (Api GET "/health" $null).Json.uptime_secs
   if ($up -gt 0) { Pass "it says how long the machine is up" } else { Bad "uptime_secs: '$up'" }
 

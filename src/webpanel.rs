@@ -1906,6 +1906,22 @@ fn target_in(monitor: &Monitor, body: &Value) -> Option<String> {
     if body["edit"].is_object() {
         said.push("edit".into());
     }
+    // Permissions (1.4.0): an image or a script's address, which has no
+    // query and no login in it; what is not one is not written.
+    for (key, sign) in [("add", "+"), ("remove", "-")] {
+        let all = body[key].as_array().into_iter().flatten();
+        let named = |c: char| c.is_ascii_alphanumeric() || "._:/@-~".contains(c);
+        let known = all.filter_map(Value::as_str).filter(|text| {
+            let login = text.contains("//") && text.contains('@');
+            !text.is_empty() && text.len() <= 200 && text.chars().all(named) && !login
+        });
+        said.extend(known.take(20).map(|text| format!("{sign}{text}")));
+    }
+    for key in ["remote_restart", "desktop_view"] {
+        if let Some(on) = body[key].as_bool() {
+            said.push(format!("{key} {}", if on { "on" } else { "off" }));
+        }
+    }
     // A file's name may be a client's: the robot, or the shared folder.
     for flag in ["restart", "preview", "replace", "shared"] {
         if body[flag] == true {
@@ -2843,7 +2859,7 @@ async fn share_permissions(
 /// A line of the access log that changed something or let someone in, and
 /// not one that only looked (0.4.8).
 fn acted(entry: &Value) -> bool {
-    const LOOKS: [&str; 23] = [
+    const LOOKS: [&str; 24] = [
         "/api/automations/validate",
         "/api/cron",
         "/api/ended",
@@ -2856,6 +2872,7 @@ fn acted(entry: &Value) -> bool {
         "/api/images/state",
         "/api/log",
         "/api/outputs",
+        "/api/permissions",
         "/api/repeats/check",
         "/api/repeats/environment",
         "/api/reuse",

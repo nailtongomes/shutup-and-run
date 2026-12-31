@@ -43,7 +43,7 @@ Os [arquivos dele](arquivos-dos-robos.md) vão junto, até 50 MiB (painel na `1.
 | Outro sistema | Imagem roda no Linux e script no Windows. Não há conversão. |
 | Já tem uma repetição com este nome | Pare ou renomeie a de lá. |
 | A imagem ainda não está em… | **Preparar a imagem em…**, espere e clique em **Mover** de novo. |
-| A lista de permissões não tem esta imagem | Inclua na própria máquina ([configuração](../CONFIGURATION.pt-BR.md)). |
+| O outro servidor não permite esta imagem ou script | Clique em **Liberar … e continuar**, na própria tela. Servidor antes da `1.4.0`: atualize-o, ou inclua na própria máquina ([configuração](../CONFIGURATION.pt-BR.md)). |
 | Este robô guarda mais de 50 MiB em… | Apague o que não precisa, ou mude à mão: [Arquivos dos robôs](arquivos-dos-robos.md#mudar-de-servidor). |
 | … já tem arquivos deste robô | Veja em **Arquivos dos robôs** de lá e apague a pasta, se for antiga. |
 | Outra repetição do mesmo robô usa os mesmos arquivos | Deixe uma repetição só antes de mover. |

@@ -952,7 +952,7 @@ async fn a_script_is_fetched_to_the_folder_and_undone() {
 // 1e. The files scripts leave, and the machine's restart (0.4.1): both off
 // until the machine's own config says otherwise.
 #[tokio::test]
-async fn a_windows_servers_files_and_restart_are_off_until_set_there() {
+async fn a_windows_servers_files_wait_for_its_folder_and_its_restart_can_be_off() {
     let base = std::env::temp_dir().join(format!("sar-outputs-api-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join("out");
@@ -972,7 +972,7 @@ async fn a_windows_servers_files_and_restart_are_off_until_set_there() {
         (crate::config::TEST_WINDOWS_EXE, ""),
     ];
     const FILE: &str = "/v1/outputs/file?name=fiscal/notas%20mar%C3%A7o.csv";
-    let off = machine(2, "", &env);
+    let off = machine(2, "remote_restart = false", &env);
     for path in ["/v1/outputs", FILE] {
         let (status, said) = call(&off.app, "GET", path, Some(TOKEN), vec![]).await;
         assert_eq!(
@@ -997,7 +997,8 @@ async fn a_windows_servers_files_and_restart_are_off_until_set_there() {
         (&json!(false), &json!(false))
     );
 
-    let text = format!("local_outputs = '{}'\nremote_restart = true", dir.display());
+    // On by itself since 1.4.0.
+    let text = format!("local_outputs = '{}'", dir.display());
     let on = machine(2, &text, &env);
     for path in ["/v1/outputs", FILE] {
         let (status, _) = call(&on.app, "GET", path, None, vec![]).await;

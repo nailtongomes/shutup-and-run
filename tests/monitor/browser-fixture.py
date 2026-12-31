@@ -52,6 +52,8 @@ with tempfile.TemporaryDirectory(prefix='sar-browser-') as tmp:
             subprocess.run(['node', str(root / 'tests/monitor/moves.cjs')], env={**os.environ, 'URL': 'http://127.0.0.1:18895'}, check=True)
             # The folders a server keeps for its robots (1.1.0).
             subprocess.run(['node', str(root / 'tests/monitor/files.cjs')], env={**os.environ, 'URL': 'http://127.0.0.1:18895'}, check=True)
+            # What a server allows, changed from its card (1.4.0).
+            subprocess.run(['node', str(root / 'tests/monitor/permits.cjs')], env={**os.environ, 'URL': 'http://127.0.0.1:18895'}, check=True)
             # The web panel over the same scene: an agent's key and /mcp (0.3.10).
             credential = subprocess.run([binary, 'monitor', 'web-credential', '--dir', str(config)],
                                         stdout=subprocess.PIPE, check=True, text=True).stdout.split()

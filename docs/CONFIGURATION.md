@@ -76,7 +76,7 @@ The keys are the same in both. An unknown key is refused.
 | `robot_files_days` | | A file nothing touched for this many days is deleted, but in a folder `keep`. Default `60`, `0` never. |
 | `quick_scripts` | | 0.4.10. Small Python scripts the web panel sends (`POST /api/run`): one image, `ghcr.io/nailtongomes/shutup-and-run-python`, taken by push with no entry on the allowlist. On under `resource_profile = "server"`, refused elsewhere; `false` turns it off for whoever holds the token too. No environment variable: it is set on the machine. [What it runs](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410). |
 
-**Allowlist.** `ghcr.io/you/worker` allows any tag or digest of that repository and nothing else: not `ghcr.io/you/worker-evil`, not `ghcr.io/you/other`. An entry with a tag allows exactly that string. A Windows worker has `poll_any_image` instead: its one source of work is your poll URL.
+**Allowlist.** `ghcr.io/you/worker` allows any tag or digest of that repository and nothing else: not `ghcr.io/you/worker-evil`, not `ghcr.io/you/other`. An entry with a tag allows exactly that string. On a server the panel adds and removes them ([Permissions](SERVER.md#what-it-allows-changed-from-the-panel-140), 1.4.0); a later change here is the last word. A Windows worker has `poll_any_image` instead: its one source of work is your poll URL.
 
 **Private images.** `sudo docker login ghcr.io -u YOU` on the machine. A task cannot supply registry credentials.
 

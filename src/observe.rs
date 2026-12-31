@@ -32,6 +32,8 @@ pub const JOB_OVERRUNNING: &str = "OBSERVE_JOB_OVERRUNNING";
 pub const JOB_SILENT: &str = "OBSERVE_JOB_SILENT";
 pub const JOB_NETWORK_UNUSUAL: &str = "OBSERVE_JOB_NETWORK_UNUSUAL";
 pub const IMAGE_FAMILY_NEW: &str = "OBSERVE_IMAGE_FAMILY_NEW";
+/// 1.4.0: the server's allowlist is another, and not by this panel.
+pub const ALLOWLIST_CHANGED: &str = "OBSERVE_ALLOWLIST_CHANGED";
 pub const IMAGE_VERSIONS_DIFFER: &str = "OBSERVE_IMAGE_VERSIONS_DIFFER";
 pub const SERVER_RESTARTED: &str = "OBSERVE_SERVER_RESTARTED";
 pub const VERSION_CHANGED: &str = "OBSERVE_VERSION_CHANGED";
@@ -63,6 +65,7 @@ pub const LEARNING_SECS: i64 = 86_400;
 /// How long a new family, a version change or a restart stays said.
 const NEW_FAMILY_SECS: i64 = 86_400;
 const VERSION_SECS: i64 = 86_400;
+const ALLOWLIST_SECS: i64 = 86_400;
 const RESTART_SECS: i64 = 3_600;
 /// 0.3.15: a new version, and its restart, this long after the update was
 /// asked on this monitor are what the person asked for.
@@ -252,6 +255,11 @@ struct KeptServer {
     version_changed_at: Option<i64>,
     /// When this monitor asked it to update itself (0.3.15).
     update_asked_at: Option<i64>,
+    /// Its allowlist as last read (`permits::tag`), those this panel left
+    /// there since, and when it became one of nobody's here (1.4.0).
+    allowlist: Option<String>,
+    allowlist_set: Vec<String>,
+    allowlist_changed_at: Option<i64>,
     hours: Vec<Hour>,
     families: BTreeMap<String, Family>,
     /// The newest `ended_at` already taken into the families.
@@ -573,6 +581,19 @@ impl Observer {
                 dirty = true;
             }
         }
+        // The allowlist. A reading that left before this panel's change shows
+        // the list of before, which is no news either.
+        if let Some(tag) = health["allowlist_tag"].as_str() {
+            if kept.allowlist.as_deref() != Some(tag) {
+                if let Some(at) = kept.allowlist_set.iter().position(|t| t == tag) {
+                    kept.allowlist_set.drain(..=at);
+                } else if kept.allowlist.is_some() {
+                    kept.allowlist_changed_at = Some(now);
+                }
+                kept.allowlist = Some(tag.to_string());
+                dirty = true;
+            }
+        }
         let counters = (
             s["metrics"]["starts"].as_f64().unwrap_or(0.0),
             s["metrics"]["pulls"].as_f64().unwrap_or(0.0),
@@ -666,6 +687,16 @@ impl Observer {
             );
         }
         dirty |= host(name, &s["diagnostics"], kept, now, out);
+        if let Some(at) = kept
+            .allowlist_changed_at
+            .filter(|at| now - at < ALLOWLIST_SECS)
+        {
+            out.push(
+                candidate(ALLOWLIST_CHANGED, WARNING, json!({}))
+                    .on_server(name, "")
+                    .since(at),
+            );
+        }
         if let Some(at) = kept.version_changed_at.filter(|at| now - at < VERSION_SECS) {
             out.push(
                 candidate(
@@ -755,6 +786,28 @@ impl Observer {
             if let Err(e) = self.save() {
                 tracing::warn!("{e}");
             }
+        }
+    }
+
+    /// This panel changed a server's allowlist, and what it is now.
+    pub fn allowlist_set(&mut self, server: &str, tag: &str, now: i64) {
+        let Some(kept) = self.kept.servers.get_mut(server) else {
+            return;
+        };
+        if kept.allowlist.as_deref() == Some(tag) {
+            // A reading was faster than the answer: its news is this change.
+            let just = kept.allowlist_changed_at.filter(|at| now - at < 60);
+            if just.is_none() {
+                return;
+            }
+            kept.allowlist_changed_at = None;
+        } else {
+            kept.allowlist_set.push(tag.to_string());
+            let extra = kept.allowlist_set.len().saturating_sub(20);
+            kept.allowlist_set.drain(..extra);
+        }
+        if let Err(e) = self.save() {
+            tracing::warn!("{e}");
         }
     }
 
@@ -1528,6 +1581,38 @@ mod tests {
         s["health"]["windows_attention"] = json!([]);
         o.tick(&state(vec![s]), 1_800_000_015);
         assert!(codes(&o).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_list_of_images_changed_elsewhere_is_said_and_from_here_is_not() {
+        let d = dir("allowlist");
+        let t0 = 1_800_000_000;
+        let mut o = Observer::open(&d);
+        let mut s = server(0.1, json!([]), json!([]));
+        let name = s["name"].as_str().unwrap().to_string();
+        let mut read = |o: &mut Observer, tag: &str, at: i64| {
+            s["health"]["allowlist_tag"] = json!(tag);
+            o.tick(&state(vec![s.clone()]), at);
+            codes(o).contains(&ALLOWLIST_CHANGED)
+        };
+        assert!(!read(&mut o, "a", t0), "the first one is learned");
+        // Two changes from here; a late reading shows the first, or none.
+        o.allowlist_set(&name, "b", t0 + 1);
+        o.allowlist_set(&name, "c", t0 + 2);
+        for (n, tag) in ["a", "b", "c", "c"].iter().enumerate() {
+            assert!(!read(&mut o, tag, t0 + 15 * (n as i64 + 1)), "{tag}");
+        }
+        // Read before the answer of this panel's own change.
+        assert!(read(&mut o, "d", t0 + 90));
+        o.allowlist_set(&name, "d", t0 + 91);
+        assert!(!read(&mut o, "d", t0 + 105));
+        // Somebody else, back to a list this panel once made: said, kept
+        // across a restart, for a day.
+        assert!(read(&mut o, "b", t0 + 200));
+        let mut o = Observer::open(&d);
+        assert!(read(&mut o, "b", t0 + 215));
+        assert!(!read(&mut o, "b", t0 + 200 + ALLOWLIST_SECS));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -96,7 +96,7 @@ Quem tem o token da VM lê todos os arquivos dessa pasta. Não aponte para uma p
 
 ## Reiniciar a VM sem entrar nela
 
-1. Uma vez, na VM, com o logon automático ligado: `shutup-and-run config set remote_restart true --apply`.
+1. O logon automático precisa estar ligado na VM. O reinício já vem liberado na `1.4.0`; para desligar, abra **Permissões** no cartão do servidor. Servidor mais antigo: `shutup-and-run config set remote_restart true --apply`, uma vez, na VM.
 2. No cartão do servidor, clique em **Reiniciar a máquina** e confirme. Se houver tarefa rodando, a VM é pausada e reinicia quando ela terminar.
 3. Acompanhe em **Atualizações e reinícios**. A VM volta a receber tarefas sozinha.
 

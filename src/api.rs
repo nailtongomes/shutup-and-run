@@ -72,6 +72,7 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
         .merge(crate::outputs::api_routes())
         .merge(crate::robotfiles::api_routes())
         .merge(crate::restart::api_routes())
+        .merge(crate::permits::api_routes())
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(launcher.clone(), require_auth))
         .layer(axum::middleware::from_fn(
@@ -200,10 +201,10 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 if launcher.settings().scripts {
                     body["windows_attention"] = json!(crate::ready::read().codes());
                     body["local_outputs"] = json!(launcher.settings().local_outputs.is_some());
-                    body["remote_restart"] = json!(launcher.settings().remote_restart);
                     body["uptime_secs"] = json!(crate::restart::uptime_secs());
                 }
-                body["desktop"] = json!(launcher.settings().desktop_view);
+                // 1.4.0: what the panel may change of what it lets be done.
+                crate::permits::health(&launcher, &mut body);
                 body["desktop_state"] = json!(crate::desktop::Health::state(&launcher));
             }
             (StatusCode::OK, Json(body)).into_response()
@@ -1449,6 +1450,7 @@ pub(crate) mod tests {
     use tower::ServiceExt;
 
     mod files;
+    mod permits;
 
     pub(crate) struct Harness {
         pub(crate) app: Router,
