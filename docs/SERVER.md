@@ -24,7 +24,7 @@ any time          GET /health                               slots, disk, memory,
 3. **The repeat is harmless.** The next burst sends the same tasks again. A `job_key` already here answers `200` with its job and starts nothing; a new attempt of a lawyer whose two jobs still run is `429` `CONCURRENCY_KEY_BUSY`; a full machine is `429` `no free slots`. Nothing is stored for a refusal.
 4. **Cleanup.** At 01:00 and 13:00 of the server's clock (`cleanup_hours`, `01-02; 13-14` unless set), with jobs running too: stopped containers of jobs that ended, the server's images unused for 30 days, old copies of images with no name for 7 days, and job logs older than 7 days. `POST /v1/maintenance/cleanup` does the same now. A Windows server's also deletes old [temporary files](#temporary-files-0314). What it never touches, a disk near its minimum and the logs of other containers: [below](#what-keeps-the-disk-from-filling-100).
 
-`tests` in `src/api.rs` run that day on a fake Docker: 200 concurrent pushes against 20 slots that start 5 at a time are exactly 20 accepted and 180 refused with a reason, no slot counted twice, the same burst again starts nothing, every slot comes back after the cancels, and the env values reach the container and no answer, metric, log line or callback.
+The tests in `src/api/tests.rs` run that day on a fake Docker: 200 concurrent pushes against 20 slots that start 5 at a time are exactly 20 accepted and 180 refused with a reason, no slot counted twice, the same burst again starts nothing, every slot comes back after the cancels, and the env values reach the container and no answer, metric, log line or callback.
 
 ## What the profile changes
 
