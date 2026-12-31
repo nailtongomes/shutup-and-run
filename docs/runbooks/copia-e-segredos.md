@@ -4,15 +4,17 @@
 
 ## Guardar uma cópia
 
-**Salvar snapshot**, no monitor ou no painel, com uma senha. O arquivo leva servidores, relays, tokens, valores e modelos. Guarde fora do PC, como um segredo. Faça de novo quando acrescentar um servidor.
+**Salvar snapshot**, no monitor ou no painel, com uma senha. O arquivo leva servidores, relays, tokens, valores e modelos e, no painel web desde a `1.8.0`, o endereço, os caminhos, os logins e as contas do GitHub dos micro apps. Sem senha, as chaves dessas contas ficam de fora. Guarde fora do PC, como um segredo. Faça de novo quando acrescentar um servidor.
 
-O que **não** está nele: as repetições. Elas ficam em cada servidor, no histórico dele.
+O que **não** está nele: as repetições, que ficam em cada servidor, no histórico dele; os links de cliente e as chaves dos agentes de IA, que você cria de novo.
 
 O monitor também guarda cópias sozinho, por 30 dias, para desfazer um engano: [Recuperar](desfazer.md#recuperar). Elas ficam na mesma máquina e não substituem o snapshot.
 
 ## Trocar o PC do monitor
 
 No PC novo, `shutup-and-run monitor on` e **Restaurar snapshot**. A página mostra o que muda antes de aplicar.
+
+**Se a máquina do painel web se perdeu:** instale o painel na nova, restaure o snapshot e aponte os nomes (o do painel, o das telas e o dos apps) para ela. Os micro apps e os dados deles continuaram nos servidores. Um snapshot com micro apps só abre na `1.8.0` ou mais nova.
 
 ## Um token de servidor vazou
 

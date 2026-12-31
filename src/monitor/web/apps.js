@@ -9,6 +9,8 @@ fill(T);
 onUnauthorized(() => location.assign("/login?to=/apps"));
 
 let data = null;
+/** By repository and version: the commit GitHub has there now. */
+let commits = {};
 const MB = 1024 * 1024;
 const TONE = { ok: "ok", starting: "muted", changing: "muted", restarting: "bad", down: "bad", silent: "bad", full: "bad", off: "muted" };
 const find = (server, name) => data?.apps.find((a) => a.server === server && a.name === name);
@@ -41,6 +43,21 @@ function noteOf(app) {
     ${n.log ? `<details><summary>${esc(T.log_end)}</summary><pre class="mono small wrap">${esc(n.log)}</pre></details>` : ""}</div>`;
 }
 
+/** How long ago, in this page's words. */
+function ago(at) {
+  const secs = Math.max(0, Date.now() / 1000 - at);
+  return secs < 3600 ? fmt(T.ago_min, Math.max(1, Math.floor(secs / 60))) : secs < 86400 ? fmt(T.ago_hours, Math.floor(secs / 3600)) : fmt(T.ago_days, Math.floor(secs / 86400));
+}
+/** The last who came in, or since when nobody did. */
+const visited = (app) => app.visited_at ? fmt(T.visited, ago(app.visited_at)) : data.visits_since ? fmt(T.not_visited, when(data.visits_since)) : "";
+/** There is another commit under the version it was made from. */
+const newerOf = (app) => { const now = app.code?.commit && commits[app.code.from]; return now && now !== app.code.commit ? now : ""; };
+/** One version in a few words: its code's commit, or its image. */
+function versionOf(v) {
+  if (v.code?.commit) return `${v.code.from} (${v.code.commit.slice(0, 7)})`;
+  return v.image_exact ? `${v.image} (${v.image_exact.split("@sha256:")[1]?.slice(0, 7)})` : v.image;
+}
+
 /** What it may write outside /data; one made before 1.7.0 goes by the usual. */
 const diskOf = (app) => app.disk_max_bytes ?? 2048 * MB;
 
@@ -55,11 +72,12 @@ function card(app) {
     <div class="row"><h2>/${esc(app.name)}</h2> <span class="${TONE[app.state] || "muted"}">${esc(T["s_" + app.state] || app.state)}</span>
       ${app.since && app.state !== "ok" ? `<span class="small muted">${esc(fmt(T.since, new Date(app.since * 1000).toDateString() === new Date().toDateString() ? clock(app.since) : when(app.since)))}</span>` : ""}</div>
     ${url && app.published ? `<p><a class="mono" href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></p>` : ""}
-    <p class="small"><span class="mono">${esc(app.code ? app.code.from : app.image)}</span>${app.code?.commit ? ` <span class="muted">${esc(fmt(T.commit, app.code.commit.slice(0, 7)))}</span>` : ""}${app.by ? ` <span class="muted">· ${esc(fmt(T.by_agent, app.by))}</span>` : ""}<br>
+    <p class="small"><span class="mono">${esc(app.code ? app.code.from : app.image)}</span>${app.code?.commit ? ` <span class="muted">${esc(fmt(T.commit, app.code.commit.slice(0, 7)))}</span>` : ""}${newerOf(app) ? ` <span class="warn">${esc(T.newer_code)}</span>` : ""}${app.by ? ` <span class="muted">· ${esc(fmt(T.by_agent, app.by))}</span>` : ""}<br>
       <span class="muted">${esc(app.server)} · ${who} · ${esc(fmt(T.memory_use, app.memory_used_bytes == null ? "–" : bytes(app.memory_used_bytes), bytes(app.memory_bytes)))}
       · <span class="${near ? "warn" : ""}">${esc(fmt(T.data_use, app.data_bytes == null ? "–" : bytes(app.data_bytes), bytes(app.data_max_bytes)))}</span>
       ${app.disk_bytes == null ? "" : ` · <span class="${app.disk_bytes >= diskOf(app) * .9 ? "warn" : ""}">${esc(fmt(T.disk_use, bytes(app.disk_bytes), bytes(diskOf(app))))}</span>`}
-      ${app.port ? ` · ${esc(fmt(T.port, app.port))}` : ""}</span></p>
+      ${app.port ? ` · ${esc(fmt(T.port, app.port))}` : ""}${app.published && visited(app) ? ` · ${esc(visited(app))}` : ""}</span>
+      ${app.revived_at ? `<br><span class="warn">${esc(fmt(T.revived, ago(app.revived_at)))}</span>` : ""}</p>
     ${progress(app)}${noteOf(app)}
     <div class="row">
       ${busy ? (app.change?.what === "stopping" || app.change?.what === "copying" ? "" : act("stop", T.give_up)) : app.on
@@ -67,6 +85,7 @@ function card(app) {
         : act("start", T.start, "primary") + act("change", T.change)}
       ${act("access", app.published ? T.access : T.publish, app.published ? "" : "primary")}
       ${act("log", T.log)}
+      ${busy || !app.before ? "" : act("back", T.back_version)}
       ${busy ? "" : act("data", T.download) + act("remove", T.remove, "danger")}
     </div></section>`;
 }
@@ -106,6 +125,17 @@ function paint() {
   if (html !== painted && !$("apps").querySelector("details[open]")) { $("apps").innerHTML = html; painted = html; }
 }
 
+/** Asked after the list, once a while: the panel asks GitHub hourly. */
+let looked = "";
+async function look() {
+  const repos = [...new Set(data.apps.filter((a) => a.code?.commit).map((a) => a.code.from))].sort().slice(0, 20).join(",");
+  const now = `${Math.floor(Date.now() / 600_000)} ${repos}`;
+  if (!repos || now === looked) return;
+  looked = now;
+  const r = await request(`/api/web/apps/newer?${new URLSearchParams({ repos })}`);
+  // Not said: the card says nothing of it.
+  if (r.ok) { commits = r.data.commits; paint(); }
+}
 let reading = false, soon = 0;
 async function load() {
   if (reading) return;
@@ -115,6 +145,7 @@ async function load() {
   const first = !data;
   data = r.data;
   paint();
+  look();
   if (first && !data.host) $("address").open = true;
   // Something is being done, which is when someone looks: soon again.
   clearTimeout(soon);
@@ -331,6 +362,10 @@ $("apps").addEventListener("click", async (event) => {
     return;
   }
   if (act === "stop" && app.on && app.state !== "changing" && !(await ask({ text: fmt(T.confirm_stop, name), ok: T.stop }))) return;
+  if (act === "back") {
+    const differs = (app.before.differs || []).filter((key) => T["d_" + key]).map((key) => T["d_" + key]).join(", ");
+    if (!(await ask({ text: fmt(T.confirm_back, name, versionOf(app.before)) + (differs ? ` ${fmt(T.back_differs, differs)}` : ""), ok: T.back_version }))) return;
+  }
   // A server before 1.7.0 keeps nothing of it.
   const kept = data.servers.find((s) => s.name === server)?.defaults?.disk_max_bytes != null;
   if (act === "remove" && !(await ask({ text: fmt(kept ? T.confirm_remove_kept : T.confirm_remove, name), ok: T.remove, danger: true, typed: name }))) return;

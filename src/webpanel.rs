@@ -58,6 +58,7 @@ mod code;
 mod desktop;
 mod downloads;
 mod files;
+mod kept_apps;
 mod logs;
 mod mcp;
 mod novnc;
@@ -67,6 +68,7 @@ mod prints;
 mod run;
 mod run_tools;
 mod scope;
+mod visits;
 
 /// Where the image listens; the compose file publishes it on loopback only.
 pub const LISTEN: &str = "127.0.0.1:8789";
@@ -643,6 +645,8 @@ impl Web {
                 .map(|s| (s.label_or_id().to_string(), s.bound.clone()))
                 .collect()
         }));
+        let weak: std::sync::Weak<Web> = Arc::downgrade(&web);
+        let _ = monitor.extra.set(weak);
         let weak = Arc::downgrade(&web);
         let _ = monitor.panel_findings.set(Box::new(move |now: i64| {
             weak.upgrade()
@@ -3984,7 +3988,9 @@ pub async fn serve(
         async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(monitor::POLL_SECS)).await;
-                web.look_for_alerts(crate::status::now_unix()).await;
+                let now = crate::status::now_unix();
+                web.apps.visits.keep(&web.dir, now, false);
+                web.look_for_alerts(now).await;
             }
         }
     });
@@ -4000,6 +4006,7 @@ pub async fn serve(
     .await
     .map_err(|e| e.to_string());
     last.keep_beats(crate::status::now_unix(), true);
+    (last.apps.visits).keep(&last.dir, crate::status::now_unix(), true);
     served?;
     Ok(ExitCode::SUCCESS)
 }

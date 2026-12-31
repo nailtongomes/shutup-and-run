@@ -2553,3 +2553,31 @@ are the choices in them.
 
 **What it costs.** For 7 days the data and the variables of a removed app are still on the server, and
 **Delete for good** is there for when that matters. An older server does not show what was removed, and keeps it.
+
+## Ways back for the micro apps and the robots' files (2026-12-31, 1.8.0)
+
+**Context.** The owner approved nine small ones after 1.7.0. Two were left out by the owner: a copy of an app's
+data before each version, and sending data back to an app.
+
+**Decision.**
+
+- **One version before, not a history.** The last that ran and was replaced, with everything that makes it run,
+  its variables included. Its image is kept by its exact digest, so a tag that moved does not lie. Going back is a
+  change of version like any other, and is undone by itself. The data and its limits stay: a limit of today is
+  about the machine, not the version.
+- **Silent is asked, not guessed.** Before, an app was known by its port, which a hung program still accepts. Now
+  the server asks for `GET /`, and any HTTP answer is life. Five minutes, because some programs are slow at first;
+  three times an hour, because starting again what is broken helps nobody. A visitor's long request holds it.
+- **What a person deletes waits 7 days; what the cleanup deletes does not.** The 60 days were already the wait.
+  It is outside the robots' limit, or deleting would free nothing, and it gives way to the jobs when the disk is
+  low, as a removed app does.
+- **The last visit is a time in the panel,** which is the only way to an app. Written every ten minutes: a panel
+  that falls loses minutes, and the disk is not written at each request.
+- **Newer code is said and never brought.** The panel asks for one commit's name, hourly and only with the page
+  open. An update by itself would put on the air what nobody looked at.
+- **The snapshot carries the panel's side of the apps by a hook** (`monitor::Extra`), not in `Book`: a PC's monitor
+  has no apps, and a file of before must restore. A key of GitHub's goes only sealed, since the person may save the
+  file anywhere.
+
+**What it costs.** A version before `1.8.0` refuses a snapshot that has apps. An app that logs its requests has a line more every
+five minutes. A program that does work at `GET /` does it that often. For 7 days what was deleted takes disk.

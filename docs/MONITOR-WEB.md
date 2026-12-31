@@ -60,7 +60,7 @@ Without `MONITOR_SCREEN_URL` the panel has no screen: watching and controlling c
 
 The panel compresses its own files and the state its page reads (gzip), and while nothing changed it answers the page with the time only, so your reverse proxy needs no compression of its own.
 
-Open `https://monitor.example.com/`, sign in, and choose **Restore snapshot** with the snapshot saved on your PC's monitor (**Save snapshot**, sealed with a password). Your servers, relays, values and templates come with it.
+Open `https://monitor.example.com/`, sign in, and choose **Restore snapshot** with the snapshot saved on your PC's monitor (**Save snapshot**, sealed with a password). Your servers, relays, values and templates come with it. From another web panel's (1.8.0) also come the micro apps' address, paths, logins and GitHub accounts, [below](#a-panel-lost-with-its-machine-180).
 
 Through cloudflared, the tunnel's service is `http://localhost:8789` (or the container's name on a shared Docker network), and the screens' name goes to `http://localhost:8790`. Keep the original `Host`, which is cloudflared's default.
 
@@ -387,7 +387,9 @@ A server that [keeps files for its robots](SERVER.md#files-a-robot-keeps-110) ha
 - **Each folder** with its size, its files and its robot's last run; the shared one comes first. **Open** lists it: download, send (up to 100 MiB a file), delete.
 - **The shared folder is filled here:** a table, a helper script. Every robot with files on that server reads it, so a client's certificate does not go there.
 - **While its robot runs, a folder is only read.** Send and delete wait for the run to end.
-- **A delete asks first and has no undo.** So does sending a file over one with the same name.
+- **A delete asks first, and can be undone for 7 days** (1.8.0): **Deleted**, in the same window, has **Restore** and **Delete for good**. On an older server, or one whose disk is so low that no job starts, there is no undo, and the question says so. Sending a file over one with the same name asks too, and has none.
+- **Download all (.zip)** (1.8.0) brings a whole folder, up to 4 GB.
+- **A robot with over half of the limit** (1.8.0) is marked, since a full limit stops every robot with files.
 - **A file passes through** and is kept nowhere on the panel. The access log says who took, sent or deleted, on which server and of which robot, and never the file's name.
 - **For you alone:** no agent's key, client's link nor `/api/run` reaches these files.
 - A repeat with files [moves with them](#move-a-repeat-to-another-server-0414), up to 50 MiB.
@@ -416,11 +418,24 @@ Small services that stay on in your Linux servers' slots, each at a path of one 
 - **The apps share one origin in the browser.** A page of one can read what another keeps there. They are for programs of yours; one you do not trust, or that signs documents, needs a name of its own, which this does not give.
 - **The panel is on the way.** While it is down the apps stay on and their address does not answer.
 - **At most 64 requests at the same time for each app** (1.7.0), all its visitors together, a WebSocket counting while it is open: **Access** changes it, 1 to 1000. One more waits 10 seconds for a place, and then hears `503` and to try again. The other apps and the panel are not held by it.
+- **Back to the version before** (1.8.0): one press puts on again the last version that ran, with its command, port, memory, CPU and variables. The page says what goes back. **The data does not:** what the newer version changed in it stays changed. The same button comes forward again.
+- **The last visit** (1.8.0) is on each card, to find a forgotten app that holds a slot: a time, and nothing of who came. Someone who did not get past the login does not count. The panel counts from its update on.
+- **Newer code on GitHub** (1.8.0) is said on the card of an app made from code, asked of GitHub at most once an hour while the page is open. Nothing is updated by itself: **Change** brings it.
+- **On and not answering,** an app is started again by its server (1.8.0, [when](SERVER.md#micro-apps-150)), and its card says when that was.
 - **Removed** (1.7.0), at the end of the page, has the apps removed in the last 7 days. **Restore** brings one back with its data and settings, and asks again who may enter; **Delete for good** does not wait.
 - **From GitHub** (1.6.0): instead of an image, a repository of Python code: `acme/pdf`, `acme/pdf@version`, or the address of a folder in it. **Change** with the same one brings its newest code ([what starts it](SERVER.md#an-app-from-its-code-160)). A private one needs its account's key, below.
 - **GitHub accounts** (1.6.0): the accounts your agents may publish from, each with a key where the code is private: a fine-grained token with **Contents, Read-only**. The key stays on the panel (`web-code.json`, mode 600), goes to GitHub only, and is not shown again.
 - **For you, and for an agent you let** ([below](#an-agent-that-publishes-micro-apps-160)): no other key and no client's link reaches the apps. The access log says who changed what, who signed in to an app and who failed, and never a value.
 - [Notices](#notices-outside-the-panel-048) say when an app is down, or near one of its limits.
+
+#### A panel lost with its machine (1.8.0)
+
+**Save snapshot** on the web panel also keeps the micro apps' address, their paths, who may enter each (a hash, never the password) and the GitHub accounts. Restore it on the new panel, point the names at it, and the apps answer as before: they and their data never left the servers.
+
+- **The GitHub accounts' keys go only in a snapshot with a password.** Without one the names go, and the restore says which keys to type again.
+- **Merge** adds and replaces by name, and keeps the address and the keys that are there. **Mirror** makes them the snapshot's. A snapshot with nothing of the apps changes nothing of them.
+- **A version before `1.8.0` refuses this file.** Restore it on `1.8.0` or newer. The monitor on a PC takes the servers and leaves the apps out.
+- Not in it: the clients' links, the agents' keys, the notices' address and the access log.
 
 #### The apps' address at your proxy
 
@@ -481,7 +496,7 @@ To send a client one file of a robot's folder. In **Robots' files**, open the fo
 - **A copy before each loss.** Before a change that removes a server, a Value, a template or a relay, or writes over one, the monitor saves its list as it was in `copies/`, next to `monitor.json`. It also saves one a day, when the list changed. If the copy cannot be written, the change is not made.
 - **Recover**, in **More**, lists the copies with what each would bring back, by name only. **See and recover** opens the same question as a restore, on **Merge**: nothing changes before you confirm, and that recovery leaves a copy of its own.
 - **Kept for 30 days**, at most 200 copies and 128 MiB; the newest always stays. They hold your tokens and Values, as `monitor.json` does (mode 600). So a token you replaced because it leaked is still in them for that time: it opens nothing once replaced at the server. To drop them, delete the files in `copies/`.
-- **Not a backup.** They are on the same disk. Keep a sealed snapshot elsewhere. They do not have the repeats, the clients' links nor the agents' keys.
+- **Not a backup.** They are on the same disk. Keep a sealed snapshot elsewhere. They do not have the repeats, the clients' links, the agents' keys nor the micro apps' paths.
 - **A stopped repeat** is under **Stopped repeats**, on its server, for 30 days (the last 100, in `stopped.json`, mode 600). **Make again** loads its request into the push form, with `{{kv.NAME}}` unfilled, and starts nothing. One this monitor did not push has only what the server's list showed: the image, the `job_key` and the plan, not its env nor its command. The question says which of the two it is before you stop it.
 - **The name is typed** before what costs most: stopping a repeat, removing a server, restarting a machine, cancelling many jobs, and a restore that removes something.
 
@@ -503,6 +518,7 @@ On `/web`, **Notices outside the panel** takes an address of yours, such as an n
 | `disk_low` | Its free disk is under twice the minimum it keeps, and its own cleanup did not solve it (a server from 1.0.0 has 15 minutes to). |
 | `disk_full` | Its disk is under the minimum: it refuses jobs. Said at once. |
 | `files_full` | 1.1.0. The robots' files take 90% of what the server allows them. At the limit, no robot with files starts. |
+| `files_robot` | 1.8.0. One robot (`task`) alone keeps over half of that limit, which stops all of them when it is full. |
 | `repeat_failing` | A repeat failed 3 times in a row. |
 | `paused` | A pause with no end is over a day old. |
 | `cleaned` | 1.0.0, `solved`: its disk was low, its cleanup ran and there is room again. `freed_bytes` says how much. |

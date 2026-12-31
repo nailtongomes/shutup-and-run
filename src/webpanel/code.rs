@@ -11,18 +11,27 @@
 use super::apps::Refusal;
 use super::*;
 use crate::apps::part_ok;
+use futures_util::StreamExt;
 use std::collections::BTreeMap;
 
 const FILE: &str = "web-code.json";
 const GITHUB: &str = "https://api.github.com";
 const WAIT: Duration = Duration::from_secs(60);
-const MAX_ACCOUNTS: usize = 20;
+pub(super) const MAX_ACCOUNTS: usize = 20;
+/// What GitHub said of a version is asked again after this long.
+const LATELY_SECS: i64 = 3600;
+/// Repositories looked at for one page, and how long one may take.
+const MOST_LOOKED: usize = 20;
+const LOOK_WAIT: Duration = Duration::from_secs(10);
 
 /// By account, in lower case: its key, empty where it needs none.
-type Accounts = BTreeMap<String, String>;
+pub(super) type Accounts = BTreeMap<String, String>;
 
 pub(super) struct Code {
     accounts: Mutex<Accounts>,
+    /// The commit of a version, as the page writes it, and when GitHub said
+    /// it; none, it did not say (1.8.0).
+    lately: Mutex<HashMap<String, (i64, Option<String>)>>,
     /// Another in a test.
     api: Mutex<String>,
     /// A pack is held in memory on its way: one at a time.
@@ -110,6 +119,7 @@ impl Code {
         };
         Code {
             accounts: Mutex::new(accounts),
+            lately: Mutex::default(),
             api: Mutex::new(GITHUB.into()),
             one: tokio::sync::Semaphore::new(1),
         }
@@ -134,22 +144,63 @@ impl Code {
             .collect()
     }
 
-    /// The commit a version is now, and its code. An agent's `version` is a
-    /// branch or a tag: GitHub also finds, under the name of a repository, a
-    /// commit of anyone's fork and what a stranger proposes to it.
+    /// Every account and its key, for a snapshot.
+    pub(super) fn all(&self) -> Accounts {
+        self.accounts.lock().expect("accounts").clone()
+    }
+
+    pub(super) fn keep(&self, dir: &Path, next: Accounts) -> Result<(), String> {
+        let mut accounts = self.accounts.lock().expect("accounts");
+        let text = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
+        write_private(dir, FILE, &(text + "\n"))?;
+        *accounts = next;
+        // What an account did not reach it may reach now.
+        self.lately.lock().expect("lately").clear();
+        Ok(())
+    }
+
+    fn say(&self, repo: &Repo, commit: Option<String>) {
+        let mut lately = self.lately.lock().expect("lately");
+        let now = crate::status::now_unix();
+        lately.retain(|_, (at, _)| now - *at < LATELY_SECS);
+        lately.insert(repo.said(), (now, commit));
+    }
+
+    /// The commit a version is now, asked at most once an hour (1.8.0). None:
+    /// GitHub did not say, and the page says nothing of it.
+    async fn newest(&self, repo: &Repo) -> Option<String> {
+        let now = crate::status::now_unix();
+        let known = self
+            .lately
+            .lock()
+            .expect("lately")
+            .get(&repo.said())
+            .cloned();
+        if let Some((_, commit)) = known.filter(|(at, _)| now - at < LATELY_SECS) {
+            return commit;
+        }
+        let github = self.github(repo, LOOK_WAIT).ok()?;
+        let commit = github.commit(repo, false).await.ok();
+        self.say(repo, commit.clone());
+        commit
+    }
+
+    /// The commit a version is now, and its code.
     async fn fetch(&self, repo: &Repo, by_agent: bool) -> Result<(String, Vec<u8>), Refusal> {
+        let github = self.github(repo, WAIT)?;
+        let commit = github.commit(repo, by_agent).await?;
+        let pack = github.pack(&commit).await?;
+        self.say(repo, Some(commit.clone()));
+        Ok((commit, pack))
+    }
+
+    fn github(&self, repo: &Repo, wait: Duration) -> Result<GitHub, Refusal> {
         let key = {
             let accounts = self.accounts.lock().expect("accounts");
             accounts.get(&repo.account.to_ascii_lowercase()).cloned()
         };
-        let key = key.filter(|key| !key.is_empty());
-        let away = |e: reqwest::Error| {
-            // Its address may have a pass of GitHub's to private code.
-            let why = format!("GitHub was not read: {}", e.without_url());
-            no(StatusCode::BAD_GATEWAY, "github", why)
-        };
         let client = reqwest::Client::builder()
-            .timeout(WAIT)
+            .timeout(wait)
             .user_agent("shutup-and-run")
             // The pack is at another name. The same name again is another
             // repository: this one got another owner, or another name.
@@ -164,18 +215,45 @@ impl Code {
             .build()
             .map_err(away)?;
         let api = self.api.lock().expect("api").clone();
-        let base = format!("{api}/repos/{}/{}", repo.account, repo.name);
-        // GitHub sends the pack from another name, with a pass of its own:
-        // the key does not go there (`reqwest` takes it off).
-        let get = |path: String, accept: &'static str| {
-            let ask = client
-                .get(format!("{base}/{path}"))
-                .header(header::ACCEPT.as_str(), accept);
-            match &key {
-                Some(key) => ask.bearer_auth(key),
-                None => ask,
-            }
-        };
+        Ok(GitHub {
+            client,
+            base: format!("{api}/repos/{}/{}", repo.account, repo.name),
+            key: key.filter(|key| !key.is_empty()),
+        })
+    }
+}
+
+/// One repository, and the key it is read with.
+struct GitHub {
+    client: reqwest::Client,
+    base: String,
+    key: Option<String>,
+}
+
+fn away(e: reqwest::Error) -> Refusal {
+    // Its address may have a pass of GitHub's to private code.
+    let why = format!("GitHub was not read: {}", e.without_url());
+    no(StatusCode::BAD_GATEWAY, "github", why)
+}
+
+impl GitHub {
+    /// GitHub sends the pack from another name, with a pass of its own: the
+    /// key does not go there (`reqwest` takes it off).
+    fn get(&self, path: String, accept: &'static str) -> reqwest::RequestBuilder {
+        let ask = self
+            .client
+            .get(format!("{}/{path}", self.base))
+            .header(header::ACCEPT.as_str(), accept);
+        match &self.key {
+            Some(key) => ask.bearer_auth(key),
+            None => ask,
+        }
+    }
+
+    /// An agent's `version` is a branch or a tag: GitHub also finds, under
+    /// the name of a repository, a commit of anyone's fork and what a
+    /// stranger proposes to it.
+    async fn commit(&self, repo: &Repo, by_agent: bool) -> Result<String, Refusal> {
         let versions = match repo.version.as_str() {
             "" => vec!["HEAD".to_string()],
             version if by_agent => vec![format!("heads/{version}"), format!("tags/{version}")],
@@ -184,7 +262,7 @@ impl Code {
         let sha = "application/vnd.github.sha";
         let mut answer = None;
         for version in versions {
-            let one = get(format!("commits/{version}"), sha).send().await;
+            let one = self.get(format!("commits/{version}"), sha).send().await;
             let one = one.map_err(away)?;
             let there = one.status().is_success();
             answer = Some(one);
@@ -192,15 +270,19 @@ impl Code {
                 break;
             }
         }
-        let answer = refused_by(answer.expect("one version at least"), key.is_some())?;
+        let answer = refused_by(answer.expect("one version at least"), self.key.is_some())?;
         let commit = answer.text().await.map_err(away)?.trim().to_string();
         if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
             let why = "GitHub answered something that is not a commit";
             return Err(no(StatusCode::BAD_GATEWAY, "github", why));
         }
-        let answer = get(format!("tarball/{commit}"), "application/vnd.github+json");
+        Ok(commit)
+    }
+
+    async fn pack(&self, commit: &str) -> Result<Vec<u8>, Refusal> {
+        let answer = self.get(format!("tarball/{commit}"), "application/vnd.github+json");
         let answer = answer.send().await.map_err(away)?;
-        let mut answer = refused_by(answer, key.is_some())?;
+        let mut answer = refused_by(answer, self.key.is_some())?;
         let mut pack = Vec::new();
         while let Some(piece) = answer.chunk().await.map_err(away)? {
             if pack.len() + piece.len() > crate::apps::MOST_CODE {
@@ -210,8 +292,48 @@ impl Code {
             }
             pack.extend_from_slice(&piece);
         }
-        Ok((commit, pack))
+        Ok(pack)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Looked {
+    /// As the servers keep them, one after the other with a comma.
+    repos: String,
+}
+
+/// The commit each version is now, for the page to say that there is newer
+/// code. It fetches none, and changes nothing.
+pub(super) async fn newer(
+    State(web): State<Arc<Web>>,
+    axum::extract::Query(asked): axum::extract::Query<Looked>,
+) -> Response {
+    let mut looks = Vec::new();
+    for said in asked.repos.split(',').take(MOST_LOOKED) {
+        let Some(repo) = Repo::parse(said) else {
+            continue;
+        };
+        let (web, said) = (web.clone(), said.to_string());
+        looks.push(async move { (said, web.code.newest(&repo).await) });
+    }
+    let mut looks = futures_util::stream::iter(looks).buffer_unordered(4);
+    let mut found = BTreeMap::new();
+    while let Some((said, commit)) = looks.next().await {
+        if let Some(commit) = commit {
+            found.insert(said, commit);
+        }
+    }
+    Json(json!({"ok": true, "commits": found})).into_response()
+}
+
+/// An account's name on GitHub, in lower case.
+pub(super) fn account_ok(name: &str) -> bool {
+    part_ok(name) && !name.contains('.') && name == name.to_ascii_lowercase()
+}
+
+pub(super) fn key_ok(key: &str) -> bool {
+    key.len() <= 300 && key.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// What GitHub refuses, in words: it says 404 of a private repository to who
@@ -316,16 +438,15 @@ pub(super) async fn set_account(
         .to_ascii_lowercase();
     let key = form.key.trim().to_string();
     let answer = |refusal: Refusal| super::apps::no(refusal);
-    if !part_ok(&name) || name.contains('.') {
+    if !account_ok(&name) {
         let why = "an account is its name on GitHub, such as acme";
         return answer(no(StatusCode::BAD_REQUEST, "account", why));
     }
-    if key.len() > 300 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+    if !key_ok(&key) {
         let why = "this is not a key of GitHub's";
         return answer(no(StatusCode::BAD_REQUEST, "account_key", why));
     }
-    let mut accounts = web.code.accounts.lock().expect("accounts");
-    let mut next = accounts.clone();
+    let mut next = web.code.all();
     if form.remove {
         next.remove(&name);
     } else {
@@ -338,14 +459,8 @@ pub(super) async fn set_account(
         let why = format!("{MAX_ACCOUNTS} accounts are the most");
         return answer(no(StatusCode::BAD_REQUEST, "accounts", why));
     }
-    let kept = serde_json::to_string_pretty(&next)
-        .map_err(|e| e.to_string())
-        .and_then(|text| write_private(&web.dir, FILE, &(text + "\n")).map_err(|e| e.to_string()));
-    match kept {
-        Ok(()) => {
-            *accounts = next;
-            Json(json!({"ok": true})).into_response()
-        }
+    match web.code.keep(&web.dir, next) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
         Err(e) => answer(no(StatusCode::INTERNAL_SERVER_ERROR, "broke", e)),
     }
 }

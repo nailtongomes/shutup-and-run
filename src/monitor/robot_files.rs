@@ -121,6 +121,40 @@ pub(super) async fn delete(
     relay(&monitor, &form.name, reqwest::Method::DELETE, &path, None).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DeletedForm {
+    name: String,
+    id: String,
+    /// Back where it was, or gone for good.
+    back: bool,
+}
+
+/// What was deleted in the last days (1.8.0), by the id its server gave it.
+pub(super) async fn deleted(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<DeletedForm>,
+) -> Response {
+    if form.id.is_empty() || !form.id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return refused(StatusCode::NOT_FOUND, "nothing deleted has that id");
+    }
+    let path = format!("/v1/files/deleted/{}", form.id);
+    let method = match form.back {
+        true => reqwest::Method::POST,
+        false => reqwest::Method::DELETE,
+    };
+    relay(&monitor, &form.name, method, &path, None).await
+}
+
+/// A whole folder as one zip (1.8.0).
+pub(super) async fn zip(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<FilesForm>,
+) -> Response {
+    let path = asked("/v1/files/zip", &form);
+    monitor.take(&form.name, &path, None).await
+}
+
 impl Monitor {
     /// A file of a robot's folder, for a client's link of the web panel.
     pub(crate) async fn robot_file(&self, server: &str, robot: &str, path: &str) -> Response {
@@ -298,6 +332,30 @@ mod tests {
         )
         .await;
         assert_eq!(seen["answer"]["entries"][0]["name"], "checkpoint");
+
+        // 1.8.0: a folder whole, and what was deleted back for some days.
+        let zip = json!({"name": "vm-1", "shared": true, "path": "tabelas"});
+        let request = local("POST", "/api/files/zip", Some(zip));
+        let got = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(got.headers()["content-type"], "application/octet-stream");
+        let got = axum::body::to_bytes(got.into_body(), 1 << 20).await;
+        assert!(got.unwrap().starts_with(b"PK"));
+        let gone = json!({"name": "vm-1", "shared": true, "path": "tabelas/preços.csv"});
+        let (_, said) = ask("/api/files/delete", gone).await;
+        assert_eq!(said["ok"], true, "{said}");
+        // Kept, or gone with a disk that is nearly full where this runs.
+        if let Some(id) = said["answer"]["id"].as_str() {
+            let (_, seen) = ask("/api/files", json!({"name": "vm-1"})).await;
+            assert_eq!(seen["answer"]["deleted"][0]["id"], *id, "{seen}");
+            let one = |back: bool| json!({"name": "vm-1", "id": id, "back": back});
+            let (_, back) = ask("/api/files/deleted", one(true)).await;
+            assert_eq!(back["answer"]["restored"], true, "{back}");
+            let (_, again) = ask("/api/files/deleted", one(false)).await;
+            assert_eq!(again["ok"], false, "{again}");
+        }
+        let odd = json!({"name": "vm-1", "id": "../x", "back": false});
+        let (status, _) = ask("/api/files/deleted", odd).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
 
         assert!(b.launcher.store().repeats().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);

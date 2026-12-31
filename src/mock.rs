@@ -40,6 +40,7 @@ struct Inner {
     /// How the next app's container turns out.
     next_app: AppSeen,
     app_port: Option<u16>,
+    app_digest: Option<String>,
 }
 
 pub struct MockRuntime {
@@ -61,6 +62,7 @@ impl MockRuntime {
                 running: HashMap::new(),
                 apps: HashMap::new(),
                 app_port: None,
+                app_digest: None,
                 next_app: AppSeen {
                     running: true,
                     ..AppSeen::default()
@@ -156,6 +158,10 @@ impl MockRuntime {
 
     /// How the containers of micro apps made or started from now on turn out.
     /// The port an app's image says.
+    /// What the registry says of the image of every app from now on.
+    pub async fn app_digest(&self, digest: &str) {
+        self.inner.lock().await.app_digest = Some(digest.into());
+    }
     pub async fn app_port(&self, port: u16) {
         self.inner.lock().await.app_port = Some(port);
     }
@@ -451,6 +457,15 @@ impl Runtime for MockRuntime {
             .apps
             .get(id)
             .map(|app| app.0.clone()))
+    }
+
+    async fn app_image(&self, id: &str, image: &str) -> Option<String> {
+        let inner = self.inner.lock().await;
+        let of = &inner.apps.get(id)?.1.image;
+        match of.contains('@') {
+            true => Some(of.clone()),
+            false => Some(format!("{image}@sha256:{}", inner.app_digest.as_ref()?)),
+        }
     }
 
     async fn app_start(&self, id: &str) -> Result<(), RuntimeError> {

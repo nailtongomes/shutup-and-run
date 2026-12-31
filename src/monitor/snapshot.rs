@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// What the web panel adds to a snapshot (1.8.0): its micro apps' address,
+/// paths, logins and accounts (`src/webpanel/kept_apps.rs`). A local monitor
+/// has none of it.
+pub(crate) trait Extra: Send + Sync {
+    /// None: nothing to keep. `sealed`: with the accounts' keys.
+    fn save(&self, sealed: bool) -> Option<Value>;
+    /// What `restore` would do, by name, or why it cannot. `own`: the names
+    /// this panel itself is asked by.
+    fn plan(&self, said: &Value, replace: bool, own: &[String]) -> Result<Value, String>;
+    fn restore(&self, said: &Value, replace: bool, own: &[String]) -> Result<(), String>;
+}
+
+/// Of a snapshot, the part that is [`Extra`]'s.
+const EXTRA: &str = "micro_apps";
+
 /// What a snapshot file says it is. An export of 0.2.38 and 0.2.39 (the
 /// list alone, without it) is read too.
 pub(super) const SNAPSHOT: &str = "shutup-and-run monitor snapshot";
@@ -112,9 +127,14 @@ pub(super) fn unseal(sealed: &Value, password: &str) -> Result<Vec<u8>, String> 
 pub(super) fn snapshot(
     book: &Book,
     page: BTreeMap<String, String>,
+    extra: Option<Value>,
     password: &str,
 ) -> Result<Value, String> {
     let mut body = serde_json::to_value(book).map_err(|e| e.to_string())?;
+    // Only where there is any: a version before 1.8.0 does not take it.
+    if let Some(extra) = extra {
+        body[EXTRA] = extra;
+    }
     if !page.is_empty() {
         body["page"] = json!(page);
     }
@@ -137,6 +157,7 @@ pub(super) fn snapshot(
 pub(super) struct Opened {
     book: Book,
     page: BTreeMap<String, String>,
+    extra: Option<Value>,
     sealed: bool,
     saved_at: Option<String>,
     version: Option<String>,
@@ -181,12 +202,14 @@ pub(super) fn open_snapshot(file: Value, password: &str) -> Result<Opened, NotOp
             .map_err(|e| NotOpened::Bad(format!("page: {e}")))?,
         None => BTreeMap::new(),
     };
+    let extra = map.remove(EXTRA);
     let book = serde_json::from_value::<Book>(Value::Object(map))
         .map_err(|e| NotOpened::Bad(e.to_string()))
         .and_then(|b| b.checked().map_err(NotOpened::Bad))?;
     Ok(Opened {
         book,
         page: page_checked(page),
+        extra,
         sealed: is_sealed,
         saved_at,
         version,
@@ -233,7 +256,7 @@ pub(super) fn ended_mark(metrics: &Metrics) -> String {
 }
 
 /// What a restore does to one list: by name, never a value.
-pub(super) fn changes<'a>(
+pub(crate) fn changes<'a>(
     now: impl Iterator<Item = &'a String> + Clone,
     incoming: impl Iterator<Item = &'a String> + Clone,
     replace: bool,
@@ -336,8 +359,10 @@ pub(super) async fn export(
     };
     let shared = !share.is_empty();
     let sealed = !form.password.is_empty();
+    let extra = monitor.extra().filter(|_| !shared);
+    let extra = extra.and_then(|extra| extra.save(sealed));
     let file = tokio::task::spawn_blocking(move || {
-        snapshot(&book, page, &form.password).map(|mut file| {
+        snapshot(&book, page, extra, &form.password).map(|mut file| {
             if shared {
                 file["share"] = json!(true);
             }
@@ -408,6 +433,7 @@ pub(super) struct ImportForm {
 /// A snapshot from this or another PC: all of it or none.
 pub(super) async fn import(
     State(monitor): State<Arc<Monitor>>,
+    headers: HeaderMap,
     Json(form): Json<ImportForm>,
 ) -> Response {
     let ImportForm {
@@ -424,6 +450,7 @@ pub(super) async fn import(
             .map(|(book, at)| Opened {
                 book,
                 page: BTreeMap::new(),
+                extra: None,
                 sealed: false,
                 saved_at: Some(crate::status::unix_to_iso(at)),
                 version: None,
@@ -451,6 +478,7 @@ pub(super) async fn import(
     let Opened {
         book: incoming,
         page,
+        extra,
         sealed,
         saved_at,
         version,
@@ -524,6 +552,26 @@ pub(super) async fn import(
         "page": page,
         "changes": plan,
     });
+    let own: Vec<String> = ["host", "x-forwarded-host"]
+        .iter()
+        .filter_map(|name| headers.get(*name)?.to_str().ok())
+        .flat_map(|text| text.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .collect();
+    // Where there is nobody to take it, it is said and left out.
+    let mut taking = None;
+    if let Some(said) = extra {
+        answer[EXTRA] = match monitor.extra() {
+            None => json!({"left_out": true}),
+            Some(extra) => match extra.plan(&said, replace, &own) {
+                Err(e) => return refused(StatusCode::BAD_REQUEST, format!("{EXTRA}: {e}")),
+                Ok(plan) => {
+                    taking = Some((extra, said));
+                    plan
+                }
+            },
+        };
+    }
     if preview {
         return Json(answer).into_response();
     }
@@ -567,6 +615,12 @@ pub(super) async fn import(
         monitor.forget(name, true);
     }
     monitor.relays_seen.lock().expect("relays").clear();
+    if let Some((extra, said)) = taking {
+        if let Err(e) = extra.restore(&said, replace, &own) {
+            let why = format!("the servers came back, and the micro apps did not: {e}");
+            return refused(StatusCode::INTERNAL_SERVER_ERROR, why);
+        }
+    }
     answer["preview"] = json!(false);
     Json(answer).into_response()
 }

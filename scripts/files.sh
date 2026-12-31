@@ -97,4 +97,15 @@ job() {
 }
 is "its disk was asked whether it keeps reads" "$(ask GET /v1/files |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["reads_kept"] in (True, False))')" True
+ask GET "/v1/files/zip?robot=ACME-VM01-INVOICES-SR" -o "$WORK/robot.zip"
+is "a robot's folder comes as a zip" "$(python3 -c '
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1]); print(z.testzip(), *z.read("checkpoint").decode().split(), *sorted(z.namelist()))' \
+  "$WORK/robot.zip")" "None one two checkpoint who"
+gone="$(ask DELETE "/v1/files?robot=ACME-VM01-INVOICES-SR" |
+  python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["id"] if v["undo_days"] == 7 else v)')"
+is "deleted, it is out of the way" "$(ls "$WORK/storage/robots")" ""
+is "and comes back" "$(ask POST "/v1/files/deleted/$gone")" '{"restored":true}'
+# shellcheck disable=SC2016 # the variable is the container's
+is "with what the robot kept" "$(job root true 'tr "\n" " " < "$SHUR_FILES_DIR/checkpoint"')" "one two"
 echo "all of it passed"

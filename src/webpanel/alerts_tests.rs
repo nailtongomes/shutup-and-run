@@ -353,6 +353,32 @@ fn robots_files_near_their_limit_are_said_once_and_over_with_some_room() {
         .is_empty());
 }
 
+/// 1.8.0: one robot alone may stop the others.
+#[test]
+fn a_robot_with_more_than_half_of_the_limit_is_named() {
+    let look = |robot: &str, bytes: u64, told: &BTreeMap<String, Told>| {
+        let files = json!({"used_bytes": bytes, "limit_bytes": 1000, "robots": 2, "days": 60,
+            "largest": {"name": robot, "bytes": bytes}});
+        let state = json!({"servers": [{"name": "s1", "ok_at": 100,
+            "health": {"robot_files": files}}]});
+        problems(&state, told, &mut BTreeMap::new(), 100).0
+    };
+    let none = BTreeMap::new();
+    assert!(look("ACME-1", 500, &none).is_empty());
+    let told = look("ACME-1", 510, &none);
+    let one = &told["files-most s1 ACME-1"];
+    let text = message("problem", one, 100, true)["text"].to_string();
+    assert!(
+        text.contains("ACME-1 (s1)") && text.contains("metade"),
+        "{text}"
+    );
+    // Over with some room; and another is another notice.
+    assert_eq!(look("ACME-1", 460, &told).len(), 1);
+    assert!(look("ACME-1", 440, &told).is_empty());
+    assert!(look("BETA-1", 460, &told).is_empty());
+    assert_eq!(look("BETA-1", 510, &told).len(), 1);
+}
+
 #[test]
 fn the_address_is_https_or_near() {
     for ok in [

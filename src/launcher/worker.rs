@@ -240,6 +240,7 @@ impl Launcher {
         let mut kept = self.store.repeat_images().map_err(store_err)?;
         // An app that is off has no container to say its image is used.
         kept.extend(self.apps.images().into_iter().map(|(_, image)| image));
+        kept.extend(self.apps.exact_images());
         for name in kept {
             if let Some(id) = self
                 .runtime

@@ -45,7 +45,9 @@ if pasta:
 
 ## Baixar ou apagar
 
-No mesmo card, **Abrir** a pasta do robô. Com o robô rodando dá para baixar, mas não enviar nem apagar. Apagar pergunta antes e não tem volta.
+No mesmo card, **Abrir** a pasta do robô. Com o robô rodando dá para baixar, mas não enviar nem apagar. **Baixar tudo (.zip)** traz a pasta inteira, até 4 GB (`1.8.0`).
+
+**Apaguei sem querer.** Desde a `1.8.0`, o que você apaga fica guardado por 7 dias. Na mesma janela, abra **Excluídos** e clique em **Restaurar**: volta ao lugar de antes. **Apagar de vez** não espera os 7 dias. Com o disco tão baixo que nenhum robô inicia, não há essa espera, e a pergunta antes de apagar avisa. Servidor antes da `1.8.0` apaga na hora.
 
 ## Mandar um arquivo para o cliente
 
@@ -59,7 +61,7 @@ O cliente vê uma página com um botão. **Links enviados a clientes**, na mesma
 
 ## Quando chega perto do limite
 
-Com 90% em uso, o painel avisa. No limite, a execução que já roda continua, e a próxima com arquivos não começa até você apagar algo ou aumentar.
+Com 90% em uso, o painel avisa. Avisa também quando um robô sozinho passa da metade do limite (`1.8.0`), e a janela mostra qual. No limite, a execução que já roda continua, e a próxima com arquivos não começa até você apagar algo ou aumentar.
 
 ## O que é apagado sozinho
 
@@ -83,6 +85,8 @@ Muitos discos não registram quando um arquivo foi lido: é o comum no Windows S
 | `FILES_OFF` | Ligue em **Limite e limpeza** daquele servidor. |
 | `FILES_IN_USE` | Outra execução do mesmo robô está com a pasta. Espere terminar; uma repetição tenta de novo sozinha. |
 | `FILES_FULL` | Apague arquivos no card, ou aumente o limite em **Limite e limpeza**. |
+| `FILES_THERE` | Já existe outro com esse nome no lugar. Apague ou baixe o atual, e restaure de novo. |
+| `FILES_NOT_ZIPPED` | A pasta passa de 4 GB, ou outro zip está sendo feito. Baixe por partes, abrindo as pastas. |
 | `FILES_FOLDER_UNUSABLE` | O serviço não consegue gravar na pasta: `shutup-and-run doctor` diz qual. |
 
 **Não há cópia de segurança** destas pastas. O que não pode se perder, mande também para outro lugar.

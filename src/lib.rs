@@ -70,6 +70,8 @@ pub mod wsl;
 
 #[cfg(test)]
 mod contract;
+pub(crate) mod zipped;
+
 #[cfg(test)]
 pub mod mock;
 

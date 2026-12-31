@@ -16,6 +16,8 @@
 //! root: a link to `/etc/shadow`, a pipe, a device. Nothing here follows a
 //! link or opens what is not a plain file ([`Dir`]).
 
+mod deleted;
+
 use crate::launcher::{LaunchError, Launcher};
 use crate::runtime::StartSpec;
 use axum::body::Body;
@@ -66,8 +68,10 @@ pub const TOO_LARGE: &str = "FILES_TOO_LARGE";
 pub const NOT_DONE: &str = "FILES_NOT_DONE";
 pub const FOLDER: &str = "FILES_FOLDER_UNUSABLE";
 pub const BAD_SET: &str = "FILES_SETTING_INVALID";
-pub const CODES: [&str; 9] = [
-    OFF, IN_USE, FULL, NOT_FOUND, BAD_NAME, TOO_LARGE, NOT_DONE, FOLDER, BAD_SET,
+pub const THERE: &str = "FILES_THERE";
+pub const NOT_ZIPPED: &str = "FILES_NOT_ZIPPED";
+pub const CODES: [&str; 11] = [
+    OFF, IN_USE, FULL, NOT_FOUND, BAD_NAME, TOO_LARGE, NOT_DONE, FOLDER, BAD_SET, THERE, NOT_ZIPPED,
 ];
 
 /// Why a job with `files` does not start.
@@ -228,8 +232,8 @@ impl Storage {
     fn shared(&self) -> PathBuf {
         self.dir.join("shared")
     }
-    /// What was deleted waits here, out of everyone's sight, for the seconds
-    /// or minutes its blocks take to go.
+    /// What was deleted for good waits here, out of everyone's sight, for the
+    /// seconds or minutes its blocks take to go.
     pub(crate) fn trash(&self) -> PathBuf {
         self.dir.join("trash")
     }
@@ -382,7 +386,7 @@ pub fn same_robot(a: &str, b: &str) -> bool {
 }
 
 /// Files and what they take of the disk.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Size {
     pub files: u64,
     pub bytes: u64,
@@ -396,6 +400,9 @@ pub struct Book {
     shared: Mutex<Size>,
     /// Whether the disk keeps when a file was read; None before a look.
     reads: Mutex<Option<bool>>,
+    /// Held while something deleted is counted: Windows moves no folder that
+    /// has something open in it. Taken before the slot lock, never inside.
+    counting: tokio::sync::Mutex<()>,
 }
 
 impl Book {
@@ -411,6 +418,15 @@ impl Book {
         robots
             .as_ref()
             .and_then(|robots| robots.get(robot).copied())
+    }
+    /// The robot that keeps the most, for a notice (1.8.0): one alone may
+    /// stop all the others.
+    fn largest(&self) -> Option<(String, u64)> {
+        let robots = self.robots.lock().expect("files");
+        let sizes = robots.iter().flatten();
+        sizes
+            .map(|(name, size)| (name.clone(), size.bytes))
+            .max_by_key(|(_, bytes)| *bytes)
     }
     fn count(&self) -> usize {
         let robots = self.robots.lock().expect("files");
@@ -692,6 +708,11 @@ pub fn api_routes() -> Router<Arc<Launcher>> {
         .route("/v1/files/list", get(list))
         .route("/v1/files/file", get(give).put(put))
         .route("/v1/files/settings", get(settings).put(change))
+        .route("/v1/files/zip", get(zip))
+        .route(
+            "/v1/files/deleted/{id}",
+            axum::routing::post(deleted::restore).delete(deleted::end),
+        )
 }
 
 struct Failed(StatusCode, &'static str, String);
@@ -872,6 +893,9 @@ async fn summary(State(launcher): State<Arc<Launcher>>) -> Result<Json<Value>, F
             "reads_kept": *book.reads.lock().expect("files"),
             "shared": *book.shared.lock().expect("files"),
             "robots": robots,
+            // 1.8.0: 0 while the disk is low, when a delete is for good.
+            "undo_days": storage.undo_days(launcher.settings().min_free_disk),
+            "deleted": storage.deleted_list(launcher.now()),
         })))
     })
     .await
@@ -946,6 +970,59 @@ async fn give(
     // Its name may be a client's: the log has its size.
     tracing::info!(bytes, "a file of a robot's folder was given");
     Ok(crate::outputs::stream(file, bytes))
+}
+
+/// One zip at a time: each takes the disk its folder does.
+static ZIPPING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// A folder of a robot's, whole, or of the shared one (1.8.0). A robot that
+/// runs is not held: each file goes as it is when it is read.
+async fn zip(
+    State(launcher): State<Arc<Launcher>>,
+    Query(which): Query<Which>,
+) -> Result<Response, Failed> {
+    use crate::zipped::{lengths, MISSED, MOST_ZIPPED};
+    let storage = storage_of(&launcher)?;
+    let robot = whose(&which)?;
+    let _one = ZIPPING.acquire().await.map_err(not_done)?;
+    let least = launcher.settings().min_free_disk;
+    let (file, missed) = apart(move || {
+        let below = match which.path.as_deref().filter(|path| !path.is_empty()) {
+            Some(path) => parts(path).ok_or_else(not_found)?,
+            None => Vec::new(),
+        };
+        let dir = top_of(&storage, robot.as_deref())
+            .and_then(|dir| dir.below(&below))
+            .map_err(io)?;
+        let not_zipped = |why: String| Failed(StatusCode::CONFLICT, NOT_ZIPPED, why);
+        let size = lengths(&dir);
+        let free = storage.disk_free().unwrap_or(u64::MAX);
+        if size > MOST_ZIPPED || free < size.saturating_add(least) {
+            return Err(not_zipped(format!(
+                "this folder has {}, too much for one download here",
+                crate::resources::human(size)
+            )));
+        }
+        let to = storage
+            .trash()
+            .join(format!("{}.zip", crate::launcher::random_id()));
+        let made = crate::zipped::zip(&dir, &to);
+        // Open, it is read to the end; its name is of no more use.
+        let opened = made.and_then(|missed| Ok((File::open(&to)?, missed)));
+        let _ = std::fs::remove_file(&to);
+        opened.map_err(|err| not_zipped(err.to_string()))
+    })
+    .await?;
+    let bytes = file.metadata().map_err(io)?.len();
+    tracing::info!(bytes, missed, "a robot's folder was given as a zip");
+    let mut answer = crate::outputs::stream(file, bytes);
+    let headers = answer.headers_mut();
+    let kind = header::HeaderValue::from_static("application/zip");
+    headers.insert(header::CONTENT_TYPE, kind);
+    if missed > 0 {
+        headers.insert(MISSED, missed.into());
+    }
+    Ok(answer)
 }
 
 /// The last name of a path and the folders before it.
@@ -1116,7 +1193,8 @@ async fn receive(file: File, body: Body, length: u64) -> Result<(), Failed> {
 }
 
 /// A robot's whole folder, or one file or folder of it or of the shared one.
-/// It is out of the way at once, and its blocks go after the answer.
+/// It is out of the way at once, and kept for some days ([`deleted`]); where
+/// the disk is low it goes for good, its blocks after the answer.
 async fn delete(
     State(launcher): State<Arc<Launcher>>,
     Query(which): Query<Which>,
@@ -1128,10 +1206,10 @@ async fn delete(
         return Err(bad_name("the shared folder itself stays: say path="));
     }
     let whole = path.is_none();
-    let to = storage.trash().join(crate::launcher::random_id());
-    let gone = to.clone();
     let of = robot.clone();
-    launcher
+    let days = storage.undo_days(launcher.settings().min_free_disk);
+    let what = deleted::What::new(&robot, &path, launcher.now());
+    let id = launcher
         .while_robot_rests(robot.as_deref(), move || {
             storage.ready().map_err(io)?;
             let from = match &path {
@@ -1147,16 +1225,22 @@ async fn delete(
                     (dir, name.to_string())
                 }
             };
-            std::fs::rename(from.0.at().join(&from.1), &to).map_err(io)
+            storage.put_away(&from.0, &from.1, what).map_err(io)
         })
         .await??;
     if let Some(robot) = robot.as_deref().filter(|_| whole) {
         let _ = launcher.store().forget_files(robot);
     }
     launcher.measure_files(robot).await;
-    tracing::info!(whole, "files of a robot's folder were deleted");
-    tokio::task::spawn_blocking(move || discard(&gone));
-    Ok(Json(json!({"deleted": true})))
+    tracing::info!(whole, days, "files of a robot's folder were deleted");
+    let after = launcher.clone();
+    let of_it = id.clone();
+    tokio::spawn(async move { after.after_delete(of_it, days == 0).await });
+    Ok(Json(json!({
+        "deleted": true,
+        "undo_days": days,
+        "id": (days > 0).then_some(id),
+    })))
 }
 
 /// `remove_dir_all` follows no link.
@@ -1347,6 +1431,8 @@ impl Launcher {
             "used_bytes": used,
             "limit_bytes": storage.limit(used.unwrap_or(0)),
             "robots": self.files.count(),
+            // 1.8.0: the one that keeps the most.
+            "largest": self.files.largest().map(|(name, bytes)| json!({"name": name, "bytes": bytes})),
             "days": storage.days,
         })
     }

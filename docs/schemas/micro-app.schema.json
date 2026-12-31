@@ -365,6 +365,13 @@
         "image": {
           "type": "string"
         },
+        "image_exact": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "1.8.0. repo@sha256:…, where it runs that one and not what the tag is now: it came back from a later version."
+        },
         "code": {
           "description": "1.6.0. The code it runs; null for an image of its own.",
           "anyOf": [
@@ -487,6 +494,63 @@
         },
         "restarts": {
           "type": "integer"
+        },
+        "revived_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "1.8.0. When the server last started it again for being on and answering nobody for 5 minutes: at most 3 times an hour."
+        },
+        "before": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "1.8.0. The version it left last, which POST /v1/apps/{name}/back puts on again, without its data of then.",
+          "required": [
+            "image",
+            "image_exact",
+            "code",
+            "until",
+            "differs"
+          ],
+          "properties": {
+            "image": {
+              "type": "string"
+            },
+            "image_exact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "code": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "until": {
+              "type": "integer",
+              "description": "When it gave its place."
+            },
+            "differs": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "image",
+                  "code",
+                  "command",
+                  "port",
+                  "env",
+                  "memory",
+                  "cpu"
+                ]
+              },
+              "description": "What is not as it is now. Of the env only that it is another."
+            }
+          }
         },
         "memory_used_bytes": {
           "type": [

@@ -1978,13 +1978,17 @@ async function restorePreview() {
     return `<dt>${esc(label)}</dt><dd class="mono">${parts.join(" ") || esc(T.restore_nothing)}</dd>`;
   };
   const page = Object.keys(d.page || {}).map((k) => k.replace("monitor.", ""));
+  const m = d.micro_apps;
   const notes = [
+    m?.left_out ? `<p class="flash warn">${esc(T.restore_apps_out)}</p>` : "",
+    m?.host_refused ? `<p class="flash warn">${esc(T.restore_apps_host)}</p>` : "",
+    (m?.keys_missing || []).length ? `<p class="flash warn">${esc(fmt(T.restore_apps_keys, m.keys_missing.join(", ")))}</p>` : "",
     d.newer ? `<p class="flash warn">${esc(fmt(T.restore_newer, d.version))}</p>` : "",
     (d.moved || []).length ? `<p class="flash warn">${esc(fmt(T.restore_moved, d.moved.join(", ")))}</p>` : "",
     (d.links_paused || []).length ? `<p class="flash warn">${esc(fmt(T.restore_links_paused, d.links_paused.join(", ")))}</p>` : "",
   ].join("");
   $("restore-plan").innerHTML = `<p class="muted small">${esc(meta)}</p>${notes}
-    <dl class="kv">${list(T.restore_servers, c.servers, c.same?.servers)}${list(T.restore_values, c.values, c.same?.values)}${list(T.restore_templates, c.templates, c.same?.templates)}${c.relays ? list(T.restore_relays, c.relays, c.same?.relays) : ""}</dl>
+    <dl class="kv">${list(T.restore_servers, c.servers, c.same?.servers)}${list(T.restore_values, c.values, c.same?.values)}${list(T.restore_templates, c.templates, c.same?.templates)}${c.relays ? list(T.restore_relays, c.relays, c.same?.relays) : ""}${m?.apps ? list(T.restore_apps, m.apps) + list(T.restore_accounts, m.accounts) : ""}</dl>
     <p class="muted small">${esc(T.restore_legend)}${page.length ? " · " + esc(fmt(T.restore_page, page.join(", "))) : ""}</p>`;
   restoring.plan = d;
   $("restore-go").disabled = false;
@@ -1997,7 +2001,10 @@ restoreForm().addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!restoring || !restoring.plan) return;
   const c = restoring.plan.changes;
+  const apps = restoring.plan.micro_apps;
   const removed = [...c.servers.remove, ...c.values.remove, ...c.templates.remove, ...((c.relays && c.relays.remove) || [])];
+  const lost = [...(apps?.apps?.remove || []).map((name) => `/${name}`), ...(apps?.accounts?.remove || [])];
+  if (lost.length && !(await ask({ text: fmt(T.restore_confirm_apps, lost.join(", ")), ok: T.do_restore, danger: true }))) return;
   if (removed.length && !(await ask({ text: fmt(T.restore_confirm_remove, removed.join(", ")), ok: T.do_restore, danger: true, typed: T.do_restore }))) return;
   const paused = restoring.plan.links_paused || [];
   if (paused.length && !(await ask({ text: fmt(T.restore_confirm_links, paused.join(", ")), ok: T.do_restore, danger: true }))) return;
@@ -2487,8 +2494,9 @@ async function takeFile(path, body, file, say) {
   try {
     const r = await fetch(path, { method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     if (r.ok && r.headers.get("content-type") === "application/octet-stream") {
+      const missed = Number(r.headers.get("x-shur-missed"));
       download(await r.blob(), file.split("/").pop());
-      say(fmt(T.outputs_got, file), "ok");
+      say(fmt(T.outputs_got, file) + (missed ? ` ${fmt(T.files_missed, missed)}` : ""), missed ? "warn" : "ok");
     } else say(refusal(await r.json().catch(() => ({})), r.status), "bad");
   } catch (_) { say(fmt(T.outputs_cut, file), "bad"); }
 }
@@ -2496,6 +2504,7 @@ async function takeFile(path, body, file, say) {
 // ---- the folders a server keeps for its robots (1.1.0, `src/monitor/robot_files.rs`)
 
 const FILES_SEND_MAX = 100 * 1024 ** 2;
+const FILES_UNDO_DAYS = 7;
 const filesNear = (f) => !!f?.limit_bytes && f.used_bytes >= f.limit_bytes * 0.9;
 // `robot` null is the shared folder; `path` the folders opened below it.
 let robotFiles = { server: null, visit: 0, folders: null, robot: undefined, path: [], entries: [] };
@@ -2679,14 +2688,38 @@ async function readFolders() {
     f.days ? fmt(T.files_days, f.days) : T.files_no_days, f.days && f.reads_kept === false ? T.files_no_reads : "", f.folder].filter(Boolean).join(" · ");
   $("files-bar").innerHTML = f.used_bytes == null ? "" : bar(f.used_bytes, f.limit_bytes, null, filesNear(f) ? "warn" : "ok");
   const size = (x) => x?.bytes == null ? "–" : `${bytes(x.bytes)} · ${fmt(T.files_count, x.files)}`;
+  // A server before 1.8.0 has no zip, and deletes for good at once.
+  const zips = f.undo_days !== undefined;
+  const zip = (i, x, name) => zips && x?.files ? ` <button type="button" class="small" data-folder-zip="${i}" aria-label="${esc(T.files_zip)} ${esc(name)}">${esc(T.files_zip)}</button>` : "";
+  const most = (x) => f.limit_bytes && x.bytes > f.limit_bytes / 2 ? `<br><span class="small warn">${esc(fmt(T.files_most, Math.round(x.bytes / f.limit_bytes * 100)))}</span>` : "";
   const open = (i, name) => `<button type="button" class="small" data-folder="${i}" aria-label="${esc(T.files_look)} ${esc(name)}">${esc(T.files_look)}</button>`;
   $("files-folders").innerHTML = `<table class="scripts"><tbody>
-    <tr><td><strong>${esc(T.files_shared)}</strong><br><span class="small muted">${esc(T.files_shared_note)}<br>${esc(size(f.shared))}</span></td><td>${open(-1, T.files_shared)}</td></tr>
+    <tr><td><strong>${esc(T.files_shared)}</strong><br><span class="small muted">${esc(T.files_shared_note)}<br>${esc(size(f.shared))}</span></td><td>${open(-1, T.files_shared)}${zip(-1, f.shared, T.files_shared)}</td></tr>
     ${f.robots.map((x, i) => `<tr><td><span class="mono">${esc(x.name)}</span>${x.job ? ` <span class="small ok">${esc(T.files_running)}</span>` : ""}<br>
-      <span class="small muted">${esc(size(x))} · ${esc(x.last_used_at ? fmt(T.files_last, when(x.last_used_at)) : T.files_never)}</span></td>
-      <td>${open(i, x.name)} <button type="button" class="small danger" data-folder-delete="${i}"${x.job ? ` disabled title="${esc(T.files_wait)}"` : ""} aria-label="${esc(T.scripts_delete)} ${esc(x.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}
+      <span class="small muted">${esc(size(x))} · ${esc(x.last_used_at ? fmt(T.files_last, when(x.last_used_at)) : T.files_never)}</span>${most(x)}</td>
+      <td>${open(i, x.name)}${zip(i, x, x.name)} <button type="button" class="small danger" data-folder-delete="${i}"${x.job ? ` disabled title="${esc(T.files_wait)}"` : ""} aria-label="${esc(T.scripts_delete)} ${esc(x.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}
     </tbody></table>${f.robots.length ? "" : `<p class="muted small">${esc(T.files_none)}</p>`}`;
+  const gone = f.deleted || [];
+  $("files-gone").hidden = !gone.length;
+  $("files-gone-now").textContent = gone.length || "";
+  $("files-gone-lead").textContent = fmt(T.files_gone_lead, f.undo_days || FILES_UNDO_DAYS);
+  $("files-gone-list").innerHTML = `<table class="scripts"><tbody>${gone.map((x) => `<tr>
+    <td><span class="mono">${esc([x.robot || T.files_shared, x.path].filter(Boolean).join(" / "))}${x.folder ? "/" : ""}</span><br><span class="small muted">${esc(`${fmt(T.files_gone_row, when(x.deleted_at), when(x.until))} · ${size(x)}`)}</span></td>
+    <td><button type="button" class="small" data-back="${esc(x.id)}">${esc(T.files_restore)}</button> <button type="button" class="small danger" data-end="${esc(x.id)}">${esc(T.files_end)}</button></td></tr>`).join("")}</tbody></table>`;
 }
+$("files-gone-list").addEventListener("click", async (event) => {
+  const el = event.target.closest("button"), d = el?.dataset, id = d?.back || d?.end;
+  if (!id || (d.end && !(await ask({ text: T.confirm_files_end, ok: T.files_end, danger: true })))) return;
+  const visit = robotFiles.visit;
+  el.disabled = true;
+  const r = await call("/api/files/deleted", { name: robotFiles.server, id, back: !!d.back });
+  if (visit !== robotFiles.visit) return;
+  const done = r.ok && r.data.ok;
+  await readFolders();
+  note("files-msg", done ? (d.back ? T.files_restored : T.files_deleted) : refusal(r.data, r.status), done ? "ok" : "bad");
+});
+/** What a delete does here: gone for good, or back for some days. */
+const filesUndo = () => robotFiles.folders?.undo_days ? fmt(T.files_undo, robotFiles.folders.undo_days) : T.files_no_undo;
 /** The links of this server's files that clients have (1.2.0): the web panel's. */
 async function readFileLinks() {
   if (!state.web) return;
@@ -2731,7 +2764,7 @@ $("files-link-copy").addEventListener("click", async () => {
 async function readFolder() {
   const visit = ++robotFiles.visit, { robot, path } = robotFiles;
   const top = robot === null ? T.files_shared : robot;
-  $("files-folders").hidden = $("files-links").hidden = $("files-set").hidden = true;
+  $("files-folders").hidden = $("files-links").hidden = $("files-set").hidden = $("files-gone").hidden = true;
   $("files-open").hidden = false;
   $("files-link").hidden = true;
   $("files-link-url").value = "";
@@ -2756,6 +2789,7 @@ async function readFolder() {
       ? ` <button type="button" class="small" data-entry-link="${i}" aria-label="${esc(T.files_link)}: ${esc(x.name)}">${esc(T.files_link)}</button>` : ""}`}
         <button type="button" class="small danger" data-entry-delete="${i}"${busy} aria-label="${esc(T.scripts_delete)} ${esc(x.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}</tbody></table>`
     : `<p class="muted small">${esc(T.files_empty)}</p>`)
+    + (entries.length && robotFiles.folders?.undo_days !== undefined ? `<p><button type="button" class="small" data-zip>${esc(T.files_zip)}</button></p>` : "")
     + (skipped || truncated ? `<p class="muted small">${esc([skipped ? fmt(T.files_skipped, skipped) : "", truncated ? T.outputs_more : ""].filter(Boolean).join(" "))}</p>` : "");
 }
 $("files-close").addEventListener("click", () => $("files-dialog").close());
@@ -2775,7 +2809,7 @@ async function deleteFiles(body, text, again) {
   if (visit !== robotFiles.visit) return;
   const done = r.ok && r.data.ok;
   await again();
-  note("files-msg", done ? T.files_deleted : refusal(r.data, r.status), done ? "ok" : "bad");
+  note("files-msg", done ? (r.data.answer.undo_days ? fmt(T.files_deleted_kept, r.data.answer.undo_days) : T.files_deleted) : refusal(r.data, r.status), done ? "ok" : "bad");
 }
 $("files-folders").addEventListener("click", (event) => {
   const d = event.target.closest("button")?.dataset;
@@ -2786,11 +2820,23 @@ $("files-folders").addEventListener("click", (event) => {
     readFolder();
   } else if (d?.folderDelete !== undefined) {
     const robot = robotFiles.folders.robots[d.folderDelete].name;
-    deleteFiles({ robot }, fmt(T.confirm_files_all, robot, shownName(robotFiles.server)), readFolders);
+    deleteFiles({ robot }, fmt(T.confirm_files_all, robot, shownName(robotFiles.server), filesUndo()), readFolders);
+  } else if (d?.folderZip !== undefined) {
+    const robot = d.folderZip === "-1" ? null : robotFiles.folders.robots[d.folderZip].name;
+    zipFiles(event.target.closest("button"), robot, "");
   }
 });
+/** A folder and all in it, as one file. */
+async function zipFiles(el, robot, path) {
+  el.disabled = true;
+  const who = robot === null ? { shared: true } : { robot };
+  const file = [robot ?? T.files_shared, path].filter(Boolean).join("-").replace(/[\\/:*?"<>|]/g, "-");
+  await takeFile("/api/files/zip", { name: robotFiles.server, ...who, path }, `${file}.zip`, filesSay());
+  el.disabled = false;
+}
 $("files-list").addEventListener("click", async (event) => {
   const el = event.target.closest("button"), d = el?.dataset;
+  if (d?.zip !== undefined) return zipFiles(el, robotFiles.robot, filesPath());
   const entry = robotFiles.entries[d?.entryOpen ?? d?.entryTake ?? d?.entryLink ?? d?.entryDelete];
   if (!entry) return;
   if (d.entryOpen !== undefined) {
@@ -2809,7 +2855,7 @@ $("files-list").addEventListener("click", async (event) => {
     $("files-link-url").value = "";
     $("files-link").elements.downloads.focus();
   } else {
-    deleteFiles({ ...filesWho(), path: filesPath(entry.name) }, fmt(entry.folder ? T.confirm_files_folder : T.confirm_files_one, entry.name), readFolder);
+    deleteFiles({ ...filesWho(), path: filesPath(entry.name) }, fmt(entry.folder ? T.confirm_files_folder : T.confirm_files_one, entry.name, filesUndo()), readFolder);
   }
 });
 $("files-send").addEventListener("change", async () => {

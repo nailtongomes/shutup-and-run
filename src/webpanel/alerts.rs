@@ -207,6 +207,17 @@ fn problems(
             if used / line >= limit / 10 {
                 add(key, "files_full", name, None, crate::robotfiles::FULL, now);
             }
+            // One robot alone with more than half: the others stop at the
+            // same limit (1.8.0).
+            let most = &files["largest"];
+            if let (Some(robot), Some(bytes)) = (most["name"].as_str(), most["bytes"].as_u64()) {
+                let key = format!("files-most {name} {robot}");
+                let line = if told.contains_key(&key) { 45 } else { 50 };
+                if bytes > limit / 100 * line {
+                    let code = crate::robotfiles::FULL;
+                    add(key, "files_robot", name, Some(robot), code, now);
+                }
+            }
         }
         if let Some(since) = s["health"]["draining_since"].as_i64() {
             if s["health"]["draining_until"].is_null() && now - since >= PAUSED_SECS {
@@ -413,6 +424,12 @@ fn message(event: &str, t: &Told, now: i64, pt: bool) -> Value {
         (_, "files_full", _) => {
             format!("{who} needs you: the robots' files are near their limit; at it, no robot with files starts")
         }
+        (_, "files_robot", true) => {
+            format!("O robô {who} sozinho usa mais da metade do limite de arquivos; no limite, nenhum robô com arquivos inicia")
+        }
+        (_, "files_robot", _) => {
+            format!("The robot {who} alone keeps more than half of the files' limit; at it, no robot with files starts")
+        }
         (_, "disk_low", true) => format!("{who} precisa de você: pouco espaço em disco"),
         (_, "disk_low", _) => format!("{who} needs you: it is running out of disk space"),
         (_, "app_down", true) => format!("O micro app {who} não está respondendo há {long}"),
@@ -494,6 +511,7 @@ impl Web {
             let known = unknown.contains(key) || found.contains_key(key);
             let there = t.task.is_none()
                 || known
+                || t.kind == "files_robot"
                 || repeats(t, key)
                 || (t.kind.starts_with("app_") && app_on(t));
             names.contains(&t.server) && there && t.over.is_none_or(|at| now - at < OVER_SECS)

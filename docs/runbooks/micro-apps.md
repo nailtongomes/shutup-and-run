@@ -92,6 +92,9 @@ Sem você dizer que o app é aberto, ele pede login; a senha criada aparece uma 
 | Quero | Clique |
 | --- | --- |
 | Subir uma versão nova | **Mudar**, escreva a nova imagem ou o repositório (o mesmo busca o mais novo) e **Trocar versão**. São alguns segundos fora do ar. Se a nova não responder, a anterior volta sozinha e o cartão mostra o motivo |
+| Voltar à versão de antes | **Voltar à versão anterior** (`1.8.0`). Volta também o comando, a porta, a memória, a CPU e as variáveis, e a tela diz o que muda. **Os dados não voltam.** O mesmo botão traz a mais nova de volta |
+| Achar um app esquecido | O cartão mostra o **último acesso** (`1.8.0`). Se ninguém usa, **Parar** libera a vaga |
+| Saber se há código novo | O cartão diz **há código mais novo no GitHub** (`1.8.0`). Ele não atualiza sozinho: **Mudar** e **Trocar versão** |
 | Mudar memória, CPU, porta ou variáveis | **Mudar**. O valor das variáveis nunca é mostrado de volta |
 | Trocar a senha, ou abrir para todos | **Acesso** |
 | Aguentar mais gente ao mesmo tempo | **Acesso**. São 64 acessos ao mesmo tempo por app; o seguinte espera 10 segundos e depois recebe `503` |
@@ -121,6 +124,7 @@ Dez senhas erradas do mesmo endereço em 15 minutos fazem esperar o resto desse 
 | O GitHub diz que não existe | Confira o nome. Se for privado, a conta precisa de uma chave em **Contas do GitHub** que alcance esse repositório |
 | Não iniciou, não responde na porta | Informe a porta certa, e faça o programa escutar em `0.0.0.0` |
 | Caindo e reiniciando | Leia o **Log**. Se for falta de memória, aumente em **Mudar** |
+| "Foi reiniciado sozinho" | O app estava ligado sem responder por 5 minutos, e o servidor reiniciou. Do travamento até a volta podem passar uns 11 minutos, porque o servidor pergunta a cada 5. São no máximo 3 vezes por hora. Se repetir, veja no **Log** onde ele trava |
 | Parado: limite de dados | Aumente em **Mudar** e inicie, ou baixe os dados e apague o que sobra |
 | Parado: limite de disco | Ele gravou mais de 2 GB fora de `/data`. Faça o programa gravar em `/data`, ou aumente em **Mudar**, e inicie: o que estava fora de `/data` some |
 | "Muitos acessos ao mesmo tempo" | Aumente em **Acesso**, ou veja no **Log** se o programa está lento |
@@ -133,6 +137,8 @@ Dez senhas erradas do mesmo endereço em 15 minutos fazem esperar o resto desse 
 ## O que convém saber
 
 - **Uma versão anterior não traz os dados de volta.** Se a nova mudou o banco, baixe os dados antes de trocar.
+- **Se a máquina do painel se perder,** o snapshot do painel web traz o endereço, os caminhos, os logins e as contas do GitHub (`1.8.0`). Salve com senha: sem ela, as chaves do GitHub ficam de fora. Os apps e os dados estão nos servidores e não se perdem com o painel.
+- **O servidor pede `GET /` a cada app a cada 5 minutos,** para saber se ele responde. Se o app registra as chamadas, essa aparece no log, com `shutup-and-run` no `User-Agent`.
 - **O app removido por 7 dias ainda está no servidor,** com os dados e o valor das variáveis. Se vazou uma senha, troque-a também no serviço dela. Se o disco ficar tão baixo que nenhum robô inicia, os removidos mais antigos são apagados antes do prazo.
 - **Um app criado antes da `1.7.0` não é parado pelo limite de disco.** O painel só avisa. O limite passa a valer na próxima versão dele, ou quando você definir um em **Mudar**.
 - **Não há cópia automática para fora da máquina.** Se o servidor for perdido, os dados do app também são.

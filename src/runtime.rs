@@ -204,6 +204,12 @@ pub trait Runtime: Send + Sync {
     async fn app_see(&self, _id: &str) -> Result<Option<AppSeen>, RuntimeError> {
         Ok(None)
     }
+    /// Of `image`, the exact one a micro app's container was made of, as its
+    /// registry names it for good (`repo@sha256:…`). None: made or loaded at
+    /// the machine, no registry has it.
+    async fn app_image(&self, _id: &str, _image: &str) -> Option<String> {
+        None
+    }
     /// Starts one that is stopped.
     async fn app_start(&self, _id: &str) -> Result<(), RuntimeError> {
         Err(RuntimeError::new("no containers here"))

@@ -1143,3 +1143,185 @@ async fn a_removed_app_is_restored_from_the_panel() {
     assert_eq!(act("end", &id).await.1["ok"], true);
     assert_eq!(list().await["removed"], json!([]));
 }
+
+/// 1.8.0: the card tells a forgotten one, and that there is newer code.
+#[tokio::test]
+async fn a_card_says_the_last_visit_and_that_there_is_newer_code() {
+    let p = place("apps-seen").await;
+    let asked = github(&p).await;
+    let list = || async {
+        call(&p.web, Call::get("/api/web/apps").cookie(&p.session))
+            .await
+            .2
+    };
+    p.publish(
+        "pdf",
+        app().await,
+        json!({"user": "ana", "password": "example-pass-1"}),
+    )
+    .await;
+    let (_, health) = p.web.monitor.get_json("vm-1", "/health").await.unwrap();
+    p.web.monitor.set_reading("vm-1", json!({"jobs": []}));
+    p.web
+        .monitor
+        .set_upcoming("vm-1", health, json!({"repeats": []}));
+    let listed = list().await;
+    assert_eq!(listed["apps"][0]["name"], "pdf", "{listed}");
+    assert!(listed["visits_since"].as_i64().unwrap() > 0);
+    assert_eq!(listed["apps"][0]["visited_at"], Value::Null, "{listed}");
+    // Who does not get in is no visit.
+    assert_eq!(p.get("/pdf/").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(list().await["apps"][0]["visited_at"], Value::Null);
+    let pass = login("ana", "example-pass-1");
+    let (status, ..) = p
+        .visit("GET", "/pdf/", &[("authorization", &pass)], Body::empty())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let at = list().await["apps"][0]["visited_at"].as_i64().unwrap();
+    // It outlives the panel, and goes with the path.
+    p.web.apps.visits.keep(&p.dir, at, true);
+    let again = super::super::visits::Visits::open(&p.dir);
+    assert_eq!(again.last("pdf"), Some(at));
+    assert_eq!(again.since(), p.web.apps.visits.since());
+
+    let newer = |repos: &'static str| {
+        let (web, session) = (p.web.clone(), p.session.clone());
+        async move {
+            let path = format!("/api/web/apps/newer?repos={repos}");
+            let (_, _, said, _) = call(&web, Call::get(&path).cookie(&session)).await;
+            said["commits"].clone()
+        }
+    };
+    let open = "github.com/acme/open/tree/main";
+    // Only what GitHub answered; an address of elsewhere is not asked.
+    let said =
+        newer("github.com/acme/open/tree/main,github.com/acme/pdf,https://example.com/x/y").await;
+    assert_eq!(said, json!({open: "a".repeat(40)}));
+    let heard = asked.lock().unwrap().len();
+    assert!(!asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(path, _)| path.contains("tarball")));
+    // Within the hour GitHub is not asked again, of one it refused neither.
+    newer("github.com/acme/open/tree/main,github.com/acme/pdf").await;
+    assert_eq!(asked.lock().unwrap().len(), heard);
+
+    p.admin(
+        "/api/web/apps/act",
+        json!({"server": "vm-1", "name": "pdf", "act": "remove"}),
+    )
+    .await;
+    assert_eq!(p.web.apps.visits.last("pdf"), None);
+}
+
+/// 1.8.0: a panel lost with its machine is made again from its snapshot.
+#[tokio::test]
+async fn a_snapshot_brings_the_address_the_logins_and_the_accounts() {
+    let p = place("apps-snap").await;
+    let port = app().await;
+    let ana = json!({"user": "ana", "password": "example-pass-1"});
+    p.publish("pdf", port, ana).await;
+    let account = json!({"name": "acme", "key": "example-github-key"});
+    p.admin("/api/web/apps/account", account).await;
+
+    let (_, open) = p.admin("/api/export", json!({})).await;
+    assert_eq!(open["micro_apps"]["host"], HOST);
+    assert_eq!(
+        open["micro_apps"]["accounts"],
+        json!({"acme": {"key_left_out": true}})
+    );
+    let text = open.to_string();
+    assert!(!text.contains("example-github-key") && !text.contains("example-pass-1"));
+    let (_, sealed) = p
+        .admin("/api/export", json!({"password": "example-snapshot"}))
+        .await;
+    assert!(sealed["sealed"].is_object());
+    assert!(sealed.get("micro_apps").is_none());
+    // The file for a client has one server, and nothing of the apps.
+    let shared = json!({"password": "example-snapshot", "server": "vm-1"});
+    let (_, shared) = p.admin("/api/export", shared).await;
+    let look = json!({"file": shared, "password": "example-snapshot", "preview": true});
+    let (_, look) = p.admin("/api/import", look).await;
+    assert_eq!(
+        (&look["preview"], look.get("micro_apps")),
+        (&json!(true), None),
+        "{look}"
+    );
+
+    // On another machine: looked at first, then restored.
+    let (web, dir) = panel("apps-snap-new");
+    let session = admin(&web).await;
+    let send = |body: Value| {
+        let call = Call::post("/api/import", body).cookie(&session);
+        let web = web.clone();
+        async move {
+            let (status, _, said, _) = super::super::tests::call(&web, call).await;
+            (status, said)
+        }
+    };
+    let whole = |preview: bool| json!({"file": sealed, "password": "example-snapshot", "replace": true, "preview": preview});
+    let (_, look) = send(whole(true)).await;
+    assert_eq!(look["micro_apps"]["apps"]["add"], json!(["pdf"]), "{look}");
+    assert_eq!(look["micro_apps"]["host"], HOST);
+    assert_eq!(look["micro_apps"]["keys_missing"], json!([]));
+    assert!(web.apps.kept.lock().unwrap().apps.is_empty());
+    let (status, said) = send(whole(false)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let kept = std::fs::read_to_string(dir.join("web-code.json")).unwrap();
+    assert!(kept.contains("example-github-key"));
+    // The same login opens it there.
+    let there = Place {
+        web: web.clone(),
+        dir: dir.clone(),
+        storage: dir.clone(),
+        _server: server_harness(1, ""),
+        session: session.clone(),
+    };
+    let pass = login("ana", "example-pass-1");
+    let headers = [("authorization", pass.as_str())];
+    let (status, ..) = there.visit("GET", "/pdf/", &headers, Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(there.get("/pdf/").await.0, StatusCode::UNAUTHORIZED);
+
+    // One in the clear has no key: the one that is here stays, and an old
+    // file with nothing of the apps takes none of them away.
+    let (_, look) = send(json!({"file": open, "replace": true, "preview": true})).await;
+    assert_eq!(look["micro_apps"]["keys_missing"], json!([]), "{look}");
+    send(json!({"file": open, "replace": true})).await;
+    assert_eq!(web.code.all()["acme"], "example-github-key");
+    let mut old = open.clone();
+    old.as_object_mut().unwrap().remove("micro_apps");
+    assert_eq!(
+        send(json!({"file": old, "replace": true})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(web.apps.kept.lock().unwrap().apps.len(), 1);
+
+    // The panel's own name is never the apps'; what is odd is refused whole.
+    let mut own = open.clone();
+    own["micro_apps"]["host"] = json!("panel.example.com");
+    let call_own = Call::post(
+        "/api/import",
+        json!({"file": own, "replace": true, "preview": true}),
+    );
+    let call_own = call_own.cookie(&session);
+    let (_, _, look, _) = call(&web, call_own).await;
+    assert_eq!(look["micro_apps"]["host_refused"], true, "{look}");
+    for (key, value) in [
+        ("apps", json!({"../x": {"server": "vm-1"}})),
+        (
+            "apps",
+            json!({"x": {"server": "vm-1", "login": {"user": "a", "salt": "00", "hash": "00", "rounds": 1}}}),
+        ),
+        ("accounts", json!({"a/b": {}})),
+        ("other", json!(1)),
+    ] {
+        let mut odd = open.clone();
+        odd["micro_apps"][key] = value;
+        let (status, said) = send(json!({"file": odd, "replace": true})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {said}");
+    }
+    assert_eq!(web.apps.kept.lock().unwrap().apps.len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}

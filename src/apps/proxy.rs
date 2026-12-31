@@ -11,8 +11,12 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use hyper_util::rt::TokioIo;
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -82,10 +86,85 @@ pub(super) async fn answers(address: SocketAddr) -> bool {
         .uri("/")
         .header(header::HOST, address.to_string())
         .header(header::CONNECTION, "close")
+        // Its log may show it: who asks each few minutes has a name there.
+        .header(header::USER_AGENT, "shutup-and-run")
         .body(Body::empty())
         .expect("a fixed request");
     let asked = send(stream, request, Duration::from_secs(10));
     asked.await.is_ok()
+}
+
+/// By app, what was asked of it and is not over: since when each.
+pub(super) type Asked = Arc<Mutex<HashMap<String, HashMap<u64, i64>>>>;
+
+/// One of [`Asked`], for as long as its connection lasts.
+struct Asking {
+    asked: Asked,
+    name: String,
+    id: u64,
+}
+
+impl Asking {
+    fn new(asked: &Asked, name: &str, now: i64) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut all = asked.lock().expect("apps");
+        all.entry(name.to_string()).or_default().insert(id, now);
+        Self {
+            asked: asked.clone(),
+            name: name.to_string(),
+            id,
+        }
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let mut all = self.asked.lock().expect("apps");
+        if let Some(of_it) = all.get_mut(&self.name) {
+            of_it.remove(&self.id);
+            if of_it.is_empty() {
+                all.remove(&self.name);
+            }
+        }
+    }
+}
+
+/// On an answer that is this service's: the app gave none.
+#[derive(Clone)]
+struct Unheard(StatusCode);
+
+/// A connection, and what is held for as long as anything goes through it:
+/// an answer that is still being read included.
+pub(crate) struct Holding<S, T> {
+    pub(crate) stream: S,
+    pub(crate) _held: T,
+}
+
+impl<S: AsyncRead + Unpin, T: Unpin> AsyncRead for Holding<S, T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        to: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, to)
+    }
+}
+
+impl<S: AsyncWrite + Unpin, T: Unpin> AsyncWrite for Holding<S, T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        from: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, from)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
 }
 
 /// Headers that are of one connection, never passed on.
@@ -132,7 +211,11 @@ where
     }
     let mut answer = match send(stream, request, ANSWER).await {
         Ok(answer) => answer,
-        Err(status) => return status.into_response(),
+        Err(status) => {
+            let mut answer = status.into_response();
+            answer.extensions_mut().insert(Unheard(status));
+            return answer;
+        }
     };
     let joined = answer.status() == StatusCode::SWITCHING_PROTOCOLS;
     of_the_hop(answer.headers_mut());
@@ -263,11 +346,26 @@ pub(super) async fn serve(
     };
     let mut request = request;
     for_app(&name, address, &mut request)?;
-    if length.is_none() && !crate::screen::is_websocket(request.headers()) {
+    let socket = crate::screen::is_websocket(request.headers());
+    if length.is_none() && !socket {
         let limited = |body| Body::new(http_body_util::Limited::new(body, most as usize));
         request = request.map(limited);
     }
+    // A WebSocket stays open when its app hangs: it says nothing of it.
+    let held = (!socket).then(|| Asking::new(&launcher.apps.asked, &name, launcher.now()));
+    let stream = Holding {
+        stream,
+        _held: held,
+    };
     let mut answer = pass(stream, request).await;
+    match answer.extensions().get::<Unheard>() {
+        None => launcher.apps.heard(&name, true, launcher.now()),
+        Some(Unheard(StatusCode::GATEWAY_TIMEOUT)) => {
+            launcher.apps.heard(&name, false, launcher.now());
+        }
+        // It closed on this one: it is not hung.
+        Some(_) => {}
+    }
     answer
         .headers_mut()
         .insert(FROM_APP, HeaderValue::from_static("1"));
