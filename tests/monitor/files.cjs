@@ -31,8 +31,10 @@ async function check(browser, lang, width) {
   const at = 1700000000;
   const robots = [{name:'ACME-VM01-INVOICES-SR', files:3, bytes:900 * MIB, last_used_at:at, job:null},
     {name:'BETA-VM01-REPORTS-SR', files:1, bytes:50 * MIB, last_used_at:null, job:'job-1'}];
+  // What a server from 1.8.0 on adds.
+  let more = {};
   await page.route('**/api/files', route => route.fulfill({json:{ok:true, status:200, answer:
-    {folder:'/srv/shur-storage', used_bytes:950 * MIB, limit_bytes:1000 * MIB, days:60, reads_kept:false, shared:{files:0, bytes:0}, robots}}}));
+    {...more, folder:'/srv/shur-storage', used_bytes:950 * MIB, limit_bytes:1000 * MIB, days:60, reads_kept:false, shared:{files:0, bytes:0}, robots}}}));
   const asked = [];
   const inside = {'':[{name:'keep', folder:true, modified_at:at, bytes:null}, {name:'<img src=x>.pdf', folder:false, modified_at:at, bytes:2048}], keep:[]};
   await page.route('**/api/files/list', route => {
@@ -41,7 +43,9 @@ async function check(browser, lang, width) {
     route.fulfill({json:{ok:true, status:200, answer:{entries:inside[body.path] || [], skipped:body.path ? 0 : 1, truncated:false}}});
   });
   await page.route('**/api/files/file', route => { asked.push(['file', route.request().postDataJSON()]); route.fulfill({contentType:'application/octet-stream', body:'data'}); });
-  await page.route('**/api/files/delete', route => { asked.push(['delete', route.request().postDataJSON()]); route.fulfill({json:{ok:true, status:200, answer:{deleted:true}}}); });
+  await page.route('**/api/files/delete', route => { asked.push(['delete', route.request().postDataJSON()]); route.fulfill({json:{ok:true, status:200, answer:{deleted:true, undo_days:more.undo_days}}}); });
+  await page.route('**/api/files/zip', route => { asked.push(['zip', route.request().postDataJSON()]); route.fulfill({contentType:'application/octet-stream', body:'PK', headers:{'x-shur-missed':'2'}}); });
+  await page.route('**/api/files/deleted', route => { asked.push(['deleted', route.request().postDataJSON()]); more.deleted = []; route.fulfill({json:{ok:true, status:200, answer:{restored:true}}}); });
   await page.route('**/api/files/put?*', route => {
     asked.push(['put', Object.fromEntries(new globalThis.URL(route.request().url()).searchParams), route.request().postData()]);
     route.fulfill({json:{ok:true, status:200, answer:{bytes:2}}});
@@ -168,6 +172,8 @@ async function check(browser, lang, width) {
   // A robot's whole folder, and one that runs is read only.
   await dialog.locator('[data-folder-delete="0"]').click();
   assert.match(await page.locator('dialog.ask').textContent(), /ACME-VM01-INVOICES-SR/);
+  assert.match(await page.locator('dialog.ask').textContent(), /There is no undo|Não dá para desfazer/);
+  assert.equal(await dialog.locator('[data-folder-zip]').count(), 0, 'a server before 1.8.0 makes no zip');
   await yes();
   await page.waitForFunction(() => /Deleted|Apagado/.test(document.querySelector('#files-msg').textContent));
   assert.deepEqual(asked.filter(([what]) => what === 'delete').at(-1)[1], {name:'rpa-server', robot:'ACME-VM01-INVOICES-SR'});
@@ -180,6 +186,27 @@ async function check(browser, lang, width) {
   await dialog.locator('[data-entry-take]').waitFor();
   assert.deepEqual(asked.at(-1)[1], {name:'rpa-server', shared:true, path:''});
   assert.equal(await dialog.locator('[data-entry-link]').count(), 0, 'no link to the shared folder');
+  // From 1.8.0 on: a zip, and what was deleted back for some days.
+  more = {undo_days:7, deleted:[{id:'d1', robot:'ACME-VM01-INVOICES-SR', path:'<img src=x>/old', folder:true, deleted_at:at, until:at + 604800, files:4, bytes:MIB}]};
+  await dialog.locator('#files-up').click();
+  await dialog.locator('#files-gone').waitFor();
+  assert.match(await dialog.locator('#files-folders').textContent(), /90%/, 'one robot has most of the limit');
+  await dialog.locator('#files-gone summary').click();
+  assert.match(await dialog.locator('#files-gone').textContent(), /<img src=x>\/old\//);
+  assert.equal(await dialog.locator('img').count(), 0, 'a name is text');
+  await fits('#files-dialog');
+  await shot('files-gone');
+  const [zip] = await Promise.all([page.waitForEvent('download'), dialog.locator('[data-folder-zip="0"]').click()]);
+  assert.equal(zip.suggestedFilename(), 'ACME-VM01-INVOICES-SR.zip');
+  assert.deepEqual(asked.at(-1), ['zip', {name:'rpa-server', robot:'ACME-VM01-INVOICES-SR', path:''}]);
+  await page.waitForFunction(() => /2 (items|itens)/.test(document.querySelector('#files-msg').textContent));
+  await dialog.locator('[data-folder-delete="0"]').click();
+  assert.match(await page.locator('dialog.ask').textContent(), /7 (days you can restore|dias dá para restaurar)/);
+  await yes();
+  await page.waitForFunction(() => /7 (days|dias)/.test(document.querySelector('#files-msg').textContent));
+  await dialog.locator('[data-back="d1"]').click();
+  await dialog.locator('#files-gone').waitFor({state:'hidden'});
+  assert.deepEqual(asked.at(-1), ['deleted', {name:'rpa-server', id:'d1', back:true}]);
   await dialog.locator('[data-close]').last().click();
 
   // Its repeat moves with its files, for good and never as a test.

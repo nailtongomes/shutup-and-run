@@ -111,6 +111,24 @@ const {PANEL, HOST, CREDENTIAL, IMAGE, SHOTS} = process.env;
   await seen.reload();
   assert.equal(await seen.locator('h1').textContent(), 'version 2');
 
+  // Back to the version before, which says that the data stays; and forward.
+  for (const version of ['version 1', 'version 2']) {
+    await card('pdf').locator('[data-act=back]').click();
+    const said = await page.locator('dialog.ask').textContent();
+    assert.match(said, /dados ficam como estão/);
+    assert.match(said, /variáveis de ambiente/);
+    if (version === 'version 1') await shot('apps-back');
+    await yes();
+    for (let i = 0; i < 100; i++) {
+      await seen.reload();
+      if (await seen.locator('h1').count() && await seen.locator('h1').textContent() === version) break;
+      await seen.waitForTimeout(200);
+    }
+    assert.equal(await seen.locator('h1').textContent(), version);
+    await state('pdf', '^no ar$');
+  }
+  await page.waitForFunction(() => /último acesso há 1 min/.test(document.querySelector('.app[data-name="pdf"]').textContent), null, {timeout:40000});
+
   // Open to anyone only when asked twice.
   await card('pdf').locator('[data-act=access]').click();
   await page.locator('#access-form [value=open]').check();
@@ -138,9 +156,25 @@ const {PANEL, HOST, CREDENTIAL, IMAGE, SHOTS} = process.env;
   await page.locator('#app-dialog').waitFor({state:'hidden'});
   await page.waitForFunction(() => /fora de \/data .* 512/.test(document.querySelector('.app[data-name="pdf"]').textContent), null, {timeout:60000});
 
+  // Code that GitHub has a newer commit of, and one started again by itself.
+  const answer = async route => {
+    const said = await (await route.fetch()).json();
+    for (const app of said.apps) Object.assign(app, {code:{from:'github.com/acme/pdf', commit:'a'.repeat(40)}, revived_at:Date.now() / 1000 - 600});
+    await route.fulfill({json:said});
+  };
+  await page.route('**/api/web/apps', answer);
+  await page.route('**/api/web/apps/newer?*', route => route.fulfill({json:{ok:true, commits:{'github.com/acme/pdf':'b'.repeat(40)}}}));
+  await page.reload();
+  await page.waitForFunction(() => /código mais novo no GitHub/.test(document.querySelector('.app[data-name="pdf"]')?.textContent || ''));
+  assert.match(await card('pdf').textContent(), /reiniciado sozinho há 10 min/);
+  await shot('apps-newer');
+
   await page.setViewportSize({width:390, height:844});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the phone scrolls sideways');
   await shot('apps-phone');
+  await page.unrouteAll({behavior:'ignoreErrors'});
+  await page.reload();
+  await card('pdf').waitFor();
   await page.setViewportSize({width:1100, height:1000});
 
   await card('pdf').locator('[data-act=stop]').click();

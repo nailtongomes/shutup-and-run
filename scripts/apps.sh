@@ -181,6 +181,12 @@ is "the one before is back" "$(ask GET /v1/apps/one/http/)" "version=1 path=/ ke
 ask PATCH /v1/apps/one -d '{"env":{"VERSION":"2"}}' >/dev/null
 is "a good one is taken" "$(field one note)" None
 is "with the same folder" "$(ask GET /v1/apps/one/http/)" "version=2 path=/ kept=1 under=/one"
+ask POST /v1/apps/one/back >/dev/null
+is "one press is back on the version before" "$(field one note) $(ask GET /v1/apps/one/http/)" \
+  "None version=1 path=/ kept=1 under=/one"
+ask POST /v1/apps/one/back >/dev/null
+is "and one more on the newer" "$(field one note) $(ask GET /v1/apps/one/http/)" \
+  "None version=2 path=/ kept=1 under=/one"
 is "nothing is left of the others" "$(docker ps -aq --filter "label=$LABEL" | wc -l)" 2
 
 ask GET /v1/apps/one/data -o "$WORK/one.zip"

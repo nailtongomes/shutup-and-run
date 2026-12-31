@@ -61,11 +61,10 @@ impl Storage {
         self.dir.join("deleted")
     }
 
-    /// Twice what the machine keeps free is where a person is told that the
-    /// disk is low: what was deleted does not take part in that.
+    /// Under what the machine keeps free no job starts: what was deleted
+    /// takes no part in that. As for the micro apps removed.
     fn low(&self, least: u64) -> bool {
-        self.disk_free()
-            .is_some_and(|free| free < least.saturating_mul(2))
+        self.disk_free().is_some_and(|free| free < least)
     }
 
     /// For how long what is deleted now may come back.
