@@ -129,13 +129,19 @@ struct Name {
     name: String,
 }
 
+/// Never where a server is, which a failed request says.
+const AWAY: &str = "the server did not answer: try again in a minute";
+
 fn said(refusal: Refusal) -> String {
-    refusal.2
+    match refusal.1 {
+        "unread" => AWAY.into(),
+        _ => refusal.2,
+    }
 }
 
 /// A server's answer to a change, as the agent reads it.
 fn done(answer: Result<(u16, Value), String>) -> Result<Value, String> {
-    let (status, body) = answer?;
+    let (status, body) = answer.map_err(|_| AWAY.to_string())?;
     if (200..300).contains(&status) {
         return Ok(body);
     }

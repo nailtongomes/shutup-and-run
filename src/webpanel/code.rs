@@ -284,7 +284,7 @@ pub(super) async fn set_account(
         .to_ascii_lowercase();
     let key = form.key.trim().to_string();
     let answer = |refusal: Refusal| super::apps::no(refusal);
-    if !part_ok(&name) || name.contains(['.', '_']) {
+    if !part_ok(&name) || name.contains('.') {
         let why = "an account is its name on GitHub, such as acme";
         return answer(no(StatusCode::BAD_REQUEST, "account", why));
     }

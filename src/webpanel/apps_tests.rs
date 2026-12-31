@@ -763,6 +763,17 @@ async fn an_agent_publishes_within_what_the_owner_gave() {
         .is_err());
     p.admin(path, label(json!(["apps"]))).await;
 
+    // A server that is gone is said without its address.
+    let there = json!({"name": "vm-1", "url": "http://127.0.0.1:9", "labels": ["apps"]});
+    p.admin(path, there).await;
+    let away = tool(&p.web, &key, "stop_app", json!({"name": "one"})).await;
+    let away = away.unwrap_err();
+    assert!(
+        away.contains("did not answer") && !away.contains("127.0.0.1"),
+        "{away}"
+    );
+    p.admin(path, label(json!(["apps"]))).await;
+
     // The owner changes who enters: it is the agent's still.
     let access = json!({"server": "vm-1", "name": "one", "access": {"open": true}});
     p.admin("/api/web/apps/access", access).await;
