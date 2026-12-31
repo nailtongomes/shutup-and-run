@@ -3531,7 +3531,7 @@ struct OutputForm {
 }
 
 /// The longest one file may take through a relay.
-const OUTPUT_TIMEOUT: Duration = Duration::from_secs(900);
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// `GET /v1/outputs/file`: one file of a server, as the page asks for it.
 async fn output_file(

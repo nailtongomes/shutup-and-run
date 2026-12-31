@@ -165,7 +165,7 @@
    "en": "docs/SERVER.md#files-a-robot-keeps-110",
    "pt": "docs/runbooks/arquivos-dos-robos.md"
   },
-  "words": "files arquivos folder pasta volume shared comum compartilhada checkpoint planilha spreadsheet keep guardar certificado a1 SHUR_FILES_DIR SHUR_SHARED_DIR"
+  "words": "link cliente client download files arquivos folder pasta volume shared comum compartilhada checkpoint planilha spreadsheet keep guardar certificado a1 SHUR_FILES_DIR SHUR_SHARED_DIR"
  },
  {
   "id": "failed",

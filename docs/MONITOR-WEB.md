@@ -369,13 +369,13 @@ For a server with a residential address, or a better place to test. **Move**, on
 - **Move it for good:** the one here is removed once the other server has it.
 - **It never runs in both.** The other server is asked first and keeps the copy paused: refused there, nothing changes here. Then this one is paused, its run ends (or is cancelled, if you say so), and only then the copy is resumed. The worst that a lost connection does is leave both paused, and the page says so and asks again until it knows.
 - **What goes:** the request whole (image, command, environment, memory, callback), its times and its client. A repeat you had paused stays paused there. One with a wait starts as soon as there is a slot; one with set times, at its next time.
-- **One that keeps files stays** (1.1.0): its [folder](SERVER.md#files-a-robot-keeps-110) is on that server, and elsewhere it would start with nothing.
+- **One that keeps files goes with them** (1.2.0), up to 50 MiB and 2000 files: once it is paused and its run ended, its [folder](SERVER.md#files-a-robot-keeps-110) is copied through the monitor, both sides are compared, and only then it starts there. What goes wrong undoes it, and takes away what was sent. It is moved for good, never tested: going back, it would do again what it did there. It is refused, with the reason, when it keeps more than that, when the other server has robots' files off or no room, when that server already has files of this robot, and when another repeat here uses the same ones. The files here stay until you delete them. Links and empty folders are not copied.
 - **What stays:** the history, the logs and the files it made. If n8n or another system creates the repeat, change the server there too, or it is made again on the old one. A client's link by name follows it, and shows it once; a link of one server does not.
 - **Linux and Windows do not swap:** an image runs on Linux, a script on Windows. The light image of [small scripts](#small-scripts-on-whichever-server-has-room-0410) goes to either.
 - **Its secrets are not shown.** The monitor carries the request from one server to the other in memory: it is not on the page, in a file nor in the access log. `moves.json`, next to `monitor.json`, keeps only which repeat goes where, so a restart goes on from there.
 - **The page may be closed.** On your PC, the monitor must be running for the move to go on.
 - **Resuming one that is on elsewhere** is warned about, on this page and under **Automations**.
-- The monitor and both servers need `0.4.14`.
+- The monitor and both servers need `0.4.14`; for a robot with files, the monitor `1.2.0` and both servers `1.1.0`.
 
 ### Robots' files (1.1.0)
 
@@ -387,7 +387,18 @@ A server that [keeps files for its robots](SERVER.md#files-a-robot-keeps-110) ha
 - **A delete asks first and has no undo.** So does sending a file over one with the same name.
 - **A file passes through** and is kept nowhere on the panel. The access log says who took, sent or deleted, on which server and of which robot, and never the file's name.
 - **For you alone:** no agent's key, client's link nor `/api/run` reaches these files.
-- A repeat with files [does not move](#move-a-repeat-to-another-server-0414): the page says why, and what to do by hand.
+- A repeat with files [moves with them](#move-a-repeat-to-another-server-0414), up to 50 MiB.
+
+### A link for one file (1.2.0)
+
+To send a client one file of a robot's folder. In **Robots' files**, open the folder and press **Link for the client** beside the file: choose how many downloads (3, up to 100) and for how many days (7, up to 30), and copy the link. It is shown once.
+
+- **What the client sees:** a page with a button, and nothing of the file before it, since chat apps read the page for a preview. The file is given as it is at that moment, and passes through.
+- **What counts:** a download counts when the server gives the file, cut in the middle or not. A phone may ask for the same one again for two minutes, and it counts once. A server that does not answer costs no download.
+- **Links sent to clients**, in the same window, has each link of that server, how many downloads are left and when the last one was. **Cancel link** ends it at once. One that is over leaves the list after 7 days.
+- **It stops by itself** when the server's address or token changes, or the server is removed.
+- **The access log** has each download, with the server and the robot, and never the file's name.
+- **Only of a robot's folder,** never of the shared one, and only the web panel makes them: the monitor on your PC has no address for a client. `web-downloads.json` keeps the links by their SHA-256.
 
 ### Undoing a mistake (0.4.7)
 

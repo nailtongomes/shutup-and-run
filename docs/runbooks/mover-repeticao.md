@@ -16,6 +16,14 @@ O teste não tem prazo: a original fica pausada até você decidir.
 
 É igual, com **Mover de vez** no passo 3. A original só é removida quando o outro servidor já está com a repetição.
 
+## Robô que guarda arquivos
+
+Os [arquivos dele](arquivos-dos-robos.md) vão junto, até 50 MiB (painel na `1.2.0`, os dois servidores na `1.1.0`). O painel pausa o robô, espera a execução terminar, copia, confere e só então liga no outro servidor. Se algo falhar, ele volta a rodar onde estava.
+
+- Só **de vez**, sem teste: na volta, ele faria de novo o que já fez lá.
+- O outro servidor precisa estar com os arquivos dos robôs ligados.
+- Os arquivos antigos ficam onde estavam. Apague em **Arquivos dos robôs** quando não precisar mais. Se um dia o robô voltar para esse servidor, a pasta antiga precisa ter sido apagada antes.
+
 ## O que vai e o que fica
 
 | Vai junto | Fica no servidor antigo |
@@ -36,5 +44,7 @@ O teste não tem prazo: a original fica pausada até você decidir.
 | Já tem uma repetição com este nome | Pare ou renomeie a de lá. |
 | A imagem ainda não está em… | **Preparar a imagem em…**, espere e clique em **Mover** de novo. |
 | A lista de permissões não tem esta imagem | Inclua na própria máquina ([configuração](../CONFIGURATION.pt-BR.md)). |
-| Este robô guarda arquivos em… | Os arquivos não vão junto. Para mudar à mão: [Arquivos dos robôs](arquivos-dos-robos.md#mudar-de-servidor). |
+| Este robô guarda mais de 50 MiB em… | Apague o que não precisa, ou mude à mão: [Arquivos dos robôs](arquivos-dos-robos.md#mudar-de-servidor). |
+| … já tem arquivos deste robô | Veja em **Arquivos dos robôs** de lá e apague a pasta, se for antiga. |
+| Outra repetição do mesmo robô usa os mesmos arquivos | Deixe uma repetição só antes de mover. |
 | Sem resposta válida há… | O painel continua tentando. No pior caso ela fica pausada nos dois, nunca rodando em dobro. |

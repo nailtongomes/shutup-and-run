@@ -79,6 +79,9 @@ with tempfile.TemporaryDirectory(prefix='sar-browser-') as tmp:
             # A client's link by name, over both servers (0.4.3).
             subprocess.run(['node', str(root / 'tests/monitor/links.cjs')],
                            env={**os.environ, 'URL': 'http://127.0.0.1:18897', 'CREDENTIAL': credential}, check=True)
+            # A client's link to one file of a robot (1.2.0).
+            subprocess.run(['node', str(root / 'tests/monitor/download.cjs')],
+                           env={**os.environ, 'URL': 'http://127.0.0.1:18897', 'CREDENTIAL': credential}, check=True)
             # A Windows server's desktop, on a panel with a screens' name (0.3.12).
             desktops = folder / 'desktops'
             desktops.mkdir(mode=0o700)

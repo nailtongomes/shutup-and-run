@@ -923,12 +923,13 @@ function moveBlock(from, r, to) {
   if (!atLeast(to.health.version, MOVES_SINCE)) return fmt(T.move_old, to.health.version ?? "–");
   if (onWindows(from) !== onWindows(to) && !String(r.image).startsWith(LIGHT_IMAGE + ":") && r.image !== LIGHT_IMAGE) return T.move_other_system;
   const there = to.repeats?.repeats || [];
+  if (keepsFiles(r) && !to.health.robot_files) return T.move_no_files;
   if (r.job_key && there.some((x) => x.job_key === r.job_key)) return T.move_name_taken;
   if (!r.repeat?.cron && to.repeats?.limit != null && there.filter((x) => !x.repeat?.cron).length >= to.repeats.limit) return fmt(T.move_full, to.repeats.limit);
   return "";
 }
 
-// A repeat whose robot keeps files on this server stays on it (1.1.0).
+// A repeat whose robot keeps files on this server (1.1.0).
 const keepsFiles = (r) => r.files === true;
 let moving = null;
 function openMove(name, id) {
@@ -948,8 +949,11 @@ function openMove(name, id) {
   $("move-paused").hidden = r.state !== "paused";
   $("move-form").reset();
   $("move-prepare").hidden = true;
-  $("move-go").disabled = keepsFiles(r);
-  note("move-note", keepsFiles(r) ? fmt(T.move_why.FILES, serverName(from)) : "", "warn");
+  // A robot with files moves with them, for good (1.2.0).
+  const [test, forGood] = $("move-form").elements.how;
+  test.disabled = keepsFiles(r);
+  (keepsFiles(r) ? forGood : test).checked = true;
+  note("move-note", keepsFiles(r) ? fmt(T.move_files_note, serverName(from)) : "");
   openDialog($("move-dialog"));
 }
 $("move-form").onsubmit = async (e) => {
@@ -971,7 +975,7 @@ $("move-form").onsubmit = async (e) => {
     return;
   }
   const why = r.data.why, words = T.move_why[why];
-  note("move-note", words ? fmt(words, ["OLD", "HERE", "GONE", "FILES"].includes(why) ? shownName(why === "OLD" ? r.data.error : at.from.name) : serverName(to))
+  note("move-note", words ? fmt(words, ["OLD", "HERE", "GONE", "FILES_SHARED", "FILES_BIG", "FILES_MANY"].includes(why) ? shownName(why === "OLD" ? r.data.error : at.from.name) : serverName(to))
     + (["REFUSED", "UNKNOWN", "HERE"].includes(why) ? " " + r.data.error : "") : r.data.error || `HTTP ${r.status}`, "bad");
   $("move-prepare").hidden = why !== "NO_IMAGE" || onWindows(to);
   $("move-prepare").textContent = fmt(T.move_prepare, serverName(to));
@@ -992,11 +996,12 @@ function renderMoves() {
     const tone = m.phase === "failed" ? "bad" : m.phase === "done" ? "ok" : m.trouble_since ? "warn" : "";
     const button = (act, words, cls = "") => `<button type="button" class="small ${cls}" ${key} data-act="${act}">${esc(words)}</button>`;
     const buttons = m.phase === "testing" ? button("back", fmt(T.move_back, from), "primary") + button("keep", fmt(T.move_keep, to))
-      : moveEnded(m) ? button("close", T.close) : ["pausing", "waiting", "starting"].includes(m.phase) ? button("back", T.move_give_up) : "";
+      : moveEnded(m) ? button("close", T.close) : ["pausing", "waiting", "copying", "starting"].includes(m.phase) ? button("back", T.move_give_up) : "";
     return `<li><b>${esc(m.name)}</b> ${esc(from)} → ${esc(to)} · <span class="${tone}">${esc(fmt(T.move_phase[m.phase] || m.phase, m.phase === "back" || m.phase === "failed" ? from : to))}</span>
       <span class="small muted">${esc(clock(m.since))}</span>
       ${m.why ? `<br><span class="small">${esc(fmt(T.move_ended[m.why] || m.why, from, to))}</span>` : ""}
       ${m.trouble_since ? `<br><span class="small warn">${esc(fmt(T.move_trouble, span(state.now - m.trouble_since)))} <span class="mono">${esc(m.trouble || "")}</span></span>` : ""}
+      ${m.files && m.phase === "done" ? `<br><span class="small">${esc(fmt(T.move_files_done, from))}${m.left_behind ? ` ${esc(fmt(T.move_left_behind, m.left_behind))}` : ""}</span>` : ""}
       ${m.was_paused && ["done", "testing"].includes(m.phase) ? `<br><span class="small">${esc(T.move_stays_paused)}</span>` : ""}
       <span class="row">${buttons}</span></li>`;
   }).join("");
@@ -2484,8 +2489,9 @@ async function openFiles(server) {
   $("files-use").textContent = on ? "…" : "";
   $("files-bar").replaceChildren();
   $("files-folders").replaceChildren();
-  $("files-folders").hidden = false;
+  $("files-folders").hidden = $("files-links").hidden = false;
   $("files-open").hidden = true;
+  $("files-links").replaceChildren();
   note("files-msg", "");
   openDialog($("files-dialog"));
   if (on) await readFolders();
@@ -2494,6 +2500,7 @@ async function readFolders() {
   const visit = robotFiles.visit;
   const r = await call("/api/files", { name: robotFiles.server });
   if (visit !== robotFiles.visit) return;
+  readFileLinks();
   if (!r.ok || !r.data.ok) { $("files-use").textContent = ""; note("files-msg", refusal(r.data, r.status), "bad"); return; }
   const f = robotFiles.folders = r.data.answer;
   $("files-use").textContent = [f.used_bytes == null ? T.files_measuring : fmt(T.files_use, bytes(f.used_bytes), bytes(f.limit_bytes)),
@@ -2508,12 +2515,54 @@ async function readFolders() {
       <td>${open(i, x.name)} <button type="button" class="small danger" data-folder-delete="${i}"${x.job ? ` disabled title="${esc(T.files_wait)}"` : ""} aria-label="${esc(T.scripts_delete)} ${esc(x.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}
     </tbody></table>${f.robots.length ? "" : `<p class="muted small">${esc(T.files_none)}</p>`}`;
 }
+/** The links of this server's files that clients have (1.2.0): the web panel's. */
+async function readFileLinks() {
+  if (!state.web) return;
+  const visit = robotFiles.visit;
+  const r = await fetch("/api/web/downloads", { cache: "no-store" }).then((x) => x.json()).catch(() => null);
+  if (visit === robotFiles.visit && r?.ok) paintFileLinks(r.links);
+}
+function paintFileLinks(links) {
+  const rows = links.filter((l) => l.server === robotFiles.server);
+  $("files-links").innerHTML = rows.length ? `<h3>${esc(T.files_links)}</h3><table class="scripts"><tbody>${rows.map((l) => {
+    const live = l.state === "live";
+    return `<tr><td><span class="mono">${esc(l.robot)} / ${esc(l.path)}</span><br><span class="small muted"><span class="${live ? "ok" : ""}">${esc(T.files_link_state[l.state] || l.state)}</span> · ${esc(fmt(T.files_link_row, l.taken, l.downloads, when(l.until)))}${l.last ? ` · ${esc(fmt(T.files_link_last, when(l.last)))}` : ""}</span></td>
+      <td><button type="button" class="small${live ? " danger" : ""}" data-link-end="${esc(l.id)}" data-live="${live}" data-path="${esc(l.path)}">${esc(live ? T.files_link_end : T.files_link_remove)}</button></td></tr>`;
+  }).join("")}</tbody></table>` : "";
+}
+$("files-links").addEventListener("click", async (event) => {
+  const d = event.target.closest("[data-link-end]")?.dataset;
+  if (!d || (d.live === "true" && !(await ask({ text: fmt(T.confirm_files_link_end, d.path), ok: T.files_link_end, danger: true })))) return;
+  const visit = robotFiles.visit;
+  const r = await call("/api/web/downloads/end", { id: d.linkEnd });
+  if (visit !== robotFiles.visit) return;
+  if (r.ok) paintFileLinks(r.data.links); else readFileLinks();
+  note("files-msg", r.ok ? T.files_link_ended : r.data.error || `HTTP ${r.status}`, r.ok ? "ok" : "bad");
+});
+$("files-link").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = $("files-link").elements, visit = robotFiles.visit;
+  const r = await call("/api/web/downloads", { name: robotFiles.server, robot: robotFiles.robot, path: $("files-link").dataset.path,
+    downloads: Number(form.downloads.value), days: Number(form.days.value) });
+  if (visit !== robotFiles.visit) return;
+  if (!r.ok) return note("files-msg", r.data.error || `HTTP ${r.status}`, "bad");
+  note("files-msg", "");
+  $("files-link-url").value = r.data.link;
+  $("files-link-out").hidden = false;
+  $("files-link-url").select();
+});
+$("files-link-copy").addEventListener("click", async () => {
+  $("files-link-url").select();
+  try { await navigator.clipboard.writeText($("files-link-url").value); note("files-msg", T.files_link_copied, "ok"); } catch (_) { /* not allowed: it is selected */ }
+});
 /** The folder that `robotFiles` names now. */
 async function readFolder() {
   const visit = ++robotFiles.visit, { robot, path } = robotFiles;
   const top = robot === null ? T.files_shared : robot;
-  $("files-folders").hidden = true;
+  $("files-folders").hidden = $("files-links").hidden = true;
   $("files-open").hidden = false;
+  $("files-link").hidden = true;
+  $("files-link-url").value = "";
   $("files-up").textContent = path.length ? T.files_up : T.files_all;
   $("files-where").textContent = [top, ...path].join(" / ");
   $("files-note").textContent = robot === null ? T.files_shared_note : T.files_keep_note;
@@ -2531,7 +2580,8 @@ async function readFolder() {
   $("files-list").innerHTML = (entries.length ? `<table class="scripts"><tbody>${entries.map((x, i) => `<tr>
       <td><span class="mono">${esc(x.name)}${x.folder ? "/" : ""}</span><br><span class="small muted">${esc([when(x.modified_at), x.folder ? "" : bytes(x.bytes)].filter(Boolean).join(" · "))}</span></td>
       <td>${x.folder ? `<button type="button" class="small" data-entry-open="${i}" aria-label="${esc(T.files_look)} ${esc(x.name)}">${esc(T.files_look)}</button>`
-    : `<button type="button" class="small" data-entry-take="${i}" aria-label="${esc(T.scripts_fetch_go)} ${esc(x.name)}">${esc(T.scripts_fetch_go)}</button>`}
+    : `<button type="button" class="small" data-entry-take="${i}" aria-label="${esc(T.scripts_fetch_go)} ${esc(x.name)}">${esc(T.scripts_fetch_go)}</button>${state.web && robot !== null
+      ? ` <button type="button" class="small" data-entry-link="${i}" aria-label="${esc(T.files_link)}: ${esc(x.name)}">${esc(T.files_link)}</button>` : ""}`}
         <button type="button" class="small danger" data-entry-delete="${i}"${busy} aria-label="${esc(T.scripts_delete)} ${esc(x.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}</tbody></table>`
     : `<p class="muted small">${esc(T.files_empty)}</p>`)
     + (skipped || truncated ? `<p class="muted small">${esc([skipped ? fmt(T.files_skipped, skipped) : "", truncated ? T.outputs_more : ""].filter(Boolean).join(" "))}</p>` : "");
@@ -2542,7 +2592,7 @@ $("files-up").addEventListener("click", () => {
   if (robotFiles.path.length) { robotFiles.path.pop(); readFolder(); return; }
   robotFiles.visit++;
   $("files-open").hidden = true;
-  $("files-folders").hidden = false;
+  $("files-folders").hidden = $("files-links").hidden = false;
   readFolders();
 });
 async function deleteFiles(body, text, again) {
@@ -2568,7 +2618,7 @@ $("files-folders").addEventListener("click", (event) => {
 });
 $("files-list").addEventListener("click", async (event) => {
   const el = event.target.closest("button"), d = el?.dataset;
-  const entry = robotFiles.entries[d?.entryOpen ?? d?.entryTake ?? d?.entryDelete];
+  const entry = robotFiles.entries[d?.entryOpen ?? d?.entryTake ?? d?.entryLink ?? d?.entryDelete];
   if (!entry) return;
   if (d.entryOpen !== undefined) {
     robotFiles.path.push(entry.name);
@@ -2578,6 +2628,13 @@ $("files-list").addEventListener("click", async (event) => {
     el.disabled = true;
     await takeFile("/api/files/file", { name: robotFiles.server, ...filesWho(), path: filesPath(entry.name) }, entry.name, filesSay());
     el.disabled = false;
+  } else if (d.entryLink !== undefined) {
+    $("files-link").hidden = false;
+    $("files-link").dataset.path = filesPath(entry.name);
+    $("files-link-lead").textContent = fmt(T.files_link_lead, entry.name);
+    $("files-link-out").hidden = true;
+    $("files-link-url").value = "";
+    $("files-link").elements.downloads.focus();
   } else {
     deleteFiles({ ...filesWho(), path: filesPath(entry.name) }, fmt(entry.folder ? T.confirm_files_folder : T.confirm_files_one, entry.name), readFolder);
   }

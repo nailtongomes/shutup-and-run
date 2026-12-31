@@ -53,6 +53,7 @@ use std::time::{Duration, Instant};
 mod actions;
 mod alerts;
 mod desktop;
+mod downloads;
 mod files;
 mod logs;
 mod mcp;
@@ -537,6 +538,8 @@ pub struct Web {
     runs: run::Runs,
     prints: prints::Prints,
     files: files::Files,
+    /// Files sent to a client (`downloads`, 1.2.0).
+    downloads: downloads::Downloads,
     log_links: logs::Logs,
     ops: ops::Ops,
     /// Apps that signed in to `/mcp` (`oauth`, 0.4.3).
@@ -610,6 +613,7 @@ impl Web {
             runs: run::Runs::open(dir, now),
             prints: prints::Prints::default(),
             files: files::Files::default(),
+            downloads: downloads::Downloads::open(dir),
             log_links: logs::Logs::default(),
             ops: ops::Ops::default(),
             oauth: oauth::Oauth::open(dir),
@@ -1733,6 +1737,19 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/w/{secret}/open", get(open_watch_screen))
         .route("/p/{secret}", get(prints::page).post(prints::show))
         .route("/f/{secret}", get(files::page).post(files::take))
+        .route("/d/{secret}", get(downloads::page).post(downloads::ask))
+        .route("/d/{secret}/{ticket}", get(downloads::take))
+        .route(
+            "/api/web/downloads",
+            get(downloads::list).post(downloads::make),
+        )
+        .route("/api/web/downloads/end", post(downloads::end))
+        .route(
+            "/download.js",
+            get(|h: HeaderMap| async move {
+                monitor::static_file(&h, JS, include_str!("monitor/web/download.js"))
+            }),
+        )
         .route("/l/{secret}", get(logs::page).post(logs::show))
         .route(
             "/log.js",
@@ -1948,6 +1965,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             | "/api/oauth/ask"
             | "/print.js"
             | "/file.js"
+            | "/download.js"
             | "/log.js"
     ) || monitor::ASSETS.contains(&path.as_str())
         || path.starts_with("/v/")
@@ -1956,6 +1974,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         || path.starts_with("/w/")
         || path.starts_with("/p/")
         || path.starts_with("/f/")
+        || path.starts_with("/d/")
         || path.starts_with("/l/");
     if public {
         return next.run(request).await;
