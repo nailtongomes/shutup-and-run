@@ -400,6 +400,9 @@ pub struct Book {
     shared: Mutex<Size>,
     /// Whether the disk keeps when a file was read; None before a look.
     reads: Mutex<Option<bool>>,
+    /// Held while something deleted is counted: Windows moves no folder that
+    /// has something open in it. Taken before the slot lock, never inside.
+    counting: tokio::sync::Mutex<()>,
 }
 
 impl Book {

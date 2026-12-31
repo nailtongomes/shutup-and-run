@@ -188,6 +188,7 @@ impl Launcher {
             let _ = self.end_deleted_one(&storage, &id).await;
             return;
         }
+        let _guard = self.files.counting.lock().await;
         let _ = tokio::task::spawn_blocking(move || storage.count_deleted(&id)).await;
     }
 
@@ -195,7 +196,8 @@ impl Launcher {
     async fn end_deleted_one(&self, storage: &Storage, id: &str) -> std::io::Result<bool> {
         let to = storage.trash().join(crate::launcher::random_id());
         {
-            // Never in the middle of its coming back.
+            // Never in the middle of its coming back, nor of being counted.
+            let _counted = self.files.counting.lock().await;
             let _guard = self.slots_guard().await;
             match std::fs::rename(storage.deleted().join(id), &to) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -244,6 +246,7 @@ pub(super) async fn restore(
         Ok((what.ok_or_else(not_found)?, id))
     });
     let (what, id) = found.await?;
+    let _counted = launcher.files.counting.lock().await;
     let robot = what.robot.clone();
     if robot.is_some() {
         let used = launcher.files.used().unwrap_or(0);

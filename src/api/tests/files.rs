@@ -435,6 +435,36 @@ async fn what_was_deleted_comes_back_within_its_days() {
     assert_eq!(health["robot_files"]["largest"], Value::Null);
 }
 
+/// What was deleted is counted apart, with its files open: Windows moves no
+/// folder like that, so what comes right after a delete waits for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_is_undone_or_ended_right_after_it() {
+    let (h, dir) = files_harness(4);
+    let app = &h.app;
+    let own = dir.join("robots/ACME-1");
+    for folder in 0..20 {
+        let folder = own.join(folder.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in 0..20 {
+            std::fs::write(folder.join(file.to_string()), "a;b").unwrap();
+        }
+    }
+    let delete = || async {
+        let (_, said) = ask(app, "DELETE", "/v1/files?robot=ACME-1", "").await;
+        format!("/v1/files/deleted/{}", said["id"].as_str().unwrap())
+    };
+    for _ in 0..10 {
+        let at = delete().await;
+        let (status, why) = ask(app, "POST", &at, "").await;
+        assert_eq!(status, StatusCode::OK, "{why}");
+        assert!(own.join("19/19").exists());
+    }
+    let at = delete().await;
+    let (status, why) = ask(app, "DELETE", &at, "").await;
+    assert_eq!(status, StatusCode::OK, "{why}");
+    assert_eq!(std::fs::read_dir(dir.join("deleted")).unwrap().count(), 0);
+}
+
 /// With little disk left a delete frees it at once.
 #[tokio::test]
 async fn with_the_disk_low_a_delete_is_for_good() {
@@ -445,6 +475,10 @@ async fn with_the_disk_low_a_delete_is_for_good() {
     let (_, health) = ask(&h.app, "GET", "/health", "").await;
     assert_eq!(health["robot_files"]["largest"]["name"], "ACME-1");
     ask(&h.app, "DELETE", "/v1/files?robot=ACME-1", "").await;
+    // Counted by its own service: the one below is another.
+    while ask(&h.app, "GET", "/v1/files", "").await.1["deleted"][0]["bytes"].is_null() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 
     let mut settings = h.launcher.settings().clone();
     settings.min_free_disk = u64::MAX / 4;
