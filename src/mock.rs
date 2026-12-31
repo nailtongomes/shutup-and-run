@@ -1,4 +1,4 @@
-use crate::runtime::{Inspected, Progress, Runtime, RuntimeError, StartSpec};
+use crate::runtime::{AppSeen, AppSpec, Inspected, Progress, Runtime, RuntimeError, StartSpec};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use tokio::sync::Mutex;
@@ -34,6 +34,10 @@ struct Inner {
     screens: HashMap<String, std::net::SocketAddr>,
     containers: Vec<crate::runtime::Container>,
     untagged: Vec<String>,
+    /// Micro apps' containers, by id.
+    apps: HashMap<String, (AppSeen, AppSpec)>,
+    /// How the next app's container turns out.
+    next_app: AppSeen,
 }
 
 pub struct MockRuntime {
@@ -53,6 +57,11 @@ impl MockRuntime {
             pull_gate: tokio::sync::Notify::new(),
             inner: Mutex::new(Inner {
                 running: HashMap::new(),
+                apps: HashMap::new(),
+                next_app: AppSeen {
+                    running: true,
+                    ..AppSeen::default()
+                },
                 stopped: HashMap::new(),
                 logs: HashMap::new(),
                 image_of: HashMap::new(),
@@ -139,6 +148,23 @@ impl MockRuntime {
     pub async fn release_pull(&self) {
         self.inner.lock().await.held_pull = None;
         self.pull_gate.notify_one();
+    }
+
+    /// How the containers of micro apps made or started from now on turn out.
+    pub async fn next_app(&self, seen: AppSeen) {
+        self.inner.lock().await.next_app = seen;
+    }
+    pub async fn apps(&self) -> HashMap<String, (AppSeen, AppSpec)> {
+        self.inner.lock().await.apps.clone()
+    }
+    pub async fn set_app(&self, id: &str, seen: Option<AppSeen>) {
+        let mut inner = self.inner.lock().await;
+        match (seen, inner.apps.get_mut(id)) {
+            (Some(seen), Some(app)) => app.0 = seen,
+            _ => {
+                inner.apps.remove(id);
+            }
+        }
     }
 
     pub async fn pulls(&self) -> Vec<String> {
@@ -355,6 +381,11 @@ impl Runtime for MockRuntime {
         if inner.fail_kill {
             return Err(RuntimeError::new("kill failed"));
         }
+        if let Some((seen, _)) = inner.apps.get_mut(id) {
+            *seen = AppSeen::default();
+            inner.killed.push(id.to_string());
+            return Ok(());
+        }
         inner.running.remove(id);
         inner.stopped.insert(id.to_string(), 137);
         inner.killed.push(id.to_string());
@@ -377,7 +408,52 @@ impl Runtime for MockRuntime {
         }
         inner.running.remove(id);
         inner.stopped.remove(id);
+        inner.apps.remove(id);
         inner.removed.push(id.to_string());
+        Ok(())
+    }
+
+    async fn app_create(&self, id: &str, spec: &AppSpec) -> Result<(), RuntimeError> {
+        let mut inner = self.inner.lock().await;
+        if inner.fail_start {
+            return Err(RuntimeError::new("start failed"));
+        }
+        if inner.apps.contains_key(id) {
+            return Err(RuntimeError::new("name in use"));
+        }
+        let seen = inner.next_app.clone();
+        inner.apps.insert(id.to_string(), (seen, spec.clone()));
+        Ok(())
+    }
+
+    async fn app_see(&self, id: &str) -> Result<Option<AppSeen>, RuntimeError> {
+        Ok(self
+            .inner
+            .lock()
+            .await
+            .apps
+            .get(id)
+            .map(|app| app.0.clone()))
+    }
+
+    async fn app_start(&self, id: &str) -> Result<(), RuntimeError> {
+        let mut inner = self.inner.lock().await;
+        let next = inner.next_app.clone();
+        let app = inner.apps.get_mut(id);
+        let app = app.ok_or_else(|| RuntimeError::new("no such container"))?;
+        app.0 = next;
+        Ok(())
+    }
+
+    async fn app_rename(&self, id: &str, to: &str) -> Result<(), RuntimeError> {
+        let mut inner = self.inner.lock().await;
+        let app = inner.apps.remove(id);
+        let app = app.ok_or_else(|| RuntimeError::new("no such container"))?;
+        inner.apps.insert(to.to_string(), app);
+        Ok(())
+    }
+
+    async fn app_pause(&self, _id: &str, _pause: bool) -> Result<(), RuntimeError> {
         Ok(())
     }
 

@@ -1753,7 +1753,7 @@ impl Monitor {
     }
 
     /// The same for any method, with a body.
-    async fn call_json(
+    pub(crate) async fn call_json(
         &self,
         name: &str,
         method: reqwest::Method,
@@ -2246,7 +2246,7 @@ pub(crate) const ASSETS: [&str; 8] = [
 async fn page(State(monitor): State<Arc<Monitor>>) -> Html<String> {
     let lang = if pt() { "pt" } else { "en" };
     let web = if monitor.is_web() {
-        r#"<a id="web-link" href="/web"></a> <a id="beats-link" href="/beats"></a>"#
+        r#"<a id="web-link" href="/web"></a> <a id="beats-link" href="/beats"></a> <a id="apps-link" href="/apps"></a>"#
     } else {
         ""
     };
@@ -3571,7 +3571,7 @@ impl Monitor {
 
     /// The same for any path that answers with one file: at most `most`
     /// bytes, or what the server says the file has.
-    async fn take(&self, name: &str, path: &str, most: Option<u64>) -> Response {
+    pub(crate) async fn take(&self, name: &str, path: &str, most: Option<u64>) -> Response {
         let Some(server) = self.server(name) else {
             return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
         };

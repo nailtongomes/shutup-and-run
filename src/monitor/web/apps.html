@@ -1,0 +1,75 @@
+<header class="top">
+  <h1>ShuR <span class="muted">monitor</span></h1>
+  <nav><a href="/" data-t="back"></a> <a href="/guides#micro-apps" data-t="guide"></a> <span class="prefs" data-prefs></span> <span class="version">v{{VERSION}}</span></nav>
+</header>
+<main>
+<section class="card">
+  <div class="row"><h2 data-t="title"></h2> <button id="new" type="button" class="primary" data-t="new_app"></button></div>
+  <p class="small muted" data-t="lead"></p>
+  <p id="servers" class="small muted"></p>
+</section>
+<div id="apps"></div>
+<details class="card" id="address">
+  <summary><h2 data-t="address"></h2> <span id="address-now" class="mono small"></span></summary>
+  <p class="small muted" data-t="address_lead"></p>
+  <form id="host-form" class="row">
+    <input id="host" type="text" maxlength="253" placeholder="apps.example.com" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <button type="submit" class="primary" data-t="save"></button>
+  </form>
+  <p class="small muted" data-t="address_how"></p>
+  <pre id="caddy" class="mono small wrap"></pre>
+</details>
+</main>
+<dialog id="app-dialog">
+  <form id="app-form">
+    <h2 id="app-title"></h2>
+    <div id="app-flash" class="flash bad" hidden></div>
+    <label class="only-new"><span data-t="f_server"></span> <select name="server"></select></label>
+    <label class="only-new"><span data-t="f_name"></span> <input name="name" maxlength="32" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="pdf"></label>
+    <p class="small muted only-new" id="f-link"></p>
+    <label><span data-t="f_image"></span> <input name="image" maxlength="300" required autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="ghcr.io/acme/pdf:1.0"></label>
+    <fieldset id="f-access" class="only-new choices">
+      <legend class="small muted" data-t="f_access"></legend>
+      <label class="choice"><input type="radio" name="access" value="login" checked> <span data-t="access_login"></span></label>
+      <label class="choice"><input type="radio" name="access" value="open"> <span data-t="access_open"></span></label>
+      <div class="cols" data-login>
+        <label><span data-t="f_user"></span> <input name="user" maxlength="64" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+        <label><span data-t="f_password"></span> <input name="password" type="password" maxlength="128" autocomplete="new-password"></label>
+      </div>
+    </fieldset>
+    <label><span data-t="f_env"></span> <textarea name="env" rows="3" class="mono wide" spellcheck="false" autocapitalize="off" placeholder="API_URL=https://example.com"></textarea></label>
+    <div id="f-env-now"></div>
+    <details>
+      <summary data-t="more"></summary>
+      <div class="cols">
+        <label><span data-t="f_port"></span> <input name="port" type="number" min="1" max="65535"></label>
+        <label><span data-t="f_cpu"></span> <input name="cpu" type="number" min="0.1" step="0.1"></label>
+        <label><span data-t="f_memory"></span> <input name="memory" type="number" min="32"></label>
+        <label><span data-t="f_data"></span> <input name="data_max" type="number" min="16"></label>
+        <label><span data-t="f_upload"></span> <input name="upload_max" type="number" min="1"></label>
+      </div>
+      <label><span data-t="f_command"></span> <textarea name="command" rows="2" class="mono wide" spellcheck="false" autocapitalize="off"></textarea></label>
+    </details>
+    <div class="actions"><button type="button" data-close data-t="cancel"></button> <button type="submit" class="primary" id="app-ok"></button></div>
+  </form>
+</dialog>
+<dialog id="access-dialog">
+  <form id="access-form">
+    <h2 id="access-title"></h2>
+    <div id="access-flash" class="flash bad" hidden></div>
+    <fieldset class="choices">
+      <label class="choice"><input type="radio" name="access" value="login"> <span data-t="access_login"></span></label>
+      <label class="choice"><input type="radio" name="access" value="open"> <span data-t="access_open"></span></label>
+      <div class="cols" data-login>
+        <label><span data-t="f_user"></span> <input name="user" maxlength="64" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+        <label><span id="access-password"></span> <input name="password" type="password" maxlength="128" autocomplete="new-password"></label>
+      </div>
+    </fieldset>
+    <div class="actions"><button type="button" data-close data-t="cancel"></button> <button type="submit" class="primary" data-t="save"></button></div>
+  </form>
+</dialog>
+<dialog id="log-dialog" class="wide">
+  <h2 id="log-title"></h2>
+  <pre id="log-text" class="log"></pre>
+  <div class="actions"><button type="button" id="log-again" data-t="refresh"></button> <button type="button" data-close data-t="close"></button></div>
+</dialog>

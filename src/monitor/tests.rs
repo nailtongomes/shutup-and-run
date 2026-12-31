@@ -3055,7 +3055,7 @@ fn every_page_of_the_monitor_has_the_same_name_in_its_header() {
 fn every_text_a_page_names_is_in_i18n_json_in_both_languages() {
     let all: Value = serde_json::from_str(include_str!("ui/i18n.json")).unwrap();
     same_shape("", &all["en"], &all["pt"]);
-    let pages: [(&str, &[&str]); 8] = [
+    let pages: [(&str, &[&str]); 9] = [
         ("common", &[include_str!("ui/core.js")]),
         (
             "monitor",
@@ -3080,6 +3080,10 @@ fn every_text_a_page_names_is_in_i18n_json_in_both_languages() {
         (
             "beats",
             &[include_str!("web/beats.js"), include_str!("web/beats.html")],
+        ),
+        (
+            "apps",
+            &[include_str!("web/apps.js"), include_str!("web/apps.html")],
         ),
         (
             "desktop",

@@ -3,13 +3,15 @@ use crate::registry::{
     auth_from_docker_config, auth_from_helper_output, default_docker_config_path, pull_reference,
     valid_helper_name, AuthSource, RegistryAuth,
 };
-use crate::runtime::{Container, Inspected, Progress, Runtime, RuntimeError, StartSpec};
-use crate::{DEADLINE_KEY, LABEL_KEY, LABEL_VALUE, NAME_PREFIX};
+use crate::runtime::{
+    AppSeen, AppSpec, Container, Inspected, Progress, Runtime, RuntimeError, StartSpec,
+};
+use crate::{APP_LABEL, DEADLINE_KEY, LABEL_KEY, LABEL_VALUE, NAME_PREFIX};
 use async_trait::async_trait;
 use bollard::auth::DockerCredentials;
 use bollard::models::{
     ContainerCreateBody, ContainerState, ContainerStateStatusEnum, ContainerSummary, EventMessage,
-    HostConfig, HostConfigLogConfig,
+    HostConfig, HostConfigLogConfig, NetworkCreateRequest, RestartPolicy, RestartPolicyNameEnum,
 };
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, CreateImageOptionsBuilder, EventsOptionsBuilder,
@@ -23,6 +25,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The micro apps' network (`src/apps.rs`).
+const APP_NETWORK: &str = "shutup-and-run-apps";
+/// Docker's option: may the containers of a bridge reach each other.
+const ICC: &str = "com.docker.network.bridge.enable_icc";
 
 pub struct BollardRuntime {
     docker: Docker,
@@ -73,6 +80,47 @@ impl BollardRuntime {
             }
         }
         Ok(())
+    }
+
+    /// The apps' own network, made the first time: a bridge where no container
+    /// answers another, and apart from the default one, where the jobs are.
+    async fn app_network(&self) -> Result<(), RuntimeError> {
+        let there = self
+            .docker
+            .inspect_network(
+                APP_NETWORK,
+                None::<bollard::query_parameters::InspectNetworkOptions>,
+            )
+            .await;
+        let apart = |options: &Option<HashMap<String, String>>| {
+            let icc = options.as_ref().and_then(|all| all.get(ICC));
+            icc.is_some_and(|value| value == "false")
+        };
+        match there {
+            Ok(network) if apart(&network.options) => return Ok(()),
+            // Made by hand with that name: not one to put an app on.
+            Ok(_) => {
+                return Err(RuntimeError::new(format!(
+                    "the network {APP_NETWORK} lets its containers reach each other: remove it"
+                )))
+            }
+            Err(err) if is_status(&err, 404) => {}
+            Err(err) => return Err(docker_err(err)),
+        }
+        let made = self
+            .docker
+            .create_network(NetworkCreateRequest {
+                name: APP_NETWORK.to_string(),
+                driver: Some("bridge".to_string()),
+                options: Some(HashMap::from([(ICC.to_string(), "false".to_string())])),
+                ..Default::default()
+            })
+            .await;
+        match made {
+            Ok(_) => Ok(()),
+            Err(err) if is_status(&err, 409) => Ok(()),
+            Err(err) => Err(docker_err(err)),
+        }
     }
 
     async fn image_present(&self, image: &str) -> bool {
@@ -260,6 +308,111 @@ impl Runtime for BollardRuntime {
         }
     }
 
+    async fn app_create(&self, id: &str, spec: &AppSpec) -> Result<(), RuntimeError> {
+        self.app_network().await?;
+        let host = HostConfig {
+            auto_remove: Some(false),
+            nano_cpus: Some(spec.nano_cpus),
+            memory: Some(spec.memory_bytes),
+            memory_swap: Some(spec.memory_bytes),
+            binds: Some(vec![format!("{}:/data", spec.data.display())]),
+            log_config: Some(log_config()),
+            pids_limit: Some(PIDS_LIMIT),
+            init: Some(true),
+            network_mode: Some(APP_NETWORK.to_string()),
+            // One a person stopped stays stopped through a reboot.
+            restart_policy: Some(RestartPolicy {
+                name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
+                maximum_retry_count: None,
+            }),
+            security_opt: Some(vec!["no-new-privileges:true".to_string()]),
+            ..Default::default()
+        };
+        let body = ContainerCreateBody {
+            image: Some(spec.image.clone()),
+            env: Some(spec.env.clone()),
+            cmd: spec.command.clone(),
+            labels: Some(HashMap::from([(APP_LABEL.to_string(), spec.name.clone())])),
+            host_config: Some(host),
+            ..Default::default()
+        };
+        let options = CreateContainerOptionsBuilder::new()
+            .name(&container_ref(id))
+            .build();
+        self.docker
+            .create_container(Some(options), body)
+            .await
+            .map_err(docker_err)?;
+        // One that does not start stays, for whoever asked to remove.
+        self.app_start(id).await
+    }
+
+    async fn app_see(&self, id: &str) -> Result<Option<AppSeen>, RuntimeError> {
+        let info = match self
+            .docker
+            .inspect_container(&container_ref(id), None::<InspectContainerOptions>)
+            .await
+        {
+            Ok(info) => info,
+            Err(err) if is_status(&err, 404) => return Ok(None),
+            Err(err) => return Err(docker_err(err)),
+        };
+        let labels = info.config.and_then(|c| c.labels).unwrap_or_default();
+        if !labels.contains_key(APP_LABEL) {
+            return Err(RuntimeError::new(format!(
+                "{} is a container that is not a micro app of this server",
+                container_ref(id)
+            )));
+        }
+        let state = info.state.unwrap_or_default();
+        let running = state.running == Some(true) && state.restarting != Some(true);
+        let networks = info.network_settings.and_then(|n| n.networks);
+        let address = networks
+            .and_then(|networks| networks.get(APP_NETWORK)?.ip_address.clone())
+            .and_then(|ip| ip.parse().ok());
+        Ok(Some(AppSeen {
+            running,
+            restarting: state.restarting == Some(true),
+            exit_code: state.exit_code.unwrap_or(0),
+            oom: state.oom_killed == Some(true),
+            restarts: info.restart_count.unwrap_or(0),
+            address: address.filter(|_| running),
+        }))
+    }
+
+    async fn app_start(&self, id: &str) -> Result<(), RuntimeError> {
+        self.docker
+            .start_container(&container_ref(id), None::<StartContainerOptions>)
+            .await
+            .map_err(docker_err)
+    }
+
+    async fn app_rename(&self, id: &str, to: &str) -> Result<(), RuntimeError> {
+        let options = bollard::query_parameters::RenameContainerOptionsBuilder::new()
+            .name(&container_ref(to))
+            .build();
+        self.docker
+            .rename_container(&container_ref(id), options)
+            .await
+            .map_err(docker_err)
+    }
+
+    async fn app_pause(&self, id: &str, pause: bool) -> Result<(), RuntimeError> {
+        let id = container_ref(id);
+        let done = match pause {
+            true => self.docker.pause_container(&id).await,
+            false => self.docker.unpause_container(&id).await,
+        };
+        done.map_err(docker_err)
+    }
+
+    async fn image_port(&self, image: &str) -> Option<u16> {
+        let info = self.docker.inspect_image(image).await.ok()?;
+        let ports = info.config?.exposed_ports?;
+        let ports = serde_json::to_value(ports).ok()?;
+        crate::apps::only_port(&ports)
+    }
+
     async fn containers(&self) -> Result<Vec<Container>, RuntimeError> {
         // shortcut: at most 200 listed and inspected, enough for a server of
         // jobs; a host with more containers than that is said by count.
@@ -297,6 +450,7 @@ impl Runtime for BollardRuntime {
                 published,
                 ..Container::default()
             };
+            container.app = c.labels.as_ref().is_some_and(|l| l.contains_key(APP_LABEL));
             if !ours {
                 if let Ok(info) = self
                     .docker

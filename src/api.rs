@@ -73,6 +73,7 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
         .merge(crate::robotfiles::api_routes())
         .merge(crate::restart::api_routes())
         .merge(crate::permits::api_routes())
+        .merge(crate::apps::api_routes())
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(launcher.clone(), require_auth))
         .layer(axum::middleware::from_fn(
@@ -197,6 +198,8 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                 );
                 // 1.1.0: what its robots keep, and the most they may.
                 body["robot_files"] = launcher.files_health();
+                // 1.5.0: its micro apps, whose slots are out of `slots_total`.
+                body["apps"] = launcher.apps_health();
                 // 0.4.1: what keeps it from coming back, or staying, by itself.
                 if launcher.settings().scripts {
                     body["windows_attention"] = json!(crate::ready::read().codes());
@@ -457,7 +460,7 @@ async fn create_repeat(launcher: &Arc<Launcher>, mut value: Value, plan: Value) 
 /// it: never its env, command or callback.
 async fn list_repeats(State(launcher): State<Arc<Launcher>>) -> Response {
     let store = launcher.store();
-    let limit = launcher.effective().max_slots;
+    let limit = launcher.job_slots();
     match store.repeats() {
         Ok(rows) => {
             let now = launcher.now();

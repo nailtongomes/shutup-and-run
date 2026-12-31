@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 const FILE: &str = "web-alerts.json";
 /// A server that did not answer for this long is down, not a bad moment.
 const DOWN_SECS: i64 = 180;
+/// A micro app that is not well for this long: one that has just started
+/// again is not news (1.5.0).
+const APP_SECS: i64 = 120;
 /// A pause with no end that lasts this long was forgotten.
 const PAUSED_SECS: i64 = 86_400;
 /// After an address that did not take one, the next try.
@@ -115,6 +118,11 @@ fn rows(state: &Value, server: &str) -> Vec<Value> {
     rows.unwrap_or_default()
 }
 
+fn apps_of(server: &Value) -> impl Iterator<Item = &Value> {
+    let list = server["health"]["apps"]["list"].as_array();
+    list.into_iter().flatten()
+}
+
 /// What is wrong in the last readings, by a key that stays while it lasts,
 /// and the keys no reading speaks of now, which stay as they were.
 fn problems(
@@ -210,6 +218,42 @@ fn problems(
                     "draining",
                     since,
                 );
+            }
+        }
+        for app in apps_of(s) {
+            let Some(of) = app["name"].as_str() else {
+                continue;
+            };
+            let key = format!("app {name} {of}");
+            let filling = format!("app-data {name} {of}");
+            let since = app["since"].as_i64().unwrap_or(now);
+            match app["state"].as_str().unwrap_or_default() {
+                // It is being changed now: as it was, until that ends.
+                "changing" => unknown.extend([key, filling]),
+                "full" => add(
+                    key,
+                    "app_full",
+                    name,
+                    Some(of),
+                    crate::apps::DATA_FULL,
+                    since,
+                ),
+                "restarting" | "down" | "silent" if now - since >= APP_SECS => {
+                    add(
+                        key,
+                        "app_down",
+                        name,
+                        Some(of),
+                        crate::apps::NOT_RUNNING,
+                        since,
+                    );
+                }
+                "off" => {}
+                _ if app["nearly_full"] == true => {
+                    let code = crate::apps::DATA_FULL;
+                    add(filling, "app_nearly_full", name, Some(of), code, now);
+                }
+                _ => {}
             }
         }
         if s["repeats_failed"] == true {
@@ -362,6 +406,20 @@ fn message(event: &str, t: &Told, now: i64, pt: bool) -> Value {
         }
         (_, "disk_low", true) => format!("{who} precisa de você: pouco espaço em disco"),
         (_, "disk_low", _) => format!("{who} needs you: it is running out of disk space"),
+        (_, "app_down", true) => format!("O micro app {who} não está respondendo há {long}"),
+        (_, "app_down", _) => format!("The micro app {who} has not answered for {long}"),
+        (_, "app_full", true) => {
+            format!("O micro app {who} parou: a pasta de dados passou do limite")
+        }
+        (_, "app_full", _) => {
+            format!("The micro app {who} stopped: its data went past the limit")
+        }
+        (_, "app_nearly_full", true) => {
+            format!("O micro app {who} está perto do limite de dados; no limite, ele para")
+        }
+        (_, "app_nearly_full", _) => {
+            format!("The micro app {who} is near its data limit; at it, it stops")
+        }
         (_, "paused", true) => format!("{who} está pausado há {long} e recusa tarefas novas"),
         (_, "paused", _) => format!("{who} has been paused for {long} and refuses new jobs"),
         (_, "repeat_failing", true) => format!("{who} está falhando seguido"),
@@ -404,9 +462,19 @@ impl Web {
             let mut ids = rows(&state, &t.server).into_iter();
             ids.any(|r| r["id"].as_str().is_some_and(|id| key.ends_with(id)))
         };
+        // An app a person stopped or removed is not "back" either.
+        let app_on = |t: &Told| {
+            let mut servers = state["servers"].as_array().into_iter().flatten();
+            let of_it = servers.find(|s| s["name"] == *t.server);
+            let mut apps = of_it.into_iter().flat_map(apps_of);
+            apps.any(|a| a["name"].as_str() == t.task.as_deref() && a["state"] != "off")
+        };
         kept.told.retain(|key, t| {
             let known = unknown.contains(key) || found.contains_key(key);
-            let there = t.task.is_none() || known || repeats(t, key);
+            let there = t.task.is_none()
+                || known
+                || repeats(t, key)
+                || (t.kind.starts_with("app_") && app_on(t));
             names.contains(&t.server) && there && t.over.is_none_or(|at| now - at < OVER_SECS)
         });
         for (key, t) in kept.told.iter_mut() {

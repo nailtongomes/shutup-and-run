@@ -361,6 +361,8 @@ pub struct Launcher {
     worker: worker::Worker,
     /// What the robots' folders take, as measured last (1.1.0).
     pub(crate) files: Arc<crate::robotfiles::Book>,
+    /// The micro apps of a Linux server (1.5.0).
+    pub(crate) apps: crate::apps::Apps,
     settings: Settings,
     /// `effective()`.
     effective: std::sync::RwLock<Arc<Settings>>,
@@ -536,6 +538,7 @@ impl Launcher {
         let launcher = Self {
             worker: worker::Worker::load(&store, settings.server, started_at),
             files: Arc::default(),
+            apps: crate::apps::Apps::load(&store, settings.server && !settings.scripts),
             safety_store: machine.unwrap_or_else(|| store.clone()),
             latch: std::sync::Mutex::new(crate::safety::Latch::new()),
             safety_seen: std::sync::Mutex::new(None),
@@ -607,6 +610,12 @@ impl Launcher {
             *self.effective.write().expect("effective") = Arc::new(settings);
         }
         Ok(())
+    }
+
+    /// The slots a job may take: all of them less one for each micro app that
+    /// is on (1.5.0).
+    pub fn job_slots(&self) -> usize {
+        self.effective().max_slots.saturating_sub(self.apps.on())
     }
 
     /// The machine's memory. None when it does not say.
@@ -777,7 +786,7 @@ impl Launcher {
         if self.upgrading() {
             return Ok(UpgradeHold::Already);
         }
-        let busy = self.used_slots().await? + self.preparing();
+        let busy = self.used_slots().await? + self.preparing() + self.apps.changing();
         if busy > 0 {
             return Ok(UpgradeHold::Busy(busy));
         }
@@ -888,6 +897,11 @@ impl Launcher {
         if edit.max_slots > ceiling {
             return Err(Refused::Ceiling);
         }
+        // The slots of its micro apps, and one for the jobs.
+        let apps = self.apps.on();
+        if apps > 0 && edit.max_slots <= apps {
+            return Err(Refused::Apps);
+        }
         let now = Values::of(&self.effective());
         // Only what changes is checked: a value the config set below the
         // least, sent as it is, stays.
@@ -935,7 +949,7 @@ impl Launcher {
 
     pub async fn slots(&self) -> Result<Slots, LaunchError> {
         let used = self.used_slots().await?;
-        let total = self.effective().max_slots;
+        let total = self.job_slots();
         let draining = self.draining()?;
         let waiting = self.repeats_waiting()?;
         Ok(Slots {
@@ -948,7 +962,7 @@ impl Launcher {
     }
 
     /// What the machine says about itself now. A handful of small reads.
-    fn read_machine(&self) -> crate::safety::Readings {
+    pub(crate) fn read_machine(&self) -> crate::safety::Readings {
         if let Some(given) = *self.readings.lock().expect("readings") {
             return given;
         }
@@ -1064,7 +1078,7 @@ impl Launcher {
             return Ok(None);
         };
         let quota = total.saturating_sub(self.effective().min_free_memory);
-        let committed = self.store.committed_memory().map_err(store_err)?;
+        let committed = self.store.committed_memory().map_err(store_err)? + self.apps.memory();
         let needed = job.max(0) as u64;
         Ok(
             (committed.saturating_add(needed) > quota).then_some(Committed {
@@ -1963,7 +1977,7 @@ impl Launcher {
             (of_cron, crate::repeat::MAX_SCHEDULED)
         } else {
             let all = self.store.repeat_count().map_err(store_err)?;
-            (all - of_cron, self.effective().max_slots)
+            (all - of_cron, self.job_slots())
         };
         if have >= limit {
             return Err(LaunchError::RepeatsFull { limit, scheduled });
@@ -2033,7 +2047,7 @@ impl Launcher {
         {
             return Err(LaunchError::ImageNotPresent(spec.image));
         }
-        let capacity = self.effective().max_slots;
+        let capacity = self.job_slots();
         // The two ways of working never mix: in managed mode nothing from
         // outside is admitted, and outside it no managed container starts.
         match (self.managed_mode()?, managed.is_some()) {
@@ -2503,7 +2517,7 @@ impl Launcher {
     }
 
     /// Running containers plus jobs accepted and not started yet.
-    async fn used_slots(&self) -> Result<usize, LaunchError> {
+    pub(crate) async fn used_slots(&self) -> Result<usize, LaunchError> {
         // The jobs starting first, then Docker's list. A job leaves
         // `starting` only once its container runs, so one that finished
         // starting in between is in the list; one in both counts once.
@@ -3011,6 +3025,10 @@ pub fn spawn_maintenance(launcher: Arc<Launcher>) {
         let launcher = launcher.clone();
         crate::alive::keep("cleanup", move || tidy(launcher.clone()));
     }
+    if launcher.apps.here() {
+        let launcher = launcher.clone();
+        crate::alive::keep("apps", move || crate::apps::watch(launcher.clone()));
+    }
     crate::alive::keep("maintenance", move || {
         maintain(launcher.clone(), reaper, purge, prune)
     });
@@ -3248,7 +3266,9 @@ pub(crate) fn validate_env(env: HashMap<String, String>) -> Result<Vec<String>, 
     Ok(out)
 }
 
-fn validate_command(command: Option<Vec<String>>) -> Result<Option<Vec<String>>, LaunchError> {
+pub(crate) fn validate_command(
+    command: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, LaunchError> {
     let Some(command) = command else {
         return Ok(None);
     };

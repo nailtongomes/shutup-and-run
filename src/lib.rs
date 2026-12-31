@@ -6,6 +6,7 @@ pub mod allowlist;
 pub mod analysis;
 pub mod android;
 pub mod api;
+pub mod apps;
 pub mod auth;
 pub mod beats;
 pub mod bollard_rt;
@@ -72,6 +73,10 @@ mod contract;
 #[cfg(test)]
 pub mod mock;
 
+/// On a micro app's container (`src/apps.rs`), whose value is its name. It is
+/// never one of the jobs' label: nothing that times, counts or removes jobs
+/// sees an app.
+pub const APP_LABEL: &str = "shutup-and-run-app";
 pub const LABEL_KEY: &str = "shutup-and-run";
 pub const LABEL_VALUE: &str = "1";
 pub const DEADLINE_KEY: &str = "shutup-and-run.deadline";

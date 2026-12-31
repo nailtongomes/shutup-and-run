@@ -615,6 +615,10 @@ impl Store {
                 image TEXT PRIMARY KEY,
                 last_used INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS apps (
+                name TEXT PRIMARY KEY,
+                app TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS robot_files (
                 name TEXT PRIMARY KEY,
                 last_used INTEGER NOT NULL
@@ -1481,6 +1485,39 @@ impl Store {
             .map_err(sql)?;
         let rows = stmt.query_map([since], |row| row.get(0)).map_err(sql)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// The micro apps, each as `apps::App` in JSON.
+    pub(crate) fn apps(&self) -> Result<Vec<String>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut stmt = conn
+            .prepare("SELECT app FROM apps ORDER BY name")
+            .map_err(sql)?;
+        let rows = stmt.query_map([], |row| row.get(0)).map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    pub(crate) fn save_app(&self, name: &str, app: &str) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute(
+            "INSERT INTO apps (name, app) VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET app = excluded.app",
+            params![name, app],
+        )
+        .map(|_| ())
+        .map_err(sql)
+    }
+
+    pub(crate) fn delete_app(&self, name: &str) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute("DELETE FROM apps WHERE name = ?1", [name])
+            .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// An image a micro app was made of: the cleanup counts from here.
+    pub(crate) fn used_image(&self, image: &str, at: i64) -> Result<(), StoreError> {
+        note_image(&self.conn.lock().expect("sqlite"), image, at)
     }
 
     pub(crate) fn worker_meta(&self, key: &str, value: &str) -> Result<(), StoreError> {

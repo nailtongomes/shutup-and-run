@@ -163,7 +163,7 @@ impl History {
 }
 
 impl Launcher {
-    pub(super) async fn remember_pull(&self, image: &str) {
+    pub(crate) async fn remember_pull(&self, image: &str) {
         if !self.settings.server {
             return;
         }
@@ -237,7 +237,10 @@ impl Launcher {
             return Ok(());
         }
         let mut protected = HashSet::new();
-        for name in self.store.repeat_images().map_err(store_err)? {
+        let mut kept = self.store.repeat_images().map_err(store_err)?;
+        // An app that is off has no container to say its image is used.
+        kept.extend(self.apps.images().into_iter().map(|(_, image)| image));
+        for name in kept {
             if let Some(id) = self
                 .runtime
                 .local_image_id(&name)
@@ -787,7 +790,7 @@ impl Launcher {
         let now = self.now();
         let machine = self.read_machine().inner;
         let settings = self.effective();
-        let slots = settings.max_slots;
+        let slots = self.job_slots();
         let (Ok(committed), Some(mem), Some(disk), Some(load), Some(cpus)) = (
             self.store.committed_memory(),
             machine.memory_available,

@@ -102,6 +102,14 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     "$PREFIX/$NAME" internet off >/dev/null 2>&1 || true
   fi
   systemctl disable --now "$NAME" "$NAME-relay" >/dev/null 2>&1 || true
+  # The micro apps (1.5.0) have no one to look after them any more; their
+  # folders stay where they are.
+  apps="$(docker ps -aq --filter label=shutup-and-run-app 2>/dev/null || true)"
+  if [[ -n "$apps" ]]; then
+    echo "$apps" | xargs docker rm -f >/dev/null
+    docker network rm shutup-and-run-apps >/dev/null 2>&1 || true
+    echo "removed the micro apps' containers. kept their folders (robot_files_dir, /srv/shur-storage/apps when not set)"
+  fi
   # The short name goes only when it is ours.
   if [[ "$(readlink "$PREFIX/$ALIAS" 2>/dev/null || true)" == "$PREFIX/$NAME" ]]; then
     rm -f "$PREFIX/$ALIAS"
@@ -596,7 +604,7 @@ else
   echo "suggested max_slots=${slots} (${cpus} CPUs, ${mem_gb} GiB RAM; about 1 CPU and 2 GiB per slot)"
 fi
 # The count is of the whole machine: what else runs on it is not taken out.
-others=$(($(docker ps -q 2>/dev/null | wc -l) - $(docker ps -q --filter label=shutup-and-run=1 2>/dev/null | wc -l)))
+others=$(($(docker ps -q 2>/dev/null | wc -l) - $(docker ps -q --filter label=shutup-and-run=1 2>/dev/null | wc -l) - $(docker ps -q --filter label=shutup-and-run-app 2>/dev/null | wc -l)))
 if [[ "$others" -gt 0 ]]; then
   echo "note: ${others} other containers run here, and max_slots counts the whole machine. Leave them room: SHUTUP_AND_RUN_MAX_SLOTS, or later \`config set max_slots N --apply\` and \`config set min_free_memory 4g --apply\` (docs/SERVER.md, \"On a machine with other services\")."
 fi

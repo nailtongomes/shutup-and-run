@@ -788,7 +788,14 @@ function detail(s) {
   ${s.detail ? `<p class="small muted">${esc(s.detail)}</p>` : ""}
   ${s.hint ? `<p class="small muted">${esc(s.hint)}</p>` : ""}
   ${filesNear(h?.robot_files) ? `<p class="small warn">${esc(fmt(T.files_near, bytes(h.robot_files.used_bytes), bytes(h.robot_files.limit_bytes)))} <button type="button" class="small" data-files="${id}">${esc(T.files_open)}</button></p>` : ""}
+  ${appsLine(h?.apps)}
   ${h ? machineReadings(s, status) : ""}`;
+}
+/** The micro apps in this server's slots (1.5.0), those not well by name. */
+function appsLine(apps) {
+  if (!apps?.total) return "";
+  const ill = (apps.list || []).filter((a) => ["restarting", "down", "silent", "full"].includes(a.state)).map((a) => a.name);
+  return `<p class="small${ill.length ? " bad" : " muted"}">${esc(fmt(T.apps_line, apps.on))}${ill.length ? ` · ${esc(fmt(T.apps_trouble, ill.join(", ")))}` : ""}${state.web ? ` · <a href="/apps">${esc(T.apps_link)}</a>` : ""}</p>`;
 }
 
 // The two panels of the server's card, opened from its actions: one at a
@@ -2610,7 +2617,7 @@ function paintPermits(now) {
 async function setPermits(server, change) {
   const r = await call("/api/permissions/set", { name: server, ...change });
   if (r.ok && r.data.ok) { if (permits?.server === server) paintPermits(r.data.answer); return null; }
-  return { code: r.data?.answer?.code, repeats: r.data?.answer?.repeats || [], text: refusal(r.data, r.status) };
+  return { code: r.data?.answer?.code, repeats: r.data?.answer?.repeats || [], apps: r.data?.answer?.apps || [], text: refusal(r.data, r.status) };
 }
 $("permits-add").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2637,7 +2644,7 @@ $("permits-list").addEventListener("click", async (event) => {
   if (no?.code === "PERMISSION_IN_USE") {
     const rows = state.servers.find((s) => s.name === at.server)?.repeats?.repeats || [];
     const named = no.repeats.map((x) => rows.find((r) => r.id === x.id)?.label || x.job_key || x.image);
-    if (!(await ask({ text: fmt(T.confirm_permits_used, entry), details: named.join("\n"), ok: T.permits_out_anyway, danger: true }))) return;
+    if (!(await ask({ text: fmt(T.confirm_permits_used, entry), details: [...named, ...no.apps.map((a) => `${T.apps_link}: ${a.name}`)].join("\n"), ok: T.permits_out_anyway, danger: true }))) return;
     no = await setPermits(at.server, { remove: [entry], force: true });
   }
   if (permits === at) note("permits-msg", no ? no.text : fmt(T.permits_out, entry), no ? "bad" : "ok");
@@ -3419,6 +3426,7 @@ $("docs-link").textContent = T.docs;
 $("docs-link").href = "/docs?lang=" + LANG;
 if ($("web-link")) $("web-link").textContent = T.web_link;
 if ($("beats-link")) $("beats-link").textContent = T.beats_link;
+if ($("apps-link")) $("apps-link").textContent = T.apps_link;
 $("secrets-link").textContent = T.secrets_link;
 // ---- relays of internet sharing: their PCs, a new PC, the env for containers
 
@@ -4510,7 +4518,7 @@ async function runServerAdmin(action, edit) {
         if (!saved) { wrong(T.admin_unknown); return; }
       }
       if (saved) await capacityAgain(T.capacity_saved);
-      else wrong(status === 409 ? T.admin_conflict : code === "CAPACITY_BELOW_REPEAT" ? T.capacity_below_repeat
+      else wrong(status === 409 ? T.admin_conflict : code === "CAPACITY_BELOW_REPEAT" ? T.capacity_below_repeat : code === "CAPACITY_BELOW_APPS" ? T.capacity_below_apps
         : code === "CAPACITY_MEMORY_INVALID" ? fmt(T.capacity_bad_memory, bytes(c.least_job_memory_bytes), bytes(c.least_free_memory_bytes), bytes(c.memory_total_bytes)) : T.admin_unavailable);
       refresh();
       return;

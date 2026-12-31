@@ -501,7 +501,7 @@
         #attention-link, #attention button, #fleet-work button, #fleet-failures button, .menu > summary, dialog.ask button) { min-height: 44px; }
       & #servers.list .server-select { min-height: 32px; }
       & :is(button, select, input:not([type=checkbox], [type=radio]), summary) { min-height: 32px; }
-      & :is(#secrets-link, #guides-link, #web-link, #beats-link, #relays-docs, #automations-card .row > a) { display: inline-flex; align-items: center; min-height: 32px; }
+      & :is(#secrets-link, #guides-link, #web-link, #beats-link, #apps-link, #relays-docs, #automations-card .row > a) { display: inline-flex; align-items: center; min-height: 32px; }
       & #push-card summary { align-items: center; }
       & :is(#push-card .push-advanced, #active-work .work-debug) { display: none; }
       & .work-list > li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
