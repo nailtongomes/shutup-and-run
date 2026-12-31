@@ -304,6 +304,27 @@ impl Web {
             answer.headers_mut().insert(header::RETRY_AFTER, 15.into());
             answer
         };
+        let too_large = || {
+            plain(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "This file is larger than the app takes.",
+                "Este arquivo é maior do que o app aceita.",
+            )
+        };
+        // The server refuses it too, but it closes on what is still being
+        // sent, and its answer may be lost with the connection.
+        let length = request.headers().get(header::CONTENT_LENGTH);
+        let length = length.and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+        if let Some(length) = length.filter(|length| *length > crate::apps::LEAST_UPLOAD) {
+            let path = format!("/v1/apps/{name}");
+            let app = self.monitor.get_json(&way.server, &path).await;
+            let most = app
+                .ok()
+                .and_then(|(_, app)| app["upload_max_bytes"].as_u64());
+            if most.is_some_and(|most| length > most) {
+                return too_large();
+            }
+        }
         // shortcut: one connection a request, upgrade when an app has more
         // than a few people at a time.
         let Some((stream, address, token)) = self.monitor.way_to(&way.server).await else {
@@ -340,11 +361,7 @@ impl Web {
         if answer.headers_mut().remove(proxy::FROM_APP).is_none() {
             // What a server of ours says of itself is not for a visitor.
             return match answer.status() {
-                StatusCode::PAYLOAD_TOO_LARGE => plain(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "This file is larger than the app takes.",
-                    "Este arquivo é maior do que o app aceita.",
-                ),
+                StatusCode::PAYLOAD_TOO_LARGE => too_large(),
                 _ => away(),
             };
         }

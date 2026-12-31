@@ -289,11 +289,19 @@ async fn an_open_app_answers_under_its_path_and_nothing_else_does() {
     assert_eq!(p.get("/pdf/a..b/...").await.0, StatusCode::OK);
 
     // More than it takes: said before it is sent.
-    let big = Body::from(vec![0u8; (1 << 20) + 1]);
+    // One on its way when the server answers and closes loses the answer
+    // on Windows.
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let was = sent.clone();
+    let big = Body::from_stream(futures_util::stream::once(async move {
+        was.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok::<_, std::io::Error>(vec![0u8; (1 << 20) + 1])
+    }));
     let (status, _, _) = p
         .visit("POST", "/pdf/up", &[("content-length", "1048577")], big)
         .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
 
     // Stopped, it says so and tells nothing of the server.
     let act = json!({"server": "vm-1", "name": "pdf", "act": "stop"});

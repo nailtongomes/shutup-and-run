@@ -78,6 +78,8 @@ const LEAST_MEMORY: u64 = 32 * MIB;
 const DEFAULT_CPU: f64 = 1.0;
 const DEFAULT_DATA: u64 = 512 * MIB;
 const DEFAULT_UPLOAD: u64 = 100 * MIB;
+/// The least an app may be set to take.
+pub(crate) const LEAST_UPLOAD: u64 = MIB;
 /// When neither the person nor the image says one.
 const DEFAULT_PORT: u16 = 8000;
 /// How long a new version has to answer on its port.
@@ -422,7 +424,7 @@ impl Form {
             spec.data_max_bytes = bytes("data_max", most, 16 * MIB, 1024 * GIB)?;
         }
         if let Some(most) = &self.upload_max {
-            spec.upload_max_bytes = bytes("upload_max", most, MIB, 10 * GIB)?;
+            spec.upload_max_bytes = bytes("upload_max", most, LEAST_UPLOAD, 10 * GIB)?;
         }
         Ok(())
     }
