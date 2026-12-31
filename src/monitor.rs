@@ -2019,6 +2019,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/outputs", post(outputs))
         .route("/api/outputs/file", post(output_file))
         .route("/api/files", post(robot_files::summary))
+        .route("/api/files/settings", post(robot_files::settings))
+        .route("/api/files/set", post(robot_files::set))
         .route("/api/files/list", post(robot_files::list))
         .route("/api/files/file", post(robot_files::give))
         .route("/api/files/put", post(robot_files::put))

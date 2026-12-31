@@ -23,7 +23,7 @@ shutup-and-run doctor        # on Linux, with sudo
 | Pause and resume | `sudo shutup-and-run pause --for 2h` · `sudo shutup-and-run resume` |
 | Update | `sudo shutup-and-run upgrade` (`--check` only asks) |
 | Change the slots | `sudo shutup-and-run config set max_slots 8 --apply` |
-| Let robots keep files between runs | `sudo shutup-and-run config set robot_files true --apply` (more room: `robot_files_max 100g`) |
+| Let robots keep files between runs | On from `1.3.0`: the limit is in **Robots' files**, on the panel. An older server: `sudo shutup-and-run config set robot_files true --apply` |
 | Change the allowed images | `sudo shutup-and-run config set allowlist ghcr.io/you/robot,ghcr.io/you/other --apply` |
 | See the config, no secrets | `sudo shutup-and-run config show` |
 | Read the token | `sudo shutup-and-run config get token --reveal` |

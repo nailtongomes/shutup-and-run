@@ -27,7 +27,7 @@ On a server (`resource_profile = "server"`) also:
 | `POST /v1/repeats/{id}/run`, `PATCH`, `DELETE /v1/repeats/{id}` | Start one now, change it in place, end it. |
 | `GET /v1/repeats/{id}/request` | The whole request of one, its secrets included, to make it on another server (0.4.14). |
 | `POST /v1/maintenance/cleanup` | Clean images, containers and logs now, beside running jobs; on a Windows server, old temporary files too. |
-| `GET /v1/files` | 1.1.0, with `robot_files` on: each robot's folder, its size and last run, and the limit. `/v1/files/list?robot=NAME&path=` lists one, `GET` and `PUT /v1/files/file` take and send a file (up to 100 MiB sent), `DELETE /v1/files?robot=NAME&path=` deletes; `shared=true` instead of `robot` is the shared folder. |
+| `GET /v1/files` | 1.1.0, with `robot_files` on: each robot's folder, its size and last run, and the limit. `GET` and `PUT /v1/files/settings` (1.3.0) read and set `{"on":true,"max":"100g","days":60}`, on or off, in force at once. `/v1/files/list?robot=NAME&path=` lists one, `GET` and `PUT /v1/files/file` take and send a file (up to 100 MiB sent), `DELETE /v1/files?robot=NAME&path=` deletes; `shared=true` instead of `robot` is the shared folder. |
 | `GET /v1/diagnostics`, `GET /v1/admin/checks` | The host itself; the week's capacity and cleanups. |
 | `POST /v1/upgrade` | Update the server to the newest release, with no job running. |
 

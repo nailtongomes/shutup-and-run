@@ -196,6 +196,9 @@ pub struct Settings {
     pub container_log_limit: Option<u64>,
     /// 1.1.0: a folder for each robot whose request says `files`, None off.
     pub robot_files: Option<crate::robotfiles::Storage>,
+    /// A server's (1.3.0): the same as the config says it, on or off, which
+    /// is where the panel starts from.
+    pub robot_files_config: Option<crate::robotfiles::Config>,
     /// Windows only: no new job starts until the person has not touched the
     /// keyboard or mouse for this many seconds. Zero: off.
     pub min_idle_secs: u64,
@@ -958,13 +961,14 @@ impl Settings {
                 "local_outputs holds the server's own files, or is inside their folder: name one with only what the scripts leave".into(),
             ));
         }
-        let robot_files = robot_files(
+        let robot_files_config = robot_files(
             server,
             file.robot_files,
             file.robot_files_dir.as_deref(),
             file.robot_files_max.as_deref(),
             file.robot_files_days,
         )?;
+        let robot_files = robot_files_config.as_ref().and_then(|c| c.in_force());
         if robot_files.as_ref().is_some_and(|s| within(&s.dir)) {
             return Err(ConfigError(
                 "robot_files_dir holds the server's own files, or is inside their folder: name another one".into(),
@@ -1035,6 +1039,7 @@ impl Settings {
             cleanup_hours,
             container_log_limit,
             robot_files,
+            robot_files_config,
             scripts,
             local_scripts,
             local_outputs,
@@ -1075,14 +1080,16 @@ fn robot_files(
     dir: Option<&str>,
     max: Option<&str>,
     days: Option<u64>,
-) -> Result<Option<crate::robotfiles::Storage>, ConfigError> {
+) -> Result<Option<crate::robotfiles::Config>, ConfigError> {
     use crate::robotfiles as files;
     let named = dir.is_some() || max.is_some() || days.is_some();
-    let on = on.unwrap_or(false);
-    if !server && (on || named) {
-        return Err(ConfigError(
-            "robot_files is for resource_profile server: folders for the robots it runs".into(),
-        ));
+    if !server {
+        return match on == Some(true) || named {
+            true => Err(ConfigError(
+                "robot_files is for resource_profile server: folders for the robots it runs".into(),
+            )),
+            false => Ok(None),
+        };
     }
     let text = dir.unwrap_or(files::DEFAULT_DIR);
     let dir = crate::local::folder_of("robot_files_dir", text).map_err(ConfigError)?;
@@ -1090,32 +1097,22 @@ fn robot_files(
     if cfg!(not(windows)) && text.contains(':') {
         return Err(ConfigError("robot_files_dir cannot have a ':'".into()));
     }
-    let max = match max.map(str::trim) {
-        None => files::Share::Percent(files::DEFAULT_PERCENT),
-        Some(text) => match text.strip_suffix('%') {
-            Some(percent) => match percent.trim().parse::<u8>() {
-                Ok(percent @ 1..=90) => files::Share::Percent(percent),
-                _ => {
-                    return Err(ConfigError(
-                        "robot_files_max is 1% to 90% of the disk's room, or a size as 100g".into(),
-                    ))
-                }
-            },
-            None => match parse_size("robot_files_max", text)? {
-                bytes if bytes < files::MIN_LIMIT => {
-                    return Err(ConfigError("robot_files_max is at least 512m".into()))
-                }
-                bytes => files::Share::Bytes(bytes),
-            },
-        },
+    // On from the start since 1.3.0, with the least there is. A machine that
+    // turned it on by itself, before, keeps the part of the disk it had.
+    let max = match (max, on) {
+        (Some(text), _) => files::Share::parse(text).map_err(ConfigError)?,
+        (None, None) => files::Share::Bytes(files::MIN_LIMIT),
+        (None, Some(_)) => files::Share::Percent(files::DEFAULT_PERCENT),
     };
     let days = days.unwrap_or(files::DEFAULT_DAYS);
-    if days > 3650 {
+    if days > files::MAX_DAYS {
         return Err(ConfigError(
             "robot_files_days is at most 3650; 0 keeps every file".into(),
         ));
     }
-    Ok(on.then_some(files::Storage { dir, max, days }))
+    let on = on.unwrap_or(true);
+    let storage = files::Storage { dir, max, days };
+    Ok(Some(files::Config { on, storage }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1649,7 +1646,7 @@ fn parse_cpus(raw: &str) -> Result<f64, ConfigError> {
 }
 
 /// `2g`, `512m`, or `0`.
-fn parse_size(key: &str, raw: &str) -> Result<u64, ConfigError> {
+pub(crate) fn parse_size(key: &str, raw: &str) -> Result<u64, ConfigError> {
     if raw.trim() == "0" {
         return Ok(0);
     }
@@ -2387,13 +2384,20 @@ mod tests {
     }
 
     #[test]
-    fn the_robots_folders_are_a_servers_and_off_until_asked() {
+    fn the_robots_folders_are_a_servers_and_on_from_the_start() {
         use crate::robotfiles::Share;
         let load = |extra: &str| {
             let text = base_toml(&format!("resource_profile = \"server\"\n{extra}"));
             Settings::from_toml_and_env(&text, &env(&[]))
         };
-        assert_eq!(load("").unwrap().robot_files, None);
+        // 1.3.0: nobody enters a machine to have them, and the least it gives.
+        let least = load("").unwrap().robot_files.unwrap();
+        assert_eq!((least.max, least.days), (Share::Bytes(512 << 20), 60));
+        let off = load("robot_files = false").unwrap();
+        assert_eq!(off.robot_files, None);
+        assert!(!off.robot_files_config.unwrap().on);
+        let plain = Settings::from_toml_and_env(&base_toml(""), &env(&[])).unwrap();
+        assert_eq!((plain.robot_files, plain.robot_files_config), (None, None));
         let on = load("robot_files = true").unwrap().robot_files.unwrap();
         assert_eq!((on.max, on.days), (Share::Percent(20), 60));
         assert_eq!(on.dir, PathBuf::from(crate::robotfiles::DEFAULT_DIR));

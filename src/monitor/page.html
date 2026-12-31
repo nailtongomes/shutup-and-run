@@ -466,8 +466,26 @@
   <div id="files-bar"></div>
   <div id="files-off" hidden>
     <p class="small" data-t="files_off"></p>
-    <p><code>shutup-and-run config set robot_files true --apply</code></p>
+    <div id="files-old" hidden>
+      <p class="small" data-t="files_off_old"></p>
+      <p><code>shutup-and-run config set robot_files true --apply</code></p>
+    </div>
   </div>
+  <details id="files-set" hidden>
+    <summary data-t="files_set"></summary>
+    <form id="files-set-form">
+      <fieldset>
+        <label class="choice"><input type="checkbox" name="on"> <span data-t="files_set_on"></span></label>
+        <div class="row">
+          <label><span data-t="files_set_max"></span> <input type="number" name="max" required></label>
+          <select name="unit"><option value="g">GiB</option><option value="%" data-t="files_set_percent"></option></select>
+          <label><span data-t="files_set_days"></span> <input type="number" name="days" min="0" max="3650" required></label>
+          <button type="submit" class="primary" data-t="save"></button>
+        </div>
+        <p id="files-set-room" class="small muted"></p>
+      </fieldset>
+    </form>
+  </details>
   <div id="files-folders"></div>
   <div id="files-links"></div>
   <div id="files-open" hidden>

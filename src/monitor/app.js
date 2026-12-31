@@ -2484,6 +2484,7 @@ function filesSay() {
 async function openFiles(server) {
   robotFiles = { server, visit: robotFiles.visit + 1, folders: null, robot: undefined, path: [], entries: [] };
   const on = !!(state.servers || []).find((s) => s.name === server)?.health?.robot_files;
+  $("files-set").hidden = $("files-old").hidden = true;
   $("files-title").textContent = fmt(T.files_title, shownName(server));
   $("files-off").hidden = on;
   $("files-use").textContent = on ? "…" : "";
@@ -2494,8 +2495,51 @@ async function openFiles(server) {
   $("files-links").replaceChildren();
   note("files-msg", "");
   openDialog($("files-dialog"));
-  if (on) await readFolders();
+  await Promise.all([on && readFolders(), readFilesSet(!on)]);
 }
+/** On or off, how much and for how many days: set here since server 1.3.0. */
+async function readFilesSet(open) {
+  const visit = robotFiles.visit;
+  const r = await call("/api/files/settings", { name: robotFiles.server });
+  if (visit !== robotFiles.visit) return;
+  if (r.ok && r.data.ok) { paintFilesSet(r.data.answer); $("files-set").open = open; return; }
+  // A server before it has no such route.
+  if (r.data?.status === 404) $("files-old").hidden = false;
+  else note("files-msg", refusal(r.data, r.status), "bad");
+}
+function paintFilesSet(f) {
+  const form = $("files-set-form").elements, percent = f.max.endsWith("%"), unit = { g: 1, m: 1 / 1024 }[f.max.slice(-1)] || 1 / 1024 ** 3;
+  $("files-set").hidden = false;
+  $("files-off").hidden = f.on;
+  form.on.checked = f.on;
+  form.unit.setAttribute("aria-label", T.files_set_unit);
+  form.unit.value = percent ? "%" : "g";
+  filesUnit();
+  form.max.value = percent ? f.max.slice(0, -1) : +(parseFloat(f.max) * unit).toFixed(2);
+  form.days.value = f.days;
+  $("files-set-room").textContent = [f.room_bytes == null ? "" : fmt(T.files_set_room, bytes(f.room_bytes)), T.files_set_note].filter(Boolean).join(" ");
+}
+function filesUnit() {
+  const form = $("files-set-form").elements, percent = form.unit.value === "%";
+  Object.assign(form.max, percent ? { min: "1", max: "90", step: "1" } : { min: "0.5", max: "", step: "any" });
+}
+$("files-set-form").elements.unit.addEventListener("change", () => {
+  filesUnit();
+  $("files-set-form").elements.max.value = $("files-set-form").elements.unit.value === "%" ? 20 : 0.5;
+});
+$("files-set-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = $("files-set-form").elements, visit = robotFiles.visit, on = form.on.checked;
+  const max = form.unit.value === "%" ? `${form.max.value}%` : `${Math.round(form.max.value * 1024)}m`;
+  if (!on && $("files-off").hidden && !(await ask({ text: fmt(T.confirm_files_off, shownName(robotFiles.server)), ok: T.files_turn_off, danger: true }))) return;
+  if (visit !== robotFiles.visit) return;
+  const r = await call("/api/files/set", { name: robotFiles.server, on, max, days: Number(form.days.value) });
+  if (visit !== robotFiles.visit) return;
+  if (!r.ok || !r.data.ok) return note("files-msg", refusal(r.data, r.status), "bad");
+  paintFilesSet(r.data.answer);
+  if (on) await readFolders(); else { $("files-use").textContent = ""; $("files-bar").replaceChildren(); $("files-folders").replaceChildren(); }
+  if (visit === robotFiles.visit) note("files-msg", T.files_set_done, "ok");
+});
 async function readFolders() {
   const visit = robotFiles.visit;
   const r = await call("/api/files", { name: robotFiles.server });
@@ -2559,7 +2603,7 @@ $("files-link-copy").addEventListener("click", async () => {
 async function readFolder() {
   const visit = ++robotFiles.visit, { robot, path } = robotFiles;
   const top = robot === null ? T.files_shared : robot;
-  $("files-folders").hidden = $("files-links").hidden = true;
+  $("files-folders").hidden = $("files-links").hidden = $("files-set").hidden = true;
   $("files-open").hidden = false;
   $("files-link").hidden = true;
   $("files-link-url").value = "";
@@ -2594,6 +2638,7 @@ $("files-up").addEventListener("click", () => {
   $("files-open").hidden = true;
   $("files-folders").hidden = $("files-links").hidden = false;
   readFolders();
+  readFilesSet(false);
 });
 async function deleteFiles(body, text, again) {
   if (!(await ask({ text, ok: T.do_delete, danger: true }))) return;

@@ -590,16 +590,18 @@ impl Launcher {
     }
 
     /// The settings in force: the config, and on a server what the panel set
-    /// on top (`max_slots`, `max_job_memory`, `min_free_memory`). Whatever
-    /// decides on one of the three reads it here, never in `settings`.
+    /// on top (`max_slots`, `max_job_memory`, `min_free_memory`; since 1.3.0
+    /// `robot_files`). Whatever decides on one of them reads it here, never in
+    /// `settings`.
     pub fn effective(&self) -> Arc<Settings> {
         self.effective.read().expect("effective").clone()
     }
 
-    fn apply_capacity(&self) -> Result<(), StoreError> {
+    pub(crate) fn apply_capacity(&self) -> Result<(), StoreError> {
         if self.settings.server {
             let mut settings = self.settings.clone();
             crate::capacity::overlay(&mut settings, &self.store.capacity_state()?);
+            crate::robotfiles::overlay(&mut settings, &self.store);
             *self.effective.write().expect("effective") = Arc::new(settings);
         }
         Ok(())
@@ -2384,11 +2386,13 @@ impl Launcher {
                 } else {
                     Ok(())
                 };
-                let foldered = match (&files, &self.settings.robot_files) {
+                let foldered = match (&files, &self.effective().robot_files) {
                     (Some(robot), Some(storage)) => {
                         storage.stage(robot, self.settings.scripts, &mut spec)
                     }
-                    _ => Ok(()),
+                    // Turned off since it was let in: not a run with nothing.
+                    (Some(_), None) => Err(std::io::ErrorKind::NotFound.into()),
+                    (None, _) => Ok(()),
                 };
                 match staged {
                     _ if foldered.is_err() => {

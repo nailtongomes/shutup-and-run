@@ -2,19 +2,23 @@
 
 [Runbooks](README.md)
 
-**Quando:** o robô precisa encontrar na próxima execução o que deixou na anterior (até onde parou, uma planilha, o perfil do navegador), ou vários robôs usam a mesma tabela ou script de apoio. Precisa do servidor e do painel na `1.1.0` ou mais nova ([como atualizar](atualizar.md)).
+**Quando:** o robô precisa encontrar na próxima execução o que deixou na anterior (até onde parou, uma planilha, o perfil do navegador), ou vários robôs usam a mesma tabela ou script de apoio. Já vem ligado no servidor `1.3.0`: atualize [pelo painel](atualizar.md), e não é preciso entrar em máquina nenhuma.
 
 Cada robô ganha uma pasta só dele, para ler e gravar. O servidor tem também uma pasta comum, que os robôs só leem.
 
-## Ligar no servidor
+## Ligar, desligar e dar mais espaço
 
-Vem desligado. Na máquina:
+Vem ligado, com 512 MiB para todos os robôs do servidor juntos. Para mudar:
 
-```bash
-sudo shutup-and-run config set robot_files true --apply
-```
+1. No cartão do servidor, **Arquivos dos robôs**.
+2. Abra **Limite e limpeza**. Escolha o limite, em GiB ou em % do disco livre, e depois de quantos dias sem uso um arquivo é apagado.
+3. **Salvar**. Vale na hora, sem reiniciar nada.
 
-Na VM Windows é o mesmo comando, sem `sudo`. Confira com `shutup-and-run doctor`: a linha `robot-files` diz onde ficam as pastas (`/srv/shur-storage` no Linux, `C:\Users\Public\shur-storage` no Windows).
+Para robôs grandes, num servidor com disco de sobra, `100` GiB, por exemplo. A tela mostra quanto o disco tem. Desmarcar **Guardar arquivos dos robôs neste servidor** desliga: robô com arquivos não inicia lá, e o que está nas pastas fica.
+
+As pastas ficam em `/srv/shur-storage` no Linux e em `C:\Users\Public\shur-storage` no Windows. Só o lugar delas se muda na máquina (`robot_files_dir`).
+
+Servidor antes da `1.3.0`: a mesma tela mostra o comando para ligar nele.
 
 ## Usar num robô
 
@@ -53,19 +57,13 @@ No painel web, na `1.2.0`:
 
 O cliente vê uma página com um botão. **Links enviados a clientes**, na mesma janela, mostra quantos downloads já foram e o último, e tem **Cancelar link**. Cada download fica em **Acessos**. O link entrega o arquivo como estiver na hora: se o robô trocar a planilha, o cliente baixa a nova.
 
-## Dar mais espaço
-
-O padrão é 20% do espaço livre do disco, somando todos os robôs. Para robôs grandes, num servidor com disco de sobra:
-
-```bash
-sudo shutup-and-run config set robot_files_max 100g --apply
-```
+## Quando chega perto do limite
 
 Com 90% em uso, o painel avisa. No limite, a execução que já roda continua, e a próxima com arquivos não começa até você apagar algo ou aumentar.
 
 ## O que é apagado sozinho
 
-Arquivo que ninguém gravou, leu ou renomeou por 60 dias. Para guardar para sempre, ponha numa pasta `keep` dentro da pasta do robô. Para mudar o prazo: `robot_files_days` (`0` nunca apaga). A pasta comum nunca é limpa.
+Arquivo que ninguém gravou, leu ou renomeou por 60 dias. Para guardar para sempre, ponha numa pasta `keep` dentro da pasta do robô. Para mudar o prazo, **Limite e limpeza** (`0` nunca apaga). A pasta comum nunca é limpa.
 
 ## Mudar de servidor
 
@@ -73,16 +71,16 @@ Arquivo que ninguém gravou, leu ou renomeou por 60 dias. Para guardar para semp
 
 1. **Pausar** a repetição e esperar a execução terminar.
 2. **Arquivos dos robôs**, **Abrir** a pasta e baixar o que precisa.
-3. No outro servidor, ligue a função e crie a mesma repetição já pausada.
+3. No outro servidor, crie a mesma repetição já pausada.
 4. Envie os arquivos para a pasta do robô lá, retome a repetição e remova a antiga.
 
 ## Quando não dá
 
 | Mensagem | O que fazer |
 |---|---|
-| `FILES_OFF` | Ligue a função naquele servidor. |
+| `FILES_OFF` | Ligue em **Limite e limpeza** daquele servidor. |
 | `FILES_IN_USE` | Outra execução do mesmo robô está com a pasta. Espere terminar; uma repetição tenta de novo sozinha. |
-| `FILES_FULL` | Apague arquivos no card, ou aumente `robot_files_max`. |
+| `FILES_FULL` | Apague arquivos no card, ou aumente o limite em **Limite e limpeza**. |
 | `FILES_FOLDER_UNUSABLE` | O serviço não consegue gravar na pasta: `shutup-and-run doctor` diz qual. |
 
 **Não há cópia de segurança** destas pastas. O que não pode se perder, mande também para outro lugar.

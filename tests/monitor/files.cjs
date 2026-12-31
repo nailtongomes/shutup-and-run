@@ -46,6 +46,17 @@ async function check(browser, lang, width) {
     asked.push(['put', Object.fromEntries(new globalThis.URL(route.request().url()).searchParams), route.request().postData()]);
     route.fulfill({json:{ok:true, status:200, answer:{bytes:2}}});
   });
+  // Its own setting: a server before 1.3.0 has no such route.
+  let set = null;
+  await page.route('**/api/files/settings', route => route.fulfill({json:set ? {ok:true, status:200, answer:set} : {ok:false, status:404, answer:null, error:'null'}}));
+  await page.route('**/api/files/set', route => {
+    const {name, ...rest} = route.request().postDataJSON();
+    asked.push(['set', name, rest]);
+    if (rest.max === '921600m') return route.fulfill({json:{ok:false, status:400, answer:{code:'FILES_SETTING_INVALID'}, error:'too much', hint:'Give them less.'}});
+    set = {...set, ...rest};
+    on = rest.on;
+    route.fulfill({json:{ok:true, status:200, answer:set}});
+  });
   // The web panel's links to one file, for a client.
   let links = [];
   const link = {id:'a1', server:'rpa-server', robot:'ACME-VM01-INVOICES-SR', path:'<img src=x>.pdf', made:at, until:at + 604800, downloads:3, taken:1, last:at + 60, state:'live'};
@@ -63,9 +74,40 @@ async function check(browser, lang, width) {
   // Off: how to turn it on, and nothing asked.
   await page.locator('#detail [data-files]').first().click();
   assert.match(await dialog.locator('#files-off').textContent(), /robot_files true --apply/);
+  await dialog.locator('#files-old').waitFor();
+  assert.equal(await dialog.locator('#files-set').isHidden(), true);
   assert.equal(await page.locator('#push-files').isHidden(), true);
   await dialog.locator('[data-close]').last().click();
-  on = true;
+  // From 1.3.0 on it is turned on here, with no command to run.
+  set = {on:false, max:'512m', days:60, folder:'/srv/shur-storage', used_bytes:null, limit_bytes:null, room_bytes:400 * 1024 * MIB};
+  await page.locator('#detail [data-files]').first().click();
+  await dialog.locator('#files-set').waitFor();
+  assert.equal(await dialog.locator('#files-old').isHidden(), true);
+  const form = dialog.locator('#files-set-form'), save = form.locator('button[type=submit]');
+  assert.equal(await form.locator('[name=max]').inputValue(), '0.5');
+  await form.locator('[name=on]').check();
+  await form.locator('[name=max]').fill('900');
+  await save.click();
+  await page.waitForFunction(() => /Give them less/.test(document.querySelector('#files-msg').textContent));
+  await form.locator('[name=max]').fill('100');
+  await fits('#files-dialog');
+  await shot('files-set');
+  await save.click();
+  await dialog.locator('[data-folder="0"]').waitFor();
+  assert.deepEqual(asked.at(-1), ['set', 'rpa-server', {on:true, max:'102400m', days:60}]);
+  assert.equal(await dialog.locator('#files-off').isHidden(), true);
+  await form.locator('[name=unit]').selectOption('%');
+  await form.locator('[name=days]').fill('0');
+  await save.click();
+  await page.waitForFunction(() => /Saved|Salvo/.test(document.querySelector('#files-msg').textContent));
+  assert.deepEqual(asked.at(-1)[2], {on:true, max:'20%', days:0});
+  // Off only after asking.
+  await form.locator('[name=on]').uncheck();
+  await save.click();
+  await yes();
+  await dialog.locator('[data-folder]').first().waitFor({state:'detached'});
+  assert.equal(asked.at(-1)[2].on, false);
+  on = set.on = true;
   await page.reload();
   // Near the limit is said on the server's card.
   await page.locator('#detail .warn [data-files]').waitFor();
