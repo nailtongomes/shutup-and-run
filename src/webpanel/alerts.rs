@@ -246,6 +246,29 @@ fn problems(
     (found, unknown)
 }
 
+/// A server whose list of images became another, and not from here (1.4.0):
+/// said once, by when it was seen.
+fn changed(state: &Value) -> BTreeMap<String, Told> {
+    let findings = state["observe"]["findings"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let code = crate::observe::ALLOWLIST_CHANGED;
+    findings
+        .filter(|f| f["code"] == code)
+        .filter_map(|f| {
+            let one = Told {
+                kind: "allowlist_changed".into(),
+                server: f["server"].as_str()?.into(),
+                code: code.into(),
+                since: f["since"].as_i64()?,
+                ..Told::default()
+            };
+            Some((format!("allowlist {}", one.server), one))
+        })
+        .collect()
+}
+
 /// What a server solved by itself, by a key with one entry a server: a low
 /// disk its cleanup freed, and a container's log that grew past the limit.
 fn solved(state: &Value) -> BTreeMap<String, Told> {
@@ -314,6 +337,12 @@ fn message(event: &str, t: &Told, now: i64, pt: bool) -> Value {
         }
         (_, "log_cut", _) => {
             format!("The log of container {who} went past the limit and was cut: {freed} freed")
+        }
+        (_, "allowlist_changed", true) => {
+            format!("A lista de imagens permitidas de {who} mudou, e não foi por este painel")
+        }
+        (_, "allowlist_changed", _) => {
+            format!("The list of allowed images of {who} changed, and not from this panel")
         }
         ("resolved", "disk_full", true) => format!("{who} voltou a aceitar tarefas"),
         ("resolved", "disk_full", _) => format!("{who} takes jobs again"),
@@ -393,12 +422,14 @@ impl Web {
             let over = kept.told.iter().filter(|(_, t)| t.over.is_some());
             let over = over.map(|(key, t)| (key.clone(), t.clone(), "resolved"));
             let mut news = Vec::new();
-            for (key, t) in solved(&state) {
+            let solved = solved(&state).into_iter().map(|one| (one, "solved"));
+            let changed = changed(&state).into_iter().map(|one| (one, "changed"));
+            for ((key, t), event) in solved.chain(changed) {
                 if kept.done.get(&key) == Some(&t.since) {
                     continue;
                 }
                 if (now - t.since).abs() < NEWS_SECS {
-                    news.push((key, t, "solved"));
+                    news.push((key, t, event));
                 } else {
                     kept.done.insert(key, t.since);
                 }
@@ -416,7 +447,7 @@ impl Web {
                     "problem" => {
                         kept.told.insert(key, t);
                     }
-                    "solved" => {
+                    "solved" | "changed" => {
                         kept.done.insert(key, t.since);
                     }
                     _ => {

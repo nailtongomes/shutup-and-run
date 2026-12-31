@@ -108,7 +108,7 @@ Ubuntu 22.04 or 24.04 (cgroup v2), x86_64 or ARM (aarch64, from 0.2.45: install.
    ```bash
    sudo shutup-and-run config set max_slots 75 --apply
    sudo shutup-and-run config set pull_policy missing --apply
-   sudo shutup-and-run config set allowlist ghcr.io/nailtongomes/rpa-worker-selenium --apply
+   sudo shutup-and-run config set allowlist ghcr.io/nailtongomes/rpa-worker-selenium --apply   # or Permissions, on the panel (1.4.0)
    sudo shutup-and-run config keys --json      # every key, its type and where it is edited
    ```
 
@@ -750,11 +750,7 @@ shutup-and-run config set local_outputs C:\robos\output --apply
 
 ### Restarting the machine from the monitor (0.4.1)
 
-```powershell
-shutup-and-run config set remote_restart true --apply
-```
-
-With it, the server's card has **Restart machine** (`POST /v1/restart`). It is off until you set it at the VM.
+The server's card has **Restart machine** (`POST /v1/restart`). It is on from `1.4.0`; turn it off, or back on, in **Permissions** on that card. `remote_restart = false` written in the config keeps it off, until the panel turns it on. An older server has it off until `shutup-and-run config set remote_restart true --apply` at the VM.
 
 - **When it empties.** The monitor pauses the server, waits for its jobs to end (6 hours at most), restarts the machine and resumes it when it answers again. The server itself refuses while a job runs (`409` `JOBS_RUNNING`).
 - **Only when it comes back by itself.** Without Windows' automatic logon it is refused (`WINDOWS_NO_AUTOLOGON`): the server starts at logon, and nobody would be there.
@@ -844,26 +840,38 @@ What each script used (CPU, peak memory) is read when it ends, however short it 
 
 ### Its desktop on the web panel (0.3.12)
 
-The [web panel](MONITOR-WEB.md) can show this machine's desktop and take its mouse and keyboard, for the times a person has to look: a login the robot cannot pass, a browser stuck on a dialog, a script to fix. It goes through the relay like everything else, so the VM still has no port open. It is off until you turn it on at the machine:
+The [web panel](MONITOR-WEB.md) can show this machine's desktop and take its mouse and keyboard, for the times a person has to look: a login the robot cannot pass, a browser stuck on a dialog, a script to fix. It goes through the relay like everything else, so the VM still has no port open. TightVNC has to be installed once at the machine, since Windows asks for an administrator; the monitor's **+ New server** has it ticked for Windows, so a new VM needs nothing else. After that you turn the desktop off and on in **Permissions**, on the server's card (1.4.0), which also names the VMs that have no TightVNC yet:
 
 ```powershell
 $env:SHUTUP_AND_RUN_DESKTOP = "1"
 ```
 
-before the install line above (the monitor's **+ New server** writes it when you tick Windows and the desktop). On a server that is already installed, that and `irm ... | iex` are enough. Windows asks for an administrator once. The line installs [TightVNC](https://www.tightvnc.com/) 2.8.91 (GPL, downloaded from its site and checked by SHA-256, not part of this project) as a service that takes connections from the machine itself only (`127.0.0.1:5900`), with no firewall rule and no web page of its own, makes a random password, and writes `desktop_password` and `desktop_view` to config.json. A VNC server that is already there is not touched: the line says how to use it.
+before the install line above (the monitor's **+ New server** writes it unless you untick the desktop). On a server that is already installed, that and `irm ... | iex` are enough. Windows asks for an administrator once. The line installs [TightVNC](https://www.tightvnc.com/) 2.8.91 (GPL, downloaded from its site and checked by SHA-256, not part of this project) as a service that takes connections from the machine itself only (`127.0.0.1:5900`), with no firewall rule and no web page of its own, makes a random password, and writes `desktop_password` and `desktop_view` to config.json. A VNC server that is already there is not touched: the line says how to use it.
 
 Run again, the same line repairs it (0.3.13): it starts TightVNC's service when it is stopped, installs it again when it is gone, and finishes an install that was cut short, with the password config.json already has. An install from before 0.3.13 is also told to show a session of Remote Desktop (0.3.14; Windows asks for an administrator, since only one can read or change TightVNC's settings). When another program has port 5900, it names the program and changes nothing. It ends with `desktop: ready`, or with why not and what to do.
 
 Then open the server on the web panel: **Watch screen** (the panel drops your mouse, keyboard and clipboard) or **Control screen** (asks first). It needs the panel's second name, `MONITOR_SCREEN_URL`, as a job's screen does. The page has Ctrl+Alt+Del, full screen, and a box to send text, to the clipboard or typed key by key.
 
-- **It is the whole machine**, with everything the signed-in user has open, not one job. Whoever controls it controls the machine. So it is for the administrator of the panel only: no client's link and no watch link opens it, and no job, API call or poll answer turns it on. The PC's own monitor (`127.0.0.1:8789`) does not have the button.
+- **It is the whole machine**, with everything the signed-in user has open, not one job. Whoever controls it controls the machine. So it is for the administrator of the panel only: no client's link and no watch link opens it, and no job or poll answer turns it on. Since 1.4.0 the holder of the server's token can, and only where `install.ps1` set TightVNC up (`DESKTOP_NOT_PREPARED` elsewhere). The PC's own monitor (`127.0.0.1:8789`) does not have the button.
 - **Your mouse is the robot's.** Selenium does not care, but a script that clicks by coordinates shares the pointer with you.
 - **The session it shows.** The console's, what the hypervisor's screen shows. While somebody is in by Remote Desktop, an install since 0.3.13 shows that session instead (TightVNC's **Connect to RDP session**; on an older install, run the line above again). When the RDP window closes, the picture stops: open the screen again. With no session to show it does not open, and says so (`DESKTOP_NO_SESSION`). Automatic logon keeps one there; `tscon` sends an RDP session back to the console.
 - **The server starts at logon**, so before a logon (a reboot with no automatic logon) there is no desktop to open. The hypervisor's console is the way in then.
 - **No sound and no file transfer.** To update a script, change it at its address, or paste it.
 - **The password** never leaves the machine: the server signs in to VNC itself and gives the panel a connection with none. While the install runs, a few seconds, the password is on the command lines of TightVNC's installer and of `config set`, which that user and an administrator of that machine can read.
 
-`shutup-and-run doctor` tries the VNC server and says what is wrong (`DESKTOP_NOT_AVAILABLE`, `DESKTOP_PASSWORD_REFUSED`, `DESKTOP_NO_SESSION`); the web panel's page and an agent's `server_status` say it too (0.3.13). To turn it off: `shutup-and-run config set desktop_view false`, run the install line, and uninstall TightVNC in Windows' own list of programs.
+`shutup-and-run doctor` tries the VNC server and says what is wrong (`DESKTOP_NOT_AVAILABLE`, `DESKTOP_PASSWORD_REFUSED`, `DESKTOP_NO_SESSION`); the web panel's page and an agent's `server_status` say it too (0.3.13). To turn it off: **Permissions** on the panel, or `shutup-and-run config set desktop_view false --apply` at the machine; what is open closes at once. To take it away for good, also uninstall TightVNC in Windows' own list of programs.
+
+## What it allows, changed from the panel (1.4.0)
+
+**Permissions**, on the server's card, sets what a server lets the holder of its token do, with nothing to run at the machine and no restart:
+
+- **Allowed images** (a Windows server's script addresses): add and remove, one repository a line, by the same exact rule. `*` and a name that is not whole are refused. An addition can go to several servers at once.
+- **An image that a repeat uses** is not removed until you confirm, with the names of those repeats (`409` `PERMISSION_IN_USE`). What runs goes on; the next run is refused.
+- **On Windows,** whether [the machine may be restarted](#restarting-the-machine-from-the-monitor-041) and whether [its desktop opens](#its-desktop-on-the-web-panel-0312).
+
+It is kept in the server's own database, on top of the config, whose file is not written. A later change of the same key at the machine (`config set`) is the last word. `config get` shows what the file says; `GET /v1/permissions` what is in force. Tokens, passwords, folders and addresses are still set only at the machine, and a client's PC has none of this: nobody connects to it.
+
+It is the holder of the token who may do this, your orchestrator included. When the list changes and not by the panel, the panel says so for a day (`OBSERVE_ALLOWLIST_CHANGED`) and sends [a notice](MONITOR-WEB.md#notices-outside-the-panel-048).
 
 ## What is not in the binary, and why
 

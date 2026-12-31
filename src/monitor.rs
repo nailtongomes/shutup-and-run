@@ -27,6 +27,7 @@ pub(crate) mod automation;
 pub(crate) mod copies;
 mod env_check;
 mod moves;
+mod permits;
 mod push;
 mod relays;
 mod repeat_edit;
@@ -1397,6 +1398,11 @@ impl Monitor {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn observe_now(&self, now: i64) {
+        self.observe_tick(now);
+    }
+
     /// The findings, the panel's own among them, and each one's next step.
     pub(crate) fn observation(&self, lang: crate::hints::Lang) -> Value {
         let mut view = self.observe.lock().expect("observe").view(lang);
@@ -1584,6 +1590,7 @@ impl Monitor {
     pub(crate) fn alert_state(&self) -> Value {
         let mut state = self.analysis_state();
         state["operations"] = automation::summary(&state);
+        state["observe"] = self.observation(crate::hints::Lang::En);
         state
     }
 
@@ -2018,6 +2025,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/scripts/fetch", post(script_fetch))
         .route("/api/outputs", post(outputs))
         .route("/api/outputs/file", post(output_file))
+        .route("/api/permissions", post(permits::read))
+        .route("/api/permissions/set", post(permits::set))
         .route("/api/files", post(robot_files::summary))
         .route("/api/files/settings", post(robot_files::settings))
         .route("/api/files/set", post(robot_files::set))
@@ -3306,6 +3315,9 @@ async fn relay_server(
             if let Some(code) = code {
                 monitor.mark(&server.name, code, path.to_string());
             }
+            if (200..300).contains(&status) {
+                permits::noted(monitor, &server.name, path, &body);
+            }
             // What the folder of a server's own scripts answers has a next step.
             let own = body["code"]
                 .as_str()
@@ -3313,6 +3325,7 @@ async fn relay_server(
                     crate::local::CODES.contains(code)
                         || crate::outputs::CODES.contains(code)
                         || crate::robotfiles::CODES.contains(code)
+                        || crate::permits::CODES.contains(code)
                 });
             let hint = code.or(own).map(crate::hints::hint);
             let mut answer = Json(json!({

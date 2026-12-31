@@ -1,7 +1,8 @@
 //! The Windows desktop of a Windows server (`src/native.rs`), for the
 //! owner's web panel: a WebSocket joined to a VNC server that listens on
-//! this machine's loopback. Off unless `desktop_view` is on, which only this
-//! machine's config sets.
+//! this machine's loopback. Off unless `desktop_view` is on, which this
+//! machine's config sets, and the panel since 1.4.0 where the config has a VNC
+//! server's password already (`src/permits.rs`).
 //!
 //! The VNC server (TightVNC, installed by `install.ps1` when asked) draws
 //! the screen and moves the mouse; this only carries it. The destination is
@@ -81,7 +82,7 @@ pub(crate) type Vnc = (TcpStream, Vec<u8>);
 
 /// What the VNC server last answered, for `/health`.
 #[derive(Default)]
-pub(crate) struct Health(Mutex<Seen>);
+pub(crate) struct Health(Mutex<Seen>, tokio::sync::Notify);
 
 #[derive(Default)]
 struct Seen {
@@ -90,11 +91,18 @@ struct Seen {
 }
 
 impl Health {
+    /// `desktop_view` was turned on or off: what was heard before is old, and
+    /// a screen that is open ends.
+    pub(crate) fn changed(&self) {
+        self.0.lock().expect("desktop").last = None;
+        self.1.notify_waiters();
+    }
+
     /// `ready`, a code, or `None` before the first answer. Asks again in the
     /// background when that is old, except a password refused: only a person
     /// (`GET /v1/desktop`) or a restart, which a new password needs, tries it.
     pub(crate) fn state(launcher: &Arc<Launcher>) -> Option<&'static str> {
-        if !launcher.settings().desktop_view {
+        if !launcher.effective().desktop_view {
             return None;
         }
         let mut seen = launcher.desktop.0.lock().expect("desktop");
@@ -126,7 +134,7 @@ async fn ask(launcher: &Launcher) -> Result<Vnc, Refused> {
             return Err(refused.clone());
         }
     }
-    let answer = connect(launcher.settings()).await;
+    let answer = connect(&launcher.effective()).await;
     let kept = answer.as_ref().map(|_| ()).map_err(Clone::clone);
     launcher.desktop.0.lock().expect("desktop").last = Some((kept, Instant::now()));
     answer
@@ -324,7 +332,12 @@ async fn open(State(launcher): State<Arc<Launcher>>, request: Request<Body>) -> 
         };
         tracing::info!("this machine's desktop was opened through the API");
         let sent = std::sync::atomic::AtomicU64::new(0);
-        let shown = join(hyper_util::rt::TokioIo::new(upgraded), vnc, &sent);
+        let shown = async {
+            tokio::select! {
+                _ = join(hyper_util::rt::TokioIo::new(upgraded), vnc, &sent) => {}
+                _ = launcher.desktop.1.notified() => {}
+            }
+        };
         crate::usage::while_open(&launcher, &sent, shown).await;
         tracing::info!("this machine's desktop was closed");
     });

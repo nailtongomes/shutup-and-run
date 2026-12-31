@@ -936,7 +936,9 @@ impl Settings {
             .map(|text| crate::local::folder(&text))
             .transpose()
             .map_err(ConfigError)?;
-        let remote_restart = file.remote_restart.unwrap_or(false);
+        // On from the start (1.4.0): the restart itself refuses while a job
+        // runs, and when Windows would not sign in by itself.
+        let remote_restart = file.remote_restart.unwrap_or(scripts);
         if !scripts && (file.local_outputs.is_some() || remote_restart) {
             return Err(ConfigError(
                 "local_outputs and remote_restart are for a Windows server: resource_profile server on the Windows .exe".into(),
@@ -2475,7 +2477,7 @@ mod tests {
         )
         .unwrap();
         assert!(own.local_scripts.is_some());
-        assert_eq!((own.local_outputs, own.remote_restart), (None, false));
+        assert_eq!((own.local_outputs, own.remote_restart), (None, true));
         let more = "local_outputs = 'C:/robos/saida'\nremote_restart = true";
         let more =
             Settings::from_toml_and_env(&format!("{base}{list}\n{more}"), &env(&[])).unwrap();

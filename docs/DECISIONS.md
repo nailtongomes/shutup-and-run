@@ -2443,3 +2443,31 @@ asked for a rule: what is new works from the update on, with a least limit, and 
 **What it costs.** The holder of a server's token can now turn on what the machine never asked for.
 That token already runs the owner's images there, and reads what they leave. Every server gets an
 empty folder, `/srv/shur-storage` or `C:\Users\Public\shur-storage`.
+
+## What a server allows, set from the panel (2026-12-31, 1.4.0)
+
+**Context.** After 1.3.0 three things still sent the owner to each machine: a new image on the
+allowlist, the restart of a Windows VM and its desktop. The allowlist had been kept out of the panel on
+purpose, as what limits the holder of the token. The owner has several servers, is the only one with
+their tokens, and asked for no visit per feature.
+
+**Decision.**
+
+- **The holder of the token changes the allowlist, by the same exact rule.** One repository or address
+  an entry, no pattern. A change is a list of what to add and remove, in force at once, kept in the
+  server's database on top of the config. The config's file, which has the token, is not written from
+  outside, and a later change there is the last word.
+- **A restart is on by default on a Windows server.** It keeps its guards: no job running, automatic
+  logon, the name typed on the panel. `remote_restart = false` in a config stays off.
+- **The desktop goes on and off from the panel only where TightVNC was set up by `install.ps1`.** The
+  service is not an administrator and cannot install it; a VNC server of somebody else's is not opened
+  from outside. A new Windows server comes with it ticked.
+- **A change made elsewhere is said.** `/health` has a short mark of the list; the panel knows its own
+  changes and says the others for a day, and outside once.
+- **The administrator's only.** No agent, client's link or `/api/run`. A client's PC has none of it.
+
+**What it costs.** The allowlist no longer limits whoever steals a server's token, or an orchestrator
+that holds it: they can add an image, or restart a Windows VM. The notice says it afterwards; it does
+not stop it. The token must be kept as the machine's password, which it already nearly was. Anyone who wants
+the old limit has no switch for it: until one is asked for, the relay's or firewall's own list of who may
+reach the server is what is left.

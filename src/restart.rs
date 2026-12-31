@@ -1,7 +1,8 @@
 //! Restarting a Windows server's machine when its owner asks (0.4.1):
-//! `POST /v1/restart`. Off unless `remote_restart` is on, which only the
-//! machine's own config sets; only while nothing runs; and only when Windows
-//! signs in by itself afterwards, or the server would not come back.
+//! `POST /v1/restart`. On unless `remote_restart` is off, at the machine or
+//! from the panel (1.4.0; before, off until set at the machine); only while
+//! nothing runs; and only when Windows signs in by itself afterwards, or the
+//! server would not come back.
 //!
 //! The request chooses nothing: no time, no flag, no message, and there is
 //! no way to shut the machine down.
@@ -48,11 +49,11 @@ fn refused(status: StatusCode, code: &'static str, error: String) -> Response {
 }
 
 async fn restart(State(launcher): State<Arc<Launcher>>) -> Response {
-    if !launcher.settings().remote_restart {
+    if !launcher.effective().remote_restart {
         return refused(
             StatusCode::CONFLICT,
             OFF,
-            "remote_restart is not on at this machine".into(),
+            "remote_restart is off on this server".into(),
         );
     }
     if crate::ready::read().autologon != Some(true) {

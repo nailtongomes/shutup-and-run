@@ -24,7 +24,7 @@ shutup-and-run doctor        # on Linux, with sudo
 | Update | `sudo shutup-and-run upgrade` (`--check` only asks) |
 | Change the slots | `sudo shutup-and-run config set max_slots 8 --apply` |
 | Let robots keep files between runs | On from `1.3.0`: the limit is in **Robots' files**, on the panel. An older server: `sudo shutup-and-run config set robot_files true --apply` |
-| Change the allowed images | `sudo shutup-and-run config set allowlist ghcr.io/you/robot,ghcr.io/you/other --apply` |
+| Change the allowed images | **Permissions**, on the server's card (1.4.0), or `sudo shutup-and-run config set allowlist ghcr.io/you/robot,ghcr.io/you/other --apply` |
 | See the config, no secrets | `sudo shutup-and-run config show` |
 | Read the token | `sudo shutup-and-run config get token --reveal` |
 | Let a banned address in | `sudo shutup-and-run bans` · `sudo shutup-and-run bans lift 203.0.113.5` |
@@ -49,9 +49,9 @@ In PowerShell, as the user who stays signed in. No `sudo`.
 | Change the slots | `shutup-and-run config set max_slots 2 --apply` |
 | Run the VM's own scripts from the monitor | `shutup-and-run config set local_scripts C:\robos\scripts --apply` |
 | Download from the monitor the files its scripts leave | `shutup-and-run config set local_outputs C:\robos\output --apply` |
-| Restart the VM from the monitor, when it empties | `shutup-and-run config set remote_restart true --apply` |
+| Restart the VM from the monitor, when it empties | On from `1.4.0`: **Restart machine**, on its card. An older server: `shutup-and-run config set remote_restart true --apply` |
 | End the drivers and Pythons other scripts left | [`clean-leftovers.ps1`](../examples/windows/clean-leftovers.ps1) `-DryRun` first: [what a cleanup may end](SERVER.md#cleanup-scripts-of-your-own) |
-| Change the allowed scripts | `shutup-and-run config set allowlist https://scripts.example.com/rpa/ --apply` |
+| Change the allowed scripts | **Permissions**, on the server's card (1.4.0), or `shutup-and-run config set allowlist https://scripts.example.com/rpa/ --apply` |
 | Update | **Update** in the monitor, or `shutup-and-run upgrade`, with the server empty: it ends the scripts running |
 | Update one older than 0.3.14 | the line below, once |
 

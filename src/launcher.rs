@@ -591,7 +591,8 @@ impl Launcher {
 
     /// The settings in force: the config, and on a server what the panel set
     /// on top (`max_slots`, `max_job_memory`, `min_free_memory`; since 1.3.0
-    /// `robot_files`). Whatever decides on one of them reads it here, never in
+    /// `robot_files`, since 1.4.0 `allowlist`, `remote_restart` and
+    /// `desktop_view`). Whatever decides on one of them reads it here, never in
     /// `settings`.
     pub fn effective(&self) -> Arc<Settings> {
         self.effective.read().expect("effective").clone()
@@ -602,6 +603,7 @@ impl Launcher {
             let mut settings = self.settings.clone();
             crate::capacity::overlay(&mut settings, &self.store.capacity_state()?);
             crate::robotfiles::overlay(&mut settings, &self.store);
+            crate::permits::overlay(&mut settings, &self.store);
             *self.effective.write().expect("effective") = Arc::new(settings);
         }
         Ok(())
@@ -1340,8 +1342,9 @@ impl Launcher {
     /// there, the image counts as used now, so the cleanup keeps it.
     pub async fn prepare_image(self: &Arc<Self>, image: &str) -> Result<Prepare, LaunchError> {
         let image = image.trim();
-        if !quick(image, &self.settings) {
-            check_image(image, &self.settings, false)?;
+        let settings = self.effective();
+        if !quick(image, &settings) {
+            check_image(image, &settings, false)?;
         }
         let _guard = self.slots.lock().await;
         if self.upgrading() {
@@ -1420,8 +1423,9 @@ impl Launcher {
     /// not asked for since the process started is read from the machine.
     pub async fn image_state(&self, image: &str) -> Result<Prepare, LaunchError> {
         let image = image.trim();
-        if !quick(image, &self.settings) {
-            check_image(image, &self.settings, true)?;
+        let settings = self.effective();
+        if !quick(image, &settings) {
+            check_image(image, &settings, true)?;
         }
         let known = self.prepares.lock().expect("prepares").get(image).cloned();
         if let Some(prepare) = known.clone().filter(|p| p.state != "ready") {
@@ -3456,6 +3460,11 @@ pub fn check_request(
 /// while the server's `quick_scripts` is on (0.4.10, `src/quick.rs`).
 fn quick(image: &str, settings: &Settings) -> bool {
     settings.quick_scripts && crate::quick::is(image)
+}
+
+/// Whether a push of `image` passes the allowlist, or needs none.
+pub(crate) fn image_runs(image: &str, settings: &Settings) -> bool {
+    quick(image, settings) || check_image(image, settings, false).is_ok()
 }
 
 /// The image's name and the allowlist: a container image's, or on a

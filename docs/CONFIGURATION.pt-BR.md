@@ -76,7 +76,7 @@ As chaves são as mesmas nos dois. Chave desconhecida é recusada.
 | `robot_files_days` | | Arquivo sem uso por esse número de dias é apagado, menos numa pasta `keep`. Padrão `60`, `0` nunca. |
 | `quick_scripts` | | 0.4.10. Scripts curtos de Python que o painel web manda (`POST /api/run`): uma imagem, `ghcr.io/nailtongomes/shutup-and-run-python`, aceita por push sem entrada na allowlist. Ligado com `resource_profile = "server"`, recusado fora dele; `false` desliga até para quem tem o token. Sem variável de ambiente: muda-se na máquina. [Passo a passo](runbooks/rodar-scripts.md). |
 
-**Allowlist.** `ghcr.io/you/worker` permite qualquer tag ou digest desse repositório e nada mais: nem `ghcr.io/you/worker-evil`, nem `ghcr.io/you/other`. Uma entrada com tag permite exatamente aquele texto. Um worker Windows usa `poll_any_image` no lugar: a única fonte de trabalho dele é a sua URL de poll.
+**Allowlist.** `ghcr.io/you/worker` permite qualquer tag ou digest desse repositório e nada mais: nem `ghcr.io/you/worker-evil`, nem `ghcr.io/you/other`. Uma entrada com tag permite exatamente aquele texto. Num servidor, o painel inclui e remove ([Permissões](SERVER.md#what-it-allows-changed-from-the-panel-140), 1.4.0); uma mudança posterior aqui é a última palavra. Um worker Windows usa `poll_any_image` no lugar: a única fonte de trabalho dele é a sua URL de poll.
 
 **Imagens privadas.** `sudo docker login ghcr.io -u VOCE` na máquina. Uma tarefa não pode fornecer credenciais de registry.
 

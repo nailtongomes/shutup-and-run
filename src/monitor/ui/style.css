@@ -614,6 +614,10 @@
 /* One choice of `ask`: a line each, easy to tap. */
 .choices { border: 0; margin: 0 0 12px; padding: 0; display: grid; gap: 4px; }
 .choices label { padding: 6px 0; }
+#permits-add fieldset { border: 0; margin: 0 0 12px; padding: 0; }
+#permits-list { list-style: none; margin: 0 0 12px; padding: 0; }
+#permits-list .row { justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
+#permits-list .mono { overflow-wrap: anywhere; min-width: 0; flex: 1; }
 #move-to .label-chips { display: inline-flex; vertical-align: middle; }
 #moves-list li { margin: 6px 0; & .row { margin-top: 4px; } }
 

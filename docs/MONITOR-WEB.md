@@ -313,6 +313,7 @@ A server can keep answering while something else eats it: a Selenium Grid left o
 | `OBSERVE_JOB_SILENT` | 0.4.1: a script of a Windows server that had printed something and then nothing for 15 minutes, and has run longer than the p90 of its last runs. One that never prints is not said. |
 | `WINDOWS_NO_AUTOLOGON`, `WINDOWS_SLEEPS`, `WINDOWS_REBOOT_PENDING` | 0.4.1: a Windows server that a restart would leave off until a person signs in, that goes to sleep, or whose Windows Update waits for a restart. Its `/health` says so. |
 | `OBSERVE_IMAGE_FAMILY_NEW` | An image (without its tag) the server never ran, after its first day; said for a day. |
+| `OBSERVE_ALLOWLIST_CHANGED` | 1.4.0. The images a server allows changed, and not by this panel; said for a day. Somebody at the machine, or a program that holds its token. |
 | `OBSERVE_IMAGE_VERSIONS_DIFFER` | 0.3.0: one image (without its tag) whose newest job ran another tag or digest on this server than on the others, for 30 minutes; said on the servers in the minority (on all of them in a tie). The images are shown on the panel, never in the analysis link. |
 | `OBSERVE_DISK_RUNNING_OUT` | At the pace of the last hours, the disk reaches its minimum within 24 hours. On a server, its line has **Clean now**, with the usual question first (0.3.15). |
 | `OBSERVE_SERVER_RESTARTED`, `OBSERVE_VERSION_CHANGED` | The counters of `/metrics` started over; `/health` names another release. Not said for 20 minutes after **Update** was asked on this monitor (0.3.15). |
@@ -390,6 +391,17 @@ A server that [keeps files for its robots](SERVER.md#files-a-robot-keeps-110) ha
 - **For you alone:** no agent's key, client's link nor `/api/run` reaches these files.
 - A repeat with files [moves with them](#move-a-repeat-to-another-server-0414), up to 50 MiB.
 
+### Permissions (1.4.0)
+
+What a server allows, in **Permissions** on its card, here and in the monitor on your PC ([what each thing is](SERVER.md#what-it-allows-changed-from-the-panel-140)). It is in force as you save.
+
+- **Allowed images**, or scripts on a Windows server: **Allow** adds one, and **Allow on these too** adds it to other servers of the same system in one go. Each server answers for itself: the page names the one that refused, and why.
+- **Remove** asks first, and once more with the names of the repeats that use it.
+- **A move refused because the image is not allowed** there offers to allow it and go on.
+- **This machine**, on Windows: whether it may be restarted from here, and whether its desktop opens here. A machine with no TightVNC shows the one line to paste there, once, and the names of the others without it.
+- **For you alone:** no agent's key, client's link nor `/api/run` reaches it. The access log says what changed, where and by whom.
+- A server before `1.4.0` shows the command instead. Update it and the rest is here.
+
 ### A link for one file (1.2.0)
 
 To send a client one file of a robot's folder. In **Robots' files**, open the folder and press **Link for the client** beside the file: choose how many downloads (3, up to 100) and for how many days (7, up to 30), and copy the link. It is shown once.
@@ -432,13 +444,14 @@ On `/web`, **Notices outside the panel** takes an address of yours, such as an n
 | `paused` | A pause with no end is over a day old. |
 | `cleaned` | 1.0.0, `solved`: its disk was low, its cleanup ran and there is room again. `freed_bytes` says how much. |
 | `log_cut` | 1.0.0, `solved`: the log of a container (`task`) went past the limit and was cut ([why](SERVER.md#what-keeps-the-disk-from-filling-100)). |
+| `allowlist_changed` | 1.4.0, `changed`: the images a server allows changed, and not by this panel. |
 | `test` | **Send a test**. |
 
 ```json
 {"event":"problem","kind":"server_down","server":"vm-1","task":null,"code":"MONITOR_UNREACHABLE","since":1700000000,"freed_bytes":null,"at":1700000200,"text":"vm-1 has not answered for 3 min"}
 ```
 
-`event` is `problem`, `resolved`, `solved` (1.0.0) or `test`; `text` is ready for a chat, in the language the page was in when you saved. Only names and the reason go: no address, token, environment, command or log. An address that does not answer `2xx` is tried again every minute, and **resolved** is given up after an hour. The address must be `https`, or `http` on your own network. It is a secret, since whoever has it can write there: the page never shows it again, only the host. It cannot say that the panel itself is down: for that, have something outside open `/login` now and then.
+`event` is `problem`, `resolved`, `solved` (1.0.0), `changed` (1.4.0) or `test`; `text` is ready for a chat, in the language the page was in when you saved. Only names and the reason go: no address, token, environment, command or log. An address that does not answer `2xx` is tried again every minute, and **resolved** is given up after an hour. The address must be `https`, or `http` on your own network. It is a secret, since whoever has it can write there: the page never shows it again, only the host. It cannot say that the panel itself is down: for that, have something outside open `/login` now and then.
 
 ### Secrets (0.2.61)
 
@@ -517,7 +530,7 @@ Several people can look at the same job at once, and you and a client can contro
 
 ### A Windows server's desktop (0.3.12)
 
-A [Windows server](SERVER.md#its-desktop-on-the-web-panel-0312) with `desktop_view` on has **Watch screen** and **Control screen** on its page. It is the machine's whole desktop, so it is yours only: a client's link and a watch link never open it, whatever is ticked. The rest is as for a job's screen: a ticket used once, a tab on the screens' name, a question every few seconds whether your session still stands, and the access log (`screen_opened:SERVER/desktop:watch` or `:control`, and, 0.3.13, `screen_closed:` with the same when it ends). While one is open, the server's page lists it, with since when and whether it controls, and **Close**, which ends it for whoever has it (0.3.13). When the screen would not open, that page says why. It also closes when that server's address or token changes under the same name. The page and [noVNC](https://github.com/novnc/noVNC) 1.7.0 (MPL 2.0, `src/monitor/novnc`) come from the panel, not from the Windows machine. Watching is held by the panel, which passes on only what asks for pictures.
+A [Windows server](SERVER.md#its-desktop-on-the-web-panel-0312) with its desktop on ([**Permissions**](#permissions-140)) has **Watch screen** and **Control screen** on its page. It is the machine's whole desktop, so it is yours only: a client's link and a watch link never open it, whatever is ticked. The rest is as for a job's screen: a ticket used once, a tab on the screens' name, a question every few seconds whether your session still stands, and the access log (`screen_opened:SERVER/desktop:watch` or `:control`, and, 0.3.13, `screen_closed:` with the same when it ends). While one is open, the server's page lists it, with since when and whether it controls, and **Close**, which ends it for whoever has it (0.3.13). When the screen would not open, that page says why. It also closes when that server's address or token changes under the same name. The page and [noVNC](https://github.com/novnc/noVNC) 1.7.0 (MPL 2.0, `src/monitor/novnc`) come from the panel, not from the Windows machine. Watching is held by the panel, which passes on only what asks for pictures.
 
 ## Security
 

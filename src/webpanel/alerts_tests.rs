@@ -93,6 +93,37 @@ async fn a_server_down_is_said_once_and_so_is_its_return() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 1.4.0: a list of images that became another, and not from this panel.
+#[tokio::test]
+async fn a_list_changed_elsewhere_is_said_once() {
+    let (web, dir) = panel("alerts-allowlist");
+    let (url, got, _) = receiver().await;
+    *web.alerts.0.lock().unwrap() = Kept {
+        url,
+        ..Default::default()
+    };
+    let since = crate::status::now_unix();
+    let state = json!({"observe": {"findings": [
+        {"code": "OBSERVE_ALLOWLIST_CHANGED", "server": "s1", "since": since},
+        {"code": "OBSERVE_DISK_RUNNING_OUT", "server": "s1", "since": since}]}});
+    let found = changed(&state);
+    assert_eq!(found.len(), 1);
+    let said = message("changed", &found["allowlist s1"], since, true);
+    assert_eq!(
+        said["text"],
+        "A lista de imagens permitidas de s1 mudou, e não foi por este painel"
+    );
+    // The whole way: a reading with another tag, twice looked at.
+    healthy(&web, json!({"allowlist_tag": "aa"}), json!([]));
+    web.monitor.observe_now(since);
+    healthy(&web, json!({"allowlist_tag": "bb"}), json!([]));
+    web.monitor.observe_now(since);
+    web.look_for_alerts(since).await;
+    web.look_for_alerts(since + 15).await;
+    assert_eq!(events(&got), pair("changed", "allowlist_changed"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn a_failing_repeat_a_full_disk_and_a_forgotten_pause_are_said() {
     let (web, dir) = panel("alerts-rest");

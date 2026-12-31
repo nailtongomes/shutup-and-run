@@ -39,7 +39,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Image repositories this machine may run. `repo` allows repo:tag and repo@digest. May be empty only with poll_any_image. On a Windows server (resource_profile server on the Windows .exe, 0.2.51) the addresses of scripts instead: https://HOST/PATH/NAME.EXT allows that script, and an entry ending in / allows every script under that folder."
+      "description": "Image repositories this machine may run. `repo` allows repo:tag and repo@digest. May be empty only with poll_any_image. On a Windows server (resource_profile server on the Windows .exe, 0.2.51) the addresses of scripts instead: https://HOST/PATH/NAME.EXT allows that script, and an entry ending in / allows every script under that folder. On a server the owner's panel adds and removes entries on top of these (1.4.0, PUT /v1/permissions); a later change here is the last word."
     },
     "poll_any_image": {
       "type": "boolean",
@@ -223,8 +223,8 @@
     },
     "remote_restart": {
       "type": "boolean",
-      "default": false,
-      "description": "Windows server only (0.4.1): the holder of the token may restart this machine, only while no job runs and only when Windows signs in by itself. Set at the machine only."
+      "default": true,
+      "description": "Windows server only (0.4.1): the holder of the token may restart this machine, only while no job runs and only when Windows signs in by itself. On since 1.4.0 (off before). The owner's panel turns it off and on (PUT /v1/permissions); a later change here is the last word."
     },
     "python": {
       "type": "string",
@@ -279,7 +279,7 @@
     "desktop_view": {
       "type": "boolean",
       "default": false,
-      "description": "Windows server only (0.3.12): this machine's desktop through the API with the token (GET /v1/desktop), for the owner's web panel: a VNC server on 127.0.0.1:5900 of this machine, which install.ps1 installs with SHUTUP_AND_RUN_DESKTOP=1. The whole machine, with every program the signed-in user has open, not one job. Set on this machine only; no job or API call can set it."
+      "description": "Windows server only (0.3.12): this machine's desktop through the API with the token (GET /v1/desktop), for the owner's web panel: a VNC server on 127.0.0.1:5900 of this machine, which install.ps1 installs with SHUTUP_AND_RUN_DESKTOP=1. The whole machine, with every program the signed-in user has open, not one job. Since 1.4.0 the owner's panel turns it off and on (PUT /v1/permissions) on a machine where that install was done, and a later change here is the last word; no job can set it."
     },
     "desktop_password": {
       "type": "string",

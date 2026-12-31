@@ -289,7 +289,7 @@
     <div id="ns-ask">
       <label><span data-t="ns_id"></span><input name="id" required maxlength="40" placeholder="vm-3" autocomplete="off" spellcheck="false"></label>
       <label class="choice"><input type="checkbox" name="windows"> <span data-t="ns_windows"></span></label>
-      <label class="choice" id="ns-desktop" hidden><input type="checkbox" name="desktop"> <span data-t="ns_desktop"></span></label>
+      <label class="choice" id="ns-desktop" hidden><input type="checkbox" name="desktop" checked> <span data-t="ns_desktop"></span></label>
       <label id="ns-scripts" hidden><span data-t="ns_scripts"></span><input name="scripts" class="mono" maxlength="240" placeholder="C:\robos\scripts" autocomplete="off" spellcheck="false"></label>
       <label><span id="ns-allow"></span><input name="allowlist" maxlength="2000" placeholder="ghcr.io/you/worker" autocomplete="off" spellcheck="false"></label>
     </div>
@@ -511,6 +511,38 @@
   </div>
   <p id="files-msg" class="small" role="status"></p>
   <div class="row"><button type="button" id="files-close" data-close data-t="close"></button></div>
+</dialog>
+
+<dialog id="permits-dialog" class="wide">
+  <h2 id="permits-title"></h2>
+  <div id="permits-old" hidden>
+    <p class="small" data-t="permits_old"></p>
+    <p><code id="permits-old-line"></code></p>
+  </div>
+  <div id="permits-now" hidden>
+    <h3 id="permits-images"></h3>
+    <p id="permits-lead" class="small muted"></p>
+    <ul id="permits-list"></ul>
+    <form id="permits-add">
+      <fieldset>
+        <label><span id="permits-new"></span><input name="entry" class="mono" required maxlength="512" autocomplete="off" spellcheck="false"></label>
+        <div id="permits-also" class="choices"></div>
+        <button type="submit" class="primary" data-t="permits_let"></button>
+      </fieldset>
+    </form>
+    <div id="permits-machine" hidden>
+      <h3 data-t="permits_machine"></h3>
+      <label class="choice"><input type="checkbox" id="permits-restart"> <span data-t="permits_restart"></span></label>
+      <label class="choice" id="permits-desktop-on"><input type="checkbox" id="permits-desktop"> <span data-t="permits_desktop"></span></label>
+      <div id="permits-vnc" hidden>
+        <p class="small" data-t="permits_vnc"></p>
+        <div class="row"><input id="permits-line" readonly class="mono"> <button type="button" id="permits-line-copy" data-t="i_copy"></button></div>
+        <p id="permits-others" class="small muted"></p>
+      </div>
+    </div>
+  </div>
+  <p id="permits-msg" class="small" role="status"></p>
+  <div class="row"><button type="button" id="permits-close" data-close data-t="close"></button></div>
 </dialog>
 
 <dialog id="move-dialog">
