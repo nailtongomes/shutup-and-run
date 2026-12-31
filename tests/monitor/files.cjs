@@ -20,6 +20,7 @@ async function check(browser, lang, width) {
   await page.route('**/api/state?*', async route => {
     const response = await route.fetch({url:route.request().url().replace(/&since=\w+/, '')});
     const snapshot = await response.json();
+    snapshot.web = true;
     for (const s of snapshot.servers) {
       s.health.version = '1.1.0';
       s.health.robot_files = on ? {used_bytes:950 * MIB, limit_bytes:1000 * MIB, robots:2, days:60} : null;
@@ -45,6 +46,16 @@ async function check(browser, lang, width) {
     asked.push(['put', Object.fromEntries(new globalThis.URL(route.request().url()).searchParams), route.request().postData()]);
     route.fulfill({json:{ok:true, status:200, answer:{bytes:2}}});
   });
+  // The web panel's links to one file, for a client.
+  let links = [];
+  const link = {id:'a1', server:'rpa-server', robot:'ACME-VM01-INVOICES-SR', path:'<img src=x>.pdf', made:at, until:at + 604800, downloads:3, taken:1, last:at + 60, state:'live'};
+  await page.route('**/api/web/downloads', route => {
+    if (route.request().method() === 'GET') return route.fulfill({json:{ok:true, links}});
+    asked.push(['link', route.request().postDataJSON()]);
+    links = [link];
+    route.fulfill({json:{ok:true, id:'a1', link:'https://panel.example.com/d/' + 'f'.repeat(64), links}});
+  });
+  await page.route('**/api/web/downloads/end', route => { asked.push(['end', route.request().postDataJSON()]); links = []; route.fulfill({json:{ok:true, links}}); });
   const yes = () => page.locator('dialog.ask button[type=submit]').click();
 
   await page.goto(URL);
@@ -74,6 +85,15 @@ async function check(browser, lang, width) {
   const [download] = await Promise.all([page.waitForEvent('download'), dialog.locator('[data-entry-take]').click()]);
   assert.match(download.suggestedFilename(), /\.pdf$/);
   assert.equal(asked.at(-1)[1].path, '<img src=x>.pdf');
+  await dialog.locator('[data-entry-link]').click();
+  assert.match(await dialog.locator('#files-link-lead').textContent(), /<img src=x>\.pdf/);
+  await dialog.locator('#files-link [name=days]').fill('2');
+  await dialog.locator('#files-link button[type=submit]').click();
+  await dialog.locator('#files-link-out').waitFor();
+  assert.deepEqual(asked.at(-1), ['link', {name:'rpa-server', robot:'ACME-VM01-INVOICES-SR', path:'<img src=x>.pdf', downloads:3, days:2}]);
+  assert.match(await dialog.locator('#files-link-url').inputValue(), /\/d\/f{64}$/);
+  await fits('#files-dialog');
+  await shot('files-link');
   // Down a folder and back up, to all of them.
   await dialog.locator('[data-entry-open]').click();
   await page.waitForFunction(() => /keep/.test(document.querySelector('#files-where').textContent) && !document.querySelector('#files-send').disabled);
@@ -94,6 +114,15 @@ async function check(browser, lang, width) {
   await page.locator('dialog.ask button:not([type=submit])').first().click();
   assert.equal(puts(), 1);
   await dialog.locator('#files-up').click();
+  // The links of this server, and one cancelled.
+  await dialog.locator('[data-link-end]').waitFor();
+  assert.match(await dialog.locator('#files-links').textContent(), /1 (of|de) 3/);
+  await fits('#files-dialog');
+  await shot('files-links');
+  await dialog.locator('[data-link-end]').click();
+  await yes();
+  await dialog.locator('[data-link-end]').waitFor({state:'detached'});
+  assert.deepEqual(asked.at(-1), ['end', {id:'a1'}]);
   // A robot's whole folder, and one that runs is read only.
   await dialog.locator('[data-folder-delete="0"]').click();
   assert.match(await page.locator('dialog.ask').textContent(), /ACME-VM01-INVOICES-SR/);
@@ -108,12 +137,15 @@ async function check(browser, lang, width) {
   await dialog.locator('[data-folder="-1"]').click();
   await dialog.locator('[data-entry-take]').waitFor();
   assert.deepEqual(asked.at(-1)[1], {name:'rpa-server', shared:true, path:''});
+  assert.equal(await dialog.locator('[data-entry-link]').count(), 0, 'no link to the shared folder');
   await dialog.locator('[data-close]').last().click();
 
-  // Its repeat is not moved, and the page says why.
+  // Its repeat moves with its files, for good and never as a test.
   await page.locator('#repeats-card [data-move-repeat]').first().click();
-  assert.match(await page.locator('#move-note').textContent(), /Robots' files|Arquivos dos robôs/);
-  assert.equal(await page.locator('#move-go').isDisabled(), true);
+  assert.match(await page.locator('#move-note').textContent(), /50 MiB/);
+  assert.equal(await page.locator('#move-form [value=test]').isDisabled(), true);
+  assert.equal(await page.locator('#move-form [value=move]').isChecked(), true);
+  assert.equal(await page.locator('#move-go').isEnabled(), true);
   await fits('#move-dialog');
   await page.locator('#move-dialog [data-close]').last().click();
   // The push form adds the field and the robot's name to fill

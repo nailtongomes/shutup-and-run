@@ -262,6 +262,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if "logs=all" in path:
                 body["logs_from"] = "job" if run else "file"
             return self.send(body)
+        # A file of a robot's folder (1.2.0), for a client's link.
+        if path == "/v1/files/file?robot=ACME-1&path=out%2Fmar%C3%A7o.csv":
+            body = b"a;b\n1;2\n"
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         # A job's screen (the web panel's pictures): a page in place of
         # noVNC's, no WebSocket.
         if path.startswith("/v1/jobs/") and "/screen" in path:

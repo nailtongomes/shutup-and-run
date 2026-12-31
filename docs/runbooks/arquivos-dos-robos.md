@@ -43,6 +43,16 @@ if pasta:
 
 No mesmo card, **Abrir** a pasta do robô. Com o robô rodando dá para baixar, mas não enviar nem apagar. Apagar pergunta antes e não tem volta.
 
+## Mandar um arquivo para o cliente
+
+No painel web, na `1.2.0`:
+
+1. **Arquivos dos robôs**, **Abrir** a pasta do robô e **Link para o cliente** ao lado do arquivo.
+2. Escolha quantos downloads (3) e por quantos dias (7) e clique em **Criar link**.
+3. Copie na hora: ele não aparece de novo. Mande para o cliente.
+
+O cliente vê uma página com um botão. **Links enviados a clientes**, na mesma janela, mostra quantos downloads já foram e o último, e tem **Cancelar link**. Cada download fica em **Acessos**. O link entrega o arquivo como estiver na hora: se o robô trocar a planilha, o cliente baixa a nova.
+
 ## Dar mais espaço
 
 O padrão é 20% do espaço livre do disco, somando todos os robôs. Para robôs grandes, num servidor com disco de sobra:
@@ -59,7 +69,7 @@ Arquivo que ninguém gravou, leu ou renomeou por 60 dias. Para guardar para semp
 
 ## Mudar de servidor
 
-**Mover** não leva a repetição de um robô que guarda arquivos. À mão:
+**Mover**, na linha da repetição, leva até 50 MiB de arquivos junto (`1.2.0`): [como fazer](mover-repeticao.md#robô-que-guarda-arquivos). Acima disso, à mão:
 
 1. **Pausar** a repetição e esperar a execução terminar.
 2. **Arquivos dos robôs**, **Abrir** a pasta e baixar o que precisa.

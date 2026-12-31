@@ -16,6 +16,17 @@ pub(super) struct FilesForm {
     path: Option<String>,
 }
 
+/// The same for one robot's folder, or one file or folder of it.
+pub(super) fn of_robot(route: &str, robot: &str, path: &str) -> String {
+    let form = FilesForm {
+        name: String::new(),
+        robot: Some(robot.into()),
+        shared: false,
+        path: Some(path.into()),
+    };
+    asked(route, &form)
+}
+
 /// The path of a server's route with who and what in its query; the server
 /// is who judges them.
 fn asked(route: &str, form: &FilesForm) -> String {
@@ -73,6 +84,14 @@ pub(super) async fn delete(
 ) -> Response {
     let path = asked("/v1/files", &form);
     relay(&monitor, &form.name, reqwest::Method::DELETE, &path, None).await
+}
+
+impl Monitor {
+    /// A file of a robot's folder, for a client's link of the web panel.
+    pub(crate) async fn robot_file(&self, server: &str, robot: &str, path: &str) -> Response {
+        let path = of_robot("/v1/files/file", robot, path);
+        self.take(server, &path, None).await
+    }
 }
 
 /// The body is the file, on its way to the server as it arrives; who and
@@ -152,10 +171,9 @@ mod tests {
     use tower::ServiceExt;
 
     /// The whole router of a server behind the monitor's: a file goes and
-    /// comes back whole, a robot that runs is left alone, and its repeat
-    /// does not move.
+    /// comes back whole, and a robot that runs is left alone.
     #[tokio::test]
-    async fn a_robots_files_pass_through_and_its_repeat_stays() {
+    async fn a_robots_files_pass_through() {
         let dir = temp_dir("robot-files");
         let monitor = Monitor::open(&dir, None).unwrap();
         let app = router(monitor.clone());
@@ -213,8 +231,7 @@ mod tests {
         let post = reqwest::Method::POST;
         let made = monitor.call_json("vm-1", post, "/v1/jobs", Some(repeat));
         let made = made.await.unwrap().1;
-        let id = made["repeat_id"].as_str().or(made["id"].as_str());
-        let id = id.unwrap().to_string();
+        assert!(made["id"].is_string(), "{made}");
         crate::repeat::pass(&a.launcher).await;
         a.launcher.settled().await;
         let (_, seen) = ask("/api/files", json!({"name": "vm-1"})).await;
@@ -235,15 +252,6 @@ mod tests {
         .await;
         assert_eq!(seen["answer"]["entries"][0]["name"], "checkpoint");
 
-        monitor.poll_all().await;
-        let of = |name: &str| monitor.server(name).unwrap().identity();
-        let ask_move = json!({"name": "vm-1", "id": id, "binding": of("vm-1"), "to": "vm-2",
-            "to_binding": of("vm-2"), "test": false});
-        let (status, said) = ask("/api/repeats/move", ask_move).await;
-        assert_eq!(
-            (status, &said["why"]),
-            (StatusCode::CONFLICT, &json!("FILES"))
-        );
         assert!(b.launcher.store().repeats().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }

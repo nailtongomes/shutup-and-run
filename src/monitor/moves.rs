@@ -4,10 +4,13 @@
 //! both run. What goes wrong in between undoes it, and the worst it leaves
 //! is both paused, said on the page. Kept in `moves.json`, names and ids
 //! only (the request, with its secrets, passes through memory), so a monitor
-//! that restarts goes on.
+//! that restarts goes on. A robot's files go too, up to 50 MiB (1.2.0,
+//! `moves/files.rs`).
 
 use super::*;
 use serde::Serialize;
+
+mod files;
 
 const FILE: &str = "moves.json";
 const TICK_SECS: u64 = 5;
@@ -26,6 +29,8 @@ pub(super) enum Phase {
     Pausing,
     /// Its run has not ended.
     Waiting,
+    /// Its robot's files are on their way there (1.2.0).
+    Copying,
     /// The copy is to be resumed.
     Starting,
     /// The copy runs there and the one here stays paused, until the person
@@ -78,6 +83,20 @@ pub(super) struct Move {
     /// A server that does not answer, since; it is asked again until it does.
     trouble_since: Option<i64>,
     trouble: Option<String>,
+    /// The robot whose files go with it (1.2.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    robot: Option<String>,
+    /// The folder there had nothing, so what is in it is this move's:
+    /// undone, it is taken away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sent_files: bool,
+    /// Links and odd names that stay behind.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    left_behind: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 pub(super) fn read(dir: &Path) -> Vec<Move> {
@@ -93,6 +112,8 @@ enum Found {
     To(Phase, Option<&'static str>),
     /// The one here is paused, now at this revision.
     Paused(i64),
+    /// The robot's folder there has nothing: files may go.
+    Clear,
     Trouble(String),
 }
 
@@ -106,6 +127,7 @@ impl Monitor {
                     "name": m.name, "from": m.from, "repeat": m.repeat, "to": m.to, "copy": m.copy,
                     "test": m.test, "phase": m.phase, "since": m.since, "why": m.why,
                     "was_paused": m.was_paused, "trouble_since": m.trouble_since, "trouble": m.trouble,
+                    "files": m.robot.is_some(), "left_behind": m.left_behind,
                 })
             })
             .collect()
@@ -127,7 +149,7 @@ impl Monitor {
     pub(crate) fn move_hides(&self, server: &str, id: &str) -> bool {
         let moves = self.moves.lock().expect("moves");
         moves.iter().any(|m| match m.phase {
-            Phase::Pausing | Phase::Waiting | Phase::Starting | Phase::Undoing => {
+            Phase::Pausing | Phase::Waiting | Phase::Copying | Phase::Starting | Phase::Undoing => {
                 m.to == server && m.copy == id
             }
             Phase::Testing | Phase::Removing => m.from == server && m.repeat == id,
@@ -265,6 +287,7 @@ impl Monitor {
         }
         let looked = match m.phase {
             Phase::Pausing | Phase::Waiting => self.look_here(m, now).await,
+            Phase::Copying => self.look_copying(m, now).await,
             Phase::Starting => self.look_there(m, now).await,
             Phase::Removing => self.look_removing(m).await,
             Phase::Undoing => self.look_undoing(m).await,
@@ -305,7 +328,11 @@ impl Monitor {
             return undo("EDITED");
         }
         if row["active"] != true {
-            return Ok(Found::To(Phase::Starting, None));
+            let next = match m.robot {
+                Some(_) => Phase::Copying,
+                None => Phase::Starting,
+            };
+            return Ok(Found::To(next, None));
         }
         if now - m.since > RUN_SECS {
             return undo("NOT_ENDED");
@@ -394,6 +421,7 @@ impl Monitor {
             Phase::Back
         };
         self.remove_repeat(&m.to, &m.copy).await?;
+        self.take_back_files(m).await?;
         if m.was_paused {
             return Ok(Found::To(end, None));
         }
@@ -437,6 +465,10 @@ impl Monitor {
                 Found::Paused(revision) => {
                     m.revision = revision;
                     to(m, Phase::Waiting);
+                    Some(m.clone())
+                }
+                Found::Clear => {
+                    m.sent_files = true;
                     Some(m.clone())
                 }
                 Found::To(phase, why) => {
@@ -542,17 +574,20 @@ pub(super) async fn start(
         Err(e) => return no(StatusCode::BAD_GATEWAY, "HERE", e),
     };
     let mut request = whole["request"].clone();
-    // Its folder stays on this server (1.1.0): there it would start with
-    // nothing, and do again what it had done.
-    if request["files"] == true {
-        return no(conflict, "FILES", "");
-    }
     let image = request["image"].as_str().unwrap_or_default().to_string();
     let windows = |health: &Value| health["machine"]["os"] == "windows";
     // The light image is the one a server of either system runs.
     if windows(&here) != windows(&there) && !crate::quick::is(&image) {
         return no(conflict, "OTHER_SYSTEM", "");
     }
+    // A robot with files goes with them, or not at all (1.2.0).
+    let (robot, left_behind) = match request["files"] == true {
+        false => (None, 0),
+        true => match files::before(&monitor, &form, &request, &there).await {
+            Ok((robot, left)) => (Some(robot), left),
+            Err(answer) => return *answer,
+        },
+    };
     request["paused"] = json!(true);
     let sent = monitor
         .call_json(
@@ -618,6 +653,9 @@ pub(super) async fn start(
             why: None,
             trouble_since: None,
             trouble: None,
+            robot,
+            sent_files: false,
+            left_behind,
         });
     });
     monitor.moves_wake.notify_one();
@@ -659,9 +697,10 @@ pub(super) async fn act(
         };
         let m = &mut moves[at];
         let next = match (form.act, m.phase) {
-            (Act::Back, Phase::Pausing | Phase::Waiting | Phase::Starting | Phase::Testing) => {
-                Phase::Undoing
-            }
+            (
+                Act::Back,
+                Phase::Pausing | Phase::Waiting | Phase::Copying | Phase::Starting | Phase::Testing,
+            ) => Phase::Undoing,
             (Act::Keep, Phase::Testing) => Phase::Removing,
             (Act::Close, phase) if phase.ended() => {
                 moves.remove(at);
@@ -697,10 +736,19 @@ mod tests {
     }
 
     async fn fleet(name: &str, slots: usize) -> Fleet {
+        fleet_with(name, slots, "").await
+    }
+
+    /// `extra` goes in both servers' config, `DIR` as a folder of each.
+    async fn fleet_with(name: &str, slots: usize, extra: &str) -> Fleet {
         let dir = temp_dir(name);
         let monitor = Monitor::open(&dir, None).unwrap();
         let app = router(monitor.clone());
-        let (a, b) = (server_harness(slots, ""), server_harness(slots, ""));
+        let config = |of: &str| extra.replace("DIR", &dir.join(of).display().to_string());
+        let (a, b) = (
+            server_harness(slots, &config("a")),
+            server_harness(slots, &config("b")),
+        );
         for (name, h) in [("vm-1", &a), ("vm-2", &b)] {
             prepared(&h.app, WORKER).await;
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -995,5 +1043,112 @@ mod tests {
         f.monitor.moves.lock().unwrap()[0].to_binding = "other".into();
         assert_eq!(f.tick().await, "failed");
         assert_eq!(f.why(), "TARGET_CHANGED");
+    }
+
+    const FILES: &str = "robot_files = true\nrobot_files_dir = 'DIR'";
+
+    /// A repeat of `Robot 1` that keeps files on `vm-1`, and what it has.
+    async fn with_files(f: &Fleet) -> (String, PathBuf, PathBuf) {
+        for h in [&f.a, &f.b] {
+            h.launcher.watch_files(true).await;
+        }
+        let body = json!({"image": WORKER, "job_key": "acme_daily", "files": true,
+            "env": {"COMPUTERNAME": "Robot 1", "PASSWORD": SECRET}, "repeat": {"after_secs": 60}});
+        let post = reqwest::Method::POST;
+        let made = f.monitor.call_json("vm-1", post, "/v1/jobs", Some(body));
+        let made = made.await.unwrap().1;
+        assert_eq!(f.running().await, [1, 0]);
+        f.monitor.poll_all().await;
+        let of = |server: &str| f.dir.join(server).join("robots/Robot 1");
+        let here = of("a");
+        std::fs::create_dir_all(here.join("keep/março")).unwrap();
+        std::fs::write(here.join("checkpoint"), "41").unwrap();
+        std::fs::write(here.join("keep/março/a b&c.csv"), vec![7u8; 300_000]).unwrap();
+        std::fs::write(here.join("keep/empty"), "").unwrap();
+        let id = made["repeat_id"].as_str().or(made["id"].as_str());
+        (id.unwrap().to_string(), here, of("b"))
+    }
+
+    #[tokio::test]
+    async fn a_robots_files_go_with_its_repeat_before_it_starts_there() {
+        let f = fleet_with("move-files", 2, FILES).await;
+        let (id, here, there) = with_files(&f).await;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("checkpoint", here.join("lock")).unwrap();
+        assert_eq!(f.go(&id, true, false).await.1["why"], "FILES_TEST");
+        // Files of that robot are there already: a person looks first.
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join("old"), "1").unwrap();
+        assert_eq!(f.go(&id, false, false).await.1["why"], "FILES_THERE");
+        std::fs::remove_file(there.join("old")).unwrap();
+        let (status, said) = f.go(&id, false, false).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(said["moves"][0]["files"], true);
+        assert_eq!(said["moves"][0]["left_behind"], u64::from(cfg!(unix)));
+        assert_eq!(f.tick().await, "waiting");
+        // What its last run writes goes too.
+        std::fs::write(here.join("checkpoint"), "42").unwrap();
+        assert!(!there.join("checkpoint").exists(), "not while it runs");
+        f.end_run().await;
+        assert_eq!(f.tick().await, "done", "{}", f.monitor.moves_view());
+        assert!(Fleet::only(&f.a).is_none());
+        let read = |path: &str| std::fs::read(there.join(path)).unwrap();
+        assert_eq!(read("checkpoint"), b"42");
+        assert_eq!(read("keep/março/a b&c.csv"), vec![7u8; 300_000]);
+        assert_eq!(read("keep/empty"), b"");
+        assert!(std::fs::symlink_metadata(there.join("lock")).is_err());
+        assert!(here.join("checkpoint").exists(), "those here stay");
+        assert_eq!(f.running().await, [0, 1]);
+        assert!(!f.monitor.moves_view().to_string().contains(SECRET));
+    }
+
+    #[tokio::test]
+    async fn files_that_do_not_go_whole_undo_the_move() {
+        let f = fleet_with("move-files-undone", 2, FILES).await;
+        let (id, here, there) = with_files(&f).await;
+        // Its last run left more than goes along.
+        assert_eq!(f.go(&id, false, false).await.0, StatusCode::OK);
+        assert_eq!(f.tick().await, "waiting");
+        let big = std::fs::File::create(here.join("big")).unwrap();
+        big.set_len(files::MOST_BYTES + 1).unwrap();
+        f.end_run().await;
+        assert_eq!(f.tick().await, "failed");
+        assert_eq!(f.why(), "FILES_BIG");
+        assert!(Fleet::only(&f.b).is_none() && !Fleet::paused(&f.a));
+        assert!(!there.exists());
+        f.monitor.poll_all().await;
+        assert_eq!(f.go(&id, false, false).await.1["why"], "FILES_BIG");
+        std::fs::remove_file(here.join("big")).unwrap();
+
+        // Somebody's file is there when it is about to go: it is left alone.
+        f.a.clock.set(1_700_000_000 + 1000);
+        assert_eq!(f.running().await, [1, 0], "its next run");
+        assert_eq!(f.go(&id, false, false).await.0, StatusCode::OK);
+        assert_eq!(f.tick().await, "waiting");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join("theirs"), "1").unwrap();
+        f.end_run().await;
+        assert_eq!(f.tick().await, "failed");
+        assert_eq!(f.why(), "FILES_THERE");
+        assert!(there.join("theirs").exists() && !there.join("checkpoint").exists());
+        assert!(!Fleet::paused(&f.a));
+        std::fs::remove_dir_all(&there).unwrap();
+
+        // Given up once files went: what the move sent there goes.
+        f.a.clock.set(1_700_000_000 + 2000);
+        assert_eq!(f.running().await, [1, 0], "its next run");
+        assert_eq!(f.go(&id, false, false).await.0, StatusCode::OK);
+        assert_eq!(f.tick().await, "waiting");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join("checkpoint"), "4").unwrap();
+        {
+            let mut moves = f.monitor.moves.lock().unwrap();
+            let m = moves.iter_mut().find(|m| !m.phase.ended()).unwrap();
+            (m.phase, m.sent_files) = (Phase::Copying, true);
+        }
+        assert_eq!(f.act(&id, "back").await, StatusCode::OK);
+        assert_eq!(f.tick().await, "back");
+        assert!(!there.exists() && here.join("checkpoint").exists());
+        assert!(Fleet::only(&f.b).is_none() && !Fleet::paused(&f.a));
     }
 }

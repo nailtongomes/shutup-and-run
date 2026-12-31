@@ -2392,3 +2392,32 @@ of 20% of the disk's room and for a cleanup of what nobody uses.
 disk loses it. A `noatime` disk does not record reads, so there a file only read for 60 days goes,
 unless it is in `keep`. The shared folder is read by every robot with files on that server. The panel
 gains `reqwest`'s `stream`, to pass a file on without holding it.
+
+## A robot's file for a client, and a move that takes files along (2026-12-31, 1.2.0)
+
+**Context.** 1.1.0 kept a robot's files on its server and refused to move its repeat. The owner asked
+for two things with the same request: a link to send a client one file, with a limit of downloads, and
+a move when the files are few, about 50 MB.
+
+**Decision.**
+
+- **A link is of one file, of a robot, for some days and some downloads.** Not of a folder, nor of the
+  shared one, whose files are every client's. Only the administrator makes one, so an agent that reads
+  a file's name cannot send the file away.
+- **A download is what the server gave,** not what arrived: the panel cannot know that a phone saved
+  it. Three by default leaves room for a cut one. The button gets an address of two minutes that the
+  browser downloads by itself, up to three asks counted as one, because a page that holds the file in
+  memory fails with a large one, and a phone's download manager asks again.
+- **The move copies through the panel,** which already reaches both servers. The servers do not learn
+  each other's address or token.
+- **Copied after the last run, into an empty folder, compared, and only then started.** A folder with
+  something in it is refused, so an undone move can delete what it sent and never what was there.
+- **Names, sizes and times are compared, not contents.** Each file is taken whole or not at all, by its
+  size, on both ends, and the connection itself checks its bytes.
+- **No test with files.** The copy there would go on from the checkpoint, and going back would do that
+  work twice.
+- **The old files stay.** Deleting is the person's, or the cleanup's after 60 days.
+
+**What it costs.** Moving back asks for the old folder to be deleted first. Two repeats of one robot
+do not move while both are there. Two thousand files are some thousand requests, one after the other.
+Whoever has a link may pass it on: the count, the days and **Cancel link** are the answer to that.

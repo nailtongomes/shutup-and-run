@@ -469,10 +469,26 @@
     <p><code>shutup-and-run config set robot_files true --apply</code></p>
   </div>
   <div id="files-folders"></div>
+  <div id="files-links"></div>
   <div id="files-open" hidden>
     <div class="row"><button type="button" id="files-up"></button> <strong id="files-where" class="mono"></strong></div>
     <p id="files-note" class="small muted"></p>
     <div id="files-list"></div>
+    <form id="files-link" hidden>
+      <fieldset>
+        <legend data-t="files_link"></legend>
+        <p id="files-link-lead" class="small"></p>
+        <div class="row">
+          <label><span data-t="files_link_downloads"></span> <input type="number" name="downloads" min="1" max="100" value="3" required></label>
+          <label><span data-t="files_link_days"></span> <input type="number" name="days" min="1" max="30" value="7" required></label>
+          <button type="submit" class="primary" data-t="files_link_make"></button>
+        </div>
+        <div id="files-link-out" hidden>
+          <p class="small warn" data-t="files_link_made"></p>
+          <div class="row"><input id="files-link-url" readonly class="mono"> <button type="button" id="files-link-copy" data-t="i_copy"></button></div>
+        </div>
+      </fieldset>
+    </form>
     <label><span data-t="files_send"></span><input type="file" id="files-send" multiple></label>
   </div>
   <p id="files-msg" class="small" role="status"></p>
