@@ -110,6 +110,11 @@ async fn restart(State(launcher): State<Arc<Launcher>>) -> Response {
 /// Windows' own `shutdown.exe`, by its full path, with fixed arguments.
 /// With a wait, Windows closes the programs left open (`/t` implies `/f`).
 fn order() -> Result<(), String> {
+    // The tests ask for it too, and a CI machine signs in by itself: it went
+    // down in the middle of them.
+    if cfg!(test) {
+        return Err("a test does not restart the machine it runs on".into());
+    }
     if !cfg!(windows) {
         return Err("only a Windows server restarts its machine".into());
     }

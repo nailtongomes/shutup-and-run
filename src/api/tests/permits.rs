@@ -160,7 +160,14 @@ async fn a_windows_machines_restart_and_desktop() {
         }
     };
     // On, and refused by what protects the machine, not for being off.
-    assert_eq!(restart(&h).await, "WINDOWS_NO_AUTOLOGON");
+    // A CI's Windows signs in by itself, so there it gets as far as the order,
+    // which a test never gives.
+    let why = if crate::ready::read().autologon == Some(true) {
+        "RESTART_REFUSED"
+    } else {
+        "WINDOWS_NO_AUTOLOGON"
+    };
+    assert_eq!(restart(&h).await, why);
     let (status, now) = set(&h, json!({"remote_restart": false})).await;
     assert_eq!(
         (status, &now["remote_restart"]),
