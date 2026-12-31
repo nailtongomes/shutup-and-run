@@ -641,7 +641,6 @@ if folder:
 - **Cleaned after 60 days:** a file that nothing wrote, read or renamed for 60 days is deleted, while its robot does not run. `robot_files_days` changes it, `0` never. What is in a folder named `keep`, inside the robot's, stays, and so does the shared folder.
 - **Where they are:** `/srv/shur-storage` on Linux, `C:\Users\Public\shur-storage` on Windows, or `robot_files_dir`: `robots/NAME` and `shared`. An update or an uninstall does not touch them, and nothing makes a copy of them.
 - **On the panel,** [Robots' files](MONITOR-WEB.md#robots-files-110): sizes, last run, download, send, delete, and [a link for a client](MONITOR-WEB.md#a-link-for-one-file-120) to one file. [Moving](MONITOR-WEB.md#move-a-repeat-to-another-server-0414) a repeat takes up to 50 MiB of them along.
-- **They stay on this server.** A repeat with `files` is not [moved](MONITOR-WEB.md#move-a-repeat-to-another-server-0414).
 - **Linux keeps robots apart, Windows does not.** A container sees its own folder and the shared one. On Windows every script runs as the same user and can open any of them.
 - **The shared folder is for what every robot there may read.** A client's certificate does not belong in it: any robot with `files` on that server could read it.
 
