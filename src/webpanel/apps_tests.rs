@@ -759,6 +759,15 @@ async fn an_agent_publishes_within_what_the_owner_gave() {
     assert_eq!(told["env_names"], json!(["API_KEY"]));
     assert!(!told.to_string().contains("example-value") && !told.to_string().contains(&password));
     assert_eq!(told["repo"], "acme/open");
+    // Back to how it was before that change (1.9.0), and forward again.
+    assert_eq!(told["version_before"]["differs"], json!(["env"]), "{told}");
+    for names in [json!([]), json!(["API_KEY"])] {
+        let back = tool(&p.web, &key, "previous_version", json!({"name": "one"})).await;
+        assert!(back.is_ok(), "{back:?}");
+        p.settled("one").await;
+        let told = tool(&p.web, &key, "app_status", json!({"name": "one"})).await;
+        assert_eq!(told.unwrap()["env_names"], names);
+    }
     let again = tool(&p.web, &key, "update_app", json!({"name": "one"})).await;
     assert!(again.is_ok(), "{again:?}");
     p.settled("one").await;
@@ -770,6 +779,7 @@ async fn an_agent_publishes_within_what_the_owner_gave() {
             "app_status",
             "stop_app",
             "start_app",
+            "previous_version",
             "remove_app",
         ] {
             let no = tool(&p.web, who, act, json!({"name": name})).await;

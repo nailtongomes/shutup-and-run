@@ -72,6 +72,12 @@ A request cannot override these. Unknown JSON fields are rejected. The container
 - Going back to the version before (1.8.0) does not bring the data back.
 - A removed app (1.7.0) stays on the server for 7 days, its data and its variables included, unless you delete it for good.
 
+## Files shared by a link
+
+- A link (1.9.0, and 1.2.0 for a robot's file) is for whoever has it, until its last download or day. For something private, add a password and send it another way.
+- What someone sends you is on your server as it came: nothing scans it.
+- An agent's key with the tick **share files by a link** reads the names of every robot's files and can make a link to any of them. Give it as you would give a person the right to send your files out.
+
 ## What this will not grow into
 
 No image signature check, no vulnerability scan, no user namespace, no read-only root, no dropped capabilities, no seccomp profile of our own, no per-tenant tokens, and no secret broker. Put those in the image, or in front of this process, if you need them.

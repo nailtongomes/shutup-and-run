@@ -4,6 +4,7 @@
 //! elsewhere. The owner's keys only, each act with a tick of its own.
 
 use super::actions::{told, Rights, Told};
+use super::fault::{away, bad, not_now, person};
 use super::mcp::{end_hint, few, name_runs, repeat_keys, time, without_nulls, word, Agent};
 use super::*;
 use std::collections::BTreeMap;
@@ -129,7 +130,7 @@ impl Web {
     pub(super) async fn find_jobs(&self, a: FindArgs, now: i64) -> Told {
         let words = words_of(&a.words);
         if words.iter().all(|w| w.chars().count() < 2) {
-            return Err("give some words of the job's name".into());
+            return Err(bad("give some words of the job's name"));
         }
         let state = self.agent_state();
         let servers = state["servers"].as_array().cloned().unwrap_or_default();
@@ -310,13 +311,13 @@ impl Web {
         if a.hours
             .is_some_and(|h| !hold || !(1..=HOLD_HOURS).contains(&h))
         {
-            return Err(format!("hours is for a pause, 1 to {HOLD_HOURS}"));
+            return Err(bad(format!("hours is for a pause, 1 to {HOLD_HOURS}")));
         }
         let (server, repeat) = self.one_repeat(rights, &a.repeat, a.server.as_deref())?;
         let id = repeat["id"].as_str().unwrap_or_default().to_string();
         // Resumed here while it runs there, it would run in both (0.4.14).
         if !hold && self.monitor.move_holds(&server, &id) {
-            return Err("it is being moved to another server, or tested there: a person decides on the panel. Nothing was done".into());
+            return Err(person("it is being moved to another server, or tested there: a person decides on the panel. Nothing was done"));
         }
         let path = format!("/v1/repeats/{id}/manage");
         let silent = "the server does not answer now: nothing was done";
@@ -324,9 +325,9 @@ impl Web {
             .monitor
             .get_json(&server, &path)
             .await
-            .map_err(|_| silent)?;
+            .map_err(|_| away(silent))?;
         let Some(revision) = seen["revision"].as_i64().filter(|_| status == 200) else {
-            return Err(format!("the server answered {status}: nothing was done"));
+            return Err(format!("the server answered {status}: nothing was done").into());
         };
         if (seen["paused"] == true) != hold {
             self.may_act(&agent.id, 1, now)?;
@@ -337,11 +338,11 @@ impl Web {
             }
             match self.monitor.manage_repeat(&server, &id, &edit).await {
                 200..=299 => {}
-                409 => return Err("it was changed at the same moment: look at it again".into()),
+                409 => return Err(not_now("it was changed at the same moment: look at it again")),
                 0 | 502..=504 => {
-                    return Err("the server did not answer: it may have been done, look at its state before asking again".into())
+                    return Err(away("the server did not answer: it may have been done, look at its state before asking again"))
                 }
-                status => return Err(format!("the server answered {status}: nothing was done")),
+                status => return Err(format!("the server answered {status}: nothing was done").into()),
             }
             let done = if hold { "paused" } else { "resumed" };
             let out = without_nulls(json!({
@@ -362,11 +363,10 @@ impl Web {
             };
             return Ok((out, format!("{what}:{server}/{id}")));
         }
-        Err(if hold {
-            "it is paused already: nothing was done".into()
-        } else {
-            "it is not paused: nothing was done".into()
-        })
+        Err(not_now(match hold {
+            true => "it is paused already: nothing was done",
+            false => "it is not paused: nothing was done",
+        }))
     }
 
     /// `clean_server`: the page's Clean. A server before 1.0.0 refuses it
@@ -380,7 +380,7 @@ impl Web {
     ) -> Told {
         let server = self
             .asked_server(rights, Some(asked))?
-            .ok_or("which server?")?;
+            .ok_or(bad("which server?"))?;
         self.may_act(&agent.id, 1, now)?;
         let (status, body) = told(self.monitor.clean(&server).await).await;
         let answer = &body["answer"];
@@ -388,12 +388,12 @@ impl Web {
             .as_u64()
             .unwrap_or(u64::from(status.as_u16()));
         if status == 409 && answer["code"] == "JOBS_RUNNING" {
-            return Err("it has jobs running, and before 1.0.0 a server cleans only when it is empty: nothing was done. pause_server, when you have it, empties it".into());
+            return Err(not_now("it has jobs running, and before 1.0.0 a server cleans only when it is empty: nothing was done. pause_server, when you have it, empties it"));
         }
         if status != 200 {
-            return Err(format!(
+            return Err(away(format!(
                 "it was not cleaned, or its answer did not come ({status}): look at its disk with server_status"
-            ));
+            )));
         }
         let free = self
             .monitor

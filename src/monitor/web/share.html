@@ -1,0 +1,63 @@
+<header class="top">
+  <h1>ShuR <span class="muted">monitor</span></h1>
+  <nav><a href="/" data-t="back"></a> <a href="/guides#share-files" data-t="guide"></a> <span class="prefs" data-prefs></span> <span class="version">v{{VERSION}}</span></nav>
+</header>
+<main>
+<section class="card">
+  <h2 data-t="title"></h2>
+  <p class="small muted" data-t="lead"></p>
+  <p id="none" class="flash warn" hidden></p>
+  <form id="send-form" class="fields">
+    <label><span data-t="f_file"></span> <input name="file" type="file" required></label>
+    <div class="cols">
+      <label><span data-t="f_days"></span> <input name="days" type="number" min="1" max="30" value="7" required></label>
+      <label><span data-t="f_downloads"></span> <input name="downloads" type="number" min="1" max="100" value="3" required></label>
+      <label><span data-t="f_password"></span> <input name="password" type="password" minlength="4" maxlength="128" autocomplete="new-password"></label>
+      <label><span data-t="f_server"></span> <select name="server"></select></label>
+    </div>
+    <p><button type="submit" class="primary" data-t="send"></button> <span id="send-now" class="small" role="status"></span></p>
+  </form>
+  <div id="send-out" hidden>
+    <p class="small warn" data-t="made"></p>
+    <div class="row"><input id="send-url" readonly class="mono"> <button type="button" data-copy="send-url" data-t="copy"></button></div>
+  </div>
+</section>
+<section class="card">
+  <h2 data-t="links"></h2>
+  <p class="small muted" data-t="links_lead"></p>
+  <div id="links"></div>
+</section>
+<section class="card">
+  <h2 data-t="receive"></h2>
+  <p class="small muted" data-t="receive_lead"></p>
+  <div id="got"></div>
+  <div id="places"></div>
+  <details id="place">
+    <summary data-t="new_place"></summary>
+    <form id="place-form" class="fields">
+      <div class="cols">
+        <label><span data-t="f_label"></span> <input name="label" maxlength="80" autocomplete="off"></label>
+        <label><span data-t="f_days"></span> <input name="days" type="number" min="1" max="30" value="7" required></label>
+        <label><span data-t="f_files"></span> <input name="files" type="number" min="1" max="50" value="1" required></label>
+        <label><span data-t="f_password"></span> <input name="password" type="password" minlength="4" maxlength="128" autocomplete="new-password"></label>
+        <label><span data-t="f_server"></span> <select name="server"></select></label>
+      </div>
+      <p><button type="submit" class="primary" data-t="make_place"></button></p>
+    </form>
+    <div id="place-out" hidden>
+      <p class="small warn" data-t="place_made"></p>
+      <div class="row"><input id="place-url" readonly class="mono"> <button type="button" data-copy="place-url" data-t="copy"></button></div>
+    </div>
+  </details>
+</section>
+</main>
+<dialog id="extend-dialog">
+  <form id="extend-form">
+    <h2 data-t="extend_title"></h2>
+    <p id="extend-what" class="mono small"></p>
+    <div id="extend-flash" class="flash bad" hidden></div>
+    <label><span data-t="f_more_days"></span> <input name="days" type="number" min="1" max="30" value="7" required></label>
+    <label><span data-t="f_more_downloads"></span> <input name="downloads" type="number" min="0" max="100" value="0" required></label>
+    <div class="row"><button type="submit" class="primary" data-t="extend"></button> <button type="button" data-close data-t="cancel"></button></div>
+  </form>
+</dialog>

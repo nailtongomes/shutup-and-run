@@ -2581,3 +2581,36 @@ data before each version, and sending data back to an app.
 
 **What it costs.** A version before `1.8.0` refuses a snapshot that has apps. An app that logs its requests has a line more every
 five minutes. A program that does work at `GET /` does it that often. For 7 days what was deleted takes disk.
+
+## Files shared by a link, by a person and by an agent (2026-12-31, 1.9.0)
+
+**Context.** The owner sends files to people, and asks an agent for them. Until now a link was only to a file a
+robot had left, and an agent could give one only from a Windows server. The owner approved eleven small ones,
+with days, downloads and a password optional and filled in.
+
+**Decision.**
+
+- **The file waits on a server, not on the panel.** The panel's disk is small and may be anywhere; the servers
+  already have a folder, a limit and a cleanup. `sent` is a folder beside the robots', which no container mounts, with
+  the same limit again and counted apart: what a person shares never stops a robot. No key turns it on: it opens
+  nothing that who holds the token could not do, and goes with **Robots' files**.
+- **The server deletes at the end by itself.** The panel tells it when, and deletes sooner when a link is
+  cancelled. If the panel is lost, nothing stays for ever. One that is over waits about a day more, since
+  "it says it is finished" is what a client writes, and **Extend** answers it with the same address.
+- **The caller makes the id.** An answer lost on the way leaves a file the panel can still name and end.
+- **One kind of link.** A sent file, a robot's file and a folder are one list with one page, limits and log. The
+  secret of one with a password is kept under another prefix, so a panel of before does not find it, instead of
+  giving it without asking.
+- **To receive is a link too, that says nothing.** The person sees a page to send and no name of the owner's. What
+  comes is only downloaded. It is 30 days and up to 50 files, since a page open to the world fills a disk.
+- **An agent's file does not pass through the agent's words.** A text up to 1 MB does. A PDF would cost its whole
+  size twice in what the model reads and writes, so it gets an address that takes one file, once, for 15 minutes, and
+  its own program sends it.
+- **The agent's tick reaches the files of every robot.** Per robot would be a table to fill for each new one, and
+  nobody would. It is one tick, off, and its text says so before it is on. It makes links of 7 days at most, touches only
+  its own, and neither writes nor deletes what a robot has.
+- **An agent's error has a code.** It read a sentence and tried the same call again. Now it reads what to do next,
+  in the same list as every other code.
+
+**What it costs.** Whoever has a link has the file: a password is a second lock, not a user. The room of a server for files is
+up to twice the limit set. An agent that compared an error with a sentence sees JSON. Nothing scans what is received.

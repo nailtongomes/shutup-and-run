@@ -5,19 +5,25 @@ import { $, fill, fmt, texts } from "/ui/core.js";
 const T = texts("download");
 fill(T);
 const say = (text, tone = "bad") => { $("flash").hidden = !text; $("flash").textContent = text; $("flash").className = `flash ${tone}`; };
-const { left, until } = $("link").dataset;
+const { left, until, locked } = $("link").dataset;
 $("left").textContent = fmt(T.left, left, new Date(until * 1000).toLocaleString(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" }));
+$("lock").hidden = locked !== "true";
+$("password").required = locked === "true";
 
-$("get").addEventListener("click", async () => {
+$("form").addEventListener("submit", async (event) => {
+  event.preventDefault();
   $("get").disabled = true;
+  let again = 0;
   try {
-    const r = await fetch(location.pathname, { method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: "{}" });
+    const r = await fetch(location.pathname, { method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify(locked === "true" ? { password: $("password").value } : {}) });
     const d = await r.json().catch(() => ({}));
     if (r.ok && d.to) {
       say(fmt(T.getting, d.name), "ok");
       location.assign(d.to);
-    } else say(r.status === 410 ? T.over : T.wrong);
+      // Pressed twice by habit: not two downloads.
+      again = 5000;
+    } else if (d.code === "wrong_password" || d.code === "password") { say(T.wrong_password); $("password").select(); }
+    else say(r.status === 410 ? T.over : d.code === "wait" ? T.wait : T.wrong);
   } catch { say(T.wrong); }
-  // Pressed twice by habit: not two downloads.
-  setTimeout(() => { $("get").disabled = false; }, 5000);
+  setTimeout(() => { $("get").disabled = false; }, again);
 });

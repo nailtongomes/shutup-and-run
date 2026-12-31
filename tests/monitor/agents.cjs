@@ -113,7 +113,7 @@ async function check(browser, lang, width) {
   // The operations agent (0.4.11): one button ticks what it needs, and the
   // log it links to is for the person: once, or live while the job runs.
   await page.locator('#agent-ops').click();
-  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('[data-agent-new]')].filter(b => !b.checked).map(b => b.dataset.agentNew)), ['logs', 'pause', 'apps']);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('[data-agent-new]')].filter(b => !b.checked).map(b => b.dataset.agentNew)), ['logs', 'pause', 'apps', 'share']);
   assert(await page.locator('#agent-label').inputValue(), 'it has a name to change');
   await page.locator('#agent-create').click();
   await page.waitForFunction(old => document.getElementById('agent-key').value !== old, first);

@@ -136,7 +136,7 @@ async function check(browser, lang, width) {
   await dialog.locator('#files-link [name=days]').fill('2');
   await dialog.locator('#files-link button[type=submit]').click();
   await dialog.locator('#files-link-out').waitFor();
-  assert.deepEqual(asked.at(-1), ['link', {name:'rpa-server', robot:'ACME-VM01-INVOICES-SR', path:'<img src=x>.pdf', downloads:3, days:2}]);
+  assert.deepEqual(asked.at(-1), ['link', {name:'rpa-server', robot:'ACME-VM01-INVOICES-SR', path:'<img src=x>.pdf', zip:false, downloads:3, days:2, password:null}]);
   assert.match(await dialog.locator('#files-link-url').inputValue(), /\/d\/f{64}$/);
   await fits('#files-dialog');
   await shot('files-link');
@@ -200,6 +200,17 @@ async function check(browser, lang, width) {
   assert.equal(zip.suggestedFilename(), 'ACME-VM01-INVOICES-SR.zip');
   assert.deepEqual(asked.at(-1), ['zip', {name:'rpa-server', robot:'ACME-VM01-INVOICES-SR', path:''}]);
   await page.waitForFunction(() => /2 (items|itens)/.test(document.querySelector('#files-msg').textContent));
+  // The whole folder as a zip, behind a password (1.9.0).
+  await dialog.locator('[data-folder="0"]').click();
+  await dialog.locator('[data-zip-link]').click();
+  await fits('#files-dialog');
+  assert.equal(await dialog.locator('#files-link-out').isVisible(), false);
+  await dialog.locator('#files-link [name=password]').fill('example-pass');
+  await dialog.locator('#files-link button[type=submit]').click();
+  await dialog.locator('#files-link-out').waitFor();
+  assert.deepEqual(asked.at(-1), ['link', {name:'rpa-server', robot:'ACME-VM01-INVOICES-SR', path:'', zip:true, downloads:3, days:2, password:'example-pass'}]);
+  assert.equal(await dialog.locator('#files-link [name=password]').inputValue(), '');
+  await dialog.locator('#files-up').click();
   await dialog.locator('[data-folder-delete="0"]').click();
   assert.match(await page.locator('dialog.ask').textContent(), /7 (days you can restore|dias dá para restaurar)/);
   await yes();

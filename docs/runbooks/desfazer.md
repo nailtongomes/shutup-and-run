@@ -14,6 +14,8 @@
 | Troquei um valor ou um token por um errado | Sim, por 30 dias | [Recuperar](#recuperar) |
 | Restaurei o snapshot errado | Sim, por 30 dias | [Recuperar](#recuperar), na cópia de logo antes. Os caminhos e logins dos micro apps não voltam por aí: restaure um snapshot que os tenha |
 | Apaguei arquivos de um robô | Sim, por 7 dias (`1.8.0`) | **Arquivos dos robôs**, **Excluídos**, **Restaurar** |
+| O link de um arquivo acabou antes de o cliente baixar | Sim: por um dia, se você enviou o arquivo; por 7, se é de um robô (`1.9.0`) | **Arquivos compartilhados**, **Prorrogar** |
+| Cancelei o link de um arquivo | Não | Envie o arquivo de novo e mande o link novo |
 | Removi um micro app | Sim, por 7 dias (`1.7.0`) | **Micro apps**, **Removidos**, **Restaurar** |
 | Subi uma versão ruim de um micro app | Sim, menos os dados (`1.8.0`) | **Micro apps**, **Voltar à versão anterior** |
 | Parei uma repetição que enviei por este monitor | Sim, por 30 dias | [Criar de novo](#parei-uma-repetição) |

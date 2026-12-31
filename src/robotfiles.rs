@@ -17,6 +17,7 @@
 //! link or opens what is not a plain file ([`Dir`]).
 
 mod deleted;
+mod sent;
 
 use crate::launcher::{LaunchError, Launcher};
 use crate::runtime::StartSpec;
@@ -398,6 +399,8 @@ pub struct Size {
 pub struct Book {
     robots: Mutex<Option<BTreeMap<String, Size>>>,
     shared: Mutex<Size>,
+    /// The files to share ([`sent`]).
+    sent: Mutex<Size>,
     /// Whether the disk keeps when a file was read; None before a look.
     reads: Mutex<Option<bool>>,
     /// Held while something deleted is counted: Windows moves no folder that
@@ -427,6 +430,9 @@ impl Book {
         sizes
             .map(|(name, size)| (name.clone(), size.bytes))
             .max_by_key(|(_, bytes)| *bytes)
+    }
+    fn set_sent(&self, size: Size) {
+        *self.sent.lock().expect("files") = size;
     }
     fn count(&self) -> usize {
         let robots = self.robots.lock().expect("files");
@@ -713,6 +719,13 @@ pub fn api_routes() -> Router<Arc<Launcher>> {
             "/v1/files/deleted/{id}",
             axum::routing::post(deleted::restore).delete(deleted::end),
         )
+        .route(
+            "/v1/files/sent/{id}",
+            get(sent::give)
+                .put(sent::put)
+                .post(sent::keep)
+                .delete(sent::end),
+        )
 }
 
 struct Failed(StatusCode, &'static str, String);
@@ -895,6 +908,7 @@ async fn summary(State(launcher): State<Arc<Launcher>>) -> Result<Json<Value>, F
             "robots": robots,
             // 1.8.0: 0 while the disk is low, when a delete is for good.
             "undo_days": storage.undo_days(launcher.settings().min_free_disk),
+            "sent": *book.sent.lock().expect("files"),
             "deleted": storage.deleted_list(launcher.now()),
         })))
     })
@@ -1434,6 +1448,8 @@ impl Launcher {
             // 1.8.0: the one that keeps the most.
             "largest": self.files.largest().map(|(name, bytes)| json!({"name": name, "bytes": bytes})),
             "days": storage.days,
+            // 1.9.0: the files to share, which have as much room of their own.
+            "sent": *self.files.sent.lock().expect("files"),
         })
     }
 }

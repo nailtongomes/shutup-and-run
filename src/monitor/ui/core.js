@@ -71,6 +71,28 @@ export async function request(path, { method, body } = {}) {
 }
 
 /**
+ * A file as the body of one request, with `said(percent)` as it goes. Never
+ * throws, and answers as `request` does.
+ */
+export function putFile(method, path, file, headers, said) {
+  return new Promise((done) => {
+    const ask = new XMLHttpRequest();
+    ask.open(method, path);
+    ask.setRequestHeader("accept-language", LANG);
+    ask.setRequestHeader("content-type", "application/octet-stream");
+    for (const [name, value] of Object.entries(headers)) ask.setRequestHeader(name, value);
+    ask.responseType = "text";
+    ask.upload.addEventListener("progress", (e) => { if (e.lengthComputable) said(Math.floor(e.loaded * 100 / e.total)); });
+    ask.addEventListener("loadend", () => {
+      let data = null;
+      try { data = JSON.parse(ask.responseText); } catch { /* not this panel's: a proxy's page */ }
+      done({ ok: ask.status >= 200 && ask.status < 300 && data?.ok === true, status: ask.status, data: data || { error: ask.status ? "" : C.offline } });
+    });
+    ask.send(file);
+  });
+}
+
+/**
  * `fn` now and then every `secs` seconds (a number, or a function that
  * gives it), only while the page is shown: a tab in the background, a
  * phone's locked screen, asks nothing (0.2.62). Shown again, it runs at

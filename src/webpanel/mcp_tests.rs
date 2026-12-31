@@ -722,11 +722,23 @@ async fn the_status_tools_name_what_the_page_names_and_leak_nothing() {
     .await;
     assert_eq!(status, StatusCode::OK, "{said}");
     let (_, key) = made(&web, &session, true).await;
-    let (jobs, health, repeats) = readings();
+    let (jobs, mut health, repeats) = readings();
+    // Micro apps that need someone (1.9.0); one turned off does not.
+    health["apps"] = json!({"list": [
+        {"name": "pdf", "state": "down", "since": 1_798_000_000},
+        {"name": "site", "state": "ok", "nearly_full": true},
+        {"name": "fine", "state": "ok"}, {"name": "resting", "state": "off"}]});
     web.monitor.set_reading("s1", jobs);
     web.monitor.set_upcoming("s1", health, repeats);
 
     let fleet = tool(&web, &key, "fleet_status", json!({})).await.unwrap();
+    let ill = &fleet["servers"][0]["apps_not_ok"];
+    assert_eq!(ill.as_array().unwrap().len(), 2, "{ill}");
+    assert_eq!(
+        (&ill[0]["name"], &ill[0]["state"]),
+        (&json!("pdf"), &json!("down"))
+    );
+    assert_eq!(ill[1]["state"], "nearly_full");
     assert_eq!(fleet["totals"]["servers"], 2);
     assert_eq!(fleet["totals"]["not_answering"], 1);
     assert_eq!(fleet["totals"]["running"], 1);
@@ -1005,7 +1017,11 @@ async fn a_server_that_does_not_answer_is_said_without_its_address() {
     )
     .await
     .unwrap_err();
-    assert_eq!(why, "s1 does not answer now");
+    // Which kind of thing went wrong, and what to do next (1.9.0).
+    let why: Value = serde_json::from_str(&why).unwrap();
+    assert_eq!(why["error"], "s1 does not answer now");
+    assert_eq!(why["code"], "AGENT_SERVER_AWAY");
+    assert!(why["next_step"].as_str().unwrap().contains("fleet_status"));
     let one = tool(&web, &key, "server_status", json!({"server": "s1"}))
         .await
         .unwrap();

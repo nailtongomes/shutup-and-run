@@ -11,7 +11,8 @@
 //! The owner's keys only (`Acts::print`, on by default); never a client's.
 //! It only looks: `crate::rfb` writes no key and no click.
 
-use super::actions::Rights;
+use super::actions::{Rights, Told};
+use super::fault::{bad, person};
 use super::mcp::{time, Agent};
 use super::*;
 
@@ -96,22 +97,21 @@ impl Web {
         headers: &HeaderMap,
         asked: PrintArgs,
         now: i64,
-    ) -> Result<(Value, String), String> {
+    ) -> Told {
         let (server, job) = match (asked.id, asked.server) {
             (Some(id), None) => (self.agent_job(rights, &id)?, Some(id)),
             (None, Some(name)) => {
                 let server = self
                     .asked_server(rights, Some(&name))?
-                    .ok_or("which server?")?;
+                    .ok_or(bad("which server?"))?;
                 if !self.has_desktop(&server) {
-                    return Err("only a Windows server has a desktop to show: for this one, give the id of a running job".into());
+                    return Err(person("only a Windows server has a desktop to show: for this one, give the id of a running job"));
                 }
                 (server, None)
             }
-            _ => return Err(
-                "give `id` (a running job) or `server` (a Windows server's desktop), one of them"
-                    .into(),
-            ),
+            _ => return Err(bad(
+                "give `id` (a running job) or `server` (a Windows server's desktop), one of them",
+            )),
         };
         let origin = super::actions::origin(headers)?;
         let shown = match &job {
@@ -122,7 +122,7 @@ impl Web {
             let (_, body) = super::actions::told(*answer).await;
             // The code and the project's own words, never the server's.
             return Err(match (body["code"].as_str(), body["hint"].as_str()) {
-                (Some(code), Some(hint)) => format!("no screen to show now: {code}. {hint}"),
+                (Some(code), Some(hint)) => format!("no screen to show now: {code}. {hint}").into(),
                 _ => "no screen to show now".into(),
             });
         }

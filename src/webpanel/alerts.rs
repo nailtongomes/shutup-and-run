@@ -118,7 +118,7 @@ fn rows(state: &Value, server: &str) -> Vec<Value> {
     rows.unwrap_or_default()
 }
 
-fn apps_of(server: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn apps_of(server: &Value) -> impl Iterator<Item = &Value> {
     let list = server["health"]["apps"]["list"].as_array();
     list.into_iter().flatten()
 }
