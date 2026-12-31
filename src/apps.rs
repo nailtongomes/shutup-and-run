@@ -1095,17 +1095,25 @@ impl Launcher {
         let until = Instant::now() + Duration::from_secs(patience);
         let first = self.runtime().app_see(id).await.ok().flatten();
         let restarts = first.map_or(0, |seen| seen.restarts);
+        let mut ended = None;
         loop {
             if held.change.stop.load(Ordering::Acquire) {
                 return Err(given_up());
             }
             let seen = self.runtime().app_see(id).await.ok().flatten();
             let seen = seen.unwrap_or_default();
+            // Docker says 0 of one that runs again.
+            if !seen.running && seen.restarts > restarts {
+                ended = Some(seen.exit_code);
+            }
             // It may wait for something that starts with it: twice is a loop.
             if seen.restarts >= restarts + 2 {
                 let why = match seen.oom {
                     true => "it ran out of its memory".to_string(),
-                    false => format!("it ends by itself, with code {}", seen.exit_code),
+                    false => match ended {
+                        Some(code) => format!("it ends by itself, with code {code}"),
+                        None => "it ends by itself".to_string(),
+                    },
                 };
                 return Err(Wrong(START_FAILED, why));
             }

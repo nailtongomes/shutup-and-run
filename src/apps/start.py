@@ -93,7 +93,7 @@ def found():
             return [sys.executable, "-m", "flask", "--app", where, "run", "--host", "0.0.0.0", "--port", port]
         return [sys.executable, "-m", "uvicorn", where, "--host", "0.0.0.0", "--port", port,
                 "--root-path", under, "--proxy-headers", "--forwarded-allow-ips", "*"]
-    stop("no " + ", ".join(NAMES) + " in this repository: say the command that starts it")
+    stop("no " + ", ".join(NAMES) + " here: give the file that starts it one of these names, or say its command")
 
 
 def main():

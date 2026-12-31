@@ -223,7 +223,8 @@ is "it answers, and writes in its folder" "$(ask GET /v1/apps/notes/http/write)"
 is "it is not root" "$(docker exec shutup-and-run-app-notes id -u)" 65534
 ask PATCH /v1/apps/notes -d "{\"code\":$(send "")}" >/dev/null
 is "code with nothing to start is not taken" "$(field notes note.code)" APP_START_FAILED
-is "its log says why" "$(field notes note.log | grep -c 'say the command that starts it' | sed 's/^[1-9].*/yes/')" yes
+is "and says how it ended" "$(field notes note.detail | grep -c "code 0")" 0
+is "its log says why" "$(field notes note.log | grep -c 'give the file that starts it one of these names' | sed 's/^[1-9].*/yes/')" yes
 is "the code before is back" "$(ask GET /v1/apps/notes/http/)" "version=code-1 path=/ kept=1 under=/notes"
 ask PATCH /v1/apps/notes -d "{\"code\":$(send code-2)}" >/dev/null
 is "good code is taken" "$(field notes note)" None
