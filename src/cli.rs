@@ -2022,7 +2022,7 @@ async fn service_checks(found: &mut Found, settings: &Settings) {
         crate::resources::read(&crate::resources::disk_path(&settings.history_path)),
     ));
     checks.extend(certificate_check(settings));
-    checks.extend(robot_files_check(settings));
+    checks.extend(robot_files_check(&in_force));
     if settings.server && !settings.scripts {
         checks.push(cgroup_check(std::path::Path::new(
             "/sys/fs/cgroup/cgroup.controllers",

@@ -62,6 +62,41 @@ pub(super) async fn summary(
     .await
 }
 
+/// What a server says of its own setting (1.3.0), and a change of it. A
+/// server before that has no such route: `404` with no code of ours.
+pub(super) async fn settings(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<NameForm>,
+) -> Response {
+    let route = "/v1/files/settings";
+    relay(&monitor, &form.name, reqwest::Method::GET, route, None).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SetForm {
+    name: String,
+    on: bool,
+    max: String,
+    days: u64,
+}
+
+pub(super) async fn set(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<SetForm>,
+) -> Response {
+    let route = "/v1/files/settings";
+    let body = json!({"on": form.on, "max": form.max, "days": form.days});
+    relay(
+        &monitor,
+        &form.name,
+        reqwest::Method::PUT,
+        route,
+        Some(body),
+    )
+    .await
+}
+
 pub(super) async fn list(
     State(monitor): State<Arc<Monitor>>,
     Json(form): Json<FilesForm>,
@@ -181,7 +216,8 @@ mod tests {
             "robot_files = true\nrobot_files_dir = '{}'",
             dir.join("storage").display()
         );
-        let (a, b) = (server_harness(2, &on), server_harness(2, ""));
+        let off = on.replace("true", "false").replace("storage", "storage-b");
+        let (a, b) = (server_harness(2, &on), server_harness(2, &off));
         for (name, h) in [("vm-1", &a), ("vm-2", &b)] {
             prepared(&h.app, WORKER).await;
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -207,6 +243,17 @@ mod tests {
             "{off}"
         );
         assert!(off["hint"].is_string());
+        // Turned on from here, and never from the machine.
+        let set = |max: &str| json!({"name": "vm-2", "on": true, "max": max, "days": 30});
+        let (_, bad) = ask("/api/files/set", set("100m")).await;
+        assert_eq!(bad["answer"]["code"], "FILES_SETTING_INVALID", "{bad}");
+        assert!(bad["hint"].is_string());
+        let (_, now) = ask("/api/files/set", set("600m")).await;
+        assert_eq!(now["answer"]["on"], true, "{now}");
+        let (_, now) = ask("/api/files", json!({"name": "vm-2"})).await;
+        assert_eq!(now["answer"]["limit_bytes"], 600 << 20, "{now}");
+        let (_, now) = ask("/api/files/settings", json!({"name": "vm-2"})).await;
+        assert_eq!(now["answer"]["max"], "600m", "{now}");
 
         let big: Vec<u8> = (0..900_000u32).map(|n| n as u8).collect();
         let (_, sent) = put("shared=true&path=tabelas/pre%C3%A7os.csv", big.clone()).await;

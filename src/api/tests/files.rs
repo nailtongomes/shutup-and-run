@@ -6,11 +6,13 @@ fn files_harness(slots: usize) -> (Harness, std::path::PathBuf) {
     let mut settings = settings_extra(slots, "auth_failures = 30");
     let dir = settings.history_path.with_file_name("storage");
     settings.server = true;
-    settings.robot_files = Some(crate::robotfiles::Storage {
+    let storage = crate::robotfiles::Storage {
         dir: dir.clone(),
         max: crate::robotfiles::Share::Percent(20),
         days: 60,
-    });
+    };
+    settings.robot_files = Some(storage.clone());
+    settings.robot_files_config = Some(crate::robotfiles::Config { on: true, storage });
     let mock = Arc::new(MockRuntime::new());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let runtime: Arc<dyn Runtime> = mock.clone();
@@ -173,6 +175,7 @@ async fn the_owner_lists_sends_takes_and_deletes_files() {
 async fn robots_past_their_limit_start_nothing_with_files() {
     let (h, dir) = files_harness(4);
     let mut settings = h.launcher.settings().clone();
+    // Under what a config or the panel may set: a test does not fill 512 MiB.
     settings.robot_files.as_mut().unwrap().max = crate::robotfiles::Share::Bytes(1);
     let runtime: Arc<dyn Runtime> = h.mock.clone();
     let launcher = Launcher::with_clock(settings, runtime, h.clock.clone()).unwrap();
@@ -192,4 +195,62 @@ async fn robots_past_their_limit_start_nothing_with_files() {
     assert_eq!(why["code"], "FILES_OFF");
     let (status, _) = ask(&off.app, "GET", "/v1/files", "").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_panel_turns_it_on_and_off_and_sets_how_much() {
+    let (h, dir) = files_harness(4);
+    let at = "/v1/files/settings";
+    let (status, now) = ask(&h.app, "GET", at, "").await;
+    assert_eq!(status, StatusCode::OK, "{now}");
+    assert_eq!(
+        (&now["on"], &now["max"], &now["days"]),
+        (&json!(true), &json!("20%"), &json!(60))
+    );
+    for bad in [
+        r#"{"on":true,"max":"100m","days":60}"#,
+        r#"{"on":true,"max":"95%","days":60}"#,
+        r#"{"on":true,"max":"900000t","days":60}"#,
+        r#"{"on":true,"max":"1g","days":4000}"#,
+        r#"{"on":true,"max":"1g","days":60,"folder":"/etc"}"#,
+    ] {
+        let (status, why) = ask(&h.app, "PUT", at, bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(why["code"], "FILES_SETTING_INVALID", "{bad}");
+    }
+    let (status, now) = ask(&h.app, "PUT", at, r#"{"on":true,"max":"1024m","days":0}"#).await;
+    assert_eq!(status, StatusCode::OK, "{now}");
+    assert_eq!(
+        (&now["max"], &now["limit_bytes"], &now["config"]["max"]),
+        (&json!("1g"), &json!(1 << 30), &json!("20%"))
+    );
+
+    // Off: the files stay, no robot with files starts, and the rest does.
+    let file = "/v1/files/file?robot=ACME-1&path=checkpoint";
+    assert_eq!(ask(&h.app, "PUT", file, "41").await.0, StatusCode::OK);
+    let (_, now) = ask(&h.app, "PUT", at, r#"{"on":false,"max":"1g","days":0}"#).await;
+    assert_eq!((&now["on"], &now["max"]), (&json!(false), &json!("1g")));
+    let (_, why) = push(&h.app, robot_job("ACME-1", true)).await;
+    assert_eq!(why["code"], "FILES_OFF");
+    let (status, _) = push(&h.app, robot_job("ACME-1", false)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(dir.join("robots/ACME-1/checkpoint").is_file());
+    let (_, health) = ask(&h.app, "GET", "/health", "").await;
+    assert!(health["robot_files"].is_null());
+
+    // A restart keeps it; a later change at the machine is the last word.
+    let again = |settings: crate::config::Settings| {
+        let runtime: Arc<dyn Runtime> = h.mock.clone();
+        Launcher::with_clock(settings, runtime, h.clock.clone()).unwrap()
+    };
+    let mut settings = h.launcher.settings().clone();
+    assert_eq!(again(settings.clone()).effective().robot_files, None);
+    let config = settings.robot_files_config.as_mut().unwrap();
+    config.storage.days = 90;
+    settings.robot_files = config.in_force();
+    let now = again(settings).effective().robot_files.clone().unwrap();
+    assert_eq!(
+        (now.days, now.max),
+        (90, crate::robotfiles::Share::Percent(20))
+    );
 }

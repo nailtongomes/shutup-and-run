@@ -2843,7 +2843,7 @@ async fn share_permissions(
 /// A line of the access log that changed something or let someone in, and
 /// not one that only looked (0.4.8).
 fn acted(entry: &Value) -> bool {
-    const LOOKS: [&str; 22] = [
+    const LOOKS: [&str; 23] = [
         "/api/automations/validate",
         "/api/cron",
         "/api/ended",
@@ -2851,6 +2851,7 @@ fn acted(entry: &Value) -> bool {
         "/api/env/result",
         "/api/files",
         "/api/files/list",
+        "/api/files/settings",
         "/api/fingerprint",
         "/api/images/state",
         "/api/log",

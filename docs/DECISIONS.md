@@ -2421,3 +2421,25 @@ a move when the files are few, about 50 MB.
 **What it costs.** Moving back asks for the old folder to be deleted first. Two repeats of one robot
 do not move while both are there. Two thousand files are some thousand requests, one after the other.
 Whoever has a link may pass it on: the count, the days and **Cancel link** are the answer to that.
+
+## Robots' files on by default, and set from the panel (2026-12-31, 1.3.0)
+
+**Context.** 1.1.0 left robots' files off until a command at each machine, since whoever holds the
+token can read those files. With several servers and client PCs the owner found that unworkable, and
+asked for a rule: what is new works from the update on, with a least limit, and is changed remotely.
+
+**Decision.**
+
+- **On from the start, with 512 MiB for all the robots of a server.** It is the least a limit may be.
+  Nothing is written for a robot that does not ask. A `robot_files` already written stays as it was,
+  with its 20%.
+- **The panel sets on or off, the limit and the days.** They are kept as the capacity is, on top of the
+  config and beside what it said then: a later change at the machine is the last word. The file with
+  the token is not written from outside.
+- **Never the folder.** A path chosen from outside could be any of the machine's.
+- **A size over what the disk has is refused,** and the page shows how much that is.
+- **The administrator's only.** No agent, client's link or `/api/run`.
+
+**What it costs.** The holder of a server's token can now turn on what the machine never asked for.
+That token already runs the owner's images there, and reads what they leave. Every server gets an
+empty folder, `/srv/shur-storage` or `C:\Users\Public\shur-storage`.

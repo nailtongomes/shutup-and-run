@@ -617,14 +617,14 @@ The web panel says what a server solved by itself, and what [needs you](MONITOR-
 
 ## Files a robot keeps (1.1.0)
 
-A job's container starts empty every time. With `robot_files` on, a robot that asks for it finds what it left there last time: a checkpoint, a spreadsheet, a browser's profile.
+A job's container starts empty every time. A robot that asks for it finds what it left there last time: a checkpoint, a spreadsheet, a browser's profile.
 
 | Folder | In the container | On a Windows server | Who writes |
 |---|---|---|---|
 | The robot's own | `/files` | a plain folder | the robot |
 | The shared one | `/shared`, read-only | a plain folder | you, on the panel or at the machine |
 
-1. Turn it on at that machine: `sudo shutup-and-run config set robot_files true --apply`. It is off until then, and only a server has it.
+1. Nothing to turn on: since `1.3.0` every server has it, with a limit of 512 MiB. Before that it is off until `sudo shutup-and-run config set robot_files true --apply` at the machine.
 2. In the request, `"files": true`, with the robot's name in `COMPUTERNAME`. Without the name it is refused, and the answer says so. In the monitor: **+ Folder of files** when pushing, or the box when editing a repeat.
 3. In the script, read the path from the environment. The two variables are there only when the job has the folders:
 
@@ -637,8 +637,9 @@ if folder:
 ```
 
 - **One job at a time in a robot's folder.** A second push with `files` for the same `COMPUTERNAME`, on the same server, is refused (`429`, `FILES_IN_USE`). A repeat waits its turn and tries again by itself, holding no slot. Without `files`, the same robot may run twice, as always.
-- **A limit for all of them together:** 20% of the disk's free room, never under 512 MiB. For large ones, set a size: `config set robot_files_max 100g --apply`. A run is not stopped by it: past the limit, the next one with `files` does not start (`409`, `FILES_FULL`), and the panel [tells you](MONITOR-WEB.md#notices-outside-the-panel-048) from 90% on.
-- **Cleaned after 60 days:** a file that nothing wrote, read or renamed for 60 days is deleted, while its robot does not run. `robot_files_days` changes it, `0` never. What is in a folder named `keep`, inside the robot's, stays, and so does the shared folder.
+- **Set from the panel (1.3.0):** on or off, how much and for how many days, in **Robots' files**, under **Limit and cleanup**. It is in force at once, with no restart and nothing to run at the machine. Turned off, what the folders have stays. Where the folders are is set at the machine only. The machine's own `robot_files*` keys still work, and a change there after the panel's is the last word.
+- **A limit for all of them together:** 512 MiB until you give them more: a size, or a part of the disk's free room. A machine that turned it on before `1.3.0`, with no limit of its own, keeps its 20%. A run is not stopped by it: past the limit, the next one with `files` does not start (`409`, `FILES_FULL`), and the panel [tells you](MONITOR-WEB.md#notices-outside-the-panel-048) from 90% on.
+- **Cleaned after 60 days:** a file that nothing wrote, read or renamed for 60 days is deleted, while its robot does not run. The panel changes how many days, `0` never. What is in a folder named `keep`, inside the robot's, stays, and so does the shared folder.
 - **Where they are:** `/srv/shur-storage` on Linux, `C:\Users\Public\shur-storage` on Windows, or `robot_files_dir`: `robots/NAME` and `shared`. An update or an uninstall does not touch them, and nothing makes a copy of them.
 - **On the panel,** [Robots' files](MONITOR-WEB.md#robots-files-110): sizes, last run, download, send, delete, and [a link for a client](MONITOR-WEB.md#a-link-for-one-file-120) to one file. [Moving](MONITOR-WEB.md#move-a-repeat-to-another-server-0414) a repeat takes up to 50 MiB of them along.
 - **Linux keeps robots apart, Windows does not.** A container sees its own folder and the shared one. On Windows every script runs as the same user and can open any of them.

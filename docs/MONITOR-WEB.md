@@ -379,8 +379,9 @@ For a server with a residential address, or a better place to test. **Move**, on
 
 ### Robots' files (1.1.0)
 
-A server that [keeps files for its robots](SERVER.md#files-a-robot-keeps-110) has **Robots' files** in its card, here and in the monitor on your PC. Where it is off, the button gives the command that turns it on, at that machine.
+A server that [keeps files for its robots](SERVER.md#files-a-robot-keeps-110) has **Robots' files** in its card, here and in the monitor on your PC. A server has it on from `1.3.0`, with 512 MiB for all its robots.
 
+- **Limit and cleanup** (1.3.0) turns it on or off and sets the limit and after how many days a file nothing touched goes. It is in force as you save, and no one enters the machine. A server older than that shows the command to run there.
 - **Each folder** with its size, its files and its robot's last run; the shared one comes first. **Open** lists it: download, send (up to 100 MiB a file), delete.
 - **The shared folder is filled here:** a table, a helper script. Every robot with files on that server reads it, so a client's certificate does not go there.
 - **While its robot runs, a folder is only read.** Send and delete wait for the run to end.

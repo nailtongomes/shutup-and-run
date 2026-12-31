@@ -2,8 +2,10 @@
 //! asked for by the owner): checkpoints, what it knew at the last run, the
 //! files it made. And one folder of the server's, read-only to all of them.
 //!
-//! `robot_files` turns it on at the machine; a request only says
-//! `"files": true` and never names a path. The robot is `COMPUTERNAME` of the
+//! Every server has it, with the least room (1.3.0), and the panel turns it
+//! on or off and sets how much and for how long ([`Set`]); where the folders
+//! are is the machine's alone. A request only says `"files": true` and never
+//! names a path. The robot is `COMPUTERNAME` of the
 //! request's env. Its folder is `ROBOT_FILES_DIR/robots/NAME`, at `/files` in
 //! its container, and `ROBOT_FILES_DIR/shared` is at `/shared`, read-only. A
 //! Windows server mounts nothing: the script gets the two paths. On both the
@@ -46,6 +48,7 @@ pub const DEFAULT_DIR: &str = "/srv/shur-storage";
 pub const DEFAULT_DIR: &str = "C:\\Users\\Public\\shur-storage";
 pub const DEFAULT_PERCENT: u8 = 20;
 pub const DEFAULT_DAYS: u64 = 60;
+pub const MAX_DAYS: u64 = 3650;
 /// The least the robots of a server may keep, together.
 pub const MIN_LIMIT: u64 = 512 * 1024 * 1024;
 /// The largest file sent to a folder. A robot writes what it wants.
@@ -62,8 +65,9 @@ pub const BAD_NAME: &str = "FILES_BAD_NAME";
 pub const TOO_LARGE: &str = "FILES_TOO_LARGE";
 pub const NOT_DONE: &str = "FILES_NOT_DONE";
 pub const FOLDER: &str = "FILES_FOLDER_UNUSABLE";
-pub const CODES: [&str; 8] = [
-    OFF, IN_USE, FULL, NOT_FOUND, BAD_NAME, TOO_LARGE, NOT_DONE, FOLDER,
+pub const BAD_SET: &str = "FILES_SETTING_INVALID";
+pub const CODES: [&str; 9] = [
+    OFF, IN_USE, FULL, NOT_FOUND, BAD_NAME, TOO_LARGE, NOT_DONE, FOLDER, BAD_SET,
 ];
 
 /// Why a job with `files` does not start.
@@ -92,10 +96,7 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use crate::resources::human;
         match self {
-            Refusal::Off => write!(
-                f,
-                "this server keeps no files of robots: robot_files is off"
-            ),
+            Refusal::Off => write!(f, "robots' files is off on this server"),
             Refusal::InUse { robot, .. } => {
                 write!(f, "{robot} is running with its folder of files")
             }
@@ -114,6 +115,101 @@ impl std::fmt::Display for Refusal {
 pub enum Share {
     Percent(u8),
     Bytes(u64),
+}
+
+impl Share {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if let Some(percent) = text.strip_suffix('%') {
+            return match percent.trim().parse::<u8>() {
+                Ok(percent @ 1..=90) => Ok(Share::Percent(percent)),
+                _ => {
+                    Err("robot_files_max is 1% to 90% of the disk's room, or a size as 100g".into())
+                }
+            };
+        }
+        match crate::config::parse_size("robot_files_max", text).map_err(|err| err.0)? {
+            bytes if bytes < MIN_LIMIT => Err("robot_files_max is at least 512m".into()),
+            bytes => Ok(Share::Bytes(bytes)),
+        }
+    }
+}
+
+/// As `robot_files_max` takes it: `20%`, `512m`, `100g`.
+impl std::fmt::Display for Share {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Share::Percent(percent) => write!(f, "{percent}%"),
+            Share::Bytes(bytes) if bytes % (1 << 30) == 0 => write!(f, "{}g", bytes >> 30),
+            Share::Bytes(bytes) if bytes % (1 << 20) == 0 => write!(f, "{}m", bytes >> 20),
+            Share::Bytes(bytes) => write!(f, "{bytes}"),
+        }
+    }
+}
+
+/// What the machine's config says of it, on or off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub on: bool,
+    pub storage: Storage,
+}
+
+impl Config {
+    pub fn in_force(&self) -> Option<Storage> {
+        self.on.then(|| self.storage.clone())
+    }
+}
+
+/// What the panel may set (1.3.0, asked for by the owner: no one enters each
+/// server for it). Never where the folders are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Set {
+    pub on: bool,
+    pub max: String,
+    pub days: u64,
+}
+
+impl Set {
+    fn of(on: bool, storage: &Storage) -> Self {
+        Self {
+            on,
+            max: storage.max.to_string(),
+            days: storage.days,
+        }
+    }
+}
+
+/// The panel's, with what the config said then: a later change at the machine
+/// is the last word, as with the capacity.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    set: Set,
+    base: Set,
+}
+
+const KEPT: &str = "robot_files_set";
+
+/// The config with what the panel set on top.
+pub fn overlay(settings: &mut crate::config::Settings, store: &crate::store::Store) {
+    let Some(config) = settings.robot_files_config.clone() else {
+        return;
+    };
+    let kept = store.meta(KEPT).ok().flatten();
+    let Some(kept) = kept.and_then(|text| serde_json::from_str::<Kept>(&text).ok()) else {
+        return;
+    };
+    let Ok(max) = Share::parse(&kept.set.max) else {
+        return;
+    };
+    if kept.base != Set::of(config.on, &config.storage) {
+        return;
+    }
+    settings.robot_files = kept.set.on.then_some(Storage {
+        max,
+        days: kept.set.days,
+        ..config.storage
+    });
 }
 
 /// The machine's settings of this, there only when it is on.
@@ -527,6 +623,7 @@ pub fn api_routes() -> Router<Arc<Launcher>> {
         .route("/v1/files", get(summary).delete(delete))
         .route("/v1/files/list", get(list))
         .route("/v1/files/file", get(give).put(put))
+        .route("/v1/files/settings", get(settings).put(change))
 }
 
 struct Failed(StatusCode, &'static str, String);
@@ -582,11 +679,11 @@ fn top_of(storage: &Storage, robot: Option<&str>) -> std::io::Result<Dir> {
 }
 
 fn storage_of(launcher: &Launcher) -> Result<Storage, Failed> {
-    launcher.settings().robot_files.clone().ok_or_else(|| {
+    launcher.effective().robot_files.clone().ok_or_else(|| {
         Failed(
             StatusCode::NOT_FOUND,
             OFF,
-            "robot_files is not on at this machine".into(),
+            "robots' files is off on this server".into(),
         )
     })
 }
@@ -597,6 +694,79 @@ async fn apart<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or_else(|err| Err(not_done(err)))
+}
+
+/// The config of it and what is in force, on or off.
+fn settings_now(launcher: &Launcher) -> Result<Value, Failed> {
+    let Some(config) = &launcher.settings().robot_files_config else {
+        return Err(Failed(
+            StatusCode::NOT_FOUND,
+            OFF,
+            "only a server keeps files of robots".into(),
+        ));
+    };
+    let now = launcher.effective().robot_files.clone();
+    // Off, the figures it would have.
+    let kept = launcher.store().meta(KEPT).map_err(not_done)?;
+    let kept = kept.and_then(|text| serde_json::from_str::<Kept>(&text).ok());
+    let base = Set::of(config.on, &config.storage);
+    let set = match &now {
+        Some(storage) => Set::of(true, storage),
+        None => kept
+            .filter(|kept| kept.base == base)
+            .map_or_else(|| base.clone(), |kept| kept.set),
+    };
+    let used = launcher.files.used().unwrap_or(0);
+    let storage = now.as_ref().unwrap_or(&config.storage);
+    Ok(json!({
+        "on": now.is_some(),
+        "max": set.max,
+        "days": set.days,
+        "folder": config.storage.dir.display().to_string(),
+        "used_bytes": launcher.files.used(),
+        "limit_bytes": now.as_ref().map(|storage| storage.limit(used)),
+        // The most a size may be: what they have and what is free.
+        "room_bytes": storage.disk_free().map(|free| free.saturating_add(used)),
+        "config": base,
+    }))
+}
+
+async fn settings(State(launcher): State<Arc<Launcher>>) -> Result<Json<Value>, Failed> {
+    apart(move || settings_now(&launcher).map(Json)).await
+}
+
+/// In force at once. A job that runs keeps the folder it has, and what the
+/// folders have stays when it is turned off.
+async fn change(
+    State(launcher): State<Arc<Launcher>>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, Failed> {
+    let bad = |why: String| Failed(StatusCode::BAD_REQUEST, BAD_SET, why);
+    let mut set: Set = serde_json::from_slice(&body)
+        .map_err(|_| bad("say on, max and days, and nothing else".into()))?;
+    let max = Share::parse(&set.max).map_err(bad)?;
+    if set.days > MAX_DAYS {
+        return Err(bad(format!(
+            "days is at most {MAX_DAYS}; 0 keeps every file"
+        )));
+    }
+    set.max = max.to_string();
+    let was = settings_now(&launcher)?;
+    // More than the disk has is no limit at all.
+    if let (Share::Bytes(bytes), Some(room)) = (max, was["room_bytes"].as_u64()) {
+        if set.on && was["max"] != set.max && bytes > room {
+            return Err(bad(format!(
+                "this server's disk has {} for them",
+                crate::resources::human(room)
+            )));
+        }
+    }
+    launcher.set_files(set.clone()).await?;
+    tracing::info!(on = set.on, max = %set.max, days = set.days, "robots' files: set from the panel");
+    if set.on && was["on"] == false {
+        launcher.watch_files(true).await;
+    }
+    settings(State(launcher)).await
 }
 
 async fn summary(State(launcher): State<Arc<Launcher>>) -> Result<Json<Value>, Failed> {
@@ -943,6 +1113,26 @@ impl From<LaunchError> for Failed {
 }
 
 impl Launcher {
+    /// Under the slot lock, as an edit of the capacity: each writes the store
+    /// and then puts all of it in force.
+    async fn set_files(&self, set: Set) -> Result<(), Failed> {
+        let _guard = self.slots_guard().await;
+        let Some(config) = &self.settings().robot_files_config else {
+            return Err(not_found());
+        };
+        if set.on {
+            // Seen now, by who turns it on, and not by the first robot.
+            config.storage.ready().map_err(|err| {
+                let shown = config.storage.dir.display();
+                Failed(StatusCode::CONFLICT, FOLDER, format!("{shown}: {err}"))
+            })?;
+        }
+        let base = Set::of(config.on, &config.storage);
+        let kept = serde_json::to_string(&Kept { set, base }).map_err(not_done)?;
+        self.store().worker_meta(KEPT, &kept).map_err(not_done)?;
+        self.apply_capacity().map_err(not_done)
+    }
+
     /// Runs `change` while no job of `robot` runs or can start.
     async fn while_robot_rests<T: Send + 'static>(
         &self,
@@ -975,7 +1165,7 @@ impl Launcher {
 
     /// The robots keep less than their limit, as measured last.
     pub(crate) fn files_have_room(&self) -> Result<(), LaunchError> {
-        let (Some(storage), Some(used)) = (&self.settings().robot_files, self.files.used()) else {
+        let (Some(storage), Some(used)) = (&self.effective().robot_files, self.files.used()) else {
             return Ok(());
         };
         let limit = storage.limit(used);
@@ -987,7 +1177,7 @@ impl Launcher {
 
     /// Looks at one robot's folder again, or at the shared one.
     pub(crate) async fn measure_files(&self, robot: Option<String>) {
-        let Some(storage) = self.settings().robot_files.clone() else {
+        let Some(storage) = self.effective().robot_files.clone() else {
             return;
         };
         let book = self.files.clone();
@@ -1001,7 +1191,7 @@ impl Launcher {
     /// The first look, once the service is up, with what a restart left half
     /// deleted; then, now and again, the folders of the robots that run.
     pub(crate) async fn watch_files(&self, first: bool) {
-        let Some(storage) = self.settings().robot_files.clone() else {
+        let Some(storage) = self.effective().robot_files.clone() else {
             return;
         };
         let book = self.files.clone();
@@ -1026,7 +1216,7 @@ impl Launcher {
 
     /// The part of the cleanup that is the robots': how many files went.
     pub(crate) async fn clean_files(&self) -> u64 {
-        let Some(storage) = self.settings().robot_files.clone() else {
+        let Some(storage) = self.effective().robot_files.clone() else {
             return 0;
         };
         let (book, store) = (self.files.clone(), self.store().clone());
@@ -1054,7 +1244,7 @@ impl Launcher {
 
     /// For `/health`: null while it is off.
     pub(crate) fn files_health(&self) -> Value {
-        let Some(storage) = &self.settings().robot_files else {
+        let Some(storage) = &self.effective().robot_files else {
             return Value::Null;
         };
         let used = self.files.used();

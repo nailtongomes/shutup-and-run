@@ -27,7 +27,7 @@ Num servidor (`resource_profile = "server"`), também:
 | `POST /v1/repeats/{id}/run`, `PATCH`, `DELETE /v1/repeats/{id}` | Inicia agora, muda sem parar, encerra. |
 | `GET /v1/repeats/{id}/request` | O pedido inteiro de uma, com os segredos, para criá-la em outro servidor (0.4.14). |
 | `POST /v1/maintenance/cleanup` | Limpa imagens, containers e logs agora, mesmo com tarefas rodando; num servidor Windows, também os temporários antigos. |
-| `GET /v1/files` | 1.1.0, com `robot_files` ligado: a pasta de cada robô, o tamanho, a última execução e o limite. `/v1/files/list?robot=NOME&path=` lista uma, `GET` e `PUT /v1/files/file` baixam e enviam um arquivo (até 100 MiB no envio), `DELETE /v1/files?robot=NOME&path=` apaga; `shared=true` no lugar de `robot` é a pasta comum. |
+| `GET /v1/files` | 1.1.0, com `robot_files` ligado: a pasta de cada robô, o tamanho, a última execução e o limite. `GET` e `PUT /v1/files/settings` (1.3.0) leem e mudam `{"on":true,"max":"100g","days":60}`, ligado ou não, e vale na hora. `/v1/files/list?robot=NOME&path=` lista uma, `GET` e `PUT /v1/files/file` baixam e enviam um arquivo (até 100 MiB no envio), `DELETE /v1/files?robot=NOME&path=` apaga; `shared=true` no lugar de `robot` é a pasta comum. |
 | `GET /v1/diagnostics`, `GET /v1/admin/checks` | A própria máquina; a capacidade e as limpezas da semana. |
 | `POST /v1/upgrade` | Atualiza o servidor para a versão mais nova, sem tarefa rodando. |
 

@@ -105,10 +105,11 @@ pub fn overlay(settings: &mut Settings, state: &CapacityState) {
 pub fn in_force(config: &Settings) -> Settings {
     let mut settings = config.clone();
     if settings.server && settings.history_path.exists() {
-        if let Ok(state) = crate::store::Store::open(&settings.history_path)
-            .and_then(|store| store.capacity_state())
-        {
-            overlay(&mut settings, &state);
+        if let Ok(store) = crate::store::Store::open(&settings.history_path) {
+            if let Ok(state) = store.capacity_state() {
+                overlay(&mut settings, &state);
+            }
+            crate::robotfiles::overlay(&mut settings, &store);
         }
     }
     settings
