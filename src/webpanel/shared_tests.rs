@@ -230,13 +230,16 @@ async fn a_file_is_sent_shared_and_gone_when_its_link_is_over() {
     let how = headers[header::CONTENT_DISPOSITION].to_str().unwrap();
     assert_eq!(how, "attachment; filename*=UTF-8''relat%C3%B3rio%2Ehtml");
 
-    // Used up: its file goes, after the last download's own minutes.
+    // Over: its file goes, a day later.
     let now = crate::status::now_unix();
     let used = json!({"id": row["id"], "days": 1, "downloads": 1});
     let (_, said) = ask(&p, "/api/web/downloads/extend", used.clone()).await;
     assert_eq!(said["links"][0]["downloads"], 3, "never fewer: {said}");
     p.web.sweep_downloads(now + 60).await;
     assert_eq!(p.files.lock().unwrap().len(), 1, "it works still");
+    // For a day after it was over, there is still something to extend.
+    p.web.sweep_downloads(now + 7 * DAY + 60).await;
+    assert_eq!(p.files.lock().unwrap().len(), 1);
     p.web.sweep_downloads(now + 8 * DAY).await;
     assert!(p.files.lock().unwrap().is_empty());
     let row = shown(&p).await["links"][0].clone();

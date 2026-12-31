@@ -36,7 +36,7 @@ Se um servidor não respondeu, ele diz qual. Isso não é o mesmo que "não rodo
 - **Nomes de servidores e de tarefas: vê.**
 - **Os valores em Segredos: nunca.** Eles também não são preenchidos nos scripts dele.
 
-Ele não muda variáveis nem scripts dos robôs, não atualiza nem reinicia servidor. Pausar um servidor inteiro e ler logs ficam desmarcados.
+Ele não muda variáveis nem scripts dos robôs, não atualiza nem reinicia servidor. Pausar um servidor inteiro, ler logs, publicar micro apps e [compartilhar arquivos por link](compartilhar-arquivos.md#pedir-ao-agente-de-ia) ficam desmarcados.
 
 ## Sandbox: Linux e Windows
 

@@ -199,10 +199,15 @@ impl Downloads {
     }
 }
 
-/// For how long the server keeps a file whose link ends at `until`: the last
-/// download may still be going on.
+/// A sent file waits this long after its link is over, for who says that it
+/// ended before they could: the owner may still extend it. An hour under a
+/// day, so that the longest link still fits in what a server takes, however
+/// its clock is.
+const WAITS_SECS: i64 = 23 * 3600;
+
+/// For how long the server keeps a file whose link ends at `until`.
 pub(super) fn kept_until(until: i64) -> i64 {
-    until + 3600
+    until + WAITS_SECS
 }
 
 impl Web {
@@ -402,8 +407,8 @@ impl Web {
         let over: Vec<Link> = {
             let links = self.downloads.links.lock().expect("downloads");
             let over = links.iter().filter(|l| {
-                let used = l.taken >= l.most && l.last.unwrap_or(l.made) + TICKET_SECS < now;
-                l.sent.is_some() && !l.gone && (l.ended || used || l.until + TICKET_SECS < now)
+                let used = l.taken >= l.most && l.last.unwrap_or(l.made) + WAITS_SECS < now;
+                l.sent.is_some() && !l.gone && (l.ended || used || kept_until(l.until) < now)
             });
             over.cloned().collect()
         };

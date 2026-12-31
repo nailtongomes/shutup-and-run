@@ -252,6 +252,22 @@
   "words": "link cliente client download files arquivos folder pasta volume shared comum compartilhada checkpoint planilha spreadsheet keep guardar certificado a1 zip excluidos restaurar SHUR_FILES_DIR SHUR_SHARED_DIR"
  },
  {
+  "id": "share-files",
+  "title": {
+   "en": "Send or receive a file by a link",
+   "pt": "Mandar ou receber um arquivo por link"
+  },
+  "what": {
+   "en": "**Shared files**, in the header: choose the file and copy the link. 7 days, 3 downloads and no password, unless you say otherwise. The file stays on one of your servers, where no robot reads it, and is deleted a day after its link ends. **Extend** keeps the same address. **New link to receive** makes a page by which someone sends you a file. For an agent to do it (\"save this as a CSV and give me the link\"), tick **share files by a link** on its key.",
+   "pt": "**Arquivos compartilhados**, no topo: escolha o arquivo e copie o link. 7 dias, 3 downloads e sem senha, se você não disser outra coisa. O arquivo fica em um dos seus servidores, onde nenhum robô lê, e é apagado um dia depois que o link acaba. **Prorrogar** mantém o mesmo endereço. **Novo link para receber** cria uma página pela qual alguém envia um arquivo a você. Para o agente fazer isso (\"salve isto em CSV e me dê o link\"), marque **compartilhar arquivos por link** na chave dele."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#shared-files-190",
+   "pt": "docs/runbooks/compartilhar-arquivos.md"
+  },
+  "words": "share compartilhar enviar mandar send upload receber receive link download arquivo file pdf planilha csv zip senha password prazo ttl prorrogar extend agente agent ia mcp"
+ },
+ {
   "id": "failed",
   "title": {
    "en": "A robot failed or is stuck",

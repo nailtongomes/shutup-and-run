@@ -115,7 +115,7 @@ pub(super) fn tools(rights: &Rights) -> Vec<Value> {
         json!({
             "name": "extend_link",
             "title": "Extend a link",
-            "description": "Makes a link this key made work for `days` from now, and for some downloads more. The address stays the same. One that is over comes back while its file is still there.",
+            "description": "Makes a link this key made work for `days` from now, and for some downloads more. The address stays the same. One that is over comes back while its file is still there: for about a day, one sent to be shared.",
             "inputSchema": schema(json!({
                 "id": id, "days": days,
                 "more_downloads": {"type": "integer", "minimum": 1, "maximum": MAX_DOWNLOADS, "description": "How many more it gives from now. Needed when they were used up."},

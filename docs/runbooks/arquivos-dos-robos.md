@@ -54,10 +54,12 @@ No mesmo card, **Abrir** a pasta do robô. Com o robô rodando dá para baixar, 
 No painel web, na `1.2.0`:
 
 1. **Arquivos dos robôs**, **Abrir** a pasta do robô e **Link para o cliente** ao lado do arquivo.
-2. Escolha quantos downloads (3) e por quantos dias (7) e clique em **Criar link**.
+2. Escolha quantos downloads (3) e por quantos dias (7), ponha uma senha se quiser (`1.9.0`) e clique em **Criar link**.
 3. Copie na hora: ele não aparece de novo. Mande para o cliente.
 
 O cliente vê uma página com um botão. **Links enviados a clientes**, na mesma janela, mostra quantos downloads já foram e o último, e tem **Cancelar link**. Cada download fica em **Acessos**. O link entrega o arquivo como estiver na hora: se o robô trocar a planilha, o cliente baixa a nova.
+
+Para a pasta inteira, **Link desta pasta (zip)**, embaixo da lista (`1.9.0`). Para prorrogar um link, ou mandar um arquivo que está no seu PC: [Compartilhar arquivos](compartilhar-arquivos.md).
 
 ## Quando chega perto do limite
 

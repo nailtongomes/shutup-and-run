@@ -108,4 +108,11 @@ is "deleted, it is out of the way" "$(ls "$WORK/storage/robots")" ""
 is "and comes back" "$(ask POST "/v1/files/deleted/$gone")" '{"restored":true}'
 # shellcheck disable=SC2016 # the variable is the container's
 is "with what the robot kept" "$(job root true 'tr "\n" " " < "$SHUR_FILES_DIR/checkpoint"')" "one two"
+# A file shared by a link (1.9.0): no robot sees it.
+sent="/v1/files/sent/00112233445566778899aabbccddeeff"
+is "a file to share is kept" "$(ask PUT "$sent?name=report.csv&until=$(($(date +%s) + 3600))" \
+  --data-binary "a;b" -o /dev/null -w '%{http_code}')" 200
+is "and given as it came" "$(ask GET "$sent")" "a;b"
+is "out of every robot's reach" "$(job root true 'grep -rl "a;b" /files /shared 2>/dev/null || true')" "/shared/table.csv"
+is "ended, it is gone" "$(ask DELETE "$sent")$(ls "$WORK/storage/sent")" '{"deleted":true}'
 echo "all of it passed"

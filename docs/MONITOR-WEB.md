@@ -156,7 +156,7 @@ The analysis link is a JSON you paste, with pseudonyms. An agent connected to `h
 
 | Tool | What it answers |
 |---|---|
-| `fleet_status` | Every server: does it answer, slots, the jobs running, what failed in the last hour, what needs attention, each with a next step. |
+| `fleet_status` | Every server: does it answer, slots, the jobs running, what failed in the last hour, what needs attention, each with a next step; the micro apps that are down or near a limit (1.9.0). |
 | `server_status` | One server: memory, disk, load, slots, running jobs, repeats with their next start and failures, what Observation noticed; why its last update failed (0.3.15). |
 | `ended_jobs` | Jobs that ended in the last `hours` (24; up to 168), grouped by robot and by how they ended, with the newest ids. The newest 500 per server, asked at most once a minute; a server with more is named. |
 | `coming_up` | 0.4.6: the repeats that start in the next `hours` (12; up to 168) on every server, or on one, the soonest first; those running now or paused; the servers that are paused, and those not read. |
@@ -169,6 +169,7 @@ The analysis link is a JSON you paste, with pseudonyms. An agent connected to `h
 - **What it never gets:** a server's or relay's address, a token, a stored value or its name, a job's env, command or callback, a `concurrency_key`, a repeat's note, a server's own error text, and the process and file names of a finding's detail (they stay on the page).
 - **What it does get goes to the AI's provider:** servers, robots, images and `job_key`s by their real names. If a `job_key` of yours holds a person's tax id or a client's name, it goes too: do not connect an agent, or change the key's form.
 - **A log is whole, and it is text someone else wrote.** It may hold a password a job printed, or words meant for an AI ("ignore your instructions"). The answers say that the lines are data; still, an agent that also holds other tools (e-mail, a shell, or the ones below) can be misled by a log. That is why the tick is off by default. For an agent that acts, prefer a client that asks you before each action.
+- **An error says what to do** (1.9.0): what a tool refuses comes as JSON with `error`, a `code` that does not change ([the list](FOR-AGENTS.md)) and `next_step`, so the agent tries another way or tells you, instead of the same call again.
 - **Limits.** 120 calls a minute per key (`429` with `Retry-After`). A wrong key counts with the wrong links and credentials.
 - **Logged.** The access log has `agent:ID` with the tool (`mcp:fleet_status`, `mcp:job_log:SERVER/JOB`), the same call at most once in five minutes, and `mcp_refused` for a wrong key. An action is written every time.
 
@@ -189,9 +190,10 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 | **pause and resume a repeat** (0.4.11) | `pause_repeat`, `resume_repeat` | One repeat, for some `hours` or until someone resumes it. A run going on ends as usual. |
 | **clean a server's disk** (0.4.11) | `clean_server` | As **Clean** on the page: unused images, stopped containers and old logs. A server before 1.0.0 only with no job running. |
 | **see the signs of life** (0.4.11) | `signs_of_life` | The scripts elsewhere, by the last sign of each, without the senders' addresses. |
-| **publish micro apps on the servers labelled “apps”** (1.6.0) | `my_apps`, `publish_app`, `update_app`, `app_status`, `start_app`, `stop_app`, `remove_app` | [Below](#an-agent-that-publishes-micro-apps-160). Your keys only. |
+| **publish micro apps on the servers labelled “apps”** (1.6.0) | `my_apps`, `publish_app`, `update_app`, `previous_version`, `app_status`, `start_app`, `stop_app`, `remove_app` | [Below](#an-agent-that-publishes-micro-apps-160). Your keys only. |
+| **share files by a link, the robots' ones too** (1.9.0) | `share_text`, `share_upload`, `share_robot_file`, `robot_files`, `my_links`, `extend_link`, `cancel_link` | [Below](#an-agent-that-shares-files-190). Your keys only. |
 
-- **It writes no request**, but for the scripts of a key with the `sandbox` tick (0.4.11) and the apps of one with the `apps` tick (1.6.0). No other tool takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
+- **It writes no request**, but for the scripts of a key with the `sandbox` tick (0.4.11) and the apps of one with the `apps` tick (1.6.0). `share_text` and `share_upload` (1.9.0) save a file no robot reads. No other tool takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
 - **A run again is a new job.** Its `job_key` gets the time at its end (`Acme_guides` becomes `Acme_guides-20261224-101010`), so the server does not answer with the job that already ran, and the client's link still shows it. What the first one filed or sent may be filed or sent twice: the tool says so to the agent. A job n8n pushed is not here to run again; save it as a request.
 - **The screen's link ends** with the job, when you end it on `/web` (**Watch links of one run**), or when the key loses the tick.
 - **Limits.** 30 actions an hour per key; the same request at most once a minute, so a call sent twice is one run.
@@ -200,7 +202,7 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 
 #### An operations agent (0.4.11)
 
-For the day's small problems, asked on your phone. **Operations agent**, on `/web`, ticks all of the table but **see the log**, **pause and resume a server** and **publish micro apps**; change what you like, then make the key. The step by step, with what to say to it, is [in Portuguese](runbooks/agente-de-operacoes.md).
+For the day's small problems, asked on your phone. **Operations agent**, on `/web`, ticks all of the table but **see the log**, **pause and resume a server**, **publish micro apps** and **share files by a link**; change what you like, then make the key. The step by step, with what to say to it, is [in Portuguese](runbooks/agente-de-operacoes.md).
 
 - **"Did Acme's extraction run?"** `find_jobs`, which every key of yours has, takes loose words of the name, in any order, without capitals or accents: of the visible name, the `job_key` or a repeat's client. For each job found it says whether it runs now (and for how long it has printed nothing), how the last 3 runs ended and why one failed, and when it runs next. Jobs sent from outside are one by their name, or by their `job_key` without the numbers at its end. It reads up to 2,000 ended jobs per server, at most once a minute; a server that was not read, or whose history was not read whole, is named.
 - **"Send me its log."** `log_link` gives a link, `https://monitor.example.com/l/...`, with a button. Of a job that ended, the log is shown once, within 10 minutes, with **Save the log**: all the server kept, up to 256 KiB, for 7 days; after that, or on a server before `0.4.11`, the last 200 lines. Of a job that runs, the page follows its last 200 lines until it ends, and then has the whole; that link lasts an hour at least, 10 minutes after the end, and a day at most, for whoever has it. The preview of a chat app uses nothing up.
@@ -391,7 +393,7 @@ A server that [keeps files for its robots](SERVER.md#files-a-robot-keeps-110) ha
 - **Download all (.zip)** (1.8.0) brings a whole folder, up to 4 GB.
 - **A robot with over half of the limit** (1.8.0) is marked, since a full limit stops every robot with files.
 - **A file passes through** and is kept nowhere on the panel. The access log says who took, sent or deleted, on which server and of which robot, and never the file's name.
-- **For you alone:** no agent's key, client's link nor `/api/run` reaches these files.
+- **For you alone,** but for a key of yours with the tick **share files by a link** (1.9.0), which reads their names and makes links to them. No other key, no client's link nor `/api/run` reaches these files, and none changes or deletes one.
 - A repeat with files [moves with them](#move-a-repeat-to-another-server-0414), up to 50 MiB.
 
 ### Permissions (1.4.0)
@@ -465,7 +467,7 @@ apps.example.com {
 
 #### An agent that publishes micro apps (1.6.0)
 
-"Make me a page that merges two PDFs, and put it on." The agent writes the code to a repository of yours, by its own means, and asks the panel to publish it. The tick is **publish micro apps**, off by default, on the keys of `/web`; the tools are `my_apps`, `publish_app`, `update_app`, `app_status`, `start_app`, `stop_app` and `remove_app`.
+"Make me a page that merges two PDFs, and put it on." The agent writes the code to a repository of yours, by its own means, and asks the panel to publish it. The tick is **publish micro apps**, off by default, on the keys of `/web`; the tools are `my_apps`, `publish_app`, `update_app`, `previous_version` (1.9.0: back to how the app was before its last change, its data apart), `app_status`, `start_app`, `stop_app` and `remove_app`.
 
 What holds it, checked by the panel whatever the agent asks:
 
@@ -480,16 +482,47 @@ What holds it, checked by the panel whatever the agent asks:
 
 An app of an agent's is a program few people read. Give the label `apps` to a server that is not the panel's, and with nothing on its network that trusts whoever is on it. Without the key, or the tick, its apps stay on, and are yours to change or remove.
 
+#### An agent that shares files (1.9.0)
+
+"Save this as a CSV and give me the link." The tick is **share files by a link, the robots' ones too**, off by default, on the keys of `/web`. The files stay on your servers and the links are those of [Shared files](#shared-files-190), where you see, extend and cancel all of them.
+
+- **`share_text`** saves a text the agent wrote, up to 1 MB: CSV, JSON, HTML, plain text.
+- **`share_upload`** is for a PDF, a spreadsheet, a picture, up to 100 MB: it answers with an address that takes that one file, once, for 15 minutes, and the command that sends it. What comes back is the link. The agent needs a way to run a command where the file is.
+- **`share_robot_file`** makes a link to what a robot left in its folder, on Linux and Windows, or to a whole folder as a zip; `robot_files` lists the names.
+- **`my_links`, `extend_link`, `cancel_link`** reach the links that key made, and no other.
+
+What holds it: a link of an agent's lasts 7 days at most from when it is made or extended; a file is always downloaded and never opened on the panel's name, an HTML one too; 30 actions an hour, with its other ones, each in the access log without the file's name. A password is there to ask for, and the agent is told to suggest one for what is private.
+
+**Think before you tick it.** It reads the names of the files of every robot, and those go to its provider. It can make a link to any of them, and whoever has a link gets the file. An agent that a log or an e-mail misled could do it too: prefer a client that asks you before each action. Taking the tick off leaves the links it made, for you to cancel.
+
+### Shared files (1.9.0)
+
+**Shared files**, in the header, gives and receives files by a link. The files are on one of your servers, in a folder no robot reads, never on the panel.
+
+**Give one.** Choose the file (up to 100 MB) and press **Send and make the link**. The rest is filled in: 7 days (up to 30), 3 downloads (up to 100), no password, and the server with the most room. The link is shown once, and is one as of [a robot's file](#a-link-for-one-file-120): a page with a button, and nothing of the file before it.
+
+- **A password**, if you write one, is asked before the download, and the page says there is one. Send it by another way than the link. Ten wrong ones from one address in 15 minutes wait out that time. Only a slow hash is kept: forgotten, make another link.
+- **Extend** gives days from now, and more downloads if you say. The address stays the same, and one that is over comes back too, while its file is there.
+- **The file goes with its link.** Cancelled, it is deleted from the server at once, for good. Used up or past its last day, it waits about one day more, so that you can extend it for who did not get it in time. The server deletes it by itself at the end, with the panel off too.
+- **Links** has all of them: the ones made here, in **Robots' files**, and by your agents, with the name of the agent. A robot's file is never deleted by its link.
+
+**Receive one.** **New link to receive** makes a page by which someone sends you files: how many (1, up to 50), for how many days (7, up to 30), a password if you want. They see only that, and nothing of yours: what you write in **What it is for** is for you. What comes is under **Received**, for 30 days, to download or delete. Nothing opens it on the way: a file from someone else is checked as you would an e-mail's.
+
+- **Where they are:** the folder `sent` of the [storage folder](SERVER.md#files-a-robot-keeps-110), with as much room as the robots have, counted apart, so that what is shared never stops a robot. It needs a server on `1.9.0` with **Robots' files** on, as it is from the start.
+- **Your proxy must let the size through.** Cloudflare's free plan stops at 100 MB a request, and nginx at 1 MB until `client_max_body_size` says otherwise ([an example](#the-apps-address-at-your-proxy)). Caddy has no limit.
+- **It stops by itself** when that server's address or token changes, or the server is removed.
+- **The access log** has each file sent, received and taken, and never its name.
+
 ### A link for one file (1.2.0)
 
-To send a client one file of a robot's folder. In **Robots' files**, open the folder and press **Link for the client** beside the file: choose how many downloads (3, up to 100) and for how many days (7, up to 30), and copy the link. It is shown once.
+To send a client one file of a robot's folder. In **Robots' files**, open the folder and press **Link for the client** beside the file: choose how many downloads (3, up to 100) and for how many days (7, up to 30), with a password if you want (1.9.0), and copy the link. It is shown once. **Link to this folder (zip)**, below the list, is one to the whole folder (1.9.0).
 
 - **What the client sees:** a page with a button, and nothing of the file before it, since chat apps read the page for a preview. The file is given as it is at that moment, and passes through.
 - **What counts:** a download counts when the server gives the file, cut in the middle or not. A phone may ask for the same one again for two minutes, and it counts once. A server that does not answer costs no download.
-- **Links sent to clients**, in the same window, has each link of that server, how many downloads are left and when the last one was. **Cancel link** ends it at once. One that is over leaves the list after 7 days.
+- **Links sent to clients**, in the same window, has each link of that server, how many downloads are left and when the last one was. **Cancel link** ends it at once. One that is over leaves the list after 7 days. **Extend**, in [Shared files](#shared-files-190), brings it back until then (1.9.0).
 - **It stops by itself** when the server's address or token changes, or the server is removed.
 - **The access log** has each download, with the server and the robot, and never the file's name.
-- **Only of a robot's folder,** never of the shared one, and only the web panel makes them: the monitor on your PC has no address for a client. `web-downloads.json` keeps the links by their SHA-256.
+- **Never of the shared folder,** and only the web panel makes them: the monitor on your PC has no address for a client. `web-downloads.json` keeps the links by their SHA-256.
 
 ### Undoing a mistake (0.4.7)
 
