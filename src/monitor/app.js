@@ -2676,7 +2676,7 @@ async function readFolders() {
   if (!r.ok || !r.data.ok) { $("files-use").textContent = ""; note("files-msg", refusal(r.data, r.status), "bad"); return; }
   const f = robotFiles.folders = r.data.answer;
   $("files-use").textContent = [f.used_bytes == null ? T.files_measuring : fmt(T.files_use, bytes(f.used_bytes), bytes(f.limit_bytes)),
-    f.days ? fmt(T.files_days, f.days) : T.files_no_days, f.folder].join(" · ");
+    f.days ? fmt(T.files_days, f.days) : T.files_no_days, f.days && f.reads_kept === false ? T.files_no_reads : "", f.folder].filter(Boolean).join(" · ");
   $("files-bar").innerHTML = f.used_bytes == null ? "" : bar(f.used_bytes, f.limit_bytes, null, filesNear(f) ? "warn" : "ok");
   const size = (x) => x?.bytes == null ? "–" : `${bytes(x.bytes)} · ${fmt(T.files_count, x.files)}`;
   const open = (i, name) => `<button type="button" class="small" data-folder="${i}" aria-label="${esc(T.files_look)} ${esc(name)}">${esc(T.files_look)}</button>`;

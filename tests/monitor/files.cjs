@@ -32,7 +32,7 @@ async function check(browser, lang, width) {
   const robots = [{name:'ACME-VM01-INVOICES-SR', files:3, bytes:900 * MIB, last_used_at:at, job:null},
     {name:'BETA-VM01-REPORTS-SR', files:1, bytes:50 * MIB, last_used_at:null, job:'job-1'}];
   await page.route('**/api/files', route => route.fulfill({json:{ok:true, status:200, answer:
-    {folder:'/srv/shur-storage', used_bytes:950 * MIB, limit_bytes:1000 * MIB, days:60, shared:{files:0, bytes:0}, robots}}}));
+    {folder:'/srv/shur-storage', used_bytes:950 * MIB, limit_bytes:1000 * MIB, days:60, reads_kept:false, shared:{files:0, bytes:0}, robots}}}));
   const asked = [];
   const inside = {'':[{name:'keep', folder:true, modified_at:at, bytes:null}, {name:'<img src=x>.pdf', folder:false, modified_at:at, bytes:2048}], keep:[]};
   await page.route('**/api/files/list', route => {

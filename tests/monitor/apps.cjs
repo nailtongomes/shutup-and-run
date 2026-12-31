@@ -124,6 +124,20 @@ const {PANEL, HOST, CREDENTIAL, IMAGE, SHOTS} = process.env;
   await yes();
   assert.equal((await coming).suggestedFilename(), 'pdf.zip');
 
+  // Its limits, seen and changed with no new start.
+  await card('pdf').locator('[data-act=access]').click();
+  assert.equal(await page.locator('#access-form [name=at_once]').inputValue(), '64');
+  await page.locator('#access-form [name=at_once]').fill('8');
+  await page.locator('#access-form button[type=submit]').click();
+  await page.locator('#access-dialog').waitFor({state:'hidden'});
+  await card('pdf').locator('[data-act=change]').click();
+  if (!await form.locator('[name=disk_max]').isVisible()) await form.locator('summary').click();
+  assert.equal(await form.locator('[name=disk_max]').inputValue(), '2048');
+  await form.locator('[name=disk_max]').fill('512');
+  await page.locator('#app-ok').click();
+  await page.locator('#app-dialog').waitFor({state:'hidden'});
+  await page.waitForFunction(() => /fora de \/data .* 512/.test(document.querySelector('.app[data-name="pdf"]').textContent), null, {timeout:60000});
+
   await page.setViewportSize({width:390, height:844});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the phone scrolls sideways');
   await shot('apps-phone');
@@ -140,6 +154,34 @@ const {PANEL, HOST, CREDENTIAL, IMAGE, SHOTS} = process.env;
   await yes();
   await card('pdf').waitFor({state:'detached', timeout:60000});
   assert.equal(await stranger('/pdf/'), 404);
+
+  // Removed, it is one press from being back: with its data, on as it was,
+  // and with no address until it is said who may enter.
+  const removed = page.locator('#removed');
+  await removed.waitFor({timeout:60000});
+  await removed.locator('summary').click();
+  await shot('apps-removed');
+  await removed.locator('[data-act=restore]').click();
+  await page.locator('#access-dialog').waitFor();
+  assert.equal(await stranger('/pdf/'), 404);
+  await page.locator('#access-form [value=open]').check();
+  await page.locator('#access-form button[type=submit]').click();
+  await yes();
+  await state('pdf', '^no ar$');
+  assert.equal(await stranger('/pdf/'), 200);
+  await card('pdf').locator('[data-act=remove]').click();
+  await page.locator('dialog.ask input').fill('pdf');
+  await yes();
+  await card('pdf').waitFor({state:'detached', timeout:60000});
+  await removed.waitFor();
+  if (!await removed.evaluate(d => d.open)) await removed.locator('summary').click();
+  await removed.locator('[data-act=end]').click();
+  await page.locator('dialog.ask input').fill('pdf');
+  await yes();
+  await removed.waitFor({state:'hidden'});
+
+  // How to set the proxy is one press away.
+  assert.equal(await page.locator('a[href="/guides#apps-proxy"]').count(), 1);
 
   // The panel's first page leads here.
   await page.goto(PANEL + '/');

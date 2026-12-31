@@ -2389,8 +2389,8 @@ of 20% of the disk's room and for a cleanup of what nobody uses.
   `Public` and no user's folder is touched.
 
 **What it costs.** A robot with files is tied to its server, and nothing copies the folder: a lost
-disk loses it. A `noatime` disk does not record reads, so there a file only read for 60 days goes,
-unless it is in `keep`. The shared folder is read by every robot with files on that server. The panel
+disk loses it. A `noatime` disk does not record reads, so there a file only read for 60 days went,
+unless it was in `keep`, until 1.7.0 (below). The shared folder is read by every robot with files on that server. The panel
 gains `reqwest`'s `stream`, to pass a file on without holding it.
 
 ## A robot's file for a client, and a move that takes files along (2026-12-31, 1.2.0)
@@ -2529,3 +2529,27 @@ commit may differ, unless `requirements.txt` pins its versions. A library with n
 install. The start of a version takes as long as its libraries take, with the app off meanwhile. The
 person's word that an agent asked before publishing is the agent's; the panel holds only how far it goes. The
 list of variables is of names known today: an image you allow may read another of its own as a command.
+
+## Small repairs to the robots' files and the micro apps (2026-12-31, 1.7.0)
+
+**Context.** A review of what 1.1.0 to 1.6.0 added, after it ran. The owner approved eleven small ones; these
+are the choices in them.
+
+**Decision.**
+
+- **A disk is asked, not guessed.** Windows Server and `noatime` do not keep when a file was read. The service
+  reads a file of its own with an old date and looks. Where reads are not kept, a robot that ran within its days
+  keeps all of its files: a file kept too long costs room, one deleted may be a certificate.
+- **2 GiB outside `/data`, and only of new versions.** An app that was there before goes on, over it or not, and
+  the panel says so: an update must not take a service off the air. Docker's own limit of disk needs a file system
+  most servers do not have, so it is measured, every ten minutes: a program that writes fast passes the limit
+  before it is stopped, and `min_free_disk` still holds the jobs.
+- **Its container goes with what filled it,** or it would never start again. Its log is kept in the note.
+- **64 requests at once, held by the panel.** The connections to lose are the panel's. A place is held to the end
+  of the answer, so a slow download or a WebSocket counts, as it should.
+- **Removed is a folder set aside, 7 days.** The one act with no way back becomes one with. It returns stopped and
+  with no address: a slot and who may enter are asked again. An agent can remove and cannot restore. When the disk
+  is so low that no job starts, the oldest goes first: robots come before what was thrown away.
+
+**What it costs.** For 7 days the data and the variables of a removed app are still on the server, and
+**Delete for good** is there for when that matters. An older server does not show what was removed, and keeps it.

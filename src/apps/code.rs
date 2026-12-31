@@ -205,7 +205,10 @@ impl Launcher {
     pub(super) fn sweep_code(&self) {
         let used: std::collections::HashSet<String> = {
             let all = self.apps.all.lock().expect("apps");
-            let codes = all.values().filter_map(|app| app.spec.code.as_ref());
+            // One removed may be wanted back.
+            let removed = self.apps.removed.lock().expect("apps");
+            let apps = all.values().chain(removed.values());
+            let codes = apps.filter_map(|app| app.spec.code.as_ref());
             codes.map(|code| code.id.clone()).collect()
         };
         let Ok(all) = self.code_folder().and_then(std::fs::read_dir) else {

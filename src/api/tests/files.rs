@@ -254,3 +254,82 @@ async fn the_panel_turns_it_on_and_off_and_sets_how_much() {
         (90, crate::robotfiles::Share::Percent(20))
     );
 }
+
+/// 1.7.0: what does not arrive whole leaves the file that was there as it
+/// was, and nothing beside it.
+#[tokio::test]
+async fn a_send_that_goes_wrong_leaves_the_file_before() {
+    let (h, dir) = files_harness(4);
+    let uri = "/v1/files/file?robot=ACME-1&path=table.csv";
+    assert_eq!(ask(&h.app, "PUT", uri, "whole").await.0, StatusCode::OK);
+    let send = |said: Option<u64>, body: Body| {
+        let app = h.app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method("PUT")
+                .uri(uri)
+                .header("authorization", format!("Bearer {TOKEN}"));
+            if let Some(said) = said {
+                request = request.header("content-length", said);
+            }
+            let sent = stamp(request.body(body).unwrap(), [203, 0, 113, 10]);
+            json_of(app.oneshot(sent).await.unwrap()).await
+        }
+    };
+    let cut = futures_util::stream::iter([
+        Ok(axum::body::Bytes::from("ha")),
+        Err(std::io::Error::other("hung up")),
+    ]);
+    let most = crate::robotfiles::MAX_UPLOAD;
+    for (what, said, body, status, code) in [
+        (
+            "cut",
+            Some(9),
+            Body::from_stream(cut),
+            409,
+            "FILES_NOT_DONE",
+        ),
+        ("short", Some(9), Body::from("half"), 409, "FILES_NOT_DONE"),
+        ("long", Some(2), Body::from("more"), 409, "FILES_NOT_DONE"),
+        ("no size", None, Body::from("x"), 411, "FILES_TOO_LARGE"),
+        (
+            "large",
+            Some(most + 1),
+            Body::empty(),
+            413,
+            "FILES_TOO_LARGE",
+        ),
+    ] {
+        let (got, why) = send(said, body).await;
+        assert_eq!(
+            (got.as_u16(), &why["code"]),
+            (status, &json!(code)),
+            "{what}"
+        );
+        let own: Vec<_> = std::fs::read_dir(dir.join("robots/ACME-1"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(own, ["table.csv"], "{what}");
+        assert_eq!(
+            ask(&h.app, "GET", uri, "").await.1,
+            json!("whole"),
+            "{what}"
+        );
+    }
+}
+
+/// 1.7.0: the micro apps leave there what they remove, with the robots' files
+/// off too.
+#[tokio::test]
+async fn what_was_deleted_goes_at_the_start_though_it_is_off() {
+    let (h, dir) = files_harness(4);
+    let at = "/v1/files/settings";
+    let (status, _) = ask(&h.app, "PUT", at, r#"{"on":false,"max":"1g","days":0}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    std::fs::create_dir_all(dir.join("trash/half/deep")).unwrap();
+    std::fs::write(dir.join("trash/half/deep/x"), "x").unwrap();
+    std::fs::write(dir.join("trash/one"), "x").unwrap();
+    h.launcher.empty_trash().await;
+    assert_eq!(std::fs::read_dir(dir.join("trash")).unwrap().count(), 0);
+}

@@ -368,6 +368,8 @@ async fn its_folder_comes_as_a_zip_with_no_link_followed() {
     std::fs::write(dir.join("secret"), "outside").unwrap();
     std::os::unix::fs::symlink(dir.join("secret"), data.join("link")).unwrap();
     std::os::unix::fs::symlink(&dir, data.join("up")).unwrap();
+    use std::os::unix::ffi::OsStrExt;
+    std::fs::write(data.join(std::ffi::OsStr::from_bytes(b"bad-\xff")), "x").unwrap();
     let request = Request::builder()
         .uri("/v1/apps/pdf/data")
         .header("authorization", "Bearer test-token-value-ok")
@@ -375,15 +377,20 @@ async fn its_folder_comes_as_a_zip_with_no_link_followed() {
         .unwrap();
     let answer = h.app.clone().oneshot(request).await.unwrap();
     assert_eq!(answer.status(), StatusCode::OK);
+    // 1.7.0: what did not go is counted, and named in the copy.
+    assert_eq!(answer.headers()[data::MISSED], "3");
     let zip = answer.into_body().collect().await.unwrap().to_bytes();
     let has = |what: &[u8]| zip.windows(what.len()).any(|part| part == what);
     assert!(has("in/deep/ação.txt".as_bytes()) && has(b"inside"));
-    assert!(!has(b"outside") && !has(b"link"));
+    assert!(!has(b"outside"));
+    for missed in ["link\n", "up\n", "bad-\u{fffd}\n"] {
+        assert!(has(missed.as_bytes()), "{missed}");
+    }
     // Two files, as another program reads it.
     let path = dir.join("out.zip");
     std::fs::write(&path, &zip).unwrap();
     let read = std::process::Command::new("python3")
-        .args(["-c", "import sys,zipfile;z=zipfile.ZipFile(sys.argv[1]);print(z.testzip(),sorted((i.filename,i.file_size) for i in z.infolist()))"])
+        .args(["-c", "import sys,zipfile;z=zipfile.ZipFile(sys.argv[1]);print(z.testzip(),sorted((i.filename,i.file_size) for i in z.infolist() if i.filename!='NOT-IN-THIS-COPY.txt'))"])
         .arg(&path)
         .output();
     if let Ok(read) = read {
@@ -393,6 +400,15 @@ async fn its_folder_comes_as_a_zip_with_no_link_followed() {
             "None [('db.sqlite', 300000), ('in/deep/ação.txt', 6)]"
         );
     }
+
+    // One with holes takes nothing of the disk, and would not fit whole.
+    let large = std::fs::File::create(data.join("holes")).unwrap();
+    large.set_len(5_000_000_000).unwrap();
+    let (status, why) = ask(&h, "GET", "/v1/apps/pdf/data", Value::Null).await;
+    assert_eq!(
+        (status, &why["code"]),
+        (StatusCode::CONFLICT, &json!(DATA_NOT_READ))
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -458,5 +474,147 @@ async fn what_was_for_an_app_does_not_reach_another_route() {
     for uri in ["/v1/apps/pdf/http", "/v1/apps/pdf/http/x"] {
         assert_eq!(sent(uri).await.unwrap().status(), StatusCode::OK, "{uri}");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 1.7.0: outside its folder too, a program that writes without end does not
+/// take the disk of the jobs.
+#[tokio::test]
+async fn what_an_app_writes_outside_its_folder_has_a_limit() {
+    let (h, dir) = harness(3);
+    h.mock.next_app(up()).await;
+    let app = made(&h, "pdf", echo().await).await;
+    assert_eq!(app["disk_max_bytes"], 2 * GIB);
+    let on_health = || async { ask(&h, "GET", "/health", Value::Null).await.1 };
+
+    h.mock.set_app_disk(2 * GIB - MIB).await;
+    h.launcher.watch_once(true).await;
+    let seen = on_health().await["apps"]["list"][0].clone();
+    assert_eq!(
+        (&seen["state"], &seen["disk_nearly_full"]),
+        (&json!("ok"), &json!(true))
+    );
+
+    // One made before 1.7.0 is said to be over, and goes on.
+    h.mock.set_app_disk(3 * GIB).await;
+    let mut old = h.launcher.apps.get("pdf").unwrap();
+    old.spec.disk_max_bytes = None;
+    h.launcher.keep_app(&old).unwrap();
+    h.launcher.watch_once(true).await;
+    let seen = on_health().await["apps"]["list"][0].clone();
+    assert_eq!(
+        (&seen["state"], &seen["disk_nearly_full"]),
+        (&json!("ok"), &json!(true))
+    );
+
+    ask(&h, "PATCH", "/v1/apps/pdf", json!({"disk_max": "1g"})).await;
+    h.launcher.watch_once(true).await;
+    let (_, app) = ask(&h, "GET", "/v1/apps/pdf", Value::Null).await;
+    assert_eq!(
+        (&app["on"], &app["state"], &app["note"]["code"]),
+        (&json!(false), &json!("full"), &json!(DISK_FULL)),
+        "{app}"
+    );
+    let seen = on_health().await["apps"]["list"][0].clone();
+    assert_eq!(seen["full_by"], DISK_FULL);
+    assert!(h.mock.apps().await.is_empty(), "what it wrote went with it");
+
+    h.mock.set_app_disk(0).await;
+    ask(&h, "POST", "/v1/apps/pdf/start", Value::Null).await;
+    assert_eq!(settled(&h, "pdf").await["state"], "ok");
+    h.launcher.watch_once(true).await;
+    let (_, app) = ask(&h, "GET", "/v1/apps/pdf", Value::Null).await;
+    assert_eq!(
+        (&app["state"], &app["disk_bytes"]),
+        (&json!("ok"), &json!(0))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 1.7.0: a removal is undone for seven days, by its folder and what it was
+/// made of, and never over another app.
+#[tokio::test]
+async fn an_app_removed_comes_back_within_its_days() {
+    let (h, dir) = harness(4);
+    h.mock.next_app(up()).await;
+    let port = echo().await;
+    let gone = |name: &'static str| {
+        let h = &h;
+        async move {
+            let at = format!("/v1/apps/{name}");
+            assert_eq!(
+                ask(h, "DELETE", &at, Value::Null).await.0,
+                StatusCode::ACCEPTED
+            );
+            assert_eq!(settled(h, name).await["code"], NOT_FOUND);
+        }
+    };
+    let listed = || async {
+        let (_, all) = ask(&h, "GET", "/v1/apps", Value::Null).await;
+        crate::contract::check_value_schema("micro-app.schema.json", &all);
+        all["removed"].as_array().unwrap().clone()
+    };
+    made(&h, "pdf", port).await;
+    std::fs::create_dir_all(dir.join("apps/pdf")).unwrap();
+    std::fs::write(dir.join("apps/pdf/db"), "kept").unwrap();
+    gone("pdf").await;
+    assert!(!dir.join("apps/pdf").exists());
+    assert_eq!(h.launcher.apps.on(), 0);
+    let removed = listed().await;
+    assert_eq!(removed.len(), 1);
+    assert_eq!(
+        (&removed[0]["name"], &removed[0]["was_on"]),
+        (&json!("pdf"), &json!(true))
+    );
+    assert!(!removed[0].to_string().contains("example-value"));
+    let id = removed[0]["id"].as_str().unwrap().to_string();
+    let at = format!("/v1/removed-apps/{id}");
+
+    // Another of its name, meanwhile, is not written over.
+    made(&h, "pdf", port).await;
+    let (status, why) = ask(&h, "POST", &at, Value::Null).await;
+    assert_eq!(
+        (status, &why["code"]),
+        (StatusCode::CONFLICT, &json!(EXISTS))
+    );
+    let now = h.launcher.now() as u64 + 5;
+    h.clock.set(now);
+    gone("pdf").await;
+    assert_eq!(listed().await.len(), 2);
+
+    // A server before 1.7.0 reads none of them as an app that is on.
+    for row in h.launcher.store().apps().unwrap() {
+        assert!(serde_json::from_str::<App>(&row).is_err(), "{row}");
+    }
+
+    // The service starts again, and it is still there.
+    let settings = h.launcher.settings().clone();
+    let runtime: Arc<dyn crate::runtime::Runtime> = h.mock.clone();
+    let launcher = Launcher::with_clock(settings, runtime, h.clock.clone()).unwrap();
+    let app = crate::api::router(launcher.clone());
+    let h = Harness { app, launcher, ..h };
+    let (status, back) = ask(&h, "POST", &at, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{back}");
+    assert_eq!(
+        (&back["state"], &back["env"]),
+        (&json!("off"), &json!(["KEY"]))
+    );
+    let kept = std::fs::read_to_string(dir.join("apps/pdf/db")).unwrap();
+    assert_eq!(kept, "kept");
+    assert_eq!(
+        ask(&h, "POST", &at, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // The other one: past its days it is gone for good, and not before.
+    let left = || h.launcher.removed_apps().len();
+    h.clock.set(now + kept::DAYS as u64 * 86_400 - 1);
+    h.launcher.end_removed().await;
+    assert_eq!(left(), 1);
+    h.clock.set(now + kept::DAYS as u64 * 86_400);
+    h.launcher.end_removed().await;
+    assert_eq!(left(), 0);
+    let folders = std::fs::read_dir(dir.join("apps-removed")).unwrap();
+    assert_eq!(folders.count(), 0);
     let _ = std::fs::remove_dir_all(dir);
 }

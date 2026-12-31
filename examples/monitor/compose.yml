@@ -28,7 +28,7 @@ services:
   monitor:
     # This release. To update: change the version, `docker compose up -d`. The
     # credential stays the same: do not run web-credential again.
-    image: ghcr.io/nailtongomes/shutup-and-run-monitor:1.6.0
+    image: ghcr.io/nailtongomes/shutup-and-run-monitor:1.7.0
     command:
       - --listen=0.0.0.0:8789
       - --dir=/data

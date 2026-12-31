@@ -22,6 +22,12 @@ const FILE: &str = "web-apps.json";
 const ROUNDS: u32 = 210_000;
 /// Logins found right lately: at most this many are kept, in memory only.
 const MAX_KNOWN: usize = 1_000;
+/// Requests of one app on their way at once (1.7.0), unless the owner says
+/// another number: one app with many visitors leaves the panel to the rest.
+const AT_ONCE: u32 = 64;
+const MOST_AT_ONCE: u32 = 1_000;
+/// How long one more waits for a place.
+const WAITS: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Login {
@@ -45,6 +51,9 @@ struct Way {
     /// another of the same name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     born: Option<i64>,
+    /// Instead of [`AT_ONCE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at_once: Option<u32>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -56,6 +65,8 @@ struct Kept {
     apps: BTreeMap<String, Way>,
 }
 
+/// How many places an app has, and those that are free.
+type Places = (u32, Arc<tokio::sync::Semaphore>);
 type Tries = HashMap<IpAddr, (u32, i64)>;
 
 pub(super) struct Apps {
@@ -68,6 +79,7 @@ pub(super) struct Apps {
     /// Two passwords are checked at a time: it is work for the processor,
     /// and anyone may ask for it.
     checks: tokio::sync::Semaphore,
+    places: Mutex<HashMap<String, Places>>,
     /// Agents change their apps one at a time (`app_tools.rs`).
     pub(super) agents: tokio::sync::Mutex<()>,
 }
@@ -90,6 +102,7 @@ impl Apps {
             known: Mutex::default(),
             wrong: Mutex::default(),
             checks: tokio::sync::Semaphore::new(2),
+            places: Mutex::default(),
             agents: tokio::sync::Mutex::default(),
         }
     }
@@ -122,6 +135,18 @@ impl Apps {
         self.way(name)?.login.map(|login| login.user)
     }
 
+    /// The places of an app. With another number they are new ones: who has
+    /// one of before ends with it.
+    fn places(&self, name: &str, most: u32) -> Arc<tokio::sync::Semaphore> {
+        let mut all = self.places.lock().expect("places");
+        let made = || (most, Arc::new(tokio::sync::Semaphore::new(most as usize)));
+        let of_it = all.entry(name.to_string()).or_insert_with(made);
+        if of_it.0 != most {
+            *of_it = made();
+        }
+        of_it.1.clone()
+    }
+
     fn waits(&self, app: &str, ip: IpAddr, now: i64) -> Option<i64> {
         let wrong = self.wrong.lock().expect("wrong");
         let (count, since) = *wrong.get(app)?.get(&counted(ip))?;
@@ -138,6 +163,45 @@ impl Apps {
             *one = (0, now);
         }
         one.0 += 1;
+    }
+}
+
+/// A connection that holds its place while anything goes through it: an
+/// answer that is still being read, a WebSocket.
+struct InPlace<S> {
+    stream: S,
+    _place: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for InPlace<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        to: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_read(cx, to)
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for InPlace<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        from: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.stream).poll_write(cx, from)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -341,6 +405,16 @@ impl Web {
                 "Este arquivo é maior do que o app aceita.",
             )
         };
+        let places = self.apps.places(name, way.at_once.unwrap_or(AT_ONCE));
+        let Ok(Ok(place)) = tokio::time::timeout(WAITS, places.acquire_owned()).await else {
+            let mut answer = plain(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Too many people here at once: try again in a moment.",
+                "Muitos acessos ao mesmo tempo: tente de novo em instantes.",
+            );
+            answer.headers_mut().insert(header::RETRY_AFTER, 5.into());
+            return answer;
+        };
         // The server refuses it too, but it closes on what is still being
         // sent, and its answer may be lost with the connection.
         let length = request.headers().get(header::CONTENT_LENGTH);
@@ -387,6 +461,10 @@ impl Web {
         headers.insert(proxy::HOST, asked);
         headers.insert(proxy::FOR, from);
         headers.insert(proxy::FROM_APP, app);
+        let stream = InPlace {
+            stream,
+            _place: place,
+        };
         let mut answer = proxy::pass(stream, request).await;
         if answer.headers_mut().remove(proxy::FROM_APP).is_none() {
             // What a server of ours says of itself is not for a visitor.
@@ -542,6 +620,20 @@ pub(super) struct AccessForm {
     /// Empty where there is one: it stays.
     #[serde(default)]
     pub(super) password: String,
+    /// Requests at once; without it, as it is.
+    #[serde(default)]
+    pub(super) at_once: Option<u32>,
+}
+
+impl AccessForm {
+    fn places(&self) -> Result<Option<u32>, Refusal> {
+        match self.at_once {
+            Some(most) if !(1..=MOST_AT_ONCE).contains(&most) => {
+                Err(bad("at_once", "1 to 1000 requests at the same time"))
+            }
+            most => Ok(most),
+        }
+    }
 }
 
 /// A status, the page's own text of it (`e_CODE`) and the same in English.
@@ -663,6 +755,7 @@ impl Web {
             None => Ok(()),
         };
         free()?;
+        let at_once = access.places()?;
         let login = login_of(access, None).await?;
         self.with_code(server, &mut app, by.is_some()).await?;
         // An app of this name with no path here is the owner's: an agent does
@@ -682,6 +775,7 @@ impl Web {
             login,
             by: by.map(String::from),
             born: None,
+            at_once,
         };
         let mut other = None;
         self.keep_apps(|kept| match kept.apps.get(&name) {
@@ -801,6 +895,7 @@ async fn list(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
                 .and_then(|w| w.by.as_deref())
                 .map(|id| web.agent_label(id)));
             app["user"] = json!(way.and_then(|w| w.login.as_ref()).map(|l| l.user.clone()));
+            app["at_once"] = json!(way.map(|w| w.at_once.unwrap_or(AT_ONCE)));
             app["server"] = json!(server);
             if let Some(code) = app["note"]["code"].as_str() {
                 app["note"]["hint"] = json!(crate::hints::hint_in(code, lang_for(&headers)));
@@ -821,6 +916,14 @@ async fn list(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
                 "gone": answered || !names.contains(&way.server)})
         })
         .collect();
+    let mut removed = Vec::new();
+    for (server, _, body) in &read {
+        for app in body.iter().flat_map(|b| b["removed"].as_array()).flatten() {
+            let mut app = app.clone();
+            app["server"] = json!(server);
+            removed.push(app);
+        }
+    }
     let servers: Vec<Value> = read
         .iter()
         .map(|(name, has, body)| {
@@ -830,7 +933,7 @@ async fn list(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
         })
         .collect();
     Json(
-        json!({"ok": true, "host": kept.host, "apps": apps, "lost": lost, "servers": servers,
+        json!({"ok": true, "host": kept.host, "apps": apps, "removed": removed, "lost": lost, "servers": servers,
         "accounts": web.code.shown()}),
     )
     .into_response()
@@ -919,6 +1022,10 @@ async fn set_access(State(web): State<Arc<Web>>, Json(form): Json<SetAccessForm>
     if let Some(way) = now.as_ref().filter(|way| way.server != server) {
         return no(taken(&name, &way.server));
     }
+    let at_once = match access.places() {
+        Ok(most) => most,
+        Err(refusal) => return no(refusal),
+    };
     let login = login_of(&access, now.as_ref().and_then(|way| way.login.as_ref())).await;
     let kept = login.and_then(|login| {
         web.keep_apps(|kept| {
@@ -930,6 +1037,7 @@ async fn set_access(State(web): State<Arc<Web>>, Json(form): Json<SetAccessForm>
                 login,
                 by,
                 born,
+                at_once: at_once.or(now.and_then(|way| way.at_once)),
             };
             kept.apps.insert(name, way);
         })
@@ -977,6 +1085,10 @@ enum Act {
     Remove,
     /// Only the path: the app is gone from its server.
     Forget,
+    /// Of one removed in the last days (1.7.0), by its `id`: back, or gone
+    /// for good.
+    Restore,
+    End,
 }
 
 #[derive(Deserialize)]
@@ -985,6 +1097,8 @@ struct ActForm {
     server: String,
     name: String,
     act: Act,
+    #[serde(default)]
+    id: String,
 }
 
 async fn act(
@@ -992,8 +1106,20 @@ async fn act(
     headers: HeaderMap,
     Json(form): Json<ActForm>,
 ) -> Response {
-    let ActForm { server, name, act } = form;
-    if !crate::apps::name_ok(&name) {
+    let ActForm {
+        server,
+        name,
+        act,
+        id,
+    } = form;
+    let of_it = |rest: &str| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+    let id_ok = || {
+        let rest = id
+            .strip_prefix(&name)
+            .and_then(|rest| rest.strip_prefix('.'));
+        rest.is_some_and(of_it)
+    };
+    if !crate::apps::name_ok(&name) || (matches!(act, Act::Restore | Act::End) && !id_ok()) {
         return refused(StatusCode::NOT_FOUND, "no such app");
     }
     use reqwest::Method as M;
@@ -1003,6 +1129,8 @@ async fn act(
         Act::Stop => (M::POST, path("/stop")),
         Act::Restart => (M::POST, path("/restart")),
         Act::Remove | Act::Forget => (M::DELETE, path("")),
+        Act::Restore => (M::POST, format!("/v1/removed-apps/{id}")),
+        Act::End => (M::DELETE, format!("/v1/removed-apps/{id}")),
     };
     let answer = match act {
         Act::Forget => Ok((200, Value::Null)),

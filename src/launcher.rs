@@ -3039,6 +3039,7 @@ pub fn spawn_maintenance(launcher: Arc<Launcher>) {
 async fn tidy(launcher: Arc<Launcher>) {
     // Not at a start: right after an update there is time to say no.
     let mut cut = std::time::Duration::from_secs(CUT_LOOK_SECS);
+    launcher.empty_trash().await;
     launcher.watch_files(true).await;
     loop {
         if let Err(err) = launcher.cleanup_if_due().await {

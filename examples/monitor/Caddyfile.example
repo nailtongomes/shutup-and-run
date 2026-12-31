@@ -23,7 +23,9 @@ screen.example.com {
 
 # Micro apps (1.5.0): one name for all of them, each on a path of it
 # (https://apps.example.com/pdf). The panel's own port; never its name.
-# Save the same name on the panel, in Micro apps.
+# Save the same name on the panel, in Micro apps. Behind a tunnel that
+# delivers http, write http://apps.example.com. With nginx instead of Caddy:
+# nginx-apps.conf.example.
 apps.example.com {
 	reverse_proxy 127.0.0.1:8789
 }

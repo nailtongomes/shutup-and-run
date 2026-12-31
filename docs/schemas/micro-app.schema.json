@@ -59,12 +59,68 @@
         "upload_max_bytes": {
           "type": "integer",
           "minimum": 0
+        },
+        "disk_max_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "1.7.0."
         }
       }
     },
     "takes_code": {
       "type": "boolean",
       "description": "1.6.0. It takes POST /v1/app-code."
+    },
+    "removed": {
+      "type": "array",
+      "description": "1.7.0. Those removed in the last 7 days, the newest first: POST /v1/removed-apps/{id} brings one back, stopped, and DELETE ends it.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "image",
+          "code",
+          "was_on",
+          "removed_at",
+          "until",
+          "data_bytes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "code": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "was_on": {
+            "type": "boolean"
+          },
+          "removed_at": {
+            "type": "integer"
+          },
+          "until": {
+            "type": "integer",
+            "description": "When it is deleted for good."
+          },
+          "data_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
+        }
+      }
     }
   },
   "$defs": {
@@ -127,6 +183,13 @@
           "description": "Bytes, or a number with k, m or g: 512m.",
           "examples": [
             "512m"
+          ]
+        },
+        "disk_max": {
+          "type": "string",
+          "description": "1.7.0. The most it writes outside /data, libraries included: bytes, or a number with k, m or g. 2g unless said.",
+          "examples": [
+            "2g"
           ]
         },
         "code": {
@@ -223,6 +286,13 @@
           "description": "Bytes, or a number with k, m or g: 512m.",
           "examples": [
             "512m"
+          ]
+        },
+        "disk_max": {
+          "type": "string",
+          "description": "1.7.0. The most it writes outside /data, libraries included: bytes, or a number with k, m or g. 2g unless said.",
+          "examples": [
+            "2g"
           ]
         },
         "env_remove": {
@@ -349,6 +419,14 @@
           "type": "integer",
           "minimum": 0
         },
+        "disk_max_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "1.7.0. The most it writes outside /data. null: made before 1.7.0, and not stopped by it until its next version."
+        },
         "on": {
           "type": "boolean",
           "description": "What was asked for: it holds a slot, and comes back by itself."
@@ -364,7 +442,7 @@
             "full",
             "off"
           ],
-          "description": "silent: on, and not answering on its port. full: stopped at its data limit."
+          "description": "silent: on, and not answering on its port. full: stopped at a limit of its disk, which note.code names."
         },
         "since": {
           "type": [
@@ -423,6 +501,14 @@
             "null"
           ],
           "minimum": 0
+        },
+        "disk_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "1.7.0. What it wrote outside /data."
         },
         "created_at": {
           "type": "integer"

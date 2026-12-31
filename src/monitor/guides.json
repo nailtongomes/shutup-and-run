@@ -23,15 +23,82 @@
    "pt": "Publicar um serviço pequeno em um caminho do meu domínio"
   },
   "what": {
-   "en": "Python code from GitHub, or a published image, that stays on in a slot of a Linux server, open or behind a user and a password. Set the address once: a name for the apps at your proxy, this block in the Caddyfile, and the same name on the Micro apps page. Then: New app.",
-   "pt": "Código Python do GitHub, ou uma imagem publicada, que fica no ar em uma vaga de um servidor Linux, aberto ou com usuário e senha. O endereço se configura uma vez: um nome para os apps no seu proxy, este bloco no Caddyfile e o mesmo nome na página Micro apps. Depois: Novo app."
+   "en": "Python code from GitHub, or a published image, that stays on in a slot of a Linux server, open or behind a user and a password. The address is set once: the guide right below. Then **Micro apps**, **New app**; to try it now, give it the example under here as the repository.",
+   "pt": "Código Python do GitHub, ou uma imagem publicada, que fica no ar em uma vaga de um servidor Linux, aberto ou com usuário e senha. O endereço se configura uma vez: o guia logo abaixo. Depois, **Micro apps**, **Novo app**; para testar agora, use como repositório o exemplo a seguir."
   },
   "page": {
    "en": "docs/MONITOR-WEB.md#micro-apps-150",
    "pt": "docs/runbooks/micro-apps.md"
   },
-  "words": "github repositorio repository python flask sqlite agente agent micro app apps microapp service servico site pagina api fastapi docker image imagem publicar deploy hospedar host prototipo prototype dominio caddy cloudflared path caminho senha login",
+  "words": "github repositorio repository python flask sqlite agente agent micro app apps microapp service servico site pagina api fastapi docker image imagem publicar deploy hospedar host prototipo prototype dominio path caminho senha login publish restaurar removido backup",
+  "snippet": "https://github.com/nailtongomes/shutup-and-run/tree/main/examples/micro-app"
+ },
+ {
+  "id": "apps-proxy",
+  "title": {
+   "en": "Micro apps: the address at the reverse proxy (Caddy)",
+   "pt": "Micro apps: o endereço no proxy reverso (Caddy)"
+  },
+  "what": {
+   "en": "Once, for all the apps. Choose a name that is not the panel's, point its DNS record (or the tunnel) at the panel's machine, add this block to the Caddyfile and run `caddy reload`. If a Cloudflare tunnel delivers `http` to Caddy, write `http://apps.example.com` in the first line. Then save the same name in **Micro apps**, **Address of the apps**. It is right when `https://apps.example.com/` says \"Nothing here\"; if the panel's sign-in shows, the name saved is not the one the proxy delivers.",
+   "pt": "Uma vez, para todos os apps. Escolha um nome diferente do nome do painel, aponte o DNS dele (ou o túnel) para a máquina do painel, cole este bloco no Caddyfile e rode `caddy reload`. Se um túnel do Cloudflare entrega `http` ao Caddy, escreva `http://apps.example.com` na primeira linha. Depois salve o mesmo nome em **Micro apps**, **Endereço dos apps**. Está certo quando `https://apps.example.com/` diz \"Não há nada aqui\"; se aparecer o login do painel, o nome salvo não é o que o proxy entrega."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#the-apps-address-at-your-proxy",
+   "pt": "docs/runbooks/micro-apps.md#uma-vez-só-o-endereço"
+  },
+  "words": "micro app apps proxy reverso reverse dns dominio domain subdominio subdomain endereco address host https certificado certificate caddy caddyfile cloudflare tunnel tunel 502 413",
   "snippet": "apps.example.com {\n\treverse_proxy 127.0.0.1:8789\n}"
+ },
+ {
+  "id": "apps-tunnel",
+  "title": {
+   "en": "Micro apps: a Cloudflare tunnel with no other proxy",
+   "pt": "Micro apps: túnel do Cloudflare sem outro proxy"
+  },
+  "what": {
+   "en": "The tunnel straight to the panel. On Cloudflare's site, add a public hostname with the service `http://127.0.0.1:8789`; with a `config.yml`, add these two lines to `ingress`, above the last rule. Leave **HTTP Host Header** empty, and save the name in **Micro apps**, **Address of the apps**.",
+   "pt": "O túnel direto no painel. No site do Cloudflare, adicione um hostname público com o serviço `http://127.0.0.1:8789`; com um `config.yml`, ponha estas duas linhas em `ingress`, acima da última regra. Deixe **HTTP Host Header** vazio e salve o nome em **Micro apps**, **Endereço dos apps**."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#the-apps-address-at-your-proxy",
+   "pt": "docs/runbooks/micro-apps.md#uma-vez-só-o-endereço"
+  },
+  "words": "micro app apps proxy reverso reverse dns dominio domain subdominio subdomain endereco address host https certificado certificate cloudflare cloudflared tunnel tunel ingress",
+  "snippet": "  - hostname: apps.example.com\n    service: http://127.0.0.1:8789"
+ },
+ {
+  "id": "apps-nginx",
+  "title": {
+   "en": "Micro apps: the address at nginx",
+   "pt": "Micro apps: o endereço no nginx"
+  },
+  "what": {
+   "en": "In a file of `/etc/nginx/conf.d/`, with your name and certificate; then `nginx -t && nginx -s reload`. Without these lines nginx changes the `Host`, refuses an upload over 1 MB and closes WebSockets. Save the name in **Micro apps**, **Address of the apps**.",
+   "pt": "Num arquivo em `/etc/nginx/conf.d/`, com o seu nome e o seu certificado; depois, `nginx -t && nginx -s reload`. Sem estas linhas, o nginx troca o `Host`, recusa envio acima de 1 MB e fecha WebSocket. Salve o nome em **Micro apps**, **Endereço dos apps**."
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#the-apps-address-at-your-proxy",
+   "pt": "docs/runbooks/micro-apps.md#uma-vez-só-o-endereço"
+  },
+  "words": "micro app apps proxy reverso reverse dns dominio domain subdominio subdomain endereco address host https certificado certificate nginx websocket upload 413",
+  "snippet": "map $http_upgrade $connection_upgrade {\n    default upgrade;\n    ''      close;\n}\n\nserver {\n    listen 443 ssl;\n    server_name apps.example.com;\n    ssl_certificate     /etc/letsencrypt/live/apps.example.com/fullchain.pem;\n    ssl_certificate_key /etc/letsencrypt/live/apps.example.com/privkey.pem;\n\n    client_max_body_size 100m;\n\n    location / {\n        proxy_pass http://127.0.0.1:8789;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $connection_upgrade;\n        proxy_read_timeout 300s;\n        proxy_buffering off;\n    }\n}"
+ },
+ {
+  "id": "apps-agent",
+  "title": {
+   "en": "Micro apps: let an AI agent publish them",
+   "pt": "Micro apps: deixar um agente de IA publicar"
+  },
+  "what": {
+   "en": "Three things, once: the label `apps` in **Edit server**, on a server that is not the panel's; the account in **Micro apps**, **GitHub accounts**; and a key with the tick **publish micro apps**, in **AI agents** on the Web panel page. It publishes at most 3, from your accounts only, and touches no other app. What it removes, you can restore for 7 days. Then ask it: \"Make a page that merges two PDFs, publish it as `pdf` with a password, and send me its address.\"",
+   "pt": "Três coisas, uma vez: a etiqueta `apps` em **Editar servidor**, num servidor que não seja o do painel; a conta em **Micro apps**, **Contas do GitHub**; e uma chave com **publicar micro apps** marcado, em **Agentes de IA**, na página Painel web. Ele publica no máximo 3, só das suas contas, e não mexe em outro app. O que ele remover, você pode restaurar por 7 dias. Depois peça: \"Faça uma página que junta dois PDFs, publique como `pdf` com senha e me mande o endereço.\""
+  },
+  "page": {
+   "en": "docs/MONITOR-WEB.md#an-agent-that-publishes-micro-apps-160",
+   "pt": "docs/runbooks/micro-apps.md#deixar-um-agente-de-ia-publicar"
+  },
+  "words": "micro app apps agente agent ia ai mcp claude publicar publish github conta account etiqueta label"
  },
  {
   "id": "run-batch",

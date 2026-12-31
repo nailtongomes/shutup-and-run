@@ -51,6 +51,17 @@ async fn app() -> u16 {
                 )
             }),
         )
+        .route(
+            "/slow",
+            get(|| async {
+                // The answer began, and does not end.
+                let first = futures_util::stream::iter([Ok::<_, std::io::Error>("first")]);
+                Body::from_stream(futures_util::StreamExt::chain(
+                    first,
+                    futures_util::stream::pending(),
+                ))
+            }),
+        )
         .fallback(|request: Request| async move {
             let (head, body) = request.into_parts();
             let size = body.collect().await.map(|b| b.to_bytes().len());
@@ -133,6 +144,16 @@ impl Place {
         let (status, _, said, _) =
             call(&self.web, Call::post(path, body).cookie(&self.session)).await;
         (status, said)
+    }
+
+    /// One that is on its way until what it answers is dropped.
+    async fn begin(&self, path: &str) -> Response {
+        let request = Request::builder().uri(path).header("host", HOST);
+        let mut request = request.body(Body::empty()).unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 9))));
+        router(self.web.clone()).oneshot(request).await.unwrap()
     }
 
     async fn publish(&self, name: &str, port: u16, access: Value) {
@@ -913,7 +934,11 @@ async fn an_app_with_no_answer_still_counts() {
         (&json!("gone"), 2)
     );
     let gone = tool(&p.web, &key, "remove_app", json!({"name": "one"})).await;
-    assert_eq!(gone.unwrap()["removed"], true);
+    let gone = gone.unwrap();
+    assert_eq!(
+        (&gone["removed"], &gone["kept_days"]),
+        (&json!(true), &json!(7))
+    );
     let mine = tool(&p.web, &key, "my_apps", json!({})).await.unwrap();
     assert_eq!(left(&mine), 3);
 
@@ -984,6 +1009,7 @@ async fn an_agent_does_not_reach_the_owners_app_by_its_name() {
                     login: None,
                     by: Some(p.web.agent_of_key(&key, 0).unwrap().id),
                     born,
+                    at_once: None,
                 };
                 kept.apps.insert("pdf".into(), way);
             })
@@ -1022,4 +1048,98 @@ async fn an_agent_does_not_reach_the_owners_app_by_its_name() {
     let way = p.web.apps.way("two");
     let on = p.web.monitor.get_json("vm-1", "/v1/apps/two").await;
     assert_eq!(matches!(on, Ok((200, _))), way.is_some());
+}
+
+/// 1.7.0: an app has so many places, held to the end of each answer. One
+/// that is full takes none from another, and its number changes at once.
+#[tokio::test]
+async fn an_app_answers_so_many_at_once() {
+    let p = place("apps-places").await;
+    let port = app().await;
+    let none = json!({"server": "vm-1", "access": {"open": true, "at_once": 0},
+        "app": {"name": "pdf", "image": "alpine", "port": port}});
+    assert_ne!(p.admin("/api/web/apps", none).await.1["ok"], true);
+    p.publish("pdf", port, json!({"open": true, "at_once": 2}))
+        .await;
+    p.publish("site", port, json!({"open": true})).await;
+
+    let first = p.begin("/pdf/slow").await;
+    let second = p.begin("/pdf/slow").await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let (full, other) = tokio::join!(p.begin("/pdf/"), p.get("/site/"));
+    assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(full.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(other.0, StatusCode::OK);
+    drop(first);
+    assert_eq!(p.get("/pdf/").await.0, StatusCode::OK);
+
+    // Another number, and the address and the rest as they were.
+    let third = p.begin("/pdf/slow").await;
+    let access = json!({"server": "vm-1", "name": "pdf", "access": {"open": true, "at_once": 3}});
+    assert_eq!(p.admin("/api/web/apps/access", access).await.1["ok"], true);
+    assert_eq!(p.get("/pdf/").await.0, StatusCode::OK);
+    let access = json!({"server": "vm-1", "name": "pdf", "access": {"open": true}});
+    p.admin("/api/web/apps/access", access).await;
+    let kept = std::fs::read_to_string(p.dir.join(FILE)).unwrap();
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    assert!(kept.to_string().contains("\"at_once\":3"), "{kept}");
+    drop((second, third));
+}
+
+/// 1.7.0: what was removed comes back from the page, with no address until
+/// it is said again who may enter.
+#[tokio::test]
+async fn a_removed_app_is_restored_from_the_panel() {
+    let p = place("apps-removed").await;
+    p.publish("pdf", app().await, json!({"open": true})).await;
+    let (_, health) = p.web.monitor.get_json("vm-1", "/health").await.unwrap();
+    p.web
+        .monitor
+        .set_upcoming("vm-1", health, json!({"repeats": []}));
+    let act = |act: &str, id: &str| {
+        let body = json!({"server": "vm-1", "name": "pdf", "act": act, "id": id});
+        p.admin("/api/web/apps/act", body)
+    };
+    let list = || async {
+        let call_ = Call::get("/api/web/apps").cookie(&p.session);
+        call(&p.web, call_).await.2
+    };
+    assert_eq!(act("remove", "").await.1["ok"], true);
+    let mut seen = list().await;
+    for _ in 0..200 {
+        if seen["removed"][0].is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        seen = list().await;
+    }
+    let id = seen["removed"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(seen["removed"][0]["server"], "vm-1");
+    for wrong in ["", "pdf", "pdf.", "pdf.x", "site.1", "pdf.1/../../jobs"] {
+        let (status, _) = act("restore", wrong).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{wrong}");
+    }
+    assert_eq!(act("restore", &id).await.1["ok"], true);
+    let seen = list().await;
+    assert_eq!(seen["removed"], json!([]));
+    assert_eq!(
+        (&seen["apps"][0]["state"], &seen["apps"][0]["published"]),
+        (&json!("off"), &json!(false)),
+        "{seen}"
+    );
+    assert_eq!(p.get("/pdf/").await.0, StatusCode::NOT_FOUND);
+
+    act("remove", "").await;
+    for _ in 0..200 {
+        if list().await["removed"][0].is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let id = list().await["removed"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(act("end", &id).await.1["ok"], true);
+    assert_eq!(list().await["removed"], json!([]));
 }

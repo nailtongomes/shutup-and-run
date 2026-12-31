@@ -135,6 +135,11 @@ for path in sorted(pathlib.Path(".github/workflows").glob("*.y*ml")):
 sys.exit(bad)
 PY
 
+start=$(python3 -B tests/apps/start.py 2>&1) || {
+  echo "$start" >&2
+  fail "a micro app's start (src/apps/start.py) is not what its test says"
+}
+
 site=$(mktemp -d)
 bash scripts/build-site.sh "$site/out" >/dev/null || fail "the project's page names a file it lacks"
 rm -rf "$site"

@@ -53,8 +53,18 @@ def wanted():
     if os.path.isfile(HERE + "/pyproject.toml"):
         import tomllib
 
-        with open(HERE + "/pyproject.toml", "rb") as file:
-            return tomllib.load(file).get("project", {}).get("dependencies", [])
+        other = ("pyproject.toml has its libraries in a form this does not read: put a requirements.txt beside it"
+                 " (with Poetry, poetry export -o requirements.txt)")
+        try:
+            with open(HERE + "/pyproject.toml", "rb") as file:
+                read = tomllib.load(file)
+        except ValueError as why:
+            stop(f"{other}: {why}")
+        project = read.get("project", {})
+        poetry = read.get("tool", {}).get("poetry", {}).get("dependencies", {})
+        if "dependencies" not in project and (set(poetry) - {"python"} or "dependencies" in project.get("dynamic", [])):
+            stop(other)
+        return project.get("dependencies", [])
     return []
 
 

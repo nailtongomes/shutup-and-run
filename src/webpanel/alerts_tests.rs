@@ -129,6 +129,23 @@ async fn an_app_that_fell_is_said_and_one_stopped_is_not() {
     assert!(events(&got).contains(&pair("problem", "app_full")[0]));
     look("off", now, false, now + 5).await;
     assert!(events(&got).is_empty(), "stopped by a person");
+
+    // 1.7.0: what it writes outside its folder has a limit of its own.
+    let disk = |state: &str, at: i64| {
+        let app = json!({"name": "pdf", "state": state, "since": now,
+            "disk_nearly_full": state == "ok", "full_by": "APP_DISK_FULL"});
+        healthy(&web, json!({"apps": {"on": 1, "list": [app]}}), json!([]));
+        let web = web.clone();
+        async move { web.look_for_alerts(at).await }
+    };
+    for (state, said) in [("ok", "está gravando muito"), ("full", "parou: gravou")] {
+        disk(state, now + 6).await;
+        let all = got.lock().unwrap().clone();
+        let one = all.iter().find(|one| one["event"] == "problem").unwrap();
+        assert_eq!(one["code"], "APP_DISK_FULL");
+        assert!(one["text"].as_str().unwrap().contains(said), "{one}");
+        events(&got);
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

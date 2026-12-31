@@ -8,5 +8,6 @@
   "memory": "512m",
   "cpu": 1,
   "data_max": "1g",
-  "upload_max": "100m"
+  "upload_max": "100m",
+  "disk_max": "2g"
 }

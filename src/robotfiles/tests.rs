@@ -200,3 +200,49 @@ fn what_nothing_touched_for_60_days_goes_but_in_keep_or_of_a_robot_that_runs() {
     book.measure(storage, "ACME-1");
     assert_eq!((book.of("ACME-1"), book.count()), (None, 1));
 }
+
+/// 1.7.0: a service cut in the middle of a send left a file no one asked for.
+#[test]
+fn what_a_cut_send_left_goes_and_nothing_else_does() {
+    let place = place("cut");
+    let storage = &place.storage;
+    let own = robot(storage, "ACME-1");
+    std::fs::create_dir_all(own.join("in")).unwrap();
+    let id = crate::launcher::random_id;
+    let gone = [
+        own.join("in").join(format!("{PART}{}", id())),
+        own.join(format!("{PART}{}-{}", id(), id())),
+        storage.shared().join(format!("{PART}{}-{}", id(), id())),
+    ];
+    let stay = [
+        // One on its way in now, and what only looks like one.
+        own.join(format!("{PART}{}-{}", *THIS_RUN, id())),
+        own.join(".upload-notes"),
+        own.join("in/list.csv"),
+    ];
+    for path in gone.iter().chain(&stay) {
+        std::fs::write(path, "half").unwrap();
+    }
+    storage.clean_cut();
+    assert!(gone.iter().all(|path| !path.exists()));
+    assert!(stay.iter().all(|path| path.exists()));
+}
+
+/// Where a read leaves no trace, a file read every day looks like one nobody
+/// wants.
+#[test]
+fn a_robot_that_runs_keeps_what_it_may_only_read() {
+    let day = 86_400;
+    let now = 1_000 * day;
+    assert!(may_read(false, Some(now - 59 * day), now, 60));
+    assert!(!may_read(false, Some(now - 61 * day), now, 60));
+    assert!(!may_read(false, None, now, 60));
+    assert!(!may_read(true, Some(now), now, 60), "there the reads tell");
+
+    // The answer is this disk's own; what is asked leaves nothing behind.
+    let place = place("reads");
+    let trash = place.storage.trash();
+    assert_eq!(keeps_reads(&trash), keeps_reads(&trash));
+    assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+    assert!(!keeps_reads(&place.base.join("not-there")));
+}

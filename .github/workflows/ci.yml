@@ -883,7 +883,11 @@ jobs:
       # themselves, and the version before when a new one does not answer.
       - name: micro apps on Docker
         timeout-minutes: 8
-        run: sudo bash scripts/apps.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
+        run: sudo APPS_DOCKER_RESTART="systemctl restart docker" bash scripts/apps.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
+      # The robots' folders (1.7.0): what one run leaves, the next one finds.
+      - name: robots' files on Docker
+        timeout-minutes: 4
+        run: sudo bash scripts/files.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
 
   accept-browser:
     runs-on: ubuntu-latest
