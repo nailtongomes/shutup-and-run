@@ -124,7 +124,7 @@ Dez senhas erradas do mesmo endereço em 15 minutos fazem esperar o resto desse 
 | O GitHub diz que não existe | Confira o nome. Se for privado, a conta precisa de uma chave em **Contas do GitHub** que alcance esse repositório |
 | Não iniciou, não responde na porta | Informe a porta certa, e faça o programa escutar em `0.0.0.0` |
 | Caindo e reiniciando | Leia o **Log**. Se for falta de memória, aumente em **Mudar** |
-| "Foi reiniciado sozinho" | O app estava ligado sem responder por 5 minutos, e o servidor reiniciou. São no máximo 3 vezes por hora. Se repetir, veja no **Log** onde ele trava |
+| "Foi reiniciado sozinho" | O app estava ligado sem responder por 5 minutos, e o servidor reiniciou. Do travamento até a volta podem passar uns 11 minutos, porque o servidor pergunta a cada 5. São no máximo 3 vezes por hora. Se repetir, veja no **Log** onde ele trava |
 | Parado: limite de dados | Aumente em **Mudar** e inicie, ou baixe os dados e apague o que sobra |
 | Parado: limite de disco | Ele gravou mais de 2 GB fora de `/data`. Faça o programa gravar em `/data`, ou aumente em **Mudar**, e inicie: o que estava fora de `/data` some |
 | "Muitos acessos ao mesmo tempo" | Aumente em **Acesso**, ou veja no **Log** se o programa está lento |
