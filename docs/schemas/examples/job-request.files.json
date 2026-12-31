@@ -1,0 +1,13 @@
+{
+  "image": "alpine",
+  "job_key": "acme-invoices-2027-01-04",
+  "command": [
+    "sh",
+    "-c",
+    "cat \"$SHUR_FILES_DIR/checkpoint\""
+  ],
+  "env": {
+    "COMPUTERNAME": "ACME-VM01-INVOICES-SR"
+  },
+  "files": true
+}

@@ -96,6 +96,7 @@ macro_rules! example {
 const JOB_EXAMPLES: &[(&str, &str)] = &[
     example!("job-request.minimal.json"),
     example!("job-request.full.json"),
+    example!("job-request.files.json"),
 ];
 /// A job of a Windows server (0.2.51): its image is a script's address.
 const SCRIPT_EXAMPLE: (&str, &str) = example!("job-request.script.json");
@@ -333,10 +334,22 @@ async fn documented_job_requests_are_accepted_by_a_push() {
         &parse(RESULT_EXAMPLE.1, RESULT_EXAMPLE.0),
         RESULT_EXAMPLE.0,
     );
-    let m = machine(4, "", &[]);
+    let plain = machine(4, "", &[]);
+    // Only a server that set `robot_files` takes `files`.
+    let storage = std::env::temp_dir().join(format!("sar-contract-files-{}", std::process::id()));
+    let on = format!(
+        "robot_files = true\nrobot_files_dir = '{}'\nmin_free_disk = \"0\"\nmin_free_memory = \"0\"\npull_policy = \"always\"",
+        storage.display()
+    );
+    let server = machine(4, &on, &[("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server")]);
     for (name, text) in JOB_EXAMPLES {
         let body = parse(text, name);
         assert_valid(&request, &body, name);
+        let m = if body["files"] == true {
+            &server
+        } else {
+            &plain
+        };
 
         let (status, job) = push(&m.app, text).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{name}: {job}");
@@ -376,12 +389,14 @@ async fn documented_job_requests_are_accepted_by_a_push() {
             assert_eq!(m.mock.start_count().await, starts);
         }
     }
-    assert_eq!(m.mock.start_count().await, JOB_EXAMPLES.len() as u64);
+    let started = plain.mock.start_count().await + server.mock.start_count().await;
+    assert_eq!(started, JOB_EXAMPLES.len() as u64);
 
     // null is the same as absent for every optional field but env.
     let nulls = r#"{"image":"alpine","job_key":null,"command":null,"timeout_secs":null,"cpu":null,"memory":null,"shm":null,"callback_url":null}"#;
     assert_valid(&request, &parse(nulls, "nulls"), "nulls");
-    assert_eq!(push(&m.app, nulls).await.0, StatusCode::ACCEPTED);
+    assert_eq!(push(&plain.app, nulls).await.0, StatusCode::ACCEPTED);
+    let _ = std::fs::remove_dir_all(storage);
 }
 
 // 1a. A server repeats a job that has `repeat`: the answers, the list and
@@ -2074,6 +2089,7 @@ async fn a_job_killed_for_memory_says_so_and_matches_the_schema() {
         job_key: None,
         callback_url: None,
         concurrency_key: None,
+        files: false,
     });
     let id = match killed.await.unwrap() {
         crate::launcher::LaunchOutcome::Created(job) => job.id,

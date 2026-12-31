@@ -48,6 +48,9 @@
     },
     "concurrency_key": {
       "$ref": "job-request.schema.json#/properties/concurrency_key"
+    },
+    "files": {
+      "$ref": "job-request.schema.json#/properties/files"
     }
   }
 }

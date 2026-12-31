@@ -2354,3 +2354,41 @@ the project to leave its beta.
 less than once in 30 days is fetched again; with a disk near its minimum, once in 7. The panel names
 only the newest cut of each look; the others are in the server's list. An image without a name that
 somebody else keeps on purpose, with no container on it, goes after a week: give it a tag.
+
+## A robot keeps its files on its server (2026-12-31, 1.1.0)
+
+**Context.** Every job starts in an empty container, so a robot that must go on from where it
+stopped had to keep its state elsewhere (issue #185). The owner asked for a private folder, for a
+common one with helpers and tables, for the variable that tells the script about them, for a limit
+of 20% of the disk's room and for a cleanup of what nobody uses.
+
+**Decision.**
+
+- **`files` is a yes, and the machine does the rest.** The request names no path, no size and no
+  other robot. This is the one new mount since the certificate, and the rule against mounts in a
+  request stands: what is mounted, and where, is the server's.
+- **The robot is `COMPUTERNAME`.** It is the name people already give a robot, on the page and in the
+  links. A name that would need cleaning is refused: two names must never become one folder.
+- **One job at a time in a folder, and only when both use it.** Two of the same robot writing the
+  same checkpoint is the accident this would create. Without `files` nothing changes. A push is told
+  at once (`429`), since the caller has the queue; a repeat waits with no slot held.
+- **A limit for all together, and no run is stopped by it.** A quota on each folder needs a file
+  system set up for it. Sizes are measured apart, after each run and every 10 minutes for the ones
+  that run, so a robot can pass the limit in between; the disk's own minimum still stands.
+- **What nobody touched for 60 days goes,** by the newest of written, read and changed, so that a
+  file a robot copied in with an old date is not old. `keep` and the shared folder stay: a cleanup
+  must have a way to say no.
+- **No link is followed.** A container may run as root and leave a link in its folder to a file of
+  the machine. Each level is opened with no link followed, and what is under it is named by the open
+  folder, so that swapping one in between leads nowhere. Links are listed as skipped.
+- **A repeat with files does not move.** Elsewhere it would start with nothing and do again what it
+  had done. The page says so instead of doing it.
+- **Off, and turned on at the machine.** Whoever holds the token can read and delete these files:
+  the owner of the machine decides that, not the panel.
+- **On Windows it is convenience, not separation.** Scripts run as one user. The folder is under
+  `Public` and no user's folder is touched.
+
+**What it costs.** A robot with files is tied to its server, and nothing copies the folder: a lost
+disk loses it. A `noatime` disk does not record reads, so there a file only read for 60 days goes,
+unless it is in `keep`. The shared folder is read by every robot with files on that server. The panel
+gains `reqwest`'s `stream`, to pass a file on without holding it.

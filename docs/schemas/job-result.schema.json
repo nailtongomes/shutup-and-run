@@ -215,6 +215,10 @@
             "null"
           ]
         },
+        "files": {
+          "description": "1.1.0. Its robot's folder of files is on this server: moving the repeat leaves them behind.",
+          "type": "boolean"
+        },
         "repeat": {
           "$ref": "job-request.schema.json#/properties/repeat"
         },
@@ -501,6 +505,10 @@
                 "null"
               ]
             },
+            "files": {
+              "description": "1.1.0. Its robot's folder of files is on this server.",
+              "type": "boolean"
+            },
             "command_args": {
               "type": [
                 "integer",
@@ -682,6 +690,9 @@
                   "type": "null"
                 }
               ]
+            },
+            "files": {
+              "$ref": "job-request.schema.json#/properties/files"
             }
           }
         },

@@ -491,6 +491,7 @@ impl Launcher {
         }
         .await;
         self.scan_logs(&mut result);
+        result.robot_files = self.clean_files().await;
         result.freed_bytes = crate::resources::disk_free(&disk)
             .zip(before)
             .map_or(0, |(a, b)| a.saturating_sub(b));

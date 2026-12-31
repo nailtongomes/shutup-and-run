@@ -152,6 +152,22 @@
   "words": "move mover migrar transferir servidor server test testar residencial residential ip"
  },
  {
+  "id": "robot-files",
+  "title": {
+   "en": "Keep a robot's files between runs",
+   "pt": "Guardar os arquivos de um robô entre as execuções"
+  },
+  "what": {
+   "en": "A folder of its own, and a read-only one shared by all the robots of a server.",
+   "pt": "Uma pasta só dele, e uma comum, só de leitura, para todos os robôs do servidor."
+  },
+  "page": {
+   "en": "docs/SERVER.md#files-a-robot-keeps-110",
+   "pt": "docs/runbooks/arquivos-dos-robos.md"
+  },
+  "words": "files arquivos folder pasta volume shared comum compartilhada checkpoint planilha spreadsheet keep guardar certificado a1 SHUR_FILES_DIR SHUR_SHARED_DIR"
+ },
+ {
   "id": "failed",
   "title": {
    "en": "A robot failed or is stuck",

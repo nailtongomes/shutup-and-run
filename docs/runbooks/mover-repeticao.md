@@ -36,4 +36,5 @@ O teste não tem prazo: a original fica pausada até você decidir.
 | Já tem uma repetição com este nome | Pare ou renomeie a de lá. |
 | A imagem ainda não está em… | **Preparar a imagem em…**, espere e clique em **Mover** de novo. |
 | A lista de permissões não tem esta imagem | Inclua na própria máquina ([configuração](../CONFIGURATION.pt-BR.md)). |
+| Este robô guarda arquivos em… | Os arquivos não vão junto. Para mudar à mão: [Arquivos dos robôs](arquivos-dos-robos.md#mudar-de-servidor). |
 | Sem resposta válida há… | O painel continua tentando. No pior caso ela fica pausada nos dois, nunca rodando em dobro. |

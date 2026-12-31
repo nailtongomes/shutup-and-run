@@ -1,0 +1,250 @@
+//! The card **Robots' files** (1.1.0): the folders a server keeps for its
+//! robots (`src/robotfiles.rs`), read and changed only when the person asks.
+//! A file passes through and is kept nowhere here. For the owner alone: no
+//! agent, no client's link and no key has these routes.
+
+use super::*;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FilesForm {
+    name: String,
+    /// The robot whose folder it is, or the shared one.
+    robot: Option<String>,
+    #[serde(default)]
+    shared: bool,
+    path: Option<String>,
+}
+
+/// The path of a server's route with who and what in its query; the server
+/// is who judges them.
+fn asked(route: &str, form: &FilesForm) -> String {
+    let mut url = reqwest::Url::parse("http://x/").expect("a fixed URL");
+    url.set_path(route);
+    {
+        let mut query = url.query_pairs_mut();
+        if let Some(robot) = &form.robot {
+            query.append_pair("robot", robot);
+        }
+        if form.shared {
+            query.append_pair("shared", "true");
+        }
+        if let Some(path) = form.path.as_deref().filter(|path| !path.is_empty()) {
+            query.append_pair("path", path);
+        }
+    }
+    format!("{}?{}", url.path(), url.query().unwrap_or_default())
+}
+
+/// `GET /v1/files`: the size and the last run of each folder.
+pub(super) async fn summary(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<NameForm>,
+) -> Response {
+    relay(
+        &monitor,
+        &form.name,
+        reqwest::Method::GET,
+        "/v1/files",
+        None,
+    )
+    .await
+}
+
+pub(super) async fn list(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<FilesForm>,
+) -> Response {
+    let path = asked("/v1/files/list", &form);
+    relay(&monitor, &form.name, reqwest::Method::GET, &path, None).await
+}
+
+pub(super) async fn give(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<FilesForm>,
+) -> Response {
+    let path = asked("/v1/files/file", &form);
+    monitor.take(&form.name, &path, None).await
+}
+
+pub(super) async fn delete(
+    State(monitor): State<Arc<Monitor>>,
+    Json(form): Json<FilesForm>,
+) -> Response {
+    let path = asked("/v1/files", &form);
+    relay(&monitor, &form.name, reqwest::Method::DELETE, &path, None).await
+}
+
+/// The body is the file, on its way to the server as it arrives; who and
+/// what are in the query.
+pub(super) async fn put(
+    State(monitor): State<Arc<Monitor>>,
+    axum::extract::Query(form): axum::extract::Query<FilesForm>,
+    request: Request,
+) -> Response {
+    let Some(server) = monitor.server(&form.name) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("no server named {:?}", form.name),
+        );
+    };
+    if let Some(answer) = monitor.stopped(&server.name) {
+        return answer;
+    }
+    let length = request.headers().get(header::CONTENT_LENGTH).cloned();
+    let Some(length) = length else {
+        return refused(StatusCode::LENGTH_REQUIRED, "say the file's size");
+    };
+    let path = asked("/v1/files/file", &form);
+    let client = match client(&server.url, &server.fingerprint, Arc::new(Mutex::new(None))) {
+        Ok(client) => client,
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+    };
+    let sent = client
+        .put(format!("{}{path}", server.url))
+        .bearer_auth(&server.token)
+        .header(reqwest::header::CONTENT_LENGTH, length.as_bytes())
+        .timeout(OUTPUT_TIMEOUT)
+        .body(reqwest::Body::wrap_stream(
+            request.into_body().into_data_stream(),
+        ))
+        .send()
+        .await;
+    let (status, body) = match sent {
+        Ok(answer) => {
+            let status = answer.status().as_u16();
+            (status, answer.json::<Value>().await.unwrap_or(Value::Null))
+        }
+        Err(e) => {
+            // Never the address, whose query has the file's name.
+            let e = e.without_url();
+            return refused(StatusCode::BAD_GATEWAY, format!("not sent: {e}"));
+        }
+    };
+    let ok = (200..300).contains(&status);
+    let code = match status {
+        401 => Some(TOKEN_REJECTED),
+        403 if body.is_null() => Some(BANNED),
+        _ => None,
+    };
+    if let Some(code) = code {
+        monitor.mark(&server.name, code, "/v1/files/file".into());
+    }
+    let own = body["code"].as_str();
+    let own = own.filter(|code| crate::robotfiles::CODES.contains(code));
+    Json(json!({
+        "ok": ok,
+        "status": status,
+        "error": (!ok).then(|| error_text(&serde_json::to_vec(&body).unwrap_or_default())),
+        "code": code,
+        "hint": code.or(own).map(crate::hints::hint),
+        "answer": body,
+    }))
+    .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::tests::{prepared, server_harness, WORKER};
+    use crate::monitor::tests::{answer, local, temp_dir};
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    /// The whole router of a server behind the monitor's: a file goes and
+    /// comes back whole, a robot that runs is left alone, and its repeat
+    /// does not move.
+    #[tokio::test]
+    async fn a_robots_files_pass_through_and_its_repeat_stays() {
+        let dir = temp_dir("robot-files");
+        let monitor = Monitor::open(&dir, None).unwrap();
+        let app = router(monitor.clone());
+        let on = format!(
+            "robot_files = true\nrobot_files_dir = '{}'",
+            dir.join("storage").display()
+        );
+        let (a, b) = (server_harness(2, &on), server_harness(2, ""));
+        for (name, h) in [("vm-1", &a), ("vm-2", &b)] {
+            prepared(&h.app, WORKER).await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let served = h.app.clone();
+            tokio::spawn(async move { axum::serve(listener, served).await });
+            let add = json!({"name": name, "url": url, "token": "test-token-value-ok"});
+            answer(&app, local("POST", "/api/servers", Some(add))).await;
+        }
+        let ask = |path: &str, body: Value| answer(&app, local("POST", path, Some(body)));
+        let put = |query: &str, body: Vec<u8>| {
+            let mut request = local("POST", &format!("/api/files/put?name=vm-1&{query}"), None);
+            request
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, body.len().into());
+            *request.body_mut() = Body::from(body);
+            answer(&app, request)
+        };
+        let (_, off) = ask("/api/files", json!({"name": "vm-2"})).await;
+        assert_eq!(
+            (&off["ok"], &off["answer"]["code"]),
+            (&json!(false), &json!("FILES_OFF")),
+            "{off}"
+        );
+        assert!(off["hint"].is_string());
+
+        let big: Vec<u8> = (0..900_000u32).map(|n| n as u8).collect();
+        let (_, sent) = put("shared=true&path=tabelas/pre%C3%A7os.csv", big.clone()).await;
+        assert_eq!(sent["ok"], true, "{sent}");
+        let one = json!({"name": "vm-1", "shared": true, "path": "tabelas/preços.csv"});
+        let request = local("POST", "/api/files/file", Some(one));
+        let got = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(got.headers()["content-disposition"], "attachment");
+        let got = axum::body::to_bytes(got.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert!(got == big, "{} bytes", got.len());
+        let (_, bad) = put("robot=ACME-1&path=../x", b"x".to_vec()).await;
+        assert_eq!(bad["answer"]["code"], "FILES_BAD_NAME", "{bad}");
+
+        // The first look at every folder, as a service that starts does.
+        a.launcher.watch_files(true).await;
+        let (_, sent) = put("robot=ACME-1&path=checkpoint", b"41".to_vec()).await;
+        assert_eq!(sent["ok"], true, "{sent}");
+        let repeat = json!({"image": WORKER, "files": true, "env": {"COMPUTERNAME": "ACME-1"},
+            "repeat": {"after_secs": 60}});
+        let post = reqwest::Method::POST;
+        let made = monitor.call_json("vm-1", post, "/v1/jobs", Some(repeat));
+        let made = made.await.unwrap().1;
+        let id = made["repeat_id"].as_str().or(made["id"].as_str());
+        let id = id.unwrap().to_string();
+        crate::repeat::pass(&a.launcher).await;
+        a.launcher.settled().await;
+        let (_, seen) = ask("/api/files", json!({"name": "vm-1"})).await;
+        let robot = &seen["answer"]["robots"][0];
+        assert_eq!(
+            (&robot["name"], &robot["files"]),
+            (&json!("ACME-1"), &json!(1))
+        );
+        assert!(robot["job"].is_string(), "{seen}");
+        let gone = json!({"name": "vm-1", "robot": "ACME-1"});
+        let (_, busy) = ask("/api/files/delete", gone).await;
+        assert_eq!(busy["answer"]["code"], "FILES_IN_USE");
+        assert!(busy["hint"].is_string());
+        let (_, seen) = ask(
+            "/api/files/list",
+            json!({"name": "vm-1", "robot": "ACME-1"}),
+        )
+        .await;
+        assert_eq!(seen["answer"]["entries"][0]["name"], "checkpoint");
+
+        monitor.poll_all().await;
+        let of = |name: &str| monitor.server(name).unwrap().identity();
+        let ask_move = json!({"name": "vm-1", "id": id, "binding": of("vm-1"), "to": "vm-2",
+            "to_binding": of("vm-2"), "test": false});
+        let (status, said) = ask("/api/repeats/move", ask_move).await;
+        assert_eq!(
+            (status, &said["why"]),
+            (StatusCode::CONFLICT, &json!("FILES"))
+        );
+        assert!(b.launcher.store().repeats().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

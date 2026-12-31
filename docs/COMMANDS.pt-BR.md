@@ -23,6 +23,7 @@ shutup-and-run doctor        # no Linux, com sudo
 | Pausar e voltar | `sudo shutup-and-run pause --for 2h` · `sudo shutup-and-run resume` |
 | Atualizar | `sudo shutup-and-run upgrade` (`--check` só pergunta) |
 | Mudar as vagas | `sudo shutup-and-run config set max_slots 8 --apply` |
+| Deixar os robôs guardarem arquivos entre as execuções | `sudo shutup-and-run config set robot_files true --apply` (mais espaço: `robot_files_max 100g`) |
 | Mudar as imagens permitidas | `sudo shutup-and-run config set allowlist ghcr.io/voce/robo,ghcr.io/voce/outro --apply` |
 | Ver a configuração, sem segredos | `sudo shutup-and-run config show` |
 | Ler o token | `sudo shutup-and-run config get token --reveal` |

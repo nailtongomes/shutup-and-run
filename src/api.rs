@@ -70,6 +70,7 @@ pub(crate) fn api_router(launcher: Arc<Launcher>) -> Router {
         .merge(crate::desktop::api_routes())
         .merge(crate::local::api_routes())
         .merge(crate::outputs::api_routes())
+        .merge(crate::robotfiles::api_routes())
         .merge(crate::restart::api_routes())
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn_with_state(launcher.clone(), require_auth))
@@ -193,6 +194,8 @@ async fn health(State(launcher): State<Arc<Launcher>>) -> Response {
                         && (!settings.scripts
                             || crate::quick::python_answers(&settings.python).await)
                 );
+                // 1.1.0: what its robots keep, and the most they may.
+                body["robot_files"] = launcher.files_health();
                 // 0.4.1: what keeps it from coming back, or staying, by itself.
                 if launcher.settings().scripts {
                     body["windows_attention"] = json!(crate::ready::read().codes());
@@ -852,6 +855,23 @@ fn refusal(err: LaunchError) -> Response {
                 "limit": busy.limit,
             })),
         ),
+        // One runs with that folder: later. The other two wait for a person.
+        LaunchError::Files(refusal) => {
+            use crate::robotfiles::{Refusal, FULL, IN_USE, OFF};
+            let said = refusal.to_string();
+            let (status, extra) = match refusal {
+                Refusal::Off => (StatusCode::CONFLICT, json!({"code": OFF})),
+                Refusal::InUse { robot, job } => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({"code": IN_USE, "robot": robot, "job": job}),
+                ),
+                Refusal::Full { used, limit } => (
+                    StatusCode::CONFLICT,
+                    json!({"code": FULL, "used_bytes": used, "limit_bytes": limit}),
+                ),
+            };
+            body(status, &said, Some(extra))
+        }
         LaunchError::UserActive(active) => body(
             StatusCode::SERVICE_UNAVAILABLE,
             "user active",
@@ -1366,6 +1386,8 @@ struct RunBody {
     job_key: Option<String>,
     callback_url: Option<String>,
     concurrency_key: Option<String>,
+    #[serde(default)]
+    files: Option<bool>,
 }
 
 pub(crate) fn launch_request_from_slice(bytes: &[u8]) -> Result<LaunchRequest, serde_json::Error> {
@@ -1385,6 +1407,7 @@ pub(crate) fn launch_request_from_value(value: Value) -> Result<LaunchRequest, s
         job_key: parsed.job_key,
         callback_url: parsed.callback_url,
         concurrency_key: parsed.concurrency_key,
+        files: parsed.files.unwrap_or(false),
     })
 }
 
@@ -1424,6 +1447,8 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use tokio::net::TcpListener;
     use tower::ServiceExt;
+
+    mod files;
 
     pub(crate) struct Harness {
         pub(crate) app: Router,
@@ -1923,6 +1948,7 @@ pub(crate) mod tests {
                 job_key: None,
                 callback_url: None,
                 concurrency_key: None,
+                files: false,
             })
             .await
             .unwrap()
@@ -2064,6 +2090,7 @@ pub(crate) mod tests {
                 job_key: None,
                 callback_url: None,
                 concurrency_key: None,
+                files: false,
             })
             .await
             .unwrap()
@@ -4689,6 +4716,7 @@ pub(crate) mod tests {
             job_key: None,
             callback_url: None,
             concurrency_key: None,
+            files: false,
         };
         let spec = h.mock.specs().await[0].clone();
         for debug in [format!("{request:?}"), format!("{spec:?}")] {

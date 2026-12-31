@@ -182,12 +182,18 @@ fn account(row: &RepeatRow, plan: &Plan, job: Option<&JobRecord>, now: i64) -> (
     )
 }
 
+/// How often a repeat looks whether its robot's folder is free (1.1.0).
+const FILES_AGAIN_SECS: i64 = 30;
+
 /// A refusal that clears by itself: the repeat stays due and is tried at
 /// every pass, so it takes the first slot that frees.
 fn clears(err: &LaunchError) -> bool {
     !matches!(
         err,
-        LaunchError::BadRequest(_) | LaunchError::Forbidden | LaunchError::ImageNotPresent(_)
+        LaunchError::BadRequest(_)
+            | LaunchError::Forbidden
+            | LaunchError::ImageNotPresent(_)
+            | LaunchError::Files(_)
     )
 }
 
@@ -334,7 +340,16 @@ async fn start(
             if row.note.as_deref() != Some(why.as_str()) {
                 tracing::info!(repeat = %row.id, why = %why, "repeat due, not started yet");
             }
+            // Its robot runs by another way: it looks again soon, and holds
+            // no slot meanwhile, which could be for hours.
+            let busy = matches!(
+                err,
+                LaunchError::Files(crate::robotfiles::Refusal::InUse { .. })
+            );
             let retry = (!clears(&err)).then(|| {
+                if busy {
+                    return (failures, now + FILES_AGAIN_SECS);
+                }
                 let failures = failures + 1;
                 (failures, now + crate::managed::backoff_secs(failures))
             });
@@ -411,6 +426,8 @@ pub fn view(store: &Store, row: &RepeatRow, now: i64, demand: bool) -> Value {
         "label": label_of(&request),
         "image": request.get("image"),
         "concurrency_key": request.get("concurrency_key"),
+        // 1.1.0: its robot's folder is on this server.
+        "files": request["files"] == true,
         "repeat": plan,
         "created_at": row.created_at,
         "state": state,

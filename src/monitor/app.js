@@ -767,6 +767,7 @@ function detail(s) {
     ${admin ? `<button type="button" data-upgrade="1" title="${esc(T.upgrade_title)}">${esc(old ? fmt(T.upgrade_to, newest()) : T.upgrade)}</button>` : ""}
     ${h?.remote_restart ? `<button type="button" data-restart="1">${esc(T.restart)}</button>` : ""}
     ${h?.local_scripts || (admin && onWindows(s) && h.local_scripts === false) ? `<button type="button" data-scripts="${id}">${esc(T.scripts_open)}</button>` : ""}
+    ${h?.robot_files !== undefined && admin ? `<button type="button" data-files="${id}">${esc(T.files_open)}</button>` : ""}
     ${onWindows(s) ? "" : panel("tools-card", T.image_pull)}
     ${admin ? panel("server-admin-card", T.server_admin) : ""}
     <button type="button" data-edit="${id}">${esc(T.edit_server)}</button>
@@ -783,6 +784,7 @@ function detail(s) {
   ${partialReadings(s).length ? `<div class="small warn">${esc(partialReadings(s).join(" · "))}</div>` : ""}
   ${s.detail ? `<p class="small muted">${esc(s.detail)}</p>` : ""}
   ${s.hint ? `<p class="small muted">${esc(s.hint)}</p>` : ""}
+  ${filesNear(h?.robot_files) ? `<p class="small warn">${esc(fmt(T.files_near, bytes(h.robot_files.used_bytes), bytes(h.robot_files.limit_bytes)))} <button type="button" class="small" data-files="${id}">${esc(T.files_open)}</button></p>` : ""}
   ${h ? machineReadings(s, status) : ""}`;
 }
 
@@ -885,7 +887,7 @@ function repeatsCard(s) {
         <details class="work-debug" id="repeat-detail-${id}"><summary>${esc(r.image || T.task_details)}</summary>
           <div class="small muted">${repeatWait(r.repeat)} · ${esc(T.repeat_runs)} ${esc(r.runs_today ?? "–")}
           ${r.last_ended_at ? " · " + esc(outcome({ reason: r.last_reason, exit_code: r.last_exit_code })) : ""}
-          ${r.lent_to ? " · " + esc(String(r.lent_to).slice(0, 12)) : ""}</div>
+          ${r.lent_to ? " · " + esc(String(r.lent_to).slice(0, 12)) : ""}${keepsFiles(r) ? " · " + esc(T.keeps_files) : ""}</div>
           ${r.stats ? `<div class="small muted">${esc(fmt(T.last_outcomes, age(r.stats.last_success), age(r.stats.last_failure)))}</div>` : ""}
           <button type="button" class="small" data-reuse="${esc(r.job || "")}" data-repeat="${id}">${esc(T.reuse)}</button>
         </details></div>
@@ -926,6 +928,8 @@ function moveBlock(from, r, to) {
   return "";
 }
 
+// A repeat whose robot keeps files on this server stays on it (1.1.0).
+const keepsFiles = (r) => r.files === true;
 let moving = null;
 function openMove(name, id) {
   const from = state.servers.find((s) => s.name === name);
@@ -944,8 +948,8 @@ function openMove(name, id) {
   $("move-paused").hidden = r.state !== "paused";
   $("move-form").reset();
   $("move-prepare").hidden = true;
-  $("move-go").disabled = false;
-  note("move-note", "");
+  $("move-go").disabled = keepsFiles(r);
+  note("move-note", keepsFiles(r) ? fmt(T.move_why.FILES, serverName(from)) : "", "warn");
   openDialog($("move-dialog"));
 }
 $("move-form").onsubmit = async (e) => {
@@ -967,7 +971,7 @@ $("move-form").onsubmit = async (e) => {
     return;
   }
   const why = r.data.why, words = T.move_why[why];
-  note("move-note", words ? fmt(words, ["OLD", "HERE", "GONE"].includes(why) ? shownName(why === "OLD" ? r.data.error : at.from.name) : serverName(to))
+  note("move-note", words ? fmt(words, ["OLD", "HERE", "GONE", "FILES"].includes(why) ? shownName(why === "OLD" ? r.data.error : at.from.name) : serverName(to))
     + (["REFUSED", "UNKNOWN", "HERE"].includes(why) ? " " + r.data.error : "") : r.data.error || `HTTP ${r.status}`, "bad");
   $("move-prepare").hidden = why !== "NO_IMAGE" || onWindows(to);
   $("move-prepare").textContent = fmt(T.move_prepare, serverName(to));
@@ -977,6 +981,7 @@ $("move-form").onsubmit = async (e) => {
     note("move-note", p.ok ? fmt(T.move_preparing, serverName(to)) : p.data.error || `HTTP ${p.status}`, p.ok ? "ok" : "bad");
   };
 };
+$("move-cancel").addEventListener("click", () => $("move-dialog").close());
 $("move-dialog").onclose = () => { moving = null; };
 
 function renderMoves() {
@@ -1087,6 +1092,9 @@ function repeatButton() {
   $("push-repeat").textContent = r && r.repeat && !scheduled(r) ? T.push_repeat_off : T.push_repeat;
   $("push-cron").textContent = scheduled(r) ? T.push_cron_off : T.push_cron;
   if (scheduled(r)) $("cron-box").hidden = false;
+  const on = (state?.servers || []).find((s) => s.name === selected)?.health?.robot_files;
+  $("push-files").hidden = !on && r?.files !== true;
+  $("push-files").textContent = r?.files === true ? T.push_files_off : T.push_files;
   cronPreview();
 }
 function setRequest(r) {
@@ -1100,6 +1108,15 @@ $("push-repeat").addEventListener("click", () => {
   $("cron-box").hidden = true;
   setRequest(r);
   note("tpl-note", r.repeat ? T.push_repeat_note : "", "muted");
+});
+$("push-files").addEventListener("click", () => {
+  const r = pushRequest();
+  if (!r || typeof r !== "object") return;
+  // Its folder has the robot's name, which the request must carry.
+  if (r.files === true) delete r.files;
+  else { r.files = true; r.env = { ...r.env, COMPUTERNAME: r.env?.COMPUTERNAME ?? "" }; }
+  setRequest(r);
+  note("tpl-note", r.files ? T.push_files_note : "", "muted");
 });
 $("push-request").addEventListener("input", repeatButton);
 
@@ -1628,6 +1645,8 @@ document.addEventListener("click", async (event) => {
     const server = d.server || selected;
     if (!(await ask({ text: fmt(T.confirm_screen, d.name && d.name !== d.screen ? d.name : String(d.screen).slice(0, 12), shownName(server)), ok: T.take_control }))) return;
     takeScreen(server, d.screen, el);
+  } else if (d.files) {
+    openFiles(d.files);
   } else if (d.scripts) {
     openScripts(d.scripts);
   } else if (d.scriptRun !== undefined) {
@@ -2428,19 +2447,163 @@ $("outputs-list").addEventListener("click", async (event) => {
   const visit = scripts.visit, file = el.dataset.output;
   const say = (text, tone) => { if (visit === scripts.visit) note("outputs-msg", text, tone); };
   el.disabled = true;
+  await takeFile("/api/outputs/file", { name: scripts.server, file }, file, say);
+  el.disabled = false;
+});
+const refusal = (said, status) => [said.error && said.error !== "null" ? said.error : `HTTP ${said.status || status}`, said.hint].filter(Boolean).join(" — ");
+/** One file of a server, to this computer: it passes through the monitor. */
+async function takeFile(path, body, file, say) {
   say(fmt(T.outputs_getting, file), "muted");
   try {
-    const r = await fetch("/api/outputs/file", { method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: scripts.server, file }) });
+    const r = await fetch(path, { method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     if (r.ok && r.headers.get("content-type") === "application/octet-stream") {
       download(await r.blob(), file.split("/").pop());
       say(fmt(T.outputs_got, file), "ok");
-    } else {
-      const said = await r.json().catch(() => ({}));
-      say([said.error && said.error !== "null" ? said.error : `HTTP ${said.status || r.status}`, said.hint].filter(Boolean).join(" — "), "bad");
-    }
+    } else say(refusal(await r.json().catch(() => ({})), r.status), "bad");
   } catch (_) { say(fmt(T.outputs_cut, file), "bad"); }
-  el.disabled = false;
+}
+
+// ---- the folders a server keeps for its robots (1.1.0, `src/monitor/robot_files.rs`)
+
+const FILES_SEND_MAX = 100 * 1024 ** 2;
+const filesNear = (f) => !!f?.limit_bytes && f.used_bytes >= f.limit_bytes * 0.9;
+// `robot` null is the shared folder; `path` the folders opened below it.
+let robotFiles = { server: null, visit: 0, folders: null, robot: undefined, path: [], entries: [] };
+const filesWho = () => robotFiles.robot === null ? { shared: true } : { robot: robotFiles.robot };
+const filesPath = (name) => [...robotFiles.path, ...(name ? [name] : [])].join("/");
+/** What a call says, only while the dialog is where it was asked from. */
+function filesSay() {
+  const visit = robotFiles.visit;
+  return (text, tone) => { if (visit === robotFiles.visit) note("files-msg", text, tone); };
+}
+async function openFiles(server) {
+  robotFiles = { server, visit: robotFiles.visit + 1, folders: null, robot: undefined, path: [], entries: [] };
+  const on = !!(state.servers || []).find((s) => s.name === server)?.health?.robot_files;
+  $("files-title").textContent = fmt(T.files_title, shownName(server));
+  $("files-off").hidden = on;
+  $("files-use").textContent = on ? "…" : "";
+  $("files-bar").replaceChildren();
+  $("files-folders").replaceChildren();
+  $("files-folders").hidden = false;
+  $("files-open").hidden = true;
+  note("files-msg", "");
+  openDialog($("files-dialog"));
+  if (on) await readFolders();
+}
+async function readFolders() {
+  const visit = robotFiles.visit;
+  const r = await call("/api/files", { name: robotFiles.server });
+  if (visit !== robotFiles.visit) return;
+  if (!r.ok || !r.data.ok) { $("files-use").textContent = ""; note("files-msg", refusal(r.data, r.status), "bad"); return; }
+  const f = robotFiles.folders = r.data.answer;
+  $("files-use").textContent = [f.used_bytes == null ? T.files_measuring : fmt(T.files_use, bytes(f.used_bytes), bytes(f.limit_bytes)),
+    f.days ? fmt(T.files_days, f.days) : T.files_no_days, f.folder].join(" · ");
+  $("files-bar").innerHTML = f.used_bytes == null ? "" : bar(f.used_bytes, f.limit_bytes, null, filesNear(f) ? "warn" : "ok");
+  const size = (x) => x?.bytes == null ? "–" : `${bytes(x.bytes)} · ${fmt(T.files_count, x.files)}`;
+  const open = (i, name) => `<button type="button" class="small" data-folder="${i}" aria-label="${esc(T.files_look)} ${esc(name)}">${esc(T.files_look)}</button>`;
+  $("files-folders").innerHTML = `<table class="scripts"><tbody>
+    <tr><td><strong>${esc(T.files_shared)}</strong><br><span class="small muted">${esc(T.files_shared_note)}<br>${esc(size(f.shared))}</span></td><td>${open(-1, T.files_shared)}</td></tr>
+    ${f.robots.map((x, i) => `<tr><td><span class="mono">${esc(x.name)}</span>${x.job ? ` <span class="small ok">${esc(T.files_running)}</span>` : ""}<br>
+      <span class="small muted">${esc(size(x))} · ${esc(x.last_used_at ? fmt(T.files_last, when(x.last_used_at)) : T.files_never)}</span></td>
+      <td>${open(i, x.name)} <button type="button" class="small danger" data-folder-delete="${i}"${x.job ? ` disabled title="${esc(T.files_wait)}"` : ""} aria-label="${esc(T.scripts_delete)} ${esc(x.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}
+    </tbody></table>${f.robots.length ? "" : `<p class="muted small">${esc(T.files_none)}</p>`}`;
+}
+/** The folder that `robotFiles` names now. */
+async function readFolder() {
+  const visit = ++robotFiles.visit, { robot, path } = robotFiles;
+  const top = robot === null ? T.files_shared : robot;
+  $("files-folders").hidden = true;
+  $("files-open").hidden = false;
+  $("files-up").textContent = path.length ? T.files_up : T.files_all;
+  $("files-where").textContent = [top, ...path].join(" / ");
+  $("files-note").textContent = robot === null ? T.files_shared_note : T.files_keep_note;
+  $("files-list").replaceChildren();
+  $("files-send").value = "";
+  $("files-send").disabled = true;
+  const r = await call("/api/files/list", { name: robotFiles.server, ...filesWho(), path: filesPath() });
+  if (visit !== robotFiles.visit) return;
+  if (!r.ok || !r.data.ok) return note("files-msg", refusal(r.data, r.status), "bad");
+  const { entries, skipped, truncated } = r.data.answer;
+  robotFiles.entries = entries;
+  // The folder of a robot that runs is read, and not changed.
+  const busy = robotFiles.folders?.robots.find((x) => x.name === robot)?.job ? ` disabled title="${esc(T.files_wait)}"` : "";
+  $("files-send").disabled = !!busy;
+  $("files-list").innerHTML = (entries.length ? `<table class="scripts"><tbody>${entries.map((x, i) => `<tr>
+      <td><span class="mono">${esc(x.name)}${x.folder ? "/" : ""}</span><br><span class="small muted">${esc([when(x.modified_at), x.folder ? "" : bytes(x.bytes)].filter(Boolean).join(" · "))}</span></td>
+      <td>${x.folder ? `<button type="button" class="small" data-entry-open="${i}" aria-label="${esc(T.files_look)} ${esc(x.name)}">${esc(T.files_look)}</button>`
+    : `<button type="button" class="small" data-entry-take="${i}" aria-label="${esc(T.scripts_fetch_go)} ${esc(x.name)}">${esc(T.scripts_fetch_go)}</button>`}
+        <button type="button" class="small danger" data-entry-delete="${i}"${busy} aria-label="${esc(T.scripts_delete)} ${esc(x.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}</tbody></table>`
+    : `<p class="muted small">${esc(T.files_empty)}</p>`)
+    + (skipped || truncated ? `<p class="muted small">${esc([skipped ? fmt(T.files_skipped, skipped) : "", truncated ? T.outputs_more : ""].filter(Boolean).join(" "))}</p>` : "");
+}
+$("files-close").addEventListener("click", () => $("files-dialog").close());
+$("files-up").addEventListener("click", () => {
+  note("files-msg", "");
+  if (robotFiles.path.length) { robotFiles.path.pop(); readFolder(); return; }
+  robotFiles.visit++;
+  $("files-open").hidden = true;
+  $("files-folders").hidden = false;
+  readFolders();
+});
+async function deleteFiles(body, text, again) {
+  if (!(await ask({ text, ok: T.do_delete, danger: true }))) return;
+  const visit = robotFiles.visit;
+  const r = await call("/api/files/delete", { name: robotFiles.server, ...body });
+  if (visit !== robotFiles.visit) return;
+  const done = r.ok && r.data.ok;
+  await again();
+  note("files-msg", done ? T.files_deleted : refusal(r.data, r.status), done ? "ok" : "bad");
+}
+$("files-folders").addEventListener("click", (event) => {
+  const d = event.target.closest("button")?.dataset;
+  if (d?.folder !== undefined) {
+    robotFiles.robot = d.folder === "-1" ? null : robotFiles.folders.robots[d.folder].name;
+    robotFiles.path = [];
+    note("files-msg", "");
+    readFolder();
+  } else if (d?.folderDelete !== undefined) {
+    const robot = robotFiles.folders.robots[d.folderDelete].name;
+    deleteFiles({ robot }, fmt(T.confirm_files_all, robot, shownName(robotFiles.server)), readFolders);
+  }
+});
+$("files-list").addEventListener("click", async (event) => {
+  const el = event.target.closest("button"), d = el?.dataset;
+  const entry = robotFiles.entries[d?.entryOpen ?? d?.entryTake ?? d?.entryDelete];
+  if (!entry) return;
+  if (d.entryOpen !== undefined) {
+    robotFiles.path.push(entry.name);
+    note("files-msg", "");
+    readFolder();
+  } else if (d.entryTake !== undefined) {
+    el.disabled = true;
+    await takeFile("/api/files/file", { name: robotFiles.server, ...filesWho(), path: filesPath(entry.name) }, entry.name, filesSay());
+    el.disabled = false;
+  } else {
+    deleteFiles({ ...filesWho(), path: filesPath(entry.name) }, fmt(entry.folder ? T.confirm_files_folder : T.confirm_files_one, entry.name), readFolder);
+  }
+});
+$("files-send").addEventListener("change", async () => {
+  const input = $("files-send"), sending = [...input.files], visit = robotFiles.visit, say = filesSay();
+  const large = sending.find((file) => file.size > FILES_SEND_MAX);
+  if (large) { say(fmt(T.files_too_large, large.name), "bad"); input.value = ""; return; }
+  const over = sending.filter((file) => robotFiles.entries.some((x) => x.name === file.name)).map((file) => file.name);
+  if (over.length && !(await ask({ text: fmt(T.confirm_files_over, over.join(", ")), ok: T.files_over }))) { input.value = ""; return; }
+  input.disabled = true;
+  const to = { name: robotFiles.server, ...filesWho() }, below = filesPath();
+  let bad = "";
+  for (const file of sending) {
+    say(fmt(T.files_sending, file.name), "muted");
+    const query = new URLSearchParams({ ...to, path: [below, file.name].filter(Boolean).join("/") });
+    try {
+      const r = await fetch(`/api/files/put?${query}`, { method: "POST", cache: "no-store", headers: { "content-type": "application/octet-stream" }, body: file });
+      const said = await r.json().catch(() => ({}));
+      if (!r.ok || !said.ok) bad = `${file.name}: ${refusal(said, r.status)}`;
+    } catch (_) { bad = fmt(T.outputs_cut, file.name); }
+    if (bad) break;
+  }
+  if (visit !== robotFiles.visit) return;
+  await readFolder();
+  note("files-msg", bad || fmt(T.files_sent, sending.length), bad ? "bad" : "ok");
 });
 const savedScripts = () => (state.templates || []).filter(isScript);
 const savedOn = (t) => t.servers?.length ? t.servers : [t.server || scripts.server];
@@ -3571,6 +3734,8 @@ function fillRequest(e, request) {
   $("repeat-req").hidden = $("repeat-apply").hidden = !request;
   if (!request) return;
   for (const field of SHOWN_FIELDS) $(`repeat-req-${field}`).value = request[field] == null ? "" : String(request[field]);
+  $("repeat-req-files-row").hidden = request.files === undefined;
+  $("repeat-req-files").checked = request.files === true;
   for (const what of ["command", "callback"]) { $(`repeat-req-${what}-mode`).value = "keep"; $(`repeat-req-${what}`).value = ""; }
   $("repeat-req-command-now").textContent = request.command_args ? fmt(T.repeat_req_args, request.command_args) : T.repeat_req_none;
   $("repeat-req-callback-now").textContent = request.callback ? T.repeat_req_set : T.repeat_req_none;
@@ -3579,7 +3744,7 @@ function fillRequest(e, request) {
 }
 function requestForm() {
   const form = { command_mode: $("repeat-req-command-mode").value, command: $("repeat-req-command").value,
-    callback_mode: $("repeat-req-callback-mode").value, callback: $("repeat-req-callback").value };
+    callback_mode: $("repeat-req-callback-mode").value, callback: $("repeat-req-callback").value, files: $("repeat-req-files").checked };
   for (const field of SHOWN_FIELDS) form[field] = $(`repeat-req-${field}`).value;
   return form;
 }
@@ -4169,7 +4334,7 @@ async function runServerAdmin(action, edit) {
         for (const pass of worker.history || []) {
           const row = document.createElement("p");
           row.textContent = [when(pass.at), status(pass.status), fmt(T.worker_pass, pass.containers, pass.images, pass.logs, pass.errors),
-            pass.untagged ? fmt(T.pass_untagged, pass.untagged) : "", bytes(pass.freed_bytes), pass.trigger === "low_disk" ? T.pass_low_disk : "", pass.temp ? `${T.temp}: ${tempText(pass.temp)}` : ""].filter(Boolean).join(" · ");
+            pass.untagged ? fmt(T.pass_untagged, pass.untagged) : "", pass.robot_files ? fmt(T.pass_robot_files, pass.robot_files) : "", bytes(pass.freed_bytes), pass.trigger === "low_disk" ? T.pass_low_disk : "", pass.temp ? `${T.temp}: ${tempText(pass.temp)}` : ""].filter(Boolean).join(" · ");
           history.append(row);
         }
         $("server-admin-result").append(history);

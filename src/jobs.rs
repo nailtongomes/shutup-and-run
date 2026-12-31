@@ -910,6 +910,7 @@ mod tests {
                     repeat: None,
                     label: None,
                     run_mark: None,
+                    files: None,
                 })
                 .unwrap();
             store
@@ -1023,6 +1024,7 @@ mod tests {
                     repeat: None,
                     label: None,
                     run_mark: None,
+                    files: None,
                 })
                 .unwrap();
         };

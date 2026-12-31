@@ -20,6 +20,7 @@ shutup-and-run monitor off
 | Enviar uma tarefa, ou muitas | **Empurrar tarefa** no cartão do servidor. Um modelo guarda o pedido para a próxima vez; **Reaproveitar** traz de volta o de uma tarefa já enviada. |
 | Fazer uma tarefa voltar sozinha | **+ Repetir** (depois de cada execução) ou **+ Agendar (cron)** (em horários marcados), no formulário de envio. |
 | Mudar uma repetição | **Editar** (0.4.8, um botão só): horário e cliente, ou imagem, comando, limites e ambiente, na próxima execução ou agora, sem pará-la. **Pausar**, ao lado, segura por uma hora, quatro, até amanhã ou até você retomar. |
+| Ver, baixar, enviar ou apagar os arquivos que os robôs guardam | **Arquivos dos robôs**, no cartão do servidor (1.1.0). [Passo a passo](runbooks/arquivos-dos-robos.md). |
 | Mover uma repetição para outro servidor | **Mover**, na linha dela (0.4.14): testar lá e decidir depois qual fica, ou mover de vez. [Passo a passo](runbooks/mover-repeticao.md). |
 | Pausar um servidor | **Pausar servidor**, por 1 hora, 4 horas, até amanhã ou até alguém retomar (0.4.8). Com hora marcada, ele volta sozinho. |
 | Caber mais tarefas em um servidor, ou dar mais memória a elas | **Administração do servidor**, **Capacidade** (0.4.9): quanto cada tarefa usou em 7 dias, quantas cabem ao mesmo tempo, e uma sugestão para aplicar, mudar à mão (`1,7`, `1,7g`, `512m`: a tela diz o que entendeu, 0.4.13) ou desfazer. Sem reiniciar. |

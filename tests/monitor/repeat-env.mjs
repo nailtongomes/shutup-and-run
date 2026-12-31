@@ -62,3 +62,10 @@ test('request fields take a comma, and refuse a size nobody can mean',()=>{
  assert.deepEqual({...requestDelta(current,{...form,cpu:'1,5',memory:'1,7',shm:'512 MB'})},{cpu:1.5,memory:'1.7g',shm:'512m'});
  for(const memory of ['2048','muito','1.000,5']) assert.throws(()=>requestDelta(current,{...form,memory}),/invalid memory/);
 });
+test('files is sent only when the box changed, and only to a server that knows it',()=>{
+ const current={image:'a',timeout_secs:null,cpu:null,memory:null,shm:null,concurrency_key:null,files:false};
+ const form={image:'a',timeout_secs:'',cpu:'',memory:'',shm:'',concurrency_key:'',command_mode:'keep',callback_mode:'keep',files:false};
+ assert.deepEqual({...requestDelta(current,form)},{});
+ assert.deepEqual({...requestDelta(current,{...form,files:true})},{files:true});
+ assert.deepEqual({...requestDelta({...current,files:undefined},{...form,files:true})},{});
+});

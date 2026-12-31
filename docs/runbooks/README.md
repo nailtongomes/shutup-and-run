@@ -16,6 +16,7 @@ Cada página tem a mesma forma: quando usar, os passos, como conferir e o que fa
 | Rodar scripts curtos em qualquer servidor com vaga, de um sistema, um notebook ou uma IA | [Rodar scripts na frota](rodar-scripts.md) |
 | Testar em produção se os scripts rodam no Linux e no Windows, ou ligar um sistema meu | [Testar e integrar](testar-e-integrar.md) |
 | Publicar um robô, repetir, agendar ou corrigir | [Publicar e repetir um robô](robo.md) |
+| Guardar arquivos de um robô entre as execuções, ou dar uma planilha a todos | [Arquivos dos robôs](arquivos-dos-robos.md) |
 | Levar uma repetição para outro servidor, ou testar lá | [Mover uma repetição](mover-repeticao.md) |
 | Entender por que um robô falhou ou travou | [Um robô falhou](robo-falhou.md) |
 | Resolver um servidor que não responde ou recusa tarefas | [Servidor com problema](servidor-com-problema.md) |

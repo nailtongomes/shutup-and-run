@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// The fields of the kept request an edit may change (0.3.8): a push's,
 /// less `env` (set and remove), `job_key` (the repeat's name), `repeat` and
 /// `metadata` (`/manage`). `null` removes one; `image` cannot be removed.
-pub const REQUEST_FIELDS: [&str; 8] = [
+pub const REQUEST_FIELDS: [&str; 9] = [
     "image",
     "command",
     "timeout_secs",
@@ -21,6 +21,7 @@ pub const REQUEST_FIELDS: [&str; 8] = [
     "shm",
     "callback_url",
     "concurrency_key",
+    "files",
 ];
 
 /// When an edit applies (0.3.8): at the next run, as before, or now, by
@@ -167,6 +168,7 @@ pub fn metadata(row: &RepeatRow) -> Value {
         "memory": shown("memory"),
         "shm": shown("shm"),
         "concurrency_key": shown("concurrency_key"),
+        "files": request["files"] == true,
         "command_args": request["command"].as_array().map(Vec::len),
         "callback": request.get("callback_url").is_some_and(|v| !v.is_null()),
     }})

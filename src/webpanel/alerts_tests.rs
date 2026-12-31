@@ -237,6 +237,36 @@ async fn a_disk_a_server_frees_by_itself_is_said_as_solved_and_one_it_cannot_nee
 }
 
 #[test]
+fn robots_files_near_their_limit_are_said_once_and_over_with_some_room() {
+    let state = |used: u64| {
+        json!({"servers": [{"name": "s1", "ok_at": 100, "health":
+            {"robot_files": {"used_bytes": used, "limit_bytes": 1000, "robots": 2, "days": 60}}}]})
+    };
+    let look = |used: u64, told: &BTreeMap<String, Told>| {
+        problems(&state(used), told, &mut BTreeMap::new(), 100).0
+    };
+    let none = BTreeMap::new();
+    assert!(look(890, &none).is_empty());
+    let told = look(900, &none);
+    let one = &told["files s1"];
+    assert_eq!(
+        (one.kind.as_str(), one.code.as_str()),
+        ("files_full", "FILES_FULL")
+    );
+    assert!(message("problem", one, 100, true)["text"]
+        .as_str()
+        .unwrap()
+        .contains("arquivos dos robôs"));
+    assert_eq!(look(850, &told).len(), 1);
+    assert!(look(790, &told).is_empty());
+    // A server with it off, or before it, says nothing.
+    let off = json!({"servers": [{"name": "s1", "ok_at": 100, "health": {"robot_files": null}}]});
+    assert!(problems(&off, &none, &mut BTreeMap::new(), 100)
+        .0
+        .is_empty());
+}
+
+#[test]
 fn the_address_is_https_or_near() {
     for ok in [
         "https://n8n.example.com/webhook/abc",

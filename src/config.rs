@@ -194,6 +194,8 @@ pub struct Settings {
     /// A Linux server (1.0.0): the log of a container that is not a job and
     /// has no limit of its own is cut past this many bytes. None: never.
     pub container_log_limit: Option<u64>,
+    /// 1.1.0: a folder for each robot whose request says `files`, None off.
+    pub robot_files: Option<crate::robotfiles::Storage>,
     /// Windows only: no new job starts until the person has not touched the
     /// keyboard or mouse for this many seconds. Zero: off.
     pub min_idle_secs: u64,
@@ -305,6 +307,10 @@ struct FileConfig {
     pull_policy: Option<String>,
     cleanup_hours: Option<String>,
     container_log_limit: Option<String>,
+    robot_files: Option<bool>,
+    robot_files_dir: Option<String>,
+    robot_files_max: Option<String>,
+    robot_files_days: Option<u64>,
     scripts_dir: Option<String>,
     local_scripts: Option<String>,
     local_outputs: Option<String>,
@@ -952,6 +958,18 @@ impl Settings {
                 "local_outputs holds the server's own files, or is inside their folder: name one with only what the scripts leave".into(),
             ));
         }
+        let robot_files = robot_files(
+            server,
+            file.robot_files,
+            file.robot_files_dir.as_deref(),
+            file.robot_files_max.as_deref(),
+            file.robot_files_days,
+        )?;
+        if robot_files.as_ref().is_some_and(|s| within(&s.dir)) {
+            return Err(ConfigError(
+                "robot_files_dir holds the server's own files, or is inside their folder: name another one".into(),
+            ));
+        }
         if file.quick_scripts == Some(true) && !server {
             return Err(ConfigError(
                 "quick_scripts is for resource_profile server: small scripts asked for by the web panel".into(),
@@ -1016,6 +1034,7 @@ impl Settings {
             pull_policy,
             cleanup_hours,
             container_log_limit,
+            robot_files,
             scripts,
             local_scripts,
             local_outputs,
@@ -1046,6 +1065,57 @@ impl Settings {
             config_warning: None,
         })
     }
+}
+
+/// The robots' folders. What is written is checked with `robot_files` off
+/// too: it is not found to be wrong on the day it is turned on.
+fn robot_files(
+    server: bool,
+    on: Option<bool>,
+    dir: Option<&str>,
+    max: Option<&str>,
+    days: Option<u64>,
+) -> Result<Option<crate::robotfiles::Storage>, ConfigError> {
+    use crate::robotfiles as files;
+    let named = dir.is_some() || max.is_some() || days.is_some();
+    let on = on.unwrap_or(false);
+    if !server && (on || named) {
+        return Err(ConfigError(
+            "robot_files is for resource_profile server: folders for the robots it runs".into(),
+        ));
+    }
+    let text = dir.unwrap_or(files::DEFAULT_DIR);
+    let dir = crate::local::folder_of("robot_files_dir", text).map_err(ConfigError)?;
+    // In a container's mount a `:` ends the path.
+    if cfg!(not(windows)) && text.contains(':') {
+        return Err(ConfigError("robot_files_dir cannot have a ':'".into()));
+    }
+    let max = match max.map(str::trim) {
+        None => files::Share::Percent(files::DEFAULT_PERCENT),
+        Some(text) => match text.strip_suffix('%') {
+            Some(percent) => match percent.trim().parse::<u8>() {
+                Ok(percent @ 1..=90) => files::Share::Percent(percent),
+                _ => {
+                    return Err(ConfigError(
+                        "robot_files_max is 1% to 90% of the disk's room, or a size as 100g".into(),
+                    ))
+                }
+            },
+            None => match parse_size("robot_files_max", text)? {
+                bytes if bytes < files::MIN_LIMIT => {
+                    return Err(ConfigError("robot_files_max is at least 512m".into()))
+                }
+                bytes => files::Share::Bytes(bytes),
+            },
+        },
+    };
+    let days = days.unwrap_or(files::DEFAULT_DAYS);
+    if days > 3650 {
+        return Err(ConfigError(
+            "robot_files_days is at most 3650; 0 keeps every file".into(),
+        ));
+    }
+    Ok(on.then_some(files::Storage { dir, max, days }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1190,6 +1260,11 @@ pub const KEYS: &[Key] = &[
     key("pull_policy", Kind::Text, OnPage::Locked),
     key("cleanup_hours", Kind::Text, OnPage::Locked),
     key("container_log_limit", Kind::Text, OnPage::Locked),
+    // What a job may keep on this machine: at a terminal only.
+    key("robot_files", Kind::Bool, OnPage::No),
+    key("robot_files_dir", Kind::Text, OnPage::No),
+    key("robot_files_max", Kind::Text, OnPage::No),
+    key("robot_files_days", Kind::Int, OnPage::No),
     key("scripts_dir", Kind::Text, OnPage::No),
     // What a job may run of this machine's own: at a terminal only.
     key("local_scripts", Kind::Text, OnPage::No),
@@ -2309,6 +2384,43 @@ mod tests {
             );
         }
         assert_eq!(validate_worker_field("worker_os", " wsl ").unwrap(), "wsl");
+    }
+
+    #[test]
+    fn the_robots_folders_are_a_servers_and_off_until_asked() {
+        use crate::robotfiles::Share;
+        let load = |extra: &str| {
+            let text = base_toml(&format!("resource_profile = \"server\"\n{extra}"));
+            Settings::from_toml_and_env(&text, &env(&[]))
+        };
+        assert_eq!(load("").unwrap().robot_files, None);
+        let on = load("robot_files = true").unwrap().robot_files.unwrap();
+        assert_eq!((on.max, on.days), (Share::Percent(20), 60));
+        assert_eq!(on.dir, PathBuf::from(crate::robotfiles::DEFAULT_DIR));
+        let more = "robot_files = true\nrobot_files_max = \"100g\"\nrobot_files_days = 0";
+        let more = load(more).unwrap().robot_files.unwrap();
+        assert_eq!((more.max, more.days), (Share::Bytes(100 << 30), 0));
+        for (bad, says) in [
+            (
+                "robot_files_dir = \"/\"",
+                "robot_files_dir is the full path",
+            ),
+            (
+                "robot_files_dir = \"storage\"",
+                "robot_files_dir is the full path",
+            ),
+            ("robot_files_max = \"95%\"", "1% to 90%"),
+            ("robot_files_max = \"100m\"", "at least 512m"),
+            ("robot_files_days = 4000", "at most 3650"),
+        ] {
+            let err = load(bad).unwrap_err().to_string();
+            assert!(err.contains(says), "{bad}: {err}");
+        }
+        let elsewhere = Settings::from_toml_and_env(&base_toml("robot_files = true"), &env(&[]));
+        assert!(elsewhere
+            .unwrap_err()
+            .to_string()
+            .contains("resource_profile server"));
     }
 
     #[test]

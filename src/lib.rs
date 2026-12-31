@@ -51,6 +51,7 @@ pub mod request_id;
 pub mod resources;
 pub mod restart;
 pub(crate) mod rfb;
+pub mod robotfiles;
 pub mod runtime;
 pub mod safety;
 pub mod screen;

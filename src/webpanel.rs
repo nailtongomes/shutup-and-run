@@ -1812,6 +1812,22 @@ const TARGET_MAX_BYTES: usize = 256 * 1024;
 /// in its body, by the few fields that only ever hold a name or an id, never
 /// a value, a token, a request or an address.
 async fn target_of(monitor: &Monitor, request: Request) -> (Request, Option<String>) {
+    if request.uri().path() == "/api/files/put" {
+        // The body is a file (1.1.0): who and where are in the query.
+        let url = reqwest::Url::parse("http://x/").expect("a fixed URL");
+        let asked = request.uri().query().unwrap_or_default();
+        let asked = url.join(&format!("?{asked}"));
+        let mut body = json!({});
+        for (key, value) in asked.iter().flat_map(|url| url.query_pairs()) {
+            match key.as_ref() {
+                "name" | "robot" => body[key.as_ref()] = json!(value),
+                "shared" => body["shared"] = json!(value == "true"),
+                _ => {}
+            }
+        }
+        let target = target_in(monitor, &body);
+        return (request, target);
+    }
     let length = axum::body::HttpBody::size_hint(request.body()).upper();
     if request.method() != Method::POST
         || length.is_none_or(|n| n == 0 || n > TARGET_MAX_BYTES as u64)
@@ -1838,7 +1854,7 @@ fn target_in(monitor: &Monitor, body: &Value) -> Option<String> {
             .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
             .map(|s| s.chars().take(80).collect::<String>())
     };
-    let mut said: Vec<String> = ["relay", "server", "name"]
+    let mut said: Vec<String> = ["relay", "server", "name", "robot"]
         .iter()
         .filter_map(|key| plain(&body[*key]))
         .collect();
@@ -1873,7 +1889,8 @@ fn target_in(monitor: &Monitor, body: &Value) -> Option<String> {
     if body["edit"].is_object() {
         said.push("edit".into());
     }
-    for flag in ["restart", "preview", "replace"] {
+    // A file's name may be a client's: the robot, or the shared folder.
+    for flag in ["restart", "preview", "replace", "shared"] {
         if body[flag] == true {
             said.push(flag.into());
         }
@@ -2807,12 +2824,14 @@ async fn share_permissions(
 /// A line of the access log that changed something or let someone in, and
 /// not one that only looked (0.4.8).
 fn acted(entry: &Value) -> bool {
-    const LOOKS: [&str; 20] = [
+    const LOOKS: [&str; 22] = [
         "/api/automations/validate",
         "/api/cron",
         "/api/ended",
         "/api/env/check",
         "/api/env/result",
+        "/api/files",
+        "/api/files/list",
         "/api/fingerprint",
         "/api/images/state",
         "/api/log",
@@ -5745,6 +5764,14 @@ mod tests {
                 "s1 · s2 · restart",
             ),
             (json!({"name": "PORTAL", "value": "fake-secret"}), "PORTAL"),
+            (
+                json!({"name": "s1", "robot": "ACME-1", "path": "fake-secret.pdf"}),
+                "s1 · ACME-1",
+            ),
+            (
+                json!({"name": "s1", "shared": true, "path": "x"}),
+                "s1 · shared",
+            ),
             (json!({"copy": "1700000000-change"}), "1700000000-change"),
             (
                 json!({"copy": "1700000000-change", "preview": true}),
