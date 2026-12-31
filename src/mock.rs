@@ -38,6 +38,7 @@ struct Inner {
     apps: HashMap<String, (AppSeen, AppSpec)>,
     /// How the next app's container turns out.
     next_app: AppSeen,
+    app_port: Option<u16>,
 }
 
 pub struct MockRuntime {
@@ -58,6 +59,7 @@ impl MockRuntime {
             inner: Mutex::new(Inner {
                 running: HashMap::new(),
                 apps: HashMap::new(),
+                app_port: None,
                 next_app: AppSeen {
                     running: true,
                     ..AppSeen::default()
@@ -151,6 +153,11 @@ impl MockRuntime {
     }
 
     /// How the containers of micro apps made or started from now on turn out.
+    /// The port an app's image says.
+    pub async fn app_port(&self, port: u16) {
+        self.inner.lock().await.app_port = Some(port);
+    }
+
     pub async fn next_app(&self, seen: AppSeen) {
         self.inner.lock().await.next_app = seen;
     }
@@ -411,6 +418,10 @@ impl Runtime for MockRuntime {
         inner.apps.remove(id);
         inner.removed.push(id.to_string());
         Ok(())
+    }
+
+    async fn image_port(&self, _image: &str) -> Option<u16> {
+        self.inner.lock().await.app_port
     }
 
     async fn app_create(&self, id: &str, spec: &AppSpec) -> Result<(), RuntimeError> {

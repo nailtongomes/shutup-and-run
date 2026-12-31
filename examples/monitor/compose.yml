@@ -28,7 +28,7 @@ services:
   monitor:
     # This release. To update: change the version, `docker compose up -d`. The
     # credential stays the same: do not run web-credential again.
-    image: ghcr.io/nailtongomes/shutup-and-run-monitor:1.5.0
+    image: ghcr.io/nailtongomes/shutup-and-run-monitor:1.6.0
     command:
       - --listen=0.0.0.0:8789
       - --dir=/data
@@ -46,7 +46,8 @@ services:
     volumes:
       # monitor.json (the servers' tokens), web-admin.json (the credential's
       # hash), web-shares.json (the links' hashes), web-apps.json
-      # (the micro apps' paths and passwords' hashes), web-analysis.json (the
+      # (the micro apps' paths and passwords' hashes), web-code.json (the
+      # GitHub accounts and their keys), web-analysis.json (the
       # daily analysis link's key), web-access.jsonl (30 days of visits),
       # monitor.log. Mode 600. Back it up like a secret.
       - monitor-data:/data

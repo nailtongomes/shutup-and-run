@@ -204,6 +204,7 @@
     font-size: 12px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     &.scripts { --tone: var(--accent); }
     &.sandbox { --tone: var(--chart2); }
+    &.apps { --tone: var(--ok); }
     &.off { border-style: dashed; background: none; }
   }
   .order { display: inline-block; min-width: 1.4em; text-align: center; font-weight: 600; color: var(--accent); }

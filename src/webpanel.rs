@@ -52,7 +52,9 @@ use std::time::{Duration, Instant};
 
 mod actions;
 mod alerts;
+mod app_tools;
 mod apps;
+mod code;
 mod desktop;
 mod downloads;
 mod files;
@@ -507,6 +509,7 @@ pub struct Web {
     alerts: alerts::Alerts,
     /// The micro apps' address and logins (1.5.0).
     apps: apps::Apps,
+    code: code::Code,
     /// By address: wrong tries in the window, its start, and the tries
     /// answered `429` in it.
     failures: Mutex<HashMap<IpAddr, (u32, i64, u64)>>,
@@ -598,6 +601,7 @@ impl Web {
             sessions: Mutex::new(read_sessions(dir, now)),
             alerts: alerts::Alerts::open(dir),
             apps: apps::Apps::open(dir),
+            code: code::Code::open(dir),
             failures: Mutex::new(HashMap::new()),
             shares: Mutex::new(shares),
             access: Mutex::new(()),

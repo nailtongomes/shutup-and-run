@@ -38,6 +38,13 @@ struct Way {
     /// None: whoever has the address.
     #[serde(default)]
     login: Option<Login>,
+    /// The agent's key that made it (1.6.0); none, a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
+    /// The app's `created_at` where an agent made it: what tells it from
+    /// another of the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    born: Option<i64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -61,6 +68,8 @@ pub(super) struct Apps {
     /// Two passwords are checked at a time: it is work for the processor,
     /// and anyone may ask for it.
     checks: tokio::sync::Semaphore,
+    /// Agents change their apps one at a time (`app_tools.rs`).
+    pub(super) agents: tokio::sync::Mutex<()>,
 }
 
 impl Apps {
@@ -81,6 +90,7 @@ impl Apps {
             known: Mutex::default(),
             wrong: Mutex::default(),
             checks: tokio::sync::Semaphore::new(2),
+            agents: tokio::sync::Mutex::default(),
         }
     }
 
@@ -88,8 +98,28 @@ impl Apps {
         self.kept.lock().expect("apps").apps.get(name).cloned()
     }
 
-    fn host(&self) -> String {
+    pub(super) fn host(&self) -> String {
         self.kept.lock().expect("apps").host.clone()
+    }
+
+    /// The apps an agent's key made: their names and servers.
+    pub(super) fn made_by(&self, agent: &str) -> Vec<(String, String)> {
+        let kept = self.kept.lock().expect("apps");
+        let mine = kept.apps.iter();
+        let mine = mine.filter(|(_, way)| way.by.as_deref() == Some(agent));
+        mine.map(|(name, way)| (name.clone(), way.server.clone()))
+            .collect()
+    }
+
+    /// The server of an app this agent made, and when it was made there.
+    pub(super) fn born(&self, agent: &str, name: &str) -> Option<(String, Option<i64>)> {
+        let way = self.way(name)?;
+        (way.by.as_deref() == Some(agent)).then_some((way.server, way.born))
+    }
+
+    /// The user an app asks for.
+    pub(super) fn user_of(&self, name: &str) -> Option<String> {
+        self.way(name)?.login.map(|login| login.user)
     }
 
     fn waits(&self, app: &str, ip: IpAddr, now: i64) -> Option<i64> {
@@ -480,6 +510,7 @@ pub(super) fn routes() -> Router<Arc<Web>> {
         )
         .route("/api/web/apps", get(list).post(create))
         .route("/api/web/apps/host", post(set_host))
+        .route("/api/web/apps/account", post(super::code::set_account))
         .route("/api/web/apps/access", post(set_access))
         .route("/api/web/apps/change", post(change))
         .route("/api/web/apps/act", post(act))
@@ -503,18 +534,18 @@ async fn page(headers: HeaderMap) -> Html<String> {
 /// Who may enter: `open`, or a user and a password.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AccessForm {
+pub(super) struct AccessForm {
     #[serde(default)]
-    open: bool,
+    pub(super) open: bool,
     #[serde(default)]
-    user: String,
+    pub(super) user: String,
     /// Empty where there is one: it stays.
     #[serde(default)]
-    password: String,
+    pub(super) password: String,
 }
 
 /// A status, the page's own text of it (`e_CODE`) and the same in English.
-type Refusal = (StatusCode, &'static str, String);
+pub(super) type Refusal = (StatusCode, &'static str, String);
 
 fn bad(code: &'static str, why: impl Into<String>) -> Refusal {
     (StatusCode::BAD_REQUEST, code, why.into())
@@ -569,7 +600,7 @@ async fn login_of(form: &AccessForm, now: Option<&Login>) -> Result<Option<Login
     }))
 }
 
-fn no(refusal: Refusal) -> Response {
+pub(super) fn no(refusal: Refusal) -> Response {
     let (status, code, why) = refusal;
     (
         status,
@@ -613,11 +644,12 @@ impl Web {
     }
 
     /// `POST /v1/apps` on a server, and the path that leads there.
-    async fn create_app(
+    pub(super) async fn create_app(
         &self,
         server: &str,
-        app: &Value,
+        mut app: Value,
         access: &AccessForm,
+        by: Option<&str>,
     ) -> Result<(u16, Value), Refusal> {
         let name = app["name"].as_str().unwrap_or_default().to_string();
         if !crate::apps::name_ok(&name) {
@@ -626,22 +658,77 @@ impl Web {
                 "the name is 1 to 32 lower case letters, digits and -, and is the app's path",
             ));
         }
-        if let Some(way) = self.apps.way(&name) {
-            return Err(taken(&name, &way.server));
-        }
+        let free = || match self.apps.way(&name) {
+            Some(way) => Err(taken(&name, &way.server)),
+            None => Ok(()),
+        };
+        free()?;
         let login = login_of(access, None).await?;
-        let made = self
+        self.with_code(server, &mut app, by.is_some()).await?;
+        // An app of this name with no path here is the owner's: an agent does
+        // not get to it by asking for the same name.
+        if by.is_some() {
+            let path = format!("/v1/apps/{name}");
+            match self.monitor.get_json(server, &path).await {
+                Ok((404, _)) => {}
+                Ok(_) => return Err(taken(&name, server)),
+                Err(e) => return Err((StatusCode::BAD_GATEWAY, "unread", e)),
+            }
+        }
+        // Kept before it is asked for: one whose answer is lost still counts,
+        // and nobody else took the path meanwhile.
+        let way = Way {
+            server: server.to_string(),
+            login,
+            by: by.map(String::from),
+            born: None,
+        };
+        let mut other = None;
+        self.keep_apps(|kept| match kept.apps.get(&name) {
+            Some(there) => other = Some(there.server.clone()),
+            None => {
+                kept.apps.insert(name.clone(), way.clone());
+            }
+        })?;
+        if let Some(there) = other {
+            return Err(taken(&name, &there));
+        }
+        let post = reqwest::Method::POST;
+        let made = match self
             .monitor
-            .call_json(server, reqwest::Method::POST, "/v1/apps", Some(app.clone()))
+            .call_json(server, post, "/v1/apps", Some(app))
             .await
-            .map_err(|e| (StatusCode::BAD_GATEWAY, "unread", e))?;
-        if (200..300).contains(&made.0) {
-            let server = server.to_string();
+        {
+            Ok(made) => made,
+            // It may be there: only a look says. If not, the path stays, to
+            // be freed by who removes it.
+            Err(e) => match self
+                .monitor
+                .get_json(server, &format!("/v1/apps/{name}"))
+                .await
+            {
+                Ok((200, app)) => (202, app),
+                _ => return Err((StatusCode::BAD_GATEWAY, "unread", e)),
+            },
+        };
+        if !(200..300).contains(&made.0) {
+            self.forget_way(&name, server)?;
+        } else if let (Some(_), Some(born)) = (by, made.1["created_at"].as_i64()) {
             self.keep_apps(|kept| {
-                kept.apps.insert(name, Way { server, login });
+                kept.apps.entry(name.clone()).or_insert(way).born = Some(born);
             })?;
         }
         Ok(made)
+    }
+
+    /// The path of an app that is gone from its server.
+    pub(super) fn forget_way(&self, name: &str, server: &str) -> Result<(), Refusal> {
+        match self.apps.way(name) {
+            Some(way) if way.server == server => self.keep_apps(|kept| {
+                kept.apps.remove(name);
+            }),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -669,12 +756,13 @@ async fn list(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
     }))
     .await;
     let mut kept = web.apps.kept.lock().expect("apps").clone();
-    let there = |server: &str, app: &str| {
+    let app_at = |server: &str, app: &str| {
         let body = read.iter().find(|(name, ..)| name == server);
         body.and_then(|(_, _, body)| body.as_ref())
             .and_then(|body| body["apps"].as_array())
-            .is_some_and(|apps| apps.iter().any(|a| a["name"] == app))
+            .and_then(|apps| apps.iter().find(|a| a["name"] == app))
     };
+    let there = |server: &str, app: &str| app_at(server, app).is_some();
     // A server that got another name here takes its paths with it.
     let names = web.monitor.server_names();
     let mut moved = Vec::new();
@@ -685,14 +773,19 @@ async fn list(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
         let mut now = read.iter().filter(|(server, ..)| there(server, app));
         if let (Some((server, ..)), None) = (now.next(), now.next()) {
             way.server = server.clone();
-            moved.push((app.clone(), server.clone()));
+            // An agent's goes on being its own only if it is the same app.
+            let born = app_at(server, app).and_then(|app| app["created_at"].as_i64());
+            if born.is_none() || way.born != born {
+                way.by = None;
+            }
+            moved.push((app.clone(), way.clone()));
         }
     }
     if !moved.is_empty() {
         let _ = web.keep_apps(|kept| {
-            for (app, server) in moved {
-                if let Some(way) = kept.apps.get_mut(&app) {
-                    way.server = server;
+            for (app, way) in moved {
+                if kept.apps.contains_key(&app) {
+                    kept.apps.insert(app, way);
                 }
             }
         });
@@ -704,6 +797,9 @@ async fn list(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
             let name = app["name"].as_str().unwrap_or_default();
             let way = kept.apps.get(name).filter(|way| way.server == *server);
             app["published"] = json!(way.is_some());
+            app["by"] = json!(way
+                .and_then(|w| w.by.as_deref())
+                .map(|id| web.agent_label(id)));
             app["user"] = json!(way.and_then(|w| w.login.as_ref()).map(|l| l.user.clone()));
             app["server"] = json!(server);
             if let Some(code) = app["note"]["code"].as_str() {
@@ -730,11 +826,14 @@ async fn list(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
         .map(|(name, has, body)| {
             let body = body.clone().unwrap_or(Value::Null);
             json!({"name": name, "updated": has, "on": body["on"], "most_on": body["most_on"],
-                "cpus": body["cpus"], "defaults": body["defaults"]})
+                "cpus": body["cpus"], "defaults": body["defaults"], "takes_code": body["takes_code"]})
         })
         .collect();
-    Json(json!({"ok": true, "host": kept.host, "apps": apps, "lost": lost, "servers": servers}))
-        .into_response()
+    Json(
+        json!({"ok": true, "host": kept.host, "apps": apps, "lost": lost, "servers": servers,
+        "accounts": web.code.shown()}),
+    )
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -789,7 +888,10 @@ async fn create(
     headers: HeaderMap,
     Json(form): Json<CreateForm>,
 ) -> Response {
-    match web.create_app(&form.server, &form.app, &form.access).await {
+    match web
+        .create_app(&form.server, form.app, &form.access, None)
+        .await
+    {
         Ok(made) => told(&headers, Ok(made)),
         Err(refusal) => no(refusal),
     }
@@ -820,7 +922,16 @@ async fn set_access(State(web): State<Arc<Web>>, Json(form): Json<SetAccessForm>
     let login = login_of(&access, now.as_ref().and_then(|way| way.login.as_ref())).await;
     let kept = login.and_then(|login| {
         web.keep_apps(|kept| {
-            kept.apps.insert(name, Way { server, login });
+            // Whose it is stays as it is now, not as it was before the wait.
+            let now = kept.apps.get(&name);
+            let (by, born) = now.map_or((None, None), |way| (way.by.clone(), way.born));
+            let way = Way {
+                server,
+                login,
+                by,
+                born,
+            };
+            kept.apps.insert(name, way);
         })
     });
     match kept {
@@ -845,11 +956,15 @@ async fn change(
     if !crate::apps::name_ok(&form.name) {
         return refused(StatusCode::NOT_FOUND, "no such app");
     }
+    let mut change = form.change;
+    if let Err(refusal) = web.with_code(&form.server, &mut change, false).await {
+        return no(refusal);
+    }
     let path = format!("/v1/apps/{}", form.name);
     let method = reqwest::Method::PATCH;
     let answer = web
         .monitor
-        .call_json(&form.server, method, &path, Some(form.change));
+        .call_json(&form.server, method, &path, Some(change));
     told(&headers, answer.await)
 }
 
@@ -895,11 +1010,8 @@ async fn act(
     };
     let ends = matches!(act, Act::Remove | Act::Forget);
     let done = matches!(answer, Ok((status, _)) if (200..300).contains(&status) || status == 404);
-    if ends && done && web.apps.way(&name).is_some_and(|way| way.server == server) {
-        let kept = web.keep_apps(|kept| {
-            kept.apps.remove(&name);
-        });
-        if let Err(refusal) = kept {
+    if ends && done {
+        if let Err(refusal) = web.forget_way(&name, &server) {
             return no(refusal);
         }
     }

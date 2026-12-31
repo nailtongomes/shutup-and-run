@@ -557,6 +557,7 @@ pub(super) async fn permissions(
                 ("hold", form.acts.hold),
                 ("clean", form.acts.clean),
                 ("beats", form.acts.beats),
+                ("apps", form.acts.apps),
             ]
             .iter()
             .filter(|(_, on)| *on)
@@ -816,6 +817,7 @@ fn tools(rights: &Rights) -> Vec<Value> {
     }
     out.extend(super::actions::tools(rights));
     out.extend(super::run_tools::tools(rights));
+    out.extend(super::app_tools::tools(rights));
     out
 }
 
@@ -1030,6 +1032,9 @@ async fn call(
         name if super::run_tools::has(rights, name) => {
             super::run_tools::call(web, agent, name, params, now).await
         }
+        name if super::app_tools::has(rights, name) => {
+            super::app_tools::call(web, &agent.id, name, params, now).await
+        }
         // As unknown as any other to a key without it: so is its list.
         name if super::actions::allowed(rights, name) => {
             web.act(agent, rights, headers, name, params, now).await
@@ -1084,11 +1089,12 @@ async fn call(
             ))
         }
     };
+    let acts = ACTS.contains(&name) || super::app_tools::ACTS.contains(&name);
     let (text, error) = match answer {
         Ok((value, what)) => {
             // A read is written once in a while; what was done, every time.
             let what = format!("mcp:{what}");
-            if ACTS.contains(&name) {
+            if acts {
                 web.note(ip, headers, &format!("agent:{}", agent.id), &what);
             } else {
                 web.note_agent(ip, headers, &agent.id, &what, now);
@@ -1097,7 +1103,7 @@ async fn call(
         }
         Err(why) => {
             // One without an answer may have been done.
-            if ACTS.contains(&name) {
+            if acts {
                 let what = format!("mcp:{name}:not_done_or_unknown");
                 web.note_agent(ip, headers, &agent.id, &what, now);
             }
@@ -1108,6 +1114,13 @@ async fn call(
 }
 
 impl Web {
+    /// How the person called a key; its id when it is gone.
+    pub(super) fn agent_label(&self, id: &str) -> String {
+        let agents = self.mcp.agents.lock().expect("agents");
+        let agent = agents.iter().find(|agent| agent.id == id);
+        agent.map_or_else(|| id.to_string(), |agent| agent.label.clone())
+    }
+
     pub(super) fn agent_state(&self) -> Value {
         let mut state = self.monitor.analysis_state();
         state["observe"] = self.monitor.observation(crate::hints::Lang::En);

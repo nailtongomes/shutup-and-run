@@ -17,7 +17,7 @@ use std::sync::Arc;
 const MOST_ZIPPED: u64 = 4 * 1000 * 1000 * 1000;
 
 impl Launcher {
-    fn storage(&self) -> std::io::Result<crate::robotfiles::Storage> {
+    pub(super) fn storage(&self) -> std::io::Result<crate::robotfiles::Storage> {
         let config = self.settings().robot_files_config.as_ref();
         config
             .map(|config| config.storage.clone())

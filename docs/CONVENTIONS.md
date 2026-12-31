@@ -66,6 +66,7 @@ A request cannot override these. Unknown JSON fields are rejected. The container
 
 - An app (1.5.0) is a program of yours that anyone who has its address may reach: what it answers, and to whom, is the app's work, behind one user and password at most.
 - Apps share one name, so in the browser one can read another's. Only programs you trust go there.
+- An app from GitHub (1.6.0) runs whatever its repository and its libraries hold at that moment. Name only accounts whose code you would run, and give an agent's key the tick `apps` as you would give a person the right to publish.
 - An app reaches the internet and the server's network, as a job does. Nothing copies its data off the machine.
 
 ## What this will not grow into

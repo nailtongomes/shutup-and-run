@@ -6,6 +6,8 @@ No orchestrator yet? `shutup-and-run demo` runs one container on the machine wit
 
 `scripts/` is for the web panel's `POST /api/run`: harmless scripts, `conferir.py`, which checks in production that your Linux and Windows servers run them as they should, and `integrar.py`, a system that sends one and gets the callback. Python with nothing to install, in Portuguese: [step by step](../docs/runbooks/testar-e-integrar.md).
 
+`micro-app/` is [a micro app](micro-app/README.md) to start from: FastAPI and SQLite, published on the web panel from its folder on GitHub.
+
 `windows/clean-leftovers.ps1` is for a Windows server: it ends the browser drivers, and if asked the Pythons, that other scripts left running ([SERVER.md](../docs/SERVER.md#cleanup-scripts-of-your-own)).
 
 ## End to end, in five steps

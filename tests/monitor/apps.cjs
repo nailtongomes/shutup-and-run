@@ -31,12 +31,31 @@ const {PANEL, HOST, CREDENTIAL, IMAGE, SHOTS} = process.env;
   await page.locator('#host-form button').click();
   await page.waitForFunction(h => document.querySelector('#address-now').textContent === h, HOST);
 
+  await page.locator('#accounts summary').click();
+  await page.locator('#account-form [name=name]').fill('Acme');
+  await page.locator('#account-form [name=key]').fill('example-github-key');
+  await page.locator('#account-form button').click();
+  await page.locator('#accounts-list [data-account=acme]').waitFor();
+  assert.match(await page.locator('#accounts-list').textContent(), /com chave/);
+  assert(!(await page.content()).includes('example-github-key'), 'a key is not read back');
+  await shot('apps-accounts');
+
   // A new app, whose image the server does not know yet.
   await page.waitForFunction(() => !document.querySelector('#new').disabled, null, {timeout:40000});
   await page.locator('#new').click();
   const form = page.locator('#app-form');
   await form.locator('[name=name]').fill('pdf');
   assert.equal(await page.locator('#f-link').textContent(), HOST + '/pdf');
+  // Python code from GitHub is what it opens with; an account and its key.
+  assert.equal(await form.locator('[name=image]').isVisible(), false);
+  await form.locator('[name=repo]').fill('not a repository');
+  await form.locator('[name=user]').fill('acme');
+  await form.locator('[name=password]').fill('example-pass-1');
+  await page.locator('#app-ok').click();
+  await page.waitForFunction(() => /acme\/pdf/.test(document.querySelector('#app-flash').textContent));
+  await shot('apps-new-code');
+  await form.locator('[name=from][value=image]').check();
+  assert.equal(await form.locator('[name=repo]').isVisible(), false);
   await form.locator('[name=image]').fill(IMAGE);
   await form.locator('[name=user]').fill('acme');
   await form.locator('[name=password]').fill('example-pass-1');

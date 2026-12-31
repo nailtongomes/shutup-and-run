@@ -1787,6 +1787,36 @@ impl Monitor {
         }
     }
 
+    /// A micro app's code to its server, as it came (`crate::apps`).
+    pub(crate) async fn send_code(
+        &self,
+        name: &str,
+        pack: Vec<u8>,
+    ) -> Result<(u16, Value), String> {
+        let server = self
+            .server(name)
+            .ok_or_else(|| format!("no server named {name:?}"))?;
+        if self.stopped(&server.name).is_some() {
+            return Err("this server is not read until its token is fixed".to_string());
+        }
+        let client = client(&server.url, &server.fingerprint, Arc::new(Mutex::new(None)))?;
+        let sent = client
+            .post(format!("{}/v1/app-code", server.url))
+            .bearer_auth(&server.token)
+            .timeout(CODE_TIMEOUT)
+            .body(pack)
+            .send()
+            .await
+            .map_err(|e| format!("the code was not sent: {}", e.without_url()))?;
+        let status = sent.status().as_u16();
+        Ok((status, sent.json().await.unwrap_or(Value::Null)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn book_url(&self, name: &str) -> String {
+        self.server(name).expect("a server").url
+    }
+
     #[cfg(test)]
     pub(crate) fn set_reading(&self, name: &str, jobs: Value) {
         let mut seen = self.seen.lock().expect("seen");
@@ -3544,6 +3574,9 @@ struct OutputForm {
     name: String,
     file: String,
 }
+
+/// The longest an app's code may take: other apps' changes wait for it.
+const CODE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The longest one file may take through a relay.
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3600);
