@@ -12,7 +12,10 @@
 | --- | --- | --- |
 | Removi um servidor, um relay, um valor ou um modelo | Sim, por 30 dias | [Recuperar](#recuperar) |
 | Troquei um valor ou um token por um errado | Sim, por 30 dias | [Recuperar](#recuperar) |
-| Restaurei o snapshot errado | Sim, por 30 dias | [Recuperar](#recuperar), na cópia de logo antes |
+| Restaurei o snapshot errado | Sim, por 30 dias | [Recuperar](#recuperar), na cópia de logo antes. Os caminhos e logins dos micro apps não voltam por aí: restaure um snapshot que os tenha |
+| Apaguei arquivos de um robô | Sim, por 7 dias (`1.8.0`) | **Arquivos dos robôs**, **Excluídos**, **Restaurar** |
+| Removi um micro app | Sim, por 7 dias (`1.7.0`) | **Micro apps**, **Removidos**, **Restaurar** |
+| Subi uma versão ruim de um micro app | Sim, menos os dados (`1.8.0`) | **Micro apps**, **Voltar à versão anterior** |
 | Parei uma repetição que enviei por este monitor | Sim, por 30 dias | [Criar de novo](#parei-uma-repetição) |
 | Parei uma repetição que o n8n ou outra pessoa enviou | Só por quem enviou | [Pedir de novo](#parei-uma-repetição) |
 | Pausei um servidor | Sim | **Retomar servidor**; com hora marcada, ele volta sozinho. O que o n8n enviou durante a pausa foi recusado: envie de novo |

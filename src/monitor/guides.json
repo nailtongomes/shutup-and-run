@@ -30,7 +30,7 @@
    "en": "docs/MONITOR-WEB.md#micro-apps-150",
    "pt": "docs/runbooks/micro-apps.md"
   },
-  "words": "github repositorio repository python flask sqlite agente agent micro app apps microapp service servico site pagina api fastapi docker image imagem publicar deploy hospedar host prototipo prototype dominio path caminho senha login publish restaurar removido backup",
+  "words": "github repositorio repository python flask sqlite agente agent micro app apps microapp service servico site pagina api fastapi docker image imagem publicar deploy hospedar host prototipo prototype dominio path caminho senha login publish restaurar removido backup voltar versao anterior rollback travado",
   "snippet": "https://github.com/nailtongomes/shutup-and-run/tree/main/examples/micro-app"
  },
  {
@@ -249,7 +249,7 @@
    "en": "docs/SERVER.md#files-a-robot-keeps-110",
    "pt": "docs/runbooks/arquivos-dos-robos.md"
   },
-  "words": "link cliente client download files arquivos folder pasta volume shared comum compartilhada checkpoint planilha spreadsheet keep guardar certificado a1 SHUR_FILES_DIR SHUR_SHARED_DIR"
+  "words": "link cliente client download files arquivos folder pasta volume shared comum compartilhada checkpoint planilha spreadsheet keep guardar certificado a1 zip excluidos restaurar SHUR_FILES_DIR SHUR_SHARED_DIR"
  },
  {
   "id": "failed",
@@ -378,7 +378,7 @@
    "en": "docs/MONITOR-WEB.md#undoing-a-mistake-047",
    "pt": "docs/runbooks/desfazer.md"
   },
-  "words": "undo desfazer recover recuperar removed removi engano mistake"
+  "words": "undo desfazer recover recuperar removed removi engano mistake apaguei arquivo deleted restaurar"
  },
  {
   "id": "backup",

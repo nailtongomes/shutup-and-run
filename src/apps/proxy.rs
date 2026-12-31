@@ -86,6 +86,8 @@ pub(super) async fn answers(address: SocketAddr) -> bool {
         .uri("/")
         .header(header::HOST, address.to_string())
         .header(header::CONNECTION, "close")
+        // Its log may show it: who asks each few minutes has a name there.
+        .header(header::USER_AGENT, "shutup-and-run")
         .body(Body::empty())
         .expect("a fixed request");
     let asked = send(stream, request, Duration::from_secs(10));

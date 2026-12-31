@@ -68,6 +68,8 @@ A request cannot override these. Unknown JSON fields are rejected. The container
 - Apps share one name, so in the browser one can read another's. Only programs you trust go there.
 - An app from GitHub (1.6.0) runs whatever its repository and its libraries hold at that moment. Name only accounts whose code you would run, and give an agent's key the tick `apps` as you would give a person the right to publish.
 - An app reaches the internet and the server's network, as a job does. Nothing copies its data off the machine.
+- An app that hangs is started again by its server (1.8.0), at most 3 times an hour: what it had only in memory is lost.
+- Going back to the version before (1.8.0) does not bring the data back.
 - A removed app (1.7.0) stays on the server for 7 days, its data and its variables included, unless you delete it for good.
 
 ## What this will not grow into
