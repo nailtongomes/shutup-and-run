@@ -46,6 +46,14 @@
       "maxLength": 200,
       "pattern": "^[A-Za-z0-9._:-]+$"
     },
+    "files": {
+      "description": "1.1.0, a push to a server that set robot_files only (409 FILES_OFF elsewhere). true gives the job its robot's own folder, which outlives it: /files in the container, and the server's shared folder at /shared, read-only; on a Windows server the two are plain folders. The script reads the paths from SHUR_FILES_DIR and SHUR_SHARED_DIR, which are set only then. The robot is COMPUTERNAME of env, required here: 1 to 64 letters, digits, spaces and ._-#()@+, not starting or ending with a dot. One job at a time has a robot's folder: another one with files is refused with 429 FILES_IN_USE. 409 FILES_FULL while the robots of the server keep more than robot_files_max.",
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "default": false
+    },
     "env": {
       "description": "Environment of the container. Opaque strings: the runner does not read, interpret or log them. At most 128 variables. A value is at most 16384 bytes and holds no NUL.",
       "type": "object",

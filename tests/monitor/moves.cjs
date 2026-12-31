@@ -78,6 +78,12 @@ async function check(browser, lang, width) {
   }
   assert.match(await dialog.locator('#move-to').textContent(), /residential IP/, 'its labels help to choose');
   assert.equal(await page.locator('#move-run').isVisible(), false, 'nothing runs now');
+  // Cancel closes it, and so does the x (it did not, until 1.1.0).
+  for (const close of ['#move-cancel', '.dialog-x']) {
+    await dialog.locator(close).click();
+    assert.equal(await dialog.isVisible(), false, close);
+    await row.locator('[data-move-repeat]').click();
+  }
   await option('vm-2').check();
   await fits('#move-dialog');
   await shot('move');

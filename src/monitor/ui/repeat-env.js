@@ -72,6 +72,8 @@ export function requestDelta(current, form) {
       out[field] = n;
     } else out[field] = now;
   }
+  // Its robot's folder (1.1.0): a server before it names none.
+  if (typeof current.files === 'boolean' && typeof form.files === 'boolean' && form.files !== current.files) out.files = form.files;
   if (form.command_mode === 'remove') out.command = null;
   else if (form.command_mode === 'set') {
     let command;

@@ -263,6 +263,7 @@ fn request_with(definition: &Definition, secrets: Secrets, settings: &Settings) 
         job_key: None,
         callback_url: None,
         concurrency_key: None,
+        files: false,
     }
 }
 
@@ -1214,6 +1215,7 @@ mod tests {
             job_key: None,
             callback_url: None,
             concurrency_key: None,
+            files: false,
         }
     }
 
@@ -1444,6 +1446,7 @@ mod tests {
             repeat: None,
             label: None,
             run_mark: None,
+            files: None,
         };
         assert!(matches!(
             m.store().insert_running(&outside),
@@ -1563,6 +1566,7 @@ mod tests {
                 repeat: None,
                 label: None,
                 run_mark: None,
+                files: None,
             })
             .unwrap();
         m.mock.seed_running("feed01", T0 + 3600).await;

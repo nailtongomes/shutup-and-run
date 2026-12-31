@@ -30,6 +30,7 @@ mod moves;
 mod push;
 mod relays;
 mod repeat_edit;
+mod robot_files;
 mod rollout;
 mod screens;
 mod snapshot;
@@ -2017,6 +2018,11 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/scripts/fetch", post(script_fetch))
         .route("/api/outputs", post(outputs))
         .route("/api/outputs/file", post(output_file))
+        .route("/api/files", post(robot_files::summary))
+        .route("/api/files/list", post(robot_files::list))
+        .route("/api/files/file", post(robot_files::give))
+        .route("/api/files/put", post(robot_files::put))
+        .route("/api/files/delete", post(robot_files::delete))
         .route("/api/scripts/undo", post(script_undo))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
@@ -3302,7 +3308,9 @@ async fn relay_server(
             let own = body["code"]
                 .as_str()
                 .filter(|code| {
-                    crate::local::CODES.contains(code) || crate::outputs::CODES.contains(code)
+                    crate::local::CODES.contains(code)
+                        || crate::outputs::CODES.contains(code)
+                        || crate::robotfiles::CODES.contains(code)
                 });
             let hint = code.or(own).map(crate::hints::hint);
             let mut answer = Json(json!({
@@ -3538,15 +3546,23 @@ impl Monitor {
     /// for the page and for an agent's link (0.4.6). It is kept nowhere
     /// here; a refusal is the JSON every other call answers.
     pub(crate) async fn output(&self, name: &str, file: &str) -> Response {
+        let mut url = reqwest::Url::parse("http://x/v1/outputs/file").expect("a fixed URL");
+        url.query_pairs_mut().append_pair("name", file);
+        let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+        // Never more than the server may give, whatever it says.
+        self.take(name, &path, Some(crate::outputs::MAX_BYTES))
+            .await
+    }
+
+    /// The same for any path that answers with one file: at most `most`
+    /// bytes, or what the server says the file has.
+    async fn take(&self, name: &str, path: &str, most: Option<u64>) -> Response {
         let Some(server) = self.server(name) else {
             return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
         };
         if let Some(answer) = self.stopped(&server.name) {
             return answer;
         }
-        let mut url = reqwest::Url::parse("http://x/v1/outputs/file").expect("a fixed URL");
-        url.query_pairs_mut().append_pair("name", file);
-        let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
         let seen = Arc::new(Mutex::new(None));
         let asked = match client(&server.url, &server.fingerprint, seen.clone()) {
             Ok(client) => {
@@ -3563,12 +3579,11 @@ impl Monitor {
             Ok(response) if response.status() == StatusCode::OK => response,
             // Refused, or not reached: said as any other call says it.
             _ => {
-                return relay_server(self, server, reqwest::Method::GET, &path, None).await;
+                return relay_server(self, server, reqwest::Method::GET, path, None).await;
             }
         };
         let length = response.content_length();
-        // Never more than the server may give, whatever it says.
-        let left = Some(crate::outputs::MAX_BYTES);
+        let left = most.or(length);
         let body =
             futures_util::stream::unfold((response, left), |(mut response, left)| async move {
                 let left = left?;

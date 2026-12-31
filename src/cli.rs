@@ -1829,6 +1829,22 @@ pub fn memory_checks(memory: &Value) -> Vec<Check> {
     checks
 }
 
+/// The robots' folders (1.1.0): made here when they are not, as a job would.
+fn robot_files_check(settings: &Settings) -> Option<Check> {
+    let storage = settings.robot_files.as_ref()?;
+    let shown = storage.dir.display();
+    Some(match storage.ready() {
+        Ok(()) => check(
+            "robot-files",
+            true,
+            format!("the robots' folders are in {shown}"),
+        ),
+        Err(err) => {
+            soft("robot-files", false, format!("{shown}: {err}")).coded(crate::robotfiles::FOLDER)
+        }
+    })
+}
+
 /// The daily pass over images no job used for 30 days: always on, so this
 /// line only says when it last ran and what it gave back.
 /// The containers that are not jobs and whose log nothing bounds.
@@ -2006,6 +2022,7 @@ async fn service_checks(found: &mut Found, settings: &Settings) {
         crate::resources::read(&crate::resources::disk_path(&settings.history_path)),
     ));
     checks.extend(certificate_check(settings));
+    checks.extend(robot_files_check(settings));
     if settings.server && !settings.scripts {
         checks.push(cgroup_check(std::path::Path::new(
             "/sys/fs/cgroup/cgroup.controllers",

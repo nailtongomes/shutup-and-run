@@ -113,6 +113,7 @@
       <div class="row">
         <button type="button" id="push-repeat"></button>
         <button type="button" id="push-cron"></button>
+        <button type="button" id="push-files" hidden></button>
         <button type="button" id="push-check"></button>
         <button type="button" id="copy-curl"></button>
         <button type="button" id="copy-n8n"></button>
@@ -438,6 +439,7 @@
       <label><span data-t="repeat_req_memory"></span><input id="repeat-req-memory" class="mono" autocomplete="off" spellcheck="false"><span id="repeat-req-memory-is" class="small"></span></label>
       <label><span data-t="repeat_req_shm"></span><input id="repeat-req-shm" class="mono" autocomplete="off" spellcheck="false"><span id="repeat-req-shm-is" class="small"></span></label>
       <label><span data-t="repeat_req_key"></span><input id="repeat-req-concurrency_key" class="mono" autocomplete="off" spellcheck="false"></label>
+      <label class="choice" id="repeat-req-files-row"><input type="checkbox" id="repeat-req-files"> <span data-t="repeat_req_files"></span></label>
     </div>
     <div class="row"><span data-t="repeat_req_command"></span><select id="repeat-req-command-mode"></select><span id="repeat-req-command-now" class="small muted"></span></div>
     <textarea id="repeat-req-command" class="mono" rows="2" spellcheck="false" autocomplete="off" placeholder='["--day", "1"]' disabled></textarea>
@@ -456,6 +458,25 @@
     <button type="button" id="repeat-env-reload" data-t="repeat_env_reload"></button>
     <button type="button" id="repeat-env-close" data-close data-t="close"></button>
   </div>
+</dialog>
+
+<dialog id="files-dialog" class="wide">
+  <h2 id="files-title"></h2>
+  <p id="files-use" class="small"></p>
+  <div id="files-bar"></div>
+  <div id="files-off" hidden>
+    <p class="small" data-t="files_off"></p>
+    <p><code>shutup-and-run config set robot_files true --apply</code></p>
+  </div>
+  <div id="files-folders"></div>
+  <div id="files-open" hidden>
+    <div class="row"><button type="button" id="files-up"></button> <strong id="files-where" class="mono"></strong></div>
+    <p id="files-note" class="small muted"></p>
+    <div id="files-list"></div>
+    <label><span data-t="files_send"></span><input type="file" id="files-send" multiple></label>
+  </div>
+  <p id="files-msg" class="small" role="status"></p>
+  <div class="row"><button type="button" id="files-close" data-close data-t="close"></button></div>
 </dialog>
 
 <dialog id="move-dialog">
@@ -479,7 +500,7 @@
     <div class="row">
       <button type="submit" id="move-go" class="primary" data-t="move"></button>
       <button type="button" id="move-prepare" hidden></button>
-      <button type="button" data-close data-t="cancel"></button>
+      <button type="button" id="move-cancel" data-close data-t="cancel"></button>
     </div>
   </form>
 </dialog>

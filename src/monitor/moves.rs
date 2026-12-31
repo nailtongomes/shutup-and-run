@@ -542,6 +542,11 @@ pub(super) async fn start(
         Err(e) => return no(StatusCode::BAD_GATEWAY, "HERE", e),
     };
     let mut request = whole["request"].clone();
+    // Its folder stays on this server (1.1.0): there it would start with
+    // nothing, and do again what it had done.
+    if request["files"] == true {
+        return no(conflict, "FILES", "");
+    }
     let image = request["image"].as_str().unwrap_or_default().to_string();
     let windows = |health: &Value| health["machine"]["os"] == "windows";
     // The light image is the one a server of either system runs.

@@ -187,6 +187,19 @@ fn problems(
                 low.remove(name);
             }
         }
+        let files = &s["health"]["robot_files"];
+        if let (Some(used), Some(limit)) = (
+            files["used_bytes"].as_u64(),
+            files["limit_bytes"].as_u64().filter(|n| *n > 0),
+        ) {
+            let key = format!("files {name}");
+            // Said near the limit, not at it: past it no robot with files
+            // starts. Over only with some room.
+            let line = if told.contains_key(&key) { 8 } else { 9 };
+            if used / line >= limit / 10 {
+                add(key, "files_full", name, None, crate::robotfiles::FULL, now);
+            }
+        }
         if let Some(since) = s["health"]["draining_since"].as_i64() {
             if s["health"]["draining_until"].is_null() && now - since >= PAUSED_SECS {
                 add(
@@ -312,6 +325,12 @@ fn message(event: &str, t: &Told, now: i64, pt: bool) -> Value {
             format!("{who} precisa de você: disco cheio, parou de aceitar tarefas")
         }
         (_, "disk_full", _) => format!("{who} needs you: its disk is full and it refuses jobs"),
+        (_, "files_full", true) => {
+            format!("{who} precisa de você: os arquivos dos robôs estão perto do limite; no limite, robô com arquivos não inicia")
+        }
+        (_, "files_full", _) => {
+            format!("{who} needs you: the robots' files are near their limit; at it, no robot with files starts")
+        }
         (_, "disk_low", true) => format!("{who} precisa de você: pouco espaço em disco"),
         (_, "disk_low", _) => format!("{who} needs you: it is running out of disk space"),
         (_, "paused", true) => format!("{who} está pausado há {long} e recusa tarefas novas"),

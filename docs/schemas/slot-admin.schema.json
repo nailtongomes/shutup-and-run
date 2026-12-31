@@ -557,6 +557,11 @@
           "minimum": 0,
           "description": "1.0.0: old copies of images, with no tag and no container for 7 days."
         },
+        "robot_files": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "1.1.0: files of the robots nothing touched for robot_files_days."
+        },
         "volumes": {
           "type": "integer",
           "minimum": 0

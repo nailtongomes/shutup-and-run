@@ -185,6 +185,27 @@
       "minLength": 1,
       "description": "A Linux server only (1.0.0): the json-file log of a container that is not a job, and that sets no max-size of its own, gives its space back where it is past this size, looked at every 10 minutes; its last 10 MiB stay, and are copied for 7 days to container-logs, beside the job history. The container is neither restarted nor recreated. At least '50m'; '0' never cuts. Default '500m'."
     },
+    "robot_files": {
+      "type": "boolean",
+      "default": false,
+      "description": "A server only (1.1.0): a job whose request says files gets a folder of its robot's own, that outlives it, and a read-only one shared by all. Set at the machine only. Whoever holds the token can read, change and delete what is in them."
+    },
+    "robot_files_dir": {
+      "type": "string",
+      "minLength": 2,
+      "description": "Where they are: robots/NAME for each robot, and shared. A full path, not a disk's root, with no ':' on Linux, and apart from the server's own folder. Default /srv/shur-storage, and C:\\Users\\Public\\shur-storage on a Windows server."
+    },
+    "robot_files_max": {
+      "type": "string",
+      "minLength": 2,
+      "description": "The most the robots of this server may keep, together: a part of the disk's free room and what they have already ('20%', 1% to 90%, never under 512 MiB), or a size ('100g', at least '512m'). Past it no job with files starts (409 FILES_FULL); one that runs is not stopped. Default '20%'."
+    },
+    "robot_files_days": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3650,
+      "description": "The cleanup deletes a file of a robot that nothing wrote, read or renamed for this many days, while the robot does not run. What is in the folder keep of a robot, and the shared folder, are never cleaned. 0 keeps every file. Default 60."
+    },
     "scripts_dir": {
       "type": "string",
       "minLength": 1,

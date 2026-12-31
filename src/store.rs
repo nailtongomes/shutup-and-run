@@ -122,6 +122,8 @@ pub struct NewJob {
     pub label: Option<String>,
     /// `JobRecord::run_mark`.
     pub run_mark: Option<String>,
+    /// The robot whose folder of files it has (1.1.0, `src/robotfiles.rs`).
+    pub files: Option<String>,
 }
 
 /// The newest job of an image: when, and how it ended if it did.
@@ -613,6 +615,10 @@ impl Store {
                 image TEXT PRIMARY KEY,
                 last_used INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS robot_files (
+                name TEXT PRIMARY KEY,
+                last_used INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS repeats (
                 id TEXT PRIMARY KEY,
                 job_key TEXT UNIQUE,
@@ -669,6 +675,8 @@ impl Store {
             "memory_named INTEGER",
             // 0.4.12: NULL is a job that is no small script of a web panel.
             "run_mark TEXT",
+            // 1.1.0: the robot whose folder of files it has; NULL none.
+            "files TEXT",
         ] {
             match conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {column}"), []) {
                 Ok(_) => {}
@@ -782,8 +790,8 @@ impl Store {
             "jobs"
         };
         let result = conn.execute(
-            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key, repeat, label, memory_reserved, memory_named, run_mark)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11, ?12, ?13, ?14
+            "INSERT INTO jobs (id, image, job_key, started_at, callback_url, managed, memory_limit, concurrency_key, repeat, label, memory_reserved, memory_named, run_mark, files)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
              WHERE COALESCE((SELECT value FROM meta WHERE key = 'mode'), 'jobs') = ?7",
             params![
                 job.id,
@@ -799,12 +807,23 @@ impl Store {
                 job.label,
                 job.memory_reserved,
                 job.memory_named,
-                job.run_mark
+                job.run_mark,
+                job.files
             ],
         );
         match result {
             Ok(0) => Err(StoreError::Mode),
-            Ok(_) => note_image(&conn, &job.image, job.started_at),
+            Ok(_) => {
+                if let Some(robot) = &job.files {
+                    conn.execute(
+                        "INSERT INTO robot_files (name, last_used) VALUES (?1, ?2)
+                         ON CONFLICT(name) DO UPDATE SET last_used = excluded.last_used",
+                        params![robot, job.started_at],
+                    )
+                    .map_err(sql)?;
+                }
+                note_image(&conn, &job.image, job.started_at)
+            }
             Err(err) if is_constraint(&err) && err.to_string().contains("job_key") => {
                 Err(StoreError::Conflict)
             }
@@ -827,6 +846,49 @@ impl Store {
         )
         .map(|sum| sum.max(0) as u64)
         .map_err(sql)
+    }
+
+    /// The robots that run now with their folder of files (1.1.0), and the
+    /// job of each.
+    pub fn files_in_use(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut rows = conn
+            .prepare("SELECT files, id FROM jobs WHERE ended_at IS NULL AND files IS NOT NULL")
+            .map_err(sql)?;
+        let rows = rows
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    /// The robot whose folder this job had, if it had one.
+    pub fn files_of(&self, id: &str) -> Result<Option<String>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.query_row("SELECT files FROM jobs WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map(Option::flatten)
+        .map_err(sql)
+    }
+
+    /// When a job of each robot last started with its folder.
+    pub fn files_used_at(&self) -> Result<std::collections::HashMap<String, i64>, StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        let mut rows = conn
+            .prepare("SELECT name, last_used FROM robot_files")
+            .map_err(sql)?;
+        let rows = rows
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    pub fn forget_files(&self, robot: &str) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("sqlite");
+        conn.execute("DELETE FROM robot_files WHERE name = ?1", [robot])
+            .map(|_| ())
+            .map_err(sql)
     }
 
     /// The jobs that have not ended with this `concurrency_key`.
@@ -2447,6 +2509,7 @@ mod tests {
             repeat: None,
             label: None,
             run_mark: None,
+            files: None,
         }
     }
 

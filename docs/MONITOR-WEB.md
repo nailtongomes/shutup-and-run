@@ -369,12 +369,25 @@ For a server with a residential address, or a better place to test. **Move**, on
 - **Move it for good:** the one here is removed once the other server has it.
 - **It never runs in both.** The other server is asked first and keeps the copy paused: refused there, nothing changes here. Then this one is paused, its run ends (or is cancelled, if you say so), and only then the copy is resumed. The worst that a lost connection does is leave both paused, and the page says so and asks again until it knows.
 - **What goes:** the request whole (image, command, environment, memory, callback), its times and its client. A repeat you had paused stays paused there. One with a wait starts as soon as there is a slot; one with set times, at its next time.
+- **One that keeps files stays** (1.1.0): its [folder](SERVER.md#files-a-robot-keeps-110) is on that server, and elsewhere it would start with nothing.
 - **What stays:** the history, the logs and the files it made. If n8n or another system creates the repeat, change the server there too, or it is made again on the old one. A client's link by name follows it, and shows it once; a link of one server does not.
 - **Linux and Windows do not swap:** an image runs on Linux, a script on Windows. The light image of [small scripts](#small-scripts-on-whichever-server-has-room-0410) goes to either.
 - **Its secrets are not shown.** The monitor carries the request from one server to the other in memory: it is not on the page, in a file nor in the access log. `moves.json`, next to `monitor.json`, keeps only which repeat goes where, so a restart goes on from there.
 - **The page may be closed.** On your PC, the monitor must be running for the move to go on.
 - **Resuming one that is on elsewhere** is warned about, on this page and under **Automations**.
 - The monitor and both servers need `0.4.14`.
+
+### Robots' files (1.1.0)
+
+A server that [keeps files for its robots](SERVER.md#files-a-robot-keeps-110) has **Robots' files** in its card, here and in the monitor on your PC. Where it is off, the button gives the command that turns it on, at that machine.
+
+- **Each folder** with its size, its files and its robot's last run; the shared one comes first. **Open** lists it: download, send (up to 100 MiB a file), delete.
+- **The shared folder is filled here:** a table, a helper script. Every robot with files on that server reads it, so a client's certificate does not go there.
+- **While its robot runs, a folder is only read.** Send and delete wait for the run to end.
+- **A delete asks first and has no undo.** So does sending a file over one with the same name.
+- **A file passes through** and is kept nowhere on the panel. The access log says who took, sent or deleted, on which server and of which robot, and never the file's name.
+- **For you alone:** no agent's key, client's link nor `/api/run` reaches these files.
+- A repeat with files [does not move](#move-a-repeat-to-another-server-0414): the page says why, and what to do by hand.
 
 ### Undoing a mistake (0.4.7)
 
@@ -402,6 +415,7 @@ On `/web`, **Notices outside the panel** takes an address of yours, such as an n
 | `server_down` | A server has not answered for 3 minutes. |
 | `disk_low` | Its free disk is under twice the minimum it keeps, and its own cleanup did not solve it (a server from 1.0.0 has 15 minutes to). |
 | `disk_full` | Its disk is under the minimum: it refuses jobs. Said at once. |
+| `files_full` | 1.1.0. The robots' files take 90% of what the server allows them. At the limit, no robot with files starts. |
 | `repeat_failing` | A repeat failed 3 times in a row. |
 | `paused` | A pause with no end is over a day old. |
 | `cleaned` | 1.0.0, `solved`: its disk was low, its cleanup ran and there is room again. `freed_bytes` says how much. |

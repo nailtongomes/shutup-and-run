@@ -41,7 +41,7 @@ const CHUNK: usize = 64 * 1024;
 
 /// A file's or a folder's name that Windows takes as itself: no separator,
 /// drive, stream, wildcard or device, and nothing hidden (a leading dot).
-fn plain(part: &str) -> bool {
+pub(crate) fn plain(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part).trim_end();
     let device = ["con", "prn", "aux", "nul", "conin$", "conout$"]
         .iter()
@@ -258,6 +258,11 @@ async fn file(State(launcher): State<Arc<Launcher>>, Query(which): Query<Which>)
     }
     // Its name may be a client's: the log has its size.
     tracing::info!(bytes, "a file of the outputs folder was given");
+    stream(file, bytes)
+}
+
+/// `bytes` of an open file, as a download that no browser opens by itself.
+pub(crate) fn stream(file: std::fs::File, bytes: u64) -> Response {
     let (send, receive) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(4);
     tokio::task::spawn_blocking(move || {
         // What it had when it was measured: one that grows meanwhile does

@@ -28,6 +28,8 @@ pub struct LaunchRequest {
     /// The caller's name for whose work this is (a person, an account):
     /// at most `max_jobs_per_key` jobs that have not ended share one.
     pub concurrency_key: Option<String>,
+    /// 1.1.0: give it its robot's folder of files (`src/robotfiles.rs`).
+    pub files: bool,
 }
 
 /// The names of `env`, never its values, like `StartSpec`.
@@ -46,6 +48,7 @@ impl std::fmt::Debug for LaunchRequest {
             .field("job_key", &self.job_key)
             .field("callback_url", &self.callback_url)
             .field("concurrency_key", &self.concurrency_key)
+            .field("files", &self.files)
             .finish()
     }
 }
@@ -159,6 +162,10 @@ pub enum LaunchError {
     /// Nothing was stored.
     #[error("{0}")]
     KeyBusy(KeyBusy),
+    /// A job with `files` that this server cannot give its folder now.
+    /// Nothing was stored.
+    #[error("{0}")]
+    Files(crate::robotfiles::Refusal),
     /// `min_idle_secs` is set and the person at the PC is using it.
     #[error("{0}")]
     UserActive(UserActive),
@@ -352,6 +359,8 @@ pub const SERVER_HISTORY_ROWS: usize = 50_000;
 
 pub struct Launcher {
     worker: worker::Worker,
+    /// What the robots' folders take, as measured last (1.1.0).
+    pub(crate) files: Arc<crate::robotfiles::Book>,
     settings: Settings,
     /// `effective()`.
     effective: std::sync::RwLock<Arc<Settings>>,
@@ -477,6 +486,8 @@ pub struct Cleaned {
     pub volumes: u64,
     /// Job log files older than 7 days.
     pub logs: u64,
+    /// Files of the robots nothing touched for `robot_files_days` (1.1.0).
+    pub robot_files: u64,
     /// Observed increase in free disk space, including concurrent writes.
     pub freed_bytes: u64,
     /// The user's temporary folders, on a Windows server (0.3.14): they go
@@ -524,6 +535,7 @@ impl Launcher {
         let started_at = clock.now_unix() as i64;
         let launcher = Self {
             worker: worker::Worker::load(&store, settings.server, started_at),
+            files: Arc::default(),
             safety_store: machine.unwrap_or_else(|| store.clone()),
             latch: std::sync::Mutex::new(crate::safety::Latch::new()),
             safety_seen: std::sync::Mutex::new(None),
@@ -789,6 +801,11 @@ impl Launcher {
             .await
             .map(Some)
             .map_err(|err| LaunchError::Unavailable(err.to_string()))
+    }
+
+    /// Held, no job is admitted.
+    pub(crate) async fn slots_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.slots.lock().await
     }
 
     /// What the hold was for did not begin: jobs start again now.
@@ -1990,6 +2007,7 @@ impl Launcher {
             job_key,
             callback_url,
             concurrency_key,
+            files,
         } = check_request(req, &self.effective(), source)?;
         // Before the slot lock: a burst does not wait in line for Docker's
         // answer about the image, and nothing is pulled in the middle of it.
@@ -2108,6 +2126,11 @@ impl Launcher {
                 }));
             }
         }
+        // The same: a robot's folder has one job at a time.
+        if let Some(robot) = &files {
+            self.robot_rests(robot)?;
+            self.files_have_room()?;
+        }
         // Inside the slot lock, so two requests cannot both pass on the
         // memory that only one of them will get. The computer's owner comes
         // first: a block, then the owner's say, then this job's own room.
@@ -2174,6 +2197,7 @@ impl Launcher {
             },
             label,
             run_mark,
+            files: files.clone(),
         };
         // The repeat first, so its job is never without it; taken back if
         // the job cannot be written.
@@ -2257,7 +2281,11 @@ impl Launcher {
         tracing::info!(%id, image = %spec.image, timeout_secs = timeout, "job accepted");
         let launcher = self.clone();
         let accepted = std::time::Instant::now();
-        tokio::spawn(async move { launcher.pull_and_start(id, spec, timeout, accepted).await });
+        tokio::spawn(async move {
+            launcher
+                .pull_and_start(id, spec, files, timeout, accepted)
+                .await
+        });
         Ok(LaunchOutcome::Created(saved))
     }
 
@@ -2288,6 +2316,7 @@ impl Launcher {
         self: &Arc<Self>,
         id: String,
         mut spec: StartSpec,
+        files: Option<String>,
         timeout: u64,
         accepted: std::time::Instant,
     ) {
@@ -2355,7 +2384,17 @@ impl Launcher {
                 } else {
                     Ok(())
                 };
+                let foldered = match (&files, &self.settings.robot_files) {
+                    (Some(robot), Some(storage)) => {
+                        storage.stage(robot, self.settings.scripts, &mut spec)
+                    }
+                    _ => Ok(()),
+                };
                 match staged {
+                    _ if foldered.is_err() => {
+                        tracing::warn!(%id, error = ?foldered.err(), "robot files");
+                        Some("the robot's folder of files could not be made on this server")
+                    }
                     Err(err) => {
                         tracing::warn!(%id, error = %err, "certificate passthrough");
                         Some("certificate passthrough is on, but the certificate could not be given to the job")
@@ -2623,6 +2662,9 @@ impl Launcher {
                 self.stops.lock().await.remove(id);
                 self.remove_finished(id).await;
                 self.fire_callback(&job);
+                if let Ok(Some(robot)) = self.store.files_of(id) {
+                    self.measure_files(Some(robot)).await;
+                }
                 self.managed_changed.notify_one();
                 // A job that never started does not wake the poller: a task
                 // whose image cannot be pulled must not be asked for in a loop.
@@ -2971,6 +3013,7 @@ pub fn spawn_maintenance(launcher: Arc<Launcher>) {
 async fn tidy(launcher: Arc<Launcher>) {
     // Not at a start: right after an update there is time to say no.
     let mut cut = std::time::Duration::from_secs(CUT_LOOK_SECS);
+    launcher.watch_files(true).await;
     loop {
         if let Err(err) = launcher.cleanup_if_due().await {
             tracing::warn!(error = %err, "cleanup");
@@ -2980,6 +3023,7 @@ async fn tidy(launcher: Arc<Launcher>) {
             if let Err(err) = launcher.cut_logs().await {
                 tracing::warn!(error = %err, "container logs");
             }
+            launcher.watch_files(false).await;
         }
         let wait = std::time::Duration::from_secs(CLEANUP_LOOK_SECS);
         tokio::time::sleep(wait).await;
@@ -3259,7 +3303,10 @@ fn validate_concurrency_key(key: Option<String>) -> Result<Option<String>, Launc
 /// themselves soon. None for a refusal that waiting does not lift.
 pub fn retry_after_secs(err: &LaunchError) -> Option<u64> {
     match err {
-        LaunchError::NoSlots { .. } | LaunchError::KeyBusy(_) => Some(15),
+        LaunchError::NoSlots { .. }
+        | LaunchError::KeyBusy(_)
+        | LaunchError::Files(crate::robotfiles::Refusal::InUse { .. }) => Some(15),
+        LaunchError::Files(_) => None,
         LaunchError::RepeatsFull { .. } => None,
         LaunchError::Committed(_) => Some(30),
         LaunchError::LowResources(short) if short.resource == "disk" => Some(600),
@@ -3291,6 +3338,11 @@ pub fn refusal_reason(err: &LaunchError) -> &'static str {
         LaunchError::LowResources(_) => "low_memory",
         LaunchError::Committed(_) => "memory_committed",
         LaunchError::KeyBusy(_) => "concurrency_key_busy",
+        LaunchError::Files(refusal) => match refusal {
+            crate::robotfiles::Refusal::Off => "files_off",
+            crate::robotfiles::Refusal::InUse { .. } => "files_in_use",
+            crate::robotfiles::Refusal::Full { .. } => "files_full",
+        },
         LaunchError::UserActive(_) => "user_active",
         LaunchError::NotLending(_) => "not_lending",
         LaunchError::SafetyBlocked(_) => "safety_blocked",
@@ -3318,6 +3370,8 @@ pub struct Checked {
     pub job_key: Option<String>,
     pub callback_url: Option<String>,
     pub concurrency_key: Option<String>,
+    /// The robot whose folder of files it gets.
+    pub files: Option<String>,
 }
 
 /// A memory limit above what the machine commits to all its jobs.
@@ -3347,6 +3401,15 @@ pub fn check_request(
         check_image(&req.image, settings, skip_allowlist)?;
     }
     let timeout = resolve_timeout(req.timeout_secs, settings)?;
+    let files = match req.files {
+        // Asked of this server by the holder of its token, like the light
+        // image: never a task that a poll brought.
+        true if source != JobSource::Push || settings.robot_files.is_none() => {
+            return Err(LaunchError::Files(crate::robotfiles::Refusal::Off))
+        }
+        true => Some(crate::robotfiles::robot_of(&req.env).map_err(LaunchError::BadRequest)?),
+        false => None,
+    };
     let mut env = validate_env(req.env)?;
     let command = validate_command(req.command)?;
     let job_key = validate_job_key(req.job_key)?;
@@ -3381,6 +3444,7 @@ pub fn check_request(
         job_key,
         callback_url,
         concurrency_key,
+        files,
     })
 }
 
@@ -3582,6 +3646,7 @@ mod tests {
             job_key: None,
             callback_url: None,
             concurrency_key: None,
+            files: false,
         }
     }
 

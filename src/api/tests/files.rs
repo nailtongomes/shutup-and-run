@@ -1,0 +1,195 @@
+//! The robots' folders through the API (1.1.0), on a mock of Docker and in
+//! the harness's own temporary folder.
+use super::*;
+
+fn files_harness(slots: usize) -> (Harness, std::path::PathBuf) {
+    let mut settings = settings_extra(slots, "auth_failures = 30");
+    let dir = settings.history_path.with_file_name("storage");
+    settings.server = true;
+    settings.robot_files = Some(crate::robotfiles::Storage {
+        dir: dir.clone(),
+        max: crate::robotfiles::Share::Percent(20),
+        days: 60,
+    });
+    let mock = Arc::new(MockRuntime::new());
+    let clock = Arc::new(FakeClock::new(1_700_000_000));
+    let runtime: Arc<dyn Runtime> = mock.clone();
+    let launcher = Launcher::with_clock(settings, runtime, clock.clone()).unwrap();
+    let app = router(launcher.clone());
+    let h = Harness {
+        app,
+        launcher,
+        mock,
+        clock,
+    };
+    (h, dir)
+}
+
+async fn ask(app: &Router, method: &str, uri: &str, body: &str) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {TOKEN}"));
+    if method == "PUT" {
+        request = request.header("content-length", body.len());
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
+    let sent = stamp(request, [203, 0, 113, 10]);
+    json_of(app.clone().oneshot(sent).await.unwrap()).await
+}
+
+fn robot_job(name: &str, files: bool) -> Value {
+    json!({"image": "alpine", "files": files, "env": {"COMPUTERNAME": name}})
+}
+
+async fn push(app: &Router, body: Value) -> (StatusCode, Value) {
+    let sent = post(&body.to_string(), Some(TOKEN));
+    json_of(app.clone().oneshot(sent).await.unwrap()).await
+}
+
+#[tokio::test]
+async fn a_robots_folder_has_one_job_at_a_time() {
+    let (h, dir) = files_harness(6);
+    let (status, first) = push(&h.app, robot_job("ACME-1", true)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    h.launcher.settled().await;
+    let spec = h.mock.specs().await.pop().unwrap();
+    assert_eq!(spec.binds.len(), 2);
+    assert!(spec.env.contains(&"SHUR_FILES_DIR=/files".to_string()));
+    assert!(dir.join("robots/ACME-1").is_dir());
+
+    let (status, busy) = push(&h.app, robot_job("ACME-1", true)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        (&busy["code"], &busy["reason"], &busy["job"]),
+        (&json!("FILES_IN_USE"), &json!("files_in_use"), &first["id"])
+    );
+    // Only when both use the folder: the owner's rule.
+    let (status, _) = push(&h.app, robot_job("ACME-1", false)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    h.launcher.settled().await;
+    let plain = h.mock.specs().await.remove(1);
+    assert!(plain.binds.is_empty());
+    assert!(!plain.env.iter().any(|pair| pair.starts_with("SHUR_")));
+    let (status, _) = push(&h.app, robot_job("BETA-1", true)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let (status, why) = push(&h.app, json!({"image": "alpine", "files": true})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(why["error"].as_str().unwrap().contains("COMPUTERNAME"));
+
+    h.launcher.on_exit(first["id"].as_str().unwrap(), 0).await;
+    let (status, _) = push(&h.app, robot_job("ACME-1", true)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn a_repeat_whose_robot_runs_by_another_way_holds_no_slot() {
+    let (h, _) = files_harness(4);
+    let mut repeat = robot_job("ACME-1", true);
+    repeat["repeat"] = json!({"after_secs": 60});
+    let (status, made) = push(&h.app, repeat).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{made}");
+    h.launcher.settled().await;
+    let row = h.launcher.store().repeats().unwrap().remove(0);
+    h.launcher.on_exit(&row.last_job.unwrap(), 0).await;
+    crate::repeat::pass(&h.launcher).await;
+    let (status, other) = push(&h.app, robot_job("ACME-1", true)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{other}");
+    h.launcher.settled().await;
+    h.clock.set(crate::clock::Clock::now_unix(&*h.clock) + 100);
+    crate::repeat::pass(&h.launcher).await;
+    let (_, list) = ask(&h.app, "GET", "/v1/repeats", "").await;
+    let row = &list["repeats"][0];
+    assert_eq!(row["files"], true);
+    assert_eq!(row["state"], "interval", "not `waiting`, which has a slot");
+    assert!(row["note"].as_str().unwrap().contains("ACME-1 is running"));
+    h.launcher.on_exit(other["id"].as_str().unwrap(), 0).await;
+    h.clock.set(crate::clock::Clock::now_unix(&*h.clock) + 31);
+    crate::repeat::pass(&h.launcher).await;
+    h.launcher.settled().await;
+    let row = h.launcher.store().repeats().unwrap().remove(0);
+    assert_eq!(row.runs, 2, "{:?}", row.note);
+}
+
+#[tokio::test]
+async fn the_owner_lists_sends_takes_and_deletes_files() {
+    let (h, dir) = files_harness(4);
+    let app = &h.app;
+    let at = "/v1/files/file?robot=ACME-1&path=entrada/lista%20de%20notas.csv";
+    assert_eq!(ask(app, "PUT", at, "a;b").await.0, StatusCode::OK);
+    assert_eq!(
+        ask(app, "GET", at, "").await,
+        (StatusCode::OK, json!("a;b"))
+    );
+    let shared = "/v1/files/file?shared=true&path=helper.py";
+    assert_eq!(ask(app, "PUT", shared, "print(1)").await.0, StatusCode::OK);
+    h.launcher.watch_files(true).await;
+    let (_, seen) = ask(app, "GET", "/v1/files", "").await;
+    assert_eq!(seen["robots"][0]["name"], "ACME-1");
+    assert_eq!(seen["robots"][0]["files"], 1);
+    assert_eq!(seen["shared"]["files"], 1);
+    let (_, listed) = ask(app, "GET", "/v1/files/list?robot=ACME-1&path=entrada", "").await;
+    assert_eq!(listed["entries"][0]["name"], "lista de notas.csv");
+    let (_, health) = ask(app, "GET", "/health", "").await;
+    assert_eq!(health["robot_files"]["robots"], 1);
+
+    for bad in [
+        "/v1/files/file?robot=ACME-1&path=../../jobs.sqlite",
+        "/v1/files/file?robot=..&path=jobs.sqlite",
+        "/v1/files/file?robot=ACME-1&path=/etc/passwd",
+        "/v1/files/file?path=x",
+    ] {
+        assert!(ask(app, "GET", bad, "").await.0.is_client_error(), "{bad}");
+        assert!(ask(app, "PUT", bad, "x").await.0.is_client_error(), "{bad}");
+    }
+    let (status, _) = ask(app, "DELETE", "/v1/files?shared=true", "").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the shared one stays");
+
+    // While it runs, its files are its own; the shared ones are not.
+    let (_, job) = push(app, robot_job("ACME-1", true)).await;
+    h.launcher.settled().await;
+    for (method, uri) in [("PUT", at), ("DELETE", "/v1/files?robot=ACME-1")] {
+        let (status, why) = ask(app, method, uri, "x").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(why["code"], "FILES_IN_USE");
+    }
+    assert_eq!(ask(app, "PUT", shared, "print(2)").await.0, StatusCode::OK);
+    assert_eq!(ask(app, "GET", at, "").await.0, StatusCode::OK);
+    h.launcher.on_exit(job["id"].as_str().unwrap(), 0).await;
+
+    let one = "/v1/files?robot=ACME-1&path=entrada";
+    assert_eq!(ask(app, "DELETE", one, "").await.0, StatusCode::OK);
+    assert_eq!(ask(app, "GET", at, "").await.0, StatusCode::NOT_FOUND);
+    let whole = "/v1/files?robot=ACME-1";
+    assert_eq!(ask(app, "DELETE", whole, "").await.0, StatusCode::OK);
+    let (_, seen) = ask(app, "GET", "/v1/files", "").await;
+    assert_eq!(seen["robots"], json!([]));
+    assert!(!dir.join("robots/ACME-1").exists());
+    assert_eq!(ask(app, "DELETE", whole, "").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn robots_past_their_limit_start_nothing_with_files() {
+    let (h, dir) = files_harness(4);
+    let mut settings = h.launcher.settings().clone();
+    settings.robot_files.as_mut().unwrap().max = crate::robotfiles::Share::Bytes(1);
+    let runtime: Arc<dyn Runtime> = h.mock.clone();
+    let launcher = Launcher::with_clock(settings, runtime, h.clock.clone()).unwrap();
+    std::fs::create_dir_all(dir.join("robots/BETA-1")).unwrap();
+    std::fs::write(dir.join("robots/BETA-1/big"), "x".repeat(9000)).unwrap();
+    launcher.watch_files(true).await;
+    let app = router(launcher.clone());
+    let (status, why) = push(&app, robot_job("ACME-1", true)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(why["code"], "FILES_FULL");
+    let (status, _) = push(&app, robot_job("ACME-1", false)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let off = harness(2);
+    let (status, why) = push(&off.app, robot_job("ACME-1", true)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(why["code"], "FILES_OFF");
+    let (status, _) = ask(&off.app, "GET", "/v1/files", "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

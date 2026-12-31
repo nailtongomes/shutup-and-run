@@ -1963,6 +1963,7 @@ mod tests {
             job_key: None,
             callback_url: None,
             concurrency_key: None,
+            files: false,
         };
         assert!(matches!(
             launcher.launch(request("alpine")).await,

@@ -13,6 +13,7 @@
     "memory": "1g",
     "shm": null,
     "concurrency_key": "client-example",
+    "files": true,
     "command_args": 2,
     "callback": true
   }

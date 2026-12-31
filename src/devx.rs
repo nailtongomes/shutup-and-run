@@ -578,6 +578,7 @@ async fn run_one(bench: &Bench, request: LaunchRequest, checks: &mut Vec<Check>)
                 LaunchError::LowResources(_) => "LOW_MEMORY",
                 LaunchError::Committed(_) => "JOBS_MEMORY_COMMITTED",
                 LaunchError::KeyBusy(_) => "CONCURRENCY_KEY_BUSY",
+                LaunchError::Files(refusal) => refusal.code(),
                 LaunchError::ImageNotPresent(_) => "IMAGE_NOT_PRESENT",
                 LaunchError::UserActive(_) => "USER_ACTIVE",
                 LaunchError::NotLending(hold) => hold.code.as_str(),
@@ -723,6 +724,7 @@ fn request(image: &str, timeout: u64) -> LaunchRequest {
         job_key: None,
         callback_url: None,
         concurrency_key: None,
+        files: false,
     }
 }
 

@@ -590,6 +590,7 @@ A disk fills slowly and stops everything at once. A server takes care of what us
 | Its stopped containers, its job logs | ended; older than 7 days | removed |
 | The log of a container that is not a job (Linux) | past 500 MiB, looked at every 10 minutes | all but its last 10 MiB is given back to the disk |
 | Old files of the Windows user | 3 days; pip and npm, 30 | [deleted](#temporary-files-0314) |
+| Files the robots keep (1.1.0, when on) | nothing touched them for 60 days | [deleted](#files-a-robot-keeps-110), but in `keep` |
 
 - **Every 12 hours,** at 01:00 and 13:00 of the server's clock. One missed while the server was off runs when it is back. An update does not start one. Your own `cleanup_hours` is kept, and runs once each time its window opens.
 - **Beside jobs.** An image goes under the same lock that starts a job, one at a time, and never with a container on it, in a repeat (paused ones too) or being prepared.
@@ -613,6 +614,36 @@ The fix that lasts is a limit in the container's Compose file. `shutup-and-run d
 `docker compose up -d` then recreates the container, which is why the server does not do it for you. A server whose Docker was installed by `install.sh` from 1.0.0 on has this limit for every container already.
 
 The web panel says what a server solved by itself, and what [needs you](MONITOR-WEB.md#notices-outside-the-panel-048).
+
+## Files a robot keeps (1.1.0)
+
+A job's container starts empty every time. With `robot_files` on, a robot that asks for it finds what it left there last time: a checkpoint, a spreadsheet, a browser's profile.
+
+| Folder | In the container | On a Windows server | Who writes |
+|---|---|---|---|
+| The robot's own | `/files` | a plain folder | the robot |
+| The shared one | `/shared`, read-only | a plain folder | you, on the panel or at the machine |
+
+1. Turn it on at that machine: `sudo shutup-and-run config set robot_files true --apply`. It is off until then, and only a server has it.
+2. In the request, `"files": true`, with the robot's name in `COMPUTERNAME`. Without the name it is refused, and the answer says so. In the monitor: **+ Folder of files** when pushing, or the box when editing a repeat.
+3. In the script, read the path from the environment. The two variables are there only when the job has the folders:
+
+```python
+import os, pathlib
+folder = os.environ.get("SHUR_FILES_DIR")      # its own; None without files
+shared = os.environ.get("SHUR_SHARED_DIR")     # the shared one
+if folder:
+    checkpoint = pathlib.Path(folder) / "checkpoint.json"
+```
+
+- **One job at a time in a robot's folder.** A second push with `files` for the same `COMPUTERNAME`, on the same server, is refused (`429`, `FILES_IN_USE`). A repeat waits its turn and tries again by itself, holding no slot. Without `files`, the same robot may run twice, as always.
+- **A limit for all of them together:** 20% of the disk's free room, never under 512 MiB. For large ones, set a size: `config set robot_files_max 100g --apply`. A run is not stopped by it: past the limit, the next one with `files` does not start (`409`, `FILES_FULL`), and the panel [tells you](MONITOR-WEB.md#notices-outside-the-panel-048) from 90% on.
+- **Cleaned after 60 days:** a file that nothing wrote, read or renamed for 60 days is deleted, while its robot does not run. `robot_files_days` changes it, `0` never. What is in a folder named `keep`, inside the robot's, stays, and so does the shared folder.
+- **Where they are:** `/srv/shur-storage` on Linux, `C:\Users\Public\shur-storage` on Windows, or `robot_files_dir`: `robots/NAME` and `shared`. An update or an uninstall does not touch them, and nothing makes a copy of them.
+- **On the panel,** [Robots' files](MONITOR-WEB.md#robots-files-110): sizes, last run, download, send, delete.
+- **They stay on this server.** A repeat with `files` is not [moved](MONITOR-WEB.md#move-a-repeat-to-another-server-0414).
+- **Linux keeps robots apart, Windows does not.** A container sees its own folder and the shared one. On Windows every script runs as the same user and can open any of them.
+- **The shared folder is for what every robot there may read.** A client's certificate does not belong in it: any robot with `files` on that server could read it.
 
 ## Shared memory (`/dev/shm`)
 
