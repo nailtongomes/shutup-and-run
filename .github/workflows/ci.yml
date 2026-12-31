@@ -879,6 +879,11 @@ jobs:
       - name: the monitor of servers
         timeout-minutes: 5
         run: sudo bash tests/server/monitor.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
+      # Micro apps on a real Docker (1.5.0): apart from each other, back by
+      # themselves, and the version before when a new one does not answer.
+      - name: micro apps on Docker
+        timeout-minutes: 8
+        run: sudo bash scripts/apps.sh "${GITHUB_WORKSPACE}/target/release/shutup-and-run"
 
   accept-browser:
     runs-on: ubuntu-latest
@@ -901,6 +906,8 @@ jobs:
           CHROMIUM="$(command -v google-chrome)"
           export CHROMIUM
           python3 tests/monitor/browser-fixture.py target/release/shutup-and-run
+          # The page Micro apps, down to the container (1.5.0).
+          sudo env "NODE_PATH=$NODE_PATH" "CHROMIUM=$CHROMIUM" "PATH=$PATH" python3 tests/monitor/apps.py target/release/shutup-and-run
 
   accept-screen:
     runs-on: ubuntu-latest

@@ -93,6 +93,45 @@ async fn a_server_down_is_said_once_and_so_is_its_return() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 1.5.0: a micro app that does not answer is said after a while, and its
+/// return; one that a person stopped is not "back".
+#[tokio::test]
+async fn an_app_that_fell_is_said_and_one_stopped_is_not() {
+    let (web, dir) = panel("alerts-apps");
+    let (url, got, _) = receiver().await;
+    *web.alerts.0.lock().unwrap() = Kept {
+        url,
+        pt: true,
+        ..Default::default()
+    };
+    let now = crate::status::now_unix();
+    let look = |state: &str, since: i64, full: bool, at: i64| {
+        let app = json!({"name": "pdf", "state": state, "since": since, "nearly_full": full});
+        healthy(&web, json!({"apps": {"on": 1, "list": [app]}}), json!([]));
+        let web = web.clone();
+        async move { web.look_for_alerts(at).await }
+    };
+    look("silent", now, false, now).await;
+    assert!(events(&got).is_empty(), "it has just started");
+    look("restarting", now - 200, false, now).await;
+    assert_eq!(
+        got.lock().unwrap()[0]["text"],
+        "O micro app pdf (s1) não está respondendo há 3 min"
+    );
+    assert_eq!(events(&got), pair("problem", "app_down"));
+    look("changing", now, false, now + 1).await;
+    assert!(events(&got).is_empty());
+    look("ok", now, false, now + 2).await;
+    assert_eq!(events(&got), pair("resolved", "app_down"));
+    look("ok", now, true, now + 3).await;
+    assert_eq!(events(&got), pair("problem", "app_nearly_full"));
+    look("full", now, true, now + 4).await;
+    assert!(events(&got).contains(&pair("problem", "app_full")[0]));
+    look("off", now, false, now + 5).await;
+    assert!(events(&got).is_empty(), "stopped by a person");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// 1.4.0: a list of images that became another, and not from this panel.
 #[tokio::test]
 async fn a_list_changed_elsewhere_is_said_once() {

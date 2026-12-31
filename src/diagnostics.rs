@@ -660,7 +660,7 @@ fn memory(root: &Path) -> (Value, Vec<Value>) {
 // Containers that are not jobs, and logs
 
 fn foreign(containers: &[Container]) -> (Value, Vec<Value>) {
-    let others: Vec<&Container> = containers.iter().filter(|c| !c.ours).collect();
+    let others: Vec<&Container> = containers.iter().filter(|c| !c.ours && !c.app).collect();
     let running: Vec<&&Container> = others.iter().filter(|c| c.running).collect();
     let mut findings = Vec::new();
     let mut rows = Vec::new();

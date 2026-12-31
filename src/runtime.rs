@@ -37,6 +37,33 @@ impl std::fmt::Debug for StartSpec {
     }
 }
 
+/// What a micro app's container is made of.
+#[derive(Clone)]
+pub struct AppSpec {
+    pub name: String,
+    pub image: String,
+    pub env: Vec<String>,
+    pub command: Option<Vec<String>>,
+    pub nano_cpus: i64,
+    pub memory_bytes: i64,
+    /// Its folder on this machine, at `/data` in the container.
+    pub data: std::path::PathBuf,
+}
+
+/// A micro app's container, as Docker says it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppSeen {
+    pub running: bool,
+    /// Docker waits to start it again.
+    pub restarting: bool,
+    pub exit_code: i64,
+    pub oom: bool,
+    /// How many times Docker started it again by itself.
+    pub restarts: i64,
+    /// Its address on the apps' network, while it runs.
+    pub address: Option<std::net::IpAddr>,
+}
+
 /// What Docker says it applied to a container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
@@ -162,6 +189,33 @@ pub trait Runtime: Send + Sync {
     async fn containers(&self) -> Result<Vec<Container>, RuntimeError> {
         Ok(Vec::new())
     }
+    /// Makes and starts a micro app's container (`src/apps.rs`): it has no
+    /// deadline, Docker starts it again when it ends or the machine does, and
+    /// it is on a network of its own where nothing else answers it. `id` as
+    /// for a job, and the other calls take the same.
+    async fn app_create(&self, _id: &str, _spec: &AppSpec) -> Result<(), RuntimeError> {
+        Err(RuntimeError::new("no containers here"))
+    }
+    /// A micro app's container as it is now. None: none of that name.
+    /// An error too when the name is of a container that is not an app's.
+    async fn app_see(&self, _id: &str) -> Result<Option<AppSeen>, RuntimeError> {
+        Ok(None)
+    }
+    /// Starts one that is stopped.
+    async fn app_start(&self, _id: &str) -> Result<(), RuntimeError> {
+        Err(RuntimeError::new("no containers here"))
+    }
+    async fn app_rename(&self, _id: &str, _to: &str) -> Result<(), RuntimeError> {
+        Err(RuntimeError::new("no containers here"))
+    }
+    /// Holds every process of it, or lets them go on.
+    async fn app_pause(&self, _id: &str, _pause: bool) -> Result<(), RuntimeError> {
+        Err(RuntimeError::new("no containers here"))
+    }
+    /// The one port an image says it listens on. None: it says none, or many.
+    async fn image_port(&self, _image: &str) -> Option<u16> {
+        None
+    }
     /// The end of a container's stdout and stderr, at most `max_bytes`, for
     /// the job's log file. A runtime that streams overrides this.
     async fn output(&self, id: &str, max_bytes: usize) -> Result<Vec<u8>, RuntimeError> {
@@ -178,6 +232,8 @@ pub struct Container {
     pub id: String,
     /// One of this worker's jobs (its label).
     pub ours: bool,
+    /// One of its micro apps.
+    pub app: bool,
     pub running: bool,
     pub image: String,
     /// The name a person knows it by, without Docker's slash.

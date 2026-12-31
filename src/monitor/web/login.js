@@ -12,7 +12,7 @@ if (plain) say(T.plain, "warn");
 /** The page that sent here, when it is one of the panel's own. */
 function back() {
   const to = new URLSearchParams(location.search).get("to") || "/";
-  return /^\/(web|beats|secrets|guides)?(#.*)?$/.test(to) ? to : "/";
+  return /^\/(web|beats|secrets|guides|apps)?(#.*)?$/.test(to) ? to : "/";
 }
 
 $("login").addEventListener("submit", async (e) => {

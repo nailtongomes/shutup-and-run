@@ -1,6 +1,6 @@
 [package]
 name = "shutup-and-run"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 description = "Start allowlisted containers on one machine, up to a fixed number of slots."
 license = "MIT"
@@ -16,7 +16,8 @@ base64 = "0.23"
 des = "0.9"
 bollard = { version = "0.21", default-features = false, features = ["pipe"] }
 futures-util = "0.3"
-hyper = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
@@ -42,7 +43,6 @@ webpki-roots = "1"
 libc = "0.2"
 
 [dev-dependencies]
-http-body-util = "0.1"
 jsonschema = { version = "0.63.2", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 

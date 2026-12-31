@@ -1,0 +1,12 @@
+{
+  "name": "pdf",
+  "image": "ghcr.io/you/worker:1.0",
+  "port": 8000,
+  "env": {
+    "API_URL": "https://example.com"
+  },
+  "memory": "512m",
+  "cpu": 1,
+  "data_max": "1g",
+  "upload_max": "100m"
+}

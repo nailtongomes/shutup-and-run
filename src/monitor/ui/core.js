@@ -60,9 +60,9 @@ export const onUnauthorized = (fn) => { unauthorized = fn; };
  * network error (status 0), an error status, or a body with `ok: false`.
  */
 export async function request(path, { method, body } = {}) {
-  const options = { method: method ?? (body === undefined ? "GET" : "POST"), cache: "no-store" };
+  const options = { method: method ?? (body === undefined ? "GET" : "POST"), cache: "no-store", headers: { "accept-language": LANG } };
   if (body !== undefined) {
-    options.headers = { "content-type": "application/json" };
+    options.headers["content-type"] = "application/json";
     options.body = JSON.stringify(body);
   }
   const result = await requestJson(path, options, C);

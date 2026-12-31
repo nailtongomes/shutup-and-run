@@ -11,7 +11,7 @@ The rules of one area are in its own file. They bind as much as the ones here: r
 | [docs/agents/build.md](docs/agents/build.md) | a build for Windows, Android, musl or ARM; a CI job; a hand test |
 | [docs/agents/worker.md](docs/agents/worker.md) | `src/launcher*`, `src/api.rs`, `src/status.rs`, `src/screen.rs`, `src/jobs.rs`, `src/joblogs.rs`, `src/managed.rs`, `src/certificate.rs` |
 | [docs/agents/client-pc.md](docs/agents/client-pc.md) | `src/safety.rs`, `src/lending.rs`, `src/memory.rs`, `src/resources.rs`, `src/host.rs`, `src/wsl.rs` |
-| [docs/agents/server.md](docs/agents/server.md) | `src/repeat*.rs`, `src/cron.rs`, `src/diagnostics.rs`, `src/upgrade.rs`, `src/capacity.rs`, `src/native.rs`, `src/desktop.rs`, `src/reach.rs`, `src/usage.rs`, `src/quick.rs`, `src/permits.rs`, `images/python/`, `scripts/install.*` |
+| [docs/agents/server.md](docs/agents/server.md) | `src/repeat*.rs`, `src/cron.rs`, `src/diagnostics.rs`, `src/upgrade.rs`, `src/capacity.rs`, `src/native.rs`, `src/desktop.rs`, `src/reach.rs`, `src/usage.rs`, `src/quick.rs`, `src/permits.rs`, `src/apps.rs`, `src/apps/`, `images/python/`, `scripts/install.*` |
 | [docs/agents/internet.md](docs/agents/internet.md) | `src/internet.rs`, `src/relay.rs`, `src/tls.rs`, `src/android.rs`, `examples/relay/` |
 | [docs/agents/monitor.md](docs/agents/monitor.md) | `src/monitor.rs`, `src/monitor/`, `src/observe.rs` |
 | [docs/agents/web-panel.md](docs/agents/web-panel.md) | `src/webpanel.rs`, `src/webpanel/`, `src/monitor/web/`, `src/beats.rs`, `src/watch.rs`, `src/analysis.rs`, `src/viewonly.rs`, `src/rfb.rs`, `src/guides.rs` |
@@ -48,6 +48,13 @@ SMOKE_URL=https://127.0.0.1:8787 SMOKE_TOKEN=... bash scripts/smoke.sh
 sudo SMOKE_LOCAL=1 bash scripts/smoke.sh
 ```
 
+Micro apps on a real Docker, on a server of their own (with no other micro app on the machine), and the same from the web panel's page (Playwright, `CHROMIUM` for a browser of yours):
+
+```bash
+sudo bash scripts/apps.sh target/debug/shutup-and-run
+sudo -E python3 tests/monitor/apps.py target/debug/shutup-and-run
+```
+
 ## Keep it this shape
 
 - One machine, one bearer token. An allowlist entry is one repository. `repo` allows `repo:tag` and `repo@digest`. It does not allow `repo-evil`, a wildcard, or someone else's image. Do not loosen that match. On a Windows server ([docs/agents/server.md](docs/agents/server.md)) an entry is a script's address, or a folder of them ending in `/`, matched on the address in its plain form (`native::parse`: no `..`, `%`, query or login), never by a looser rule (what a person puts in the machine's own folder with `POST /v1/scripts/fetch` may come from any address, 0.4.1: [docs/agents/server.md](docs/agents/server.md)); `local:NAME` (0.3.16) is a script of the one folder named at that machine (`local_scripts`, `src/local.rs`), never a path. There are two ways around the list: `poll_any_image`, which applies to a polled task only, never to a push, and needs `poll_url`; and `quick_scripts` (0.4.10), the project's own light image, by push, on a server only ([docs/agents/server.md](docs/agents/server.md)). Do not widen either.
@@ -61,7 +68,7 @@ sudo SMOKE_LOCAL=1 bash scripts/smoke.sh
 - `config.json` is written only through `config::save_json`, which validates first. Nothing invalid reaches the disk, and a file damaged some other way must not stop the service (`Settings::load_json` falls back). A new key goes in `config::KEYS`, in `docs/schemas/worker-config.schema.json`, and gets a place: the open form, the locked form, or CLI only.
 - The agent CLI (`config`, `status`, `doctor`, `jobs`, `managed`, `pause`, `resume`) never asks a question, takes `--json`, and keeps its exit codes: 0, 1 failed, 2 usage, 3 invalid. A line that is not ok carries one next step, `hint` (also printed as `fix`, its name until 0.2.9; one sentence, never two). Nothing it prints, and nothing in `doctor --report`, may carry a secret, or a value of the poll URL's query (`config::mask_query`): those may be a person's tax id or e-mail.
 - Every error and warning code has a hint in `src/hints.rs`, in English and Portuguese, and a row in `docs/FOR-AGENTS.md`. A new code gets both in the same patch; a test fails otherwise. The hint is the only place a next step is written: a check names its code and, when the sentence needs it, one detail (`.with(...)` fills the `{}`).
-- No queue, no scheduler beyond the three managed policies, no web UI beyond that one local page (and internet sharing's, with its pause and stop, and the monitor's, and the web panel), no access to them from the network but the web panel's, no second database, no cross-machine coordination, and no automatic restart of a container that exits other than a managed `always` one.
+- No queue, no scheduler beyond the three managed policies, no web UI beyond that one local page (and internet sharing's, with its pause and stop, and the monitor's, and the web panel), no access to them from the network but the web panel's, no second database, no cross-machine coordination, and no automatic restart of a container that exits other than a managed `always` one and a micro app (1.5.0, [docs/agents/server.md](docs/agents/server.md)).
 - The README says what the project is for and leads to the rest; it is not the reference. A new feature goes in the page of its area, a command people type often in `docs/COMMANDS.md`, a new use case or a step that changed in `docs/runbooks/`. `README`, `COMMANDS`, `MONITOR`, `CLIENT-PC`, `CONFIGURATION`, `API` and `docs/README` are in English and Portuguese: change both in the same patch. The runbooks are in Portuguese only, and name the buttons as the page does.
 - No secrets, tokens, or credentials in the repo, in examples, or in logs. Do not print `SHUTUP_AND_RUN_TOKEN`.
 - Nobody enters each server for a new feature (1.3.0, the owner's rule). What a server gains works from the update on, with the least limit that is useful and safe, and its limits are changed from the panel, in force at once. A key that only the machine sets is for a path, a token or an address, or for what would open the machine to who holds the token; say in `docs/DECISIONS.md` which one it is.

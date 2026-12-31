@@ -25,6 +25,7 @@ shutup-and-run doctor        # no Linux, com sudo
 | Mudar as vagas | `sudo shutup-and-run config set max_slots 8 --apply` |
 | Deixar os robôs guardarem arquivos entre as execuções | Já vem ligado na `1.3.0`: o limite fica em **Arquivos dos robôs**, no painel. Servidor mais antigo: `sudo shutup-and-run config set robot_files true --apply` |
 | Mudar as imagens permitidas | **Permissões**, no card do servidor (1.4.0), ou `sudo shutup-and-run config set allowlist ghcr.io/voce/robo,ghcr.io/voce/outro --apply` |
+| Pôr um serviço pequeno no ar, em um caminho do seu domínio | **Micro apps**, no painel web (1.5.0): [como](runbooks/micro-apps.md) |
 | Ver a configuração, sem segredos | `sudo shutup-and-run config show` |
 | Ler o token | `sudo shutup-and-run config get token --reveal` |
 | Liberar um IP banido | `sudo shutup-and-run bans` · `sudo shutup-and-run bans lift 203.0.113.5` |

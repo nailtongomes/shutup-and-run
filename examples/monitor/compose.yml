@@ -17,6 +17,9 @@
 # the environment or an .env file beside this one. Never the panel's own
 # name: a job's page would share its origin. Without it, no screen.
 #
+# Micro apps (1.5.0): one more name (apps.example.com) whose proxy goes to
+# MONITOR_PORT too, saved on the panel's page Micro apps.
+#
 # It listens on plain HTTP on this machine's loopback only: TLS is the
 # proxy's. Do not publish the port on a public address.
 #
@@ -25,7 +28,7 @@ services:
   monitor:
     # This release. To update: change the version, `docker compose up -d`. The
     # credential stays the same: do not run web-credential again.
-    image: ghcr.io/nailtongomes/shutup-and-run-monitor:1.4.0
+    image: ghcr.io/nailtongomes/shutup-and-run-monitor:1.5.0
     command:
       - --listen=0.0.0.0:8789
       - --dir=/data
@@ -42,7 +45,8 @@ services:
       - --screen-listen=0.0.0.0:8790
     volumes:
       # monitor.json (the servers' tokens), web-admin.json (the credential's
-      # hash), web-shares.json (the links' hashes), web-analysis.json (the
+      # hash), web-shares.json (the links' hashes), web-apps.json
+      # (the micro apps' paths and passwords' hashes), web-analysis.json (the
       # daily analysis link's key), web-access.jsonl (30 days of visits),
       # monitor.log. Mode 600. Back it up like a secret.
       - monitor-data:/data

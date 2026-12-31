@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 
 mod actions;
 mod alerts;
+mod apps;
 mod desktop;
 mod downloads;
 mod files;
@@ -504,6 +505,8 @@ pub struct Web {
     /// By the SHA-256 of the cookie.
     sessions: Mutex<HashMap<String, Session>>,
     alerts: alerts::Alerts,
+    /// The micro apps' address and logins (1.5.0).
+    apps: apps::Apps,
     /// By address: wrong tries in the window, its start, and the tries
     /// answered `429` in it.
     failures: Mutex<HashMap<IpAddr, (u32, i64, u64)>>,
@@ -594,6 +597,7 @@ impl Web {
             }),
             sessions: Mutex::new(read_sessions(dir, now)),
             alerts: alerts::Alerts::open(dir),
+            apps: apps::Apps::open(dir),
             failures: Mutex::new(HashMap::new()),
             shares: Mutex::new(shares),
             access: Mutex::new(()),
@@ -1814,11 +1818,14 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/web/agents/rotate", post(mcp::rotate))
         .route("/api/web/agents/revoke", post(mcp::revoke))
         .route("/api/web/agents/permissions", post(mcp::permissions))
+        .merge(apps::routes())
         .with_state(web.clone());
     panel
         .fallback_service(admin_monitor)
-        .layer(axum::middleware::from_fn_with_state(web, gate))
+        .layer(axum::middleware::from_fn_with_state(web.clone(), gate))
         .layer(axum::middleware::from_fn(monitor::locked_down))
+        // The micro apps' own name (1.5.0), before all of the panel's.
+        .layer(axum::middleware::from_fn_with_state(web, apps::front))
 }
 
 /// Every request: who it is, whether it may, and the line of the log.
@@ -2048,7 +2055,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
 }
 
 /// The administrator's pages: a stranger is sent to sign in and back.
-const PAGES: [&str; 5] = ["/", "/web", "/secrets", "/beats", "/guides"];
+const PAGES: [&str; 6] = ["/", "/web", "/secrets", "/beats", "/guides", "/apps"];
 
 const JS: &str = "text/javascript; charset=utf-8";
 
@@ -3746,6 +3753,9 @@ async fn screen_pass(
         .strip_prefix(&prefix)
         .unwrap_or("/")
         .to_string();
+    if crate::apps::proxy::climbs(&path) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let close: Option<crate::screen::Until> = websocket.then(|| {
         // A watch link's screen is counted while its WebSocket lives.
         let counted = match &grant.who {

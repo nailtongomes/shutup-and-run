@@ -39,6 +39,8 @@ pub enum Refused {
     Memory,
     /// A repeat asks for more than the new limit: it would never start again.
     Repeat,
+    /// Its micro apps have those slots, and one stays for the jobs.
+    Apps,
     Unavailable,
 }
 
@@ -380,6 +382,7 @@ pub(crate) async fn update(State(launcher): State<Arc<Launcher>>, body: Bytes) -
                 Refused::Ceiling => (StatusCode::BAD_REQUEST, "SLOT_LOCAL_LIMIT"),
                 Refused::Memory => (StatusCode::BAD_REQUEST, "CAPACITY_MEMORY_INVALID"),
                 Refused::Repeat => (StatusCode::BAD_REQUEST, "CAPACITY_BELOW_REPEAT"),
+                Refused::Apps => (StatusCode::BAD_REQUEST, "CAPACITY_BELOW_APPS"),
                 Refused::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "SLOT_STATE_UNAVAILABLE"),
             };
             error(status, code)

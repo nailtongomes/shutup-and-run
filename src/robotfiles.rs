@@ -230,7 +230,7 @@ impl Storage {
     }
     /// What was deleted waits here, out of everyone's sight, for the seconds
     /// or minutes its blocks take to go.
-    fn trash(&self) -> PathBuf {
+    pub(crate) fn trash(&self) -> PathBuf {
         self.dir.join("trash")
     }
 
@@ -435,7 +435,7 @@ impl Book {
 /// it is named through the open folder itself (`/proc/self/fd`), so a robot
 /// that swaps a folder for a link in between leads nowhere. On Windows a
 /// script already reads whatever this service does.
-struct Dir {
+pub(crate) struct Dir {
     #[cfg(unix)]
     file: File,
     #[cfg(not(unix))]
@@ -444,7 +444,7 @@ struct Dir {
 
 #[cfg(unix)]
 impl Dir {
-    fn open(path: &Path) -> std::io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
         let file = File::options()
             .read(true)
@@ -452,17 +452,17 @@ impl Dir {
             .open(path)?;
         Ok(Self { file })
     }
-    fn at(&self) -> PathBuf {
+    pub(crate) fn at(&self) -> PathBuf {
         use std::os::fd::AsRawFd;
         PathBuf::from(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
     }
-    fn mode(&self, mode: u32) -> std::io::Result<()> {
+    pub(crate) fn mode(&self, mode: u32) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         self.file
             .set_permissions(std::fs::Permissions::from_mode(mode))
     }
     /// A plain file of it. One that is a pipe does not hold the open.
-    fn file(&self, name: &str) -> std::io::Result<File> {
+    pub(crate) fn file(&self, name: &str) -> std::io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         let file = File::options()
             .read(true)
@@ -477,7 +477,7 @@ impl Dir {
 
 #[cfg(not(unix))]
 impl Dir {
-    fn open(path: &Path) -> std::io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
         let meta = std::fs::symlink_metadata(path)?;
         match meta.is_dir() && !crate::temp::is_link(&meta) {
             true => Ok(Self {
@@ -486,13 +486,13 @@ impl Dir {
             false => Err(std::io::ErrorKind::NotFound.into()),
         }
     }
-    fn at(&self) -> PathBuf {
+    pub(crate) fn at(&self) -> PathBuf {
         self.path.clone()
     }
-    fn mode(&self, _mode: u32) -> std::io::Result<()> {
+    pub(crate) fn mode(&self, _mode: u32) -> std::io::Result<()> {
         Ok(())
     }
-    fn file(&self, name: &str) -> std::io::Result<File> {
+    pub(crate) fn file(&self, name: &str) -> std::io::Result<File> {
         let path = self.path.join(name);
         let meta = std::fs::symlink_metadata(&path)?;
         match meta.is_file() && !crate::temp::is_link(&meta) {
@@ -503,14 +503,14 @@ impl Dir {
 }
 
 impl Dir {
-    fn sub(&self, name: impl AsRef<Path>) -> std::io::Result<Self> {
+    pub(crate) fn sub(&self, name: impl AsRef<Path>) -> std::io::Result<Self> {
         Self::open(&self.at().join(name))
     }
     fn below(self, parts: &[impl AsRef<Path>]) -> std::io::Result<Self> {
         parts.iter().try_fold(self, |dir, part| dir.sub(part))
     }
     /// The folder `name`, made when it is not there.
-    fn make(&self, name: &str, mode: u32) -> std::io::Result<Self> {
+    pub(crate) fn make(&self, name: &str, mode: u32) -> std::io::Result<Self> {
         match std::fs::create_dir(self.at().join(name)) {
             Ok(()) => {
                 let dir = self.sub(name)?;
@@ -526,14 +526,14 @@ impl Dir {
         Ok(entries.flatten().map(|entry| entry.file_name()).collect())
     }
     /// Those a request can carry.
-    fn texts(&self) -> std::io::Result<Vec<String>> {
+    pub(crate) fn texts(&self) -> std::io::Result<Vec<String>> {
         let names = self.names()?.into_iter();
         Ok(names.filter_map(|name| name.into_string().ok()).collect())
     }
     /// Every entry below it, with the folder it is in, how deep that is and
     /// its name. `see` says whether to go into a folder. Each folder is
     /// opened from the top again: a deep tree holds no open files.
-    fn walk(&self, see: &mut dyn FnMut(&Dir, usize, &OsStr, &Metadata) -> bool) {
+    pub(crate) fn walk(&self, see: &mut dyn FnMut(&Dir, usize, &OsStr, &Metadata) -> bool) {
         let mut left: Vec<Vec<OsString>> = vec![Vec::new()];
         while let Some(way) = left.pop() {
             let Ok(dir) = self.sub(".").and_then(|top| top.below(&way)) else {
@@ -554,7 +554,7 @@ impl Dir {
             }
         }
     }
-    fn size(&self) -> Size {
+    pub(crate) fn size(&self) -> Size {
         let mut size = Size::default();
         self.walk(&mut |_, _, _, meta| {
             if !meta.is_dir() {
@@ -1090,7 +1090,7 @@ async fn delete(
 }
 
 /// `remove_dir_all` follows no link.
-fn discard(path: &Path) {
+pub(crate) fn discard(path: &Path) {
     let folder = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
     let done = match folder {
         true => std::fs::remove_dir_all(path),

@@ -25,6 +25,7 @@ shutup-and-run doctor        # on Linux, with sudo
 | Change the slots | `sudo shutup-and-run config set max_slots 8 --apply` |
 | Let robots keep files between runs | On from `1.3.0`: the limit is in **Robots' files**, on the panel. An older server: `sudo shutup-and-run config set robot_files true --apply` |
 | Change the allowed images | **Permissions**, on the server's card (1.4.0), or `sudo shutup-and-run config set allowlist ghcr.io/you/robot,ghcr.io/you/other --apply` |
+| Put a small service on, at a path of your domain | **Micro apps**, on the web panel (1.5.0): [how](MONITOR-WEB.md#micro-apps-150) |
 | See the config, no secrets | `sudo shutup-and-run config show` |
 | Read the token | `sudo shutup-and-run config get token --reveal` |
 | Let a banned address in | `sudo shutup-and-run bans` · `sudo shutup-and-run bans lift 203.0.113.5` |

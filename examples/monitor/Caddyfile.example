@@ -20,3 +20,10 @@ monitor.example.com {
 screen.example.com {
 	reverse_proxy 127.0.0.1:8790
 }
+
+# Micro apps (1.5.0): one name for all of them, each on a path of it
+# (https://apps.example.com/pdf). The panel's own port; never its name.
+# Save the same name on the panel, in Micro apps.
+apps.example.com {
+	reverse_proxy 127.0.0.1:8789
+}

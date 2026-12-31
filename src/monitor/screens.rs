@@ -220,6 +220,21 @@ impl Monitor {
     }
 }
 
+impl Monitor {
+    /// A connection to the server of that name, for a request written here,
+    /// with its address and its token (a micro app's visitor, 1.5.0). None:
+    /// it is not on the list, not reached, or not read until its token is
+    /// fixed.
+    pub(crate) async fn way_to(&self, name: &str) -> Option<(crate::tls::Stream, String, String)> {
+        let server = self.server(name)?;
+        if self.stopped(&server.name).is_some() {
+            return None;
+        }
+        let (stream, address) = dial(&server).await?;
+        Some((stream, address, server.token))
+    }
+}
+
 /// A connection to a server, over its pinned certificate when it has one,
 /// and the address it went to.
 async fn dial(server: &Server) -> Option<(crate::tls::Stream, String)> {

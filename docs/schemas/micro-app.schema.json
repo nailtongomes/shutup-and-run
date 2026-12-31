@@ -1,0 +1,385 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/nailtongomes/shutup-and-run/main/docs/schemas/micro-app.schema.json",
+  "title": "MicroApps",
+  "description": "1.5.0. What a Linux server answers to GET /v1/apps. $defs/request is the body of POST /v1/apps, $defs/change the one of PATCH /v1/apps/{name}, $defs/app what both answer. A field may be added to an answer: ignore one you do not know.",
+  "type": "object",
+  "required": [
+    "apps",
+    "on",
+    "most_on",
+    "max_slots",
+    "cpus",
+    "defaults"
+  ],
+  "properties": {
+    "apps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/app"
+      }
+    },
+    "on": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many hold a slot."
+    },
+    "most_on": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many may: one slot is always the jobs'."
+    },
+    "max_slots": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "cpus": {
+      "type": "number"
+    },
+    "defaults": {
+      "type": "object",
+      "required": [
+        "memory_bytes",
+        "cpu",
+        "data_max_bytes",
+        "upload_max_bytes"
+      ],
+      "properties": {
+        "memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cpu": {
+          "type": "number"
+        },
+        "data_max_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "upload_max_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "image"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$",
+          "description": "The app's name, and its path on the panel's address for apps."
+        },
+        "image": {
+          "type": "string",
+          "description": "An image already published, on the server's allowlist."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Where it listens. Without it, the one port its image exposes, or 8000."
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Instead of the image's."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "In a change, what to add or replace. Its values are never answered."
+        },
+        "memory": {
+          "type": "string",
+          "description": "Bytes, or a number with k, m or g: 512m.",
+          "examples": [
+            "512m"
+          ]
+        },
+        "cpu": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "data_max": {
+          "type": "string",
+          "description": "Bytes, or a number with k, m or g: 512m.",
+          "examples": [
+            "512m"
+          ]
+        },
+        "upload_max": {
+          "type": "string",
+          "description": "Bytes, or a number with k, m or g: 512m.",
+          "examples": [
+            "512m"
+          ]
+        }
+      }
+    },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string",
+          "description": "An image already published, on the server's allowlist."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Where it listens. Without it, the one port its image exposes, or 8000."
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Instead of the image's."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "In a change, what to add or replace. Its values are never answered."
+        },
+        "memory": {
+          "type": "string",
+          "description": "Bytes, or a number with k, m or g: 512m.",
+          "examples": [
+            "512m"
+          ]
+        },
+        "cpu": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "data_max": {
+          "type": "string",
+          "description": "Bytes, or a number with k, m or g: 512m.",
+          "examples": [
+            "512m"
+          ]
+        },
+        "upload_max": {
+          "type": "string",
+          "description": "Bytes, or a number with k, m or g: 512m.",
+          "examples": [
+            "512m"
+          ]
+        },
+        "env_remove": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Names to take out of its env."
+        }
+      }
+    },
+    "app": {
+      "type": "object",
+      "required": [
+        "name",
+        "image",
+        "port",
+        "command",
+        "env",
+        "memory_bytes",
+        "cpu",
+        "data_max_bytes",
+        "upload_max_bytes",
+        "on",
+        "state",
+        "since",
+        "change",
+        "restarts",
+        "memory_used_bytes",
+        "data_bytes",
+        "created_at",
+        "changed_at",
+        "note"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$",
+          "description": "The app's name, and its path on the panel's address for apps."
+        },
+        "image": {
+          "type": "string"
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "null until its image was here to say it."
+        },
+        "command": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The names only."
+        },
+        "memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cpu": {
+          "type": "number"
+        },
+        "data_max_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "upload_max_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "on": {
+          "type": "boolean",
+          "description": "What was asked for: it holds a slot, and comes back by itself."
+        },
+        "state": {
+          "enum": [
+            "changing",
+            "starting",
+            "ok",
+            "restarting",
+            "down",
+            "silent",
+            "full",
+            "off"
+          ],
+          "description": "silent: on, and not answering on its port. full: stopped at its data limit."
+        },
+        "since": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "change": {
+          "description": "What is being done to it now.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "what",
+                "downloaded_bytes",
+                "download_bytes"
+              ],
+              "properties": {
+                "what": {
+                  "type": "string"
+                },
+                "downloaded_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "download_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                }
+              }
+            }
+          ]
+        },
+        "restarts": {
+          "type": "integer"
+        },
+        "memory_used_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "data_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "changed_at": {
+          "type": "integer"
+        },
+        "note": {
+          "description": "Why its last change did not go as asked, or why it is off.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "code",
+                "at",
+                "detail",
+                "log",
+                "kept"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "pattern": "^APP_"
+                },
+                "at": {
+                  "type": "integer"
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "log": {
+                  "type": "string",
+                  "description": "The end of what the container that failed printed."
+                },
+                "kept": {
+                  "type": "boolean",
+                  "description": "The version before went on."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

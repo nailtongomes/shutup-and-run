@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 /// An entry or a setting this server cannot take.
 pub const INVALID: &str = "PERMISSION_INVALID";
-/// A repeat runs an image that would leave the list.
+/// A repeat or a micro app runs an image that would leave the list.
 pub const IN_USE: &str = "PERMISSION_IN_USE";
 /// Not a server, or it could not be kept.
 pub const NOT_DONE: &str = "PERMISSION_NOT_DONE";
@@ -283,6 +283,25 @@ impl Launcher {
                     .then(|| json!({"id": row.id, "job_key": row.job_key, "image": image}))
             })
             .collect();
+        let runs = |image: &str, settings| crate::launcher::image_runs(image, settings);
+        let apps: Vec<Value> = self
+            .apps
+            .images()
+            .into_iter()
+            .filter(|(_, image)| runs(image, now) && !runs(image, &without))
+            .map(|(name, image)| json!({"name": name, "image": image}))
+            .collect();
+        if !apps.is_empty() {
+            return Err(Failed(
+                StatusCode::CONFLICT,
+                IN_USE,
+                format!(
+                    "{} micro app(s) of this server run what would leave the list",
+                    apps.len()
+                ),
+                json!({"apps": apps, "repeats": lost}),
+            ));
+        }
         if lost.is_empty() {
             return Ok(());
         }
