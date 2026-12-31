@@ -147,11 +147,12 @@ async function check(browser, lang, width) {
   // A new Windows server comes with its desktop.
   assert.equal(await page.locator('#ns-form [name=desktop]').evaluate(el => el.defaultChecked), true);
   assert.deepEqual(errors, []);
+  await page.unrouteAll({behavior:'ignoreErrors'});
   await context.close();
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(process.env.CHROMIUM ? {executablePath:process.env.CHROMIUM} : {});
   try {
     await Promise.all(['en', 'pt'].flatMap(lang => [1440, 390].map(width => check(browser, lang, width))));
     console.log('permits: ok');
