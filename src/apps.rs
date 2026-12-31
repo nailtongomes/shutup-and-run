@@ -1197,7 +1197,9 @@ pub(crate) async fn watch(launcher: Arc<Launcher>) {
     launcher.recover_apps().await;
     let mut turn = 0u32;
     loop {
-        launcher.watch_once(turn % MEASURE_EVERY == 0).await;
+        launcher
+            .watch_once(turn.is_multiple_of(MEASURE_EVERY))
+            .await;
         turn = turn.wrapping_add(1);
         tokio::time::sleep(Duration::from_secs(LOOK_SECS)).await;
     }

@@ -3753,6 +3753,9 @@ async fn screen_pass(
         .strip_prefix(&prefix)
         .unwrap_or("/")
         .to_string();
+    if crate::apps::proxy::climbs(&path) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let close: Option<crate::screen::Until> = websocket.then(|| {
         // A watch link's screen is counted while its WebSocket lives.
         let counted = match &grant.who {

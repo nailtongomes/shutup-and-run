@@ -25,8 +25,44 @@ pub(crate) const FOR: &str = "x-shur-for";
 pub(crate) const HOST: &str = "x-shur-host";
 
 /// On what the app itself said, so that who asks tells it from a refusal of
-/// this server.
+/// this server. On a request of the panel's, the app it is for ([`strays`]).
 pub(crate) const FROM_APP: &str = "x-shur-app";
+
+/// Whether a visitor's path has a segment that climbs (`..`), written as it
+/// is or percent-encoded, any number of times. The path goes after one of
+/// ours, with a server's token: a proxy on the way that resolves `..`
+/// (Cloudflare does) would turn it into another route of the server.
+pub(crate) fn climbs(path: &str) -> bool {
+    let mut now = path.to_string();
+    for _ in 0..8 {
+        let climbing = |part: &str| matches!(part.split(';').next(), Some("." | ".."));
+        if now.split(['/', '\\']).any(climbing) {
+            return true;
+        }
+        let next = percent_encoding::percent_decode_str(&now)
+            .decode_utf8_lossy()
+            .into_owned();
+        if next == now {
+            return false;
+        }
+        now = next;
+    }
+    // Encoded this many times it is nobody's file name.
+    true
+}
+
+/// Whether what the panel sent for an app came to another route: something
+/// on the way changed its path. Refused whatever it asks ([`climbs`]).
+pub(crate) fn strays(headers: &axum::http::HeaderMap, path: &str) -> bool {
+    let Some(name) = headers.get(FROM_APP) else {
+        return false;
+    };
+    let rest = name.to_str().ok().and_then(|name| {
+        let path = path.strip_prefix("/v1/apps/")?;
+        path.strip_prefix(name)?.strip_prefix("/http")
+    });
+    !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
 
 const CONNECT: Duration = Duration::from_secs(3);
 /// A conversion takes its time; Cloudflare gives up before this.
@@ -154,6 +190,7 @@ fn for_app(name: &str, address: SocketAddr, request: &mut Request) -> Result<(),
     let theirs = headers.remove(AUTHORIZATION);
     let from = headers.remove(FOR);
     let host = headers.remove(HOST);
+    headers.remove(FROM_APP);
     for forged in [
         "x-forwarded-for",
         "x-forwarded-host",

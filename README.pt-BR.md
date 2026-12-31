@@ -21,6 +21,7 @@
 | Rodar scripts numa VM Windows, os que já estão nela também, e abrir a tela dela no navegador | [VM Windows](docs/runbooks/vm-windows.md) |
 | Perguntar a uma IA, no celular, se o robô de um cliente rodou, e receber o log | [Agente de operações](docs/runbooks/agente-de-operacoes.md) |
 | Rodar um script curto de Python em qualquer servidor com vaga, do meu sistema ou de um notebook | [Rodar scripts na frota](docs/runbooks/rodar-scripts.md) |
+| Pôr no ar um serviço pequeno ou um protótipo, em um caminho do meu domínio | [Publicar um micro app](docs/runbooks/micro-apps.md) |
 | Repetir ou agendar um robô, ou corrigir um que já repete | [Publicar e repetir um robô](docs/runbooks/robo.md) |
 | Saber por que um robô falhou | [Um robô falhou](docs/runbooks/robo-falhou.md) |
 | Abrir tudo de qualquer lugar e dar um link ao cliente | [Painel web e link do cliente](docs/runbooks/painel-web.md) |

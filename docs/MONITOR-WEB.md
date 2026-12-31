@@ -402,6 +402,21 @@ What a server allows, in **Permissions** on its card, here and in the monitor on
 - **For you alone:** no agent's key, client's link nor `/api/run` reaches it. The access log says what changed, where and by whom.
 - A server before `1.4.0` shows the command instead. Update it and the rest is here.
 
+### Micro apps (1.5.0)
+
+Small services that stay on in your Linux servers' slots, each at a path of one name of yours: `https://apps.example.com/pdf`. **Micro apps**, in the header, creates, changes, stops and removes them ([what an app is](SERVER.md#micro-apps-150); step by step, in Portuguese: [micro-apps.md](runbooks/micro-apps.md)).
+
+**Once, the address.** Give the apps a name that is not the panel's, point it at this same port in your proxy ([Caddyfile.example](../examples/monitor/Caddyfile.example)) and save it on the page. The panel tells the two by the name asked for: no page, cookie or route of the panel is on the apps' name.
+
+- **Who may enter** is set for each: anyone with the address, or one user and password, asked by the browser's own window. A system sends the same as `Authorization: Basic`. Only a slow hash of the password is kept (`web-apps.json`). Ten wrong ones from one address in 15 minutes wait out that time.
+- **An app sees its own paths:** `/pdf/enter` arrives as `/enter`. Redirects and cookies are put back under the path, and a file its page asks at the root is sent there. A program that only works on a name of its own does not fit.
+- **The login is not passed to the app;** where an app is open, its own `Authorization` is.
+- **WebSocket, streaming and uploads** go through as they come, up to the app's upload limit (100 MiB unless changed) and your proxy's.
+- **The apps share one origin in the browser.** A page of one can read what another keeps there. They are for programs of yours; one you do not trust, or that signs documents, needs a name of its own, which this does not give.
+- **The panel is on the way.** While it is down the apps stay on and their address does not answer.
+- **For you alone:** no agent's key and no client's link reaches the page. The access log says who changed what, who signed in to an app and who failed, and never a value.
+- [Notices](#notices-outside-the-panel-048) say when an app is down, or near its data limit.
+
 ### A link for one file (1.2.0)
 
 To send a client one file of a robot's folder. In **Robots' files**, open the folder and press **Link for the client** beside the file: choose how many downloads (3, up to 100) and for how many days (7, up to 30), and copy the link. It is shown once.
@@ -445,6 +460,8 @@ On `/web`, **Notices outside the panel** takes an address of yours, such as an n
 | `cleaned` | 1.0.0, `solved`: its disk was low, its cleanup ran and there is room again. `freed_bytes` says how much. |
 | `log_cut` | 1.0.0, `solved`: the log of a container (`task`) went past the limit and was cut ([why](SERVER.md#what-keeps-the-disk-from-filling-100)). |
 | `allowlist_changed` | 1.4.0, `changed`: the images a server allows changed, and not by this panel. |
+| `app_down` | 1.5.0. A [micro app](#micro-apps-150) (`task`) does not answer, or keeps falling, for 2 minutes. |
+| `app_nearly_full`, `app_full` | 1.5.0. A micro app's data takes 90% of its limit; or it reached it, and the app stopped. |
 | `test` | **Send a test**. |
 
 ```json

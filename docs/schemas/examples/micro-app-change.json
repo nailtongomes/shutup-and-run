@@ -1,0 +1,9 @@
+{
+  "image": "ghcr.io/you/worker:1.1",
+  "env": {
+    "MODE": "fast"
+  },
+  "env_remove": [
+    "API_URL"
+  ]
+}

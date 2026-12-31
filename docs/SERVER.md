@@ -873,6 +873,21 @@ It is kept in the server's own database, on top of the config, whose file is not
 
 It is the holder of the token who may do this, your orchestrator included. When the list changes and not by the panel, the panel says so for a day (`OBSERVE_ALLOWLIST_CHANGED`) and sends [a notice](MONITOR-WEB.md#notices-outside-the-panel-048).
 
+## Micro apps (1.5.0)
+
+A small service that stays on, in a slot of a Linux server: a converter, a page, a prototype's API. The [web panel](MONITOR-WEB.md#micro-apps-150) creates it and gives it an address; nothing is run at the machine. Step by step, in Portuguese: [micro-apps.md](runbooks/micro-apps.md).
+
+- **A slot of the server's.** An app that is on takes one slot and its memory limit from what the jobs have. One slot always stays the jobs': a server with 8 has at most 7 apps on. A stopped app holds none.
+- **It comes back by itself.** Docker starts it again when it falls and when the machine restarts. An update of this service, a pause and the cleanup leave it on.
+- **An image already published,** on the same [allowlist](#what-it-allows-changed-from-the-panel-140) as the jobs'. Nothing is built on the server.
+- **Apart from the rest.** Its own container, with its memory (512 MiB unless changed), CPU (1) and no gain of privileges, on a network where no app reaches another nor a robot. It reaches the internet and the machine's own network, as a job does. No port of the machine is opened: the panel reaches it through the server's API.
+- **`/data` is its folder,** kept across restarts and versions, outside the robots' files and their 60 days. At its limit (512 MiB unless changed) the app stops, and says so. The panel downloads it as a zip, with the app held still while it is read. It is in `apps/NAME` of the storage folder.
+- **What it is given:** `PORT`, `SHUR_DATA_DIR` (`/data`) and `SHUR_APP_PATH` (`/pdf`), and `X-Forwarded-Prefix`, `-Host`, `-Proto` and `-For` on each request. It listens on `0.0.0.0`, on the one port its image exposes, or 8000.
+- **A new version** stops the one before, starts the new one and waits up to 90 seconds for its port to answer. If it does not, the one before is put back, and the reason and the end of the log are kept. The data is one: a version that changed the database changed it for the one before too.
+- **Uninstalling the service** removes the apps' containers and keeps their folders.
+
+The routes are in [the contract](INTEGRATION-CONTRACT.md). A Windows server and a client's PC have none of it.
+
 ## What is not in the binary, and why
 
 - **A poll, faster or not.** Polling is for a machine the orchestrator cannot reach. This one it reaches, and a push is answered in milliseconds. A server refuses `poll_url`; the 30-second minimum stays for the machines that do poll.

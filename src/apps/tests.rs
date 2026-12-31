@@ -85,6 +85,10 @@ async fn settled(h: &Harness, name: &str) -> Value {
     for _ in 0..400 {
         let (_, app) = ask(h, "GET", &format!("/v1/apps/{name}"), Value::Null).await;
         if app["state"] != "changing" {
+            // One that was removed answers why it is not there.
+            if app["code"].is_null() {
+                crate::contract::check_value_schema("micro-app.schema.json#/$defs/app", &app);
+            }
             return app;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -416,4 +420,43 @@ fn an_images_port_is_known_only_when_it_is_one() {
     assert_eq!(only_port(&json!(["80/tcp", "53/udp"])), Some(80));
     assert_eq!(only_port(&json!({"80/tcp": {}, "443/tcp": {}})), None);
     assert_eq!(only_port(&Value::Null), None);
+}
+
+/// A proxy between the panel and a server resolved the path into another
+/// route: the server does none of it, right token or not.
+#[tokio::test]
+async fn what_was_for_an_app_does_not_reach_another_route() {
+    let (h, dir) = harness(3);
+    h.mock.next_app(up()).await;
+    let port = echo().await;
+    made(&h, "pdf", port).await;
+    let sent = |uri: &str| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("authorization", "Bearer test-token-value-ok")
+            .header(proxy::FROM_APP, "pdf")
+            .body(Body::from(r#"{"image":"alpine"}"#))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [203, 0, 113, 10],
+                9,
+            ))));
+        h.app.clone().oneshot(request)
+    };
+    for uri in [
+        "/v1/jobs",
+        "/v1/apps/pdf/stop",
+        "/v1/apps/other/http/",
+        "/v1/apps/pdf/httpx",
+    ] {
+        let status = sent(uri).await.unwrap().status();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    for uri in ["/v1/apps/pdf/http", "/v1/apps/pdf/http/x"] {
+        assert_eq!(sent(uri).await.unwrap().status(), StatusCode::OK, "{uri}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

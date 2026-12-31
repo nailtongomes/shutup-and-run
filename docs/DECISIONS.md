@@ -2471,3 +2471,32 @@ that holds it: they can add an image, or restart a Windows VM. The notice says i
 not stop it. The token must be kept as the machine's password, which it already nearly was. Anyone who wants
 the old limit has no switch for it: until one is asked for, the relay's or firewall's own list of who may
 reach the server is what is left.
+
+## Micro apps in a server's slots (2026-12-31, 1.5.0)
+
+**Context.** The owner writes prototypes, often with an AI agent, and each one asked for a Compose file,
+a block in Caddy and a hostname in the tunnel. They asked for a place where a published image becomes a
+small service at a path of one domain, each apart from the others, in the servers they already have.
+
+**Decision.**
+
+- **An app is not a job and not a managed container.** It has a label and a table of its own, so nothing
+  that counts, times, interrupts or cleans jobs touches it. Docker's `unless-stopped` starts it again; the
+  service only makes one that is gone, and says which one does not answer.
+- **It takes a slot, and one always stays the jobs'.** Its memory limit is set aside whole: it does not end,
+  so its use at one moment says little.
+- **A path of one name, not a name for each.** One DNS record and one block of the proxy, once. The panel
+  is the way to all of them, by the servers' API, so it works through the relay and opens no port.
+- **The apps' name is told apart from the panel's before anything of the panel runs.** No route, cookie or
+  page is on both.
+- **HTTP Basic, one user an app.** The browser has the window, a script has `curl -u`, and there is no
+  account, session or mail to keep.
+- **A new version replaces, and the one before comes back when it does not answer.** Two at once would
+  write to one database, and would need two slots.
+- **Published images only.** Building on the server would take its CPU and disk from the robots.
+
+**What it costs.** The panel is on the way of every app: down, no app answers. A path shares the browser's
+origin, so apps can read each other there, and some programs do not work under a path. Going back a
+version does not bring its data back. An app has a free way out to the internet and to the server's network,
+as a job has. The person who holds a server's token can now leave a program running on it, which an
+allowlisted managed container already let the owner do at the machine only.

@@ -71,6 +71,10 @@ const SCHEMAS: &[(&str, &str)] = &[
         include_str!("../docs/schemas/diagnostics.schema.json"),
     ),
     (
+        "micro-app.schema.json",
+        include_str!("../docs/schemas/micro-app.schema.json"),
+    ),
+    (
         "run-request.schema.json",
         include_str!("../docs/schemas/run-request.schema.json"),
     ),
@@ -2218,4 +2222,61 @@ fn automation_definition_excludes_credentials_and_commands() {
         assert!(!validator.is_valid(&example));
         example.as_object_mut().unwrap().remove(key);
     }
+}
+
+/// 1.5.0: a micro app is made and changed by the documented bodies, and what
+/// the server answers is the documented app. With no field the form lacks.
+#[tokio::test]
+async fn micro_app_examples_are_taken_and_answered_as_documented() {
+    let form = schema("micro-app.schema.json#/$defs/request");
+    let change = schema("micro-app.schema.json#/$defs/change");
+    let app = schema("micro-app.schema.json#/$defs/app");
+    let (name, text) = example!("micro-app-request.json");
+    let body = parse(text, name);
+    assert_valid(&form, &body, name);
+    let elsewhere = machine(4, "", &[]);
+    let post = |app: Router, body: Value| async move {
+        call(
+            &app,
+            "POST",
+            "/v1/apps",
+            Some(TOKEN),
+            body.to_string().into(),
+        )
+        .await
+    };
+    let (status, refused) = post(elsewhere.app.clone(), body.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    assert_eq!(refused["code"], "APPS_NOT_HERE");
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+
+    let storage = std::env::temp_dir().join(format!("sar-contract-apps-{}", std::process::id()));
+    let on = format!(
+        "robot_files_dir = '{}'\nmin_free_disk = \"0\"\nmin_free_memory = \"0\"",
+        storage.display()
+    );
+    let m = machine(4, &on, &[("SHUTUP_AND_RUN_RESOURCE_PROFILE", "server")]);
+    for wrong in ["mounts", "ports", "privileged", "network"] {
+        let mut more = body.clone();
+        more[wrong] = json!(true);
+        assert!(!form.is_valid(&more));
+        let (status, refused) = post(m.app.clone(), more).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {refused}");
+    }
+    let (status, made) = post(m.app.clone(), body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{made}");
+    assert_valid(&app, &made, "202");
+    assert_eq!(made["state"], "changing");
+    let (_, all) = call(&m.app, "GET", "/v1/apps", Some(TOKEN), Vec::new()).await;
+    assert_valid(&schema("micro-app.schema.json"), &all, "the list");
+
+    let (name, text) = example!("micro-app-change.json");
+    assert_valid(&change, &parse(text, name), name);
+    let uri = "/v1/apps/pdf";
+    let (status, busy) = call(&m.app, "PATCH", uri, Some(TOKEN), text.into()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{busy}");
+    assert_eq!(busy["code"], "APP_BUSY");
+    let _ = std::fs::remove_dir_all(storage);
 }

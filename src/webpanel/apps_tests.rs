@@ -273,6 +273,21 @@ async fn an_open_app_answers_under_its_path_and_nothing_else_does() {
         .await;
     assert_ne!(status, StatusCode::OK);
 
+    // Out of the app and into the server's own routes: never sent, however
+    // it is written.
+    for path in [
+        "/pdf/../../../jobs",
+        "/pdf/%2e%2e/%2E%2E/x",
+        "/pdf/a/%252e%252e%2fx",
+        "/pdf/..%5cx",
+        "/pdf/..;a=1/x",
+        "/pdf/./x",
+    ] {
+        let (status, _, _) = p.visit("POST", path, &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+    assert_eq!(p.get("/pdf/a..b/...").await.0, StatusCode::OK);
+
     // More than it takes: said before it is sent.
     let big = Body::from(vec![0u8; (1 << 20) + 1]);
     let (status, _, _) = p

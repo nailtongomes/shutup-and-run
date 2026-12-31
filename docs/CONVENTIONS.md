@@ -62,6 +62,12 @@ A request cannot override these. Unknown JSON fields are rejected. The container
 - The poll token is never read from the TOML file. The poll response is capped at 64 KiB, the same limit as a job POST.
 - Job environment and the bearer tokens are not written to the log. A startup line for pull mode records the poll host, not the URL.
 
+## Micro apps
+
+- An app (1.5.0) is a program of yours that anyone who has its address may reach: what it answers, and to whom, is the app's work, behind one user and password at most.
+- Apps share one name, so in the browser one can read another's. Only programs you trust go there.
+- An app reaches the internet and the server's network, as a job does. Nothing copies its data off the machine.
+
 ## What this will not grow into
 
 No image signature check, no vulnerability scan, no user namespace, no read-only root, no dropped capabilities, no seccomp profile of our own, no per-tenant tokens, and no secret broker. Put those in the image, or in front of this process, if you need them.

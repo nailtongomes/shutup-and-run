@@ -110,6 +110,9 @@ async fn require_auth(
     if let Err(err) = launcher.clear_auth_failures(&ip) {
         tracing::warn!(error = %err, "could not clear authentication failures");
     }
+    if crate::apps::proxy::strays(request.headers(), request.uri().path()) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     next.run(request).await
 }
 

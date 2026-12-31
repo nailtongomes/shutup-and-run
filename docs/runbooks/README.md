@@ -14,6 +14,7 @@ Cada página tem a mesma forma: quando usar, os passos, como conferir e o que fa
 | Encerrar Python e chromedriver presos numa VM Windows | [Limpar processos presos](vm-windows.md#limpar-processos-presos) |
 | Perguntar a um agente de IA se um robô rodou, receber log e print por link e testar scripts | [Agente de operações](agente-de-operacoes.md) |
 | Rodar scripts curtos em qualquer servidor com vaga, de um sistema, um notebook ou uma IA | [Rodar scripts na frota](rodar-scripts.md) |
+| Publicar um serviço pequeno que fica no ar, em um caminho do meu domínio | [Publicar um micro app](micro-apps.md) |
 | Testar em produção se os scripts rodam no Linux e no Windows, ou ligar um sistema meu | [Testar e integrar](testar-e-integrar.md) |
 | Publicar um robô, repetir, agendar ou corrigir | [Publicar e repetir um robô](robo.md) |
 | Guardar arquivos de um robô entre as execuções, ou dar uma planilha a todos | [Arquivos dos robôs](arquivos-dos-robos.md) |

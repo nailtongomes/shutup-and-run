@@ -49,13 +49,15 @@ struct Kept {
     apps: BTreeMap<String, Way>,
 }
 
+type Tries = HashMap<IpAddr, (u32, i64)>;
+
 pub(super) struct Apps {
     kept: Mutex<Kept>,
     /// The SHA-256 of an app's name, its login's hash and what a visitor
     /// sent, for those that were right.
     known: Mutex<std::collections::HashSet<String>>,
     /// By app, then by address: wrong tries in the window, and its start.
-    wrong: Mutex<HashMap<String, HashMap<IpAddr, (u32, i64)>>>,
+    wrong: Mutex<HashMap<String, Tries>>,
     /// Two passwords are checked at a time: it is work for the processor,
     /// and anyone may ask for it.
     checks: tokio::sync::Semaphore,
@@ -184,6 +186,13 @@ impl Web {
                 _ => plain(StatusCode::NOT_FOUND, "Nothing here.", "Não há nada aqui."),
             };
         };
+        if proxy::climbs(path) {
+            return plain(
+                StatusCode::BAD_REQUEST,
+                "Not an address.",
+                "Não é um endereço.",
+            );
+        }
         let name = first.to_string();
         let reads = matches!(*request.method(), Method::GET | Method::HEAD);
         if path.len() == name.len() + 1 && reads {
@@ -301,12 +310,13 @@ impl Web {
             return away();
         };
         let target = format!("/v1/apps/{name}/http{rest}");
-        let (Ok(target), Ok(token), Ok(address), Ok(asked), Ok(from)) = (
+        let (Ok(target), Ok(token), Ok(address), Ok(asked), Ok(from), Ok(app)) = (
             target.parse::<axum::http::Uri>(),
             HeaderValue::from_str(&format!("Bearer {token}")),
             HeaderValue::from_str(&address),
             HeaderValue::from_str(host),
             HeaderValue::from_str(&ip.to_string()),
+            HeaderValue::from_str(name),
         ) else {
             return away();
         };
@@ -325,6 +335,7 @@ impl Web {
         headers.insert(header::HOST, address);
         headers.insert(proxy::HOST, asked);
         headers.insert(proxy::FOR, from);
+        headers.insert(proxy::FROM_APP, app);
         let mut answer = proxy::pass(stream, request).await;
         if answer.headers_mut().remove(proxy::FROM_APP).is_none() {
             // What a server of ours says of itself is not for a visitor.
