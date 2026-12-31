@@ -1803,7 +1803,7 @@ impl Monitor {
         let sent = client
             .post(format!("{}/v1/app-code", server.url))
             .bearer_auth(&server.token)
-            .timeout(OUTPUT_TIMEOUT)
+            .timeout(CODE_TIMEOUT)
             .body(pack)
             .send()
             .await
@@ -3574,6 +3574,9 @@ struct OutputForm {
     name: String,
     file: String,
 }
+
+/// The longest an app's code may take: other apps' changes wait for it.
+const CODE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The longest one file may take through a relay.
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3600);
