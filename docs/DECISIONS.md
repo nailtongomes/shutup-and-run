@@ -2515,12 +2515,17 @@ for a page of Python: a Dockerfile, a registry, a build.
   over has none. The code goes by the way every request goes, so it works through the relay too.
 - **An account is what is trusted, not a repository.** An agent makes a repository for each idea; asking
   the owner to name each one would be the step this takes away.
-- **An agent says no command and no script.** Either would run code that is in no account. What it may do is
-  checked in `src/webpanel/app_tools.rs`, not in the words it is told.
+- **An agent says no command and no script.** Either would run code that is in no account. For the same reason
+  it says a branch or a tag and never a commit or a pull request, which GitHub answers under the name of the
+  repository whoever wrote them, and none of the variables that make Python or pip run something else. The
+  person may say all of these. What it may do is checked in `src/webpanel/app_tools.rs`, not in the words it is
+  told.
+- **A repository that moved is refused,** for the person too: it may have another owner now.
 - **Its tools are of apps, not of the page.** Another key's app, and the owner's, are answered as one that
   does not exist.
 
 **What it costs.** What runs is what the repository and PyPI hold at the time: two publications of one
 commit may differ, unless `requirements.txt` pins its versions. A library with no wheel for Alpine does not
 install. The start of a version takes as long as its libraries take, with the app off meanwhile. The
-person's word that an agent asked before publishing is the agent's; the panel holds only how far it goes.
+person's word that an agent asked before publishing is the agent's; the panel holds only how far it goes. The
+list of variables is of names known today: an image you allow may read another of its own as a command.

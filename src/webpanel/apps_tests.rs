@@ -584,6 +584,15 @@ async fn github(p: &Place) -> Arc<Mutex<Vec<(String, String)>>> {
             {
                 return StatusCode::NOT_FOUND.into_response();
             }
+            if path.starts_with("/repos/acme/open/commits/") && path.contains("moved") {
+                let to = [(header::LOCATION, "/repositories/7/commits/HEAD")];
+                return (StatusCode::MOVED_PERMANENTLY, to).into_response();
+            }
+            // As GitHub does: what is no branch and no tag has only its own name.
+            let odd = path.contains("/heads/") || path.contains("/tags/");
+            if odd && !(path.ends_with("/heads/main") || path.ends_with("/tags/v1")) {
+                return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+            }
             if path.contains("/commits/") {
                 return "a".repeat(40).into_response();
             }
@@ -782,4 +791,153 @@ async fn an_agent_publishes_within_what_the_owner_gave() {
     assert_eq!(p.get("/one/").await.0, StatusCode::NOT_FOUND);
     let log = std::fs::read_to_string(p.dir.join(ACCESS_FILE)).unwrap();
     assert!(log.contains("mcp:publish_app:vm-1:one") && log.contains("mcp:remove_app:vm-1:one"));
+}
+
+/// What a review found: other ways to run what is of no named account.
+#[tokio::test]
+async fn an_agent_has_no_way_around_the_accounts() {
+    let p = place("apps-around").await;
+    let asked = github(&p).await;
+    p._server.mock.app_port(app().await).await;
+    p.admin("/api/web/apps/account", json!({"name": "acme"}))
+        .await;
+    let key = p.agent("Prototypes", json!({"apps": true})).await;
+    let light = crate::quick::image();
+    let bare = light.rsplit_once(':').unwrap().0;
+    let digest = format!("{bare}@sha256:{}", "0".repeat(64));
+    for image in [
+        format!(" {light}"),
+        format!("{light}\u{a0}"),
+        format!("{light}@sha256:{}", "0".repeat(64)),
+        digest,
+        bare.to_uppercase(),
+    ] {
+        let form = json!({"name": "one", "image": image});
+        let no = tool(&p.web, &key, "publish_app", form).await.unwrap_err();
+        assert!(no.contains("space") || no.contains("give a repo"), "{no}");
+    }
+    for name in [
+        "PYTHONWARNINGS",
+        "pip_index_url",
+        "PIP_EXTRA_INDEX_URL",
+        "BROWSER",
+        "LD_PRELOAD",
+        "SHUR_CODE_FOLDER",
+        "SCRIPT_CODE",
+        "https_proxy",
+        "NODE_OPTIONS",
+    ] {
+        let form = json!({"name": "one", "repo": "acme/open", "env": {name: "x"}});
+        let no = tool(&p.web, &key, "publish_app", form).await.unwrap_err();
+        assert!(no.contains("not for an agent to set"), "{name}: {no}");
+    }
+    // A stranger's fork and proposal answer under the name of the account.
+    let sha = "b".repeat(40);
+    for version in [&sha, "refs/pull/7/head", "pull/7/head"] {
+        let form = json!({"name": "one", "repo": format!("acme/open@{version}")});
+        let no = tool(&p.web, &key, "publish_app", form).await.unwrap_err();
+        assert!(no.contains("no such repository or version"), "{no}");
+    }
+    let packs = || {
+        let asked = asked.lock().unwrap();
+        asked.iter().filter(|(p, _)| p.contains("tarball")).count()
+    };
+    assert_eq!(packs(), 0);
+    // The owner says any version of it; one given to someone else, nobody.
+    let form = |name: &str, repo: &str| json!({"server": "vm-1", "access": {"open": true}, "app": {"name": name, "repo": repo}});
+    let moved = form("moved", "acme/open@moved");
+    let (_, said) = p.admin("/api/web/apps", moved).await;
+    assert_eq!(said["own"], "github_moved", "{said}");
+    let heard = asked.lock().unwrap().clone();
+    assert!(heard.iter().all(|(p, _)| !p.starts_with("/repositories")));
+    let of_owner = form("mine", &format!("acme/open@{sha}"));
+    let (_, said) = p.admin("/api/web/apps", of_owner).await;
+    assert_eq!(said["ok"], true, "{said}");
+    p.settled("mine").await;
+
+    // A branch and a tag of its own are what it may say.
+    for (name, version) in [("one", "main"), ("two", "v1")] {
+        let form = json!({"name": name, "repo": format!("acme/open@{version}")});
+        let made = tool(&p.web, &key, "publish_app", form).await;
+        assert!(made.is_ok(), "{made:?}");
+        p.settled(name).await;
+    }
+    tool(&p.web, &key, "stop_app", json!({"name": "two"}))
+        .await
+        .unwrap();
+    p.settled("two").await;
+    let off = tool(&p.web, &key, "update_app", json!({"name": "two"})).await;
+    assert!(off.unwrap()["next"].as_str().unwrap().contains("start_app"));
+    let change = json!({"name": "one", "env": {"PYTHONPATH": "/data"}});
+    assert!(tool(&p.web, &key, "update_app", change).await.is_err());
+}
+
+/// An app counts, and its path is taken, from before it is asked for.
+#[tokio::test]
+async fn an_app_with_no_answer_still_counts() {
+    let p = place("apps-lost").await;
+    github(&p).await;
+    p._server.mock.app_port(app().await).await;
+    p.admin("/api/web/apps/account", json!({"name": "acme"}))
+        .await;
+    let key = p.agent("Prototypes", json!({"apps": true})).await;
+    let left = |mine: &Value| mine["may_make"].as_u64().unwrap();
+    let ask = |name: &str| json!({"name": name, "repo": "acme/open"});
+
+    // Refused by the server, its path is free again.
+    let odd = json!({"name": "one", "image": "example.com/not-allowed:1"});
+    assert!(tool(&p.web, &key, "publish_app", odd).await.is_err());
+    let mine = tool(&p.web, &key, "my_apps", json!({})).await.unwrap();
+    assert_eq!(left(&mine), 3);
+    assert!(tool(&p.web, &key, "publish_app", ask("one")).await.is_ok());
+    p.settled("one").await;
+
+    // Gone from its server by another way, it counts until it is removed.
+    let gone = p.web.monitor.call_json(
+        "vm-1",
+        reqwest::Method::DELETE,
+        "/v1/apps/one",
+        None::<Value>,
+    );
+    assert_eq!(gone.await.unwrap().0, 202);
+    for _ in 0..300 {
+        let seen = p.web.monitor.get_json("vm-1", "/v1/apps/one").await;
+        if matches!(seen, Ok((404, _))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mine = tool(&p.web, &key, "my_apps", json!({})).await.unwrap();
+    assert_eq!(
+        (&mine["apps"][0]["state"], left(&mine)),
+        (&json!("gone"), 2)
+    );
+    let gone = tool(&p.web, &key, "remove_app", json!({"name": "one"})).await;
+    assert_eq!(gone.unwrap()["removed"], true);
+    let mine = tool(&p.web, &key, "my_apps", json!({})).await.unwrap();
+    assert_eq!(left(&mine), 3);
+
+    // Its server is known by another name: its own app goes with it, and
+    // one of the same name that is not its own does not.
+    assert!(tool(&p.web, &key, "publish_app", ask("one")).await.is_ok());
+    assert!(tool(&p.web, &key, "publish_app", ask("two")).await.is_ok());
+    p.settled("one").await;
+    p.settled("two").await;
+    p.web
+        .keep_apps(|kept| {
+            for way in kept.apps.values_mut() {
+                way.server = "before".into();
+            }
+            kept.apps.get_mut("two").unwrap().born = Some(1);
+        })
+        .unwrap();
+    let (_, health) = p.web.monitor.get_json("vm-1", "/health").await.unwrap();
+    p.web.monitor.set_reading("vm-1", json!({"jobs": []}));
+    p.web
+        .monitor
+        .set_upcoming("vm-1", health, json!({"repeats": []}));
+    call(&p.web, Call::get("/api/web/apps").cookie(&p.session)).await;
+    let mine = tool(&p.web, &key, "my_apps", json!({})).await.unwrap();
+    assert_eq!(mine["apps"].as_array().unwrap().len(), 1, "{mine}");
+    assert_eq!(mine["apps"][0]["name"], "one");
 }

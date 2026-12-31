@@ -134,8 +134,10 @@ impl Code {
             .collect()
     }
 
-    /// The commit a version is now, and its code.
-    async fn fetch(&self, repo: &Repo) -> Result<(String, Vec<u8>), Refusal> {
+    /// The commit a version is now, and its code. An agent's `version` is a
+    /// branch or a tag: GitHub also finds, under the name of a repository, a
+    /// commit of anyone's fork and what a stranger proposes to it.
+    async fn fetch(&self, repo: &Repo, by_agent: bool) -> Result<(String, Vec<u8>), Refusal> {
         let key = {
             let accounts = self.accounts.lock().expect("accounts");
             accounts.get(&repo.account.to_ascii_lowercase()).cloned()
@@ -149,6 +151,16 @@ impl Code {
         let client = reqwest::Client::builder()
             .timeout(WAIT)
             .user_agent("shutup-and-run")
+            // The pack is at another name. The same name again is another
+            // repository: this one got another owner, or another name.
+            .redirect(reqwest::redirect::Policy::custom(|to| {
+                let from = to.previous().last();
+                let same = from.is_some_and(|from| from.origin() == to.url().origin());
+                match same || to.previous().len() > 3 {
+                    true => to.stop(),
+                    false => to.follow(),
+                }
+            }))
             .build()
             .map_err(away)?;
         let api = self.api.lock().expect("api").clone();
@@ -164,13 +176,23 @@ impl Code {
                 None => ask,
             }
         };
-        let version = match repo.version.as_str() {
-            "" => "HEAD",
-            version => version,
+        let versions = match repo.version.as_str() {
+            "" => vec!["HEAD".to_string()],
+            version if by_agent => vec![format!("heads/{version}"), format!("tags/{version}")],
+            version => vec![version.to_string()],
         };
         let sha = "application/vnd.github.sha";
-        let answer = get(format!("commits/{version}"), sha).send().await;
-        let answer = refused_by(answer.map_err(away)?, key.is_some())?;
+        let mut answer = None;
+        for version in versions {
+            let one = get(format!("commits/{version}"), sha).send().await;
+            let one = one.map_err(away)?;
+            let there = one.status().is_success();
+            answer = Some(one);
+            if there {
+                break;
+            }
+        }
+        let answer = refused_by(answer.expect("one version at least"), key.is_some())?;
         let commit = answer.text().await.map_err(away)?.trim().to_string();
         if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
             let why = "GitHub answered something that is not a commit";
@@ -200,6 +222,11 @@ fn refused_by(answer: reqwest::Response, with_key: bool) -> Result<reqwest::Resp
     let out = left.is_some_and(|left| left.as_bytes() == b"0");
     match status {
         200 => Ok(answer),
+        300..=399 => Err(no(
+            StatusCode::BAD_REQUEST,
+            "github_moved",
+            "this repository has another name or another owner now: give its address of today",
+        )),
         403 | 429 if out => Err(no(
             StatusCode::BAD_GATEWAY,
             "github_limit",
@@ -231,7 +258,12 @@ fn refused_by(answer: reqwest::Response, with_key: bool) -> Result<reqwest::Resp
 impl Web {
     /// `repo` in what an app asks for becomes `code`, once the code is on
     /// the server. What has no `repo` stays as it is.
-    pub(super) async fn with_code(&self, server: &str, app: &mut Value) -> Result<(), Refusal> {
+    pub(super) async fn with_code(
+        &self,
+        server: &str,
+        app: &mut Value,
+        by_agent: bool,
+    ) -> Result<(), Refusal> {
         let Some(asked) = app.as_object_mut().and_then(|app| app.remove("repo")) else {
             return Ok(());
         };
@@ -242,7 +274,7 @@ impl Web {
         let broke = |e: String| -> Refusal { no(StatusCode::INTERNAL_SERVER_ERROR, "broke", e) };
         let _one = self.code.one.acquire().await;
         let _one = _one.map_err(|e| broke(e.to_string()))?;
-        let (commit, pack) = self.code.fetch(&repo).await?;
+        let (commit, pack) = self.code.fetch(&repo, by_agent).await?;
         let sent = self.monitor.send_code(server, pack).await;
         let (status, answer) = sent.map_err(|e| no(StatusCode::BAD_GATEWAY, "unread", e))?;
         let Some(id) = answer["id"].as_str().filter(|_| status == 200) else {

@@ -5,8 +5,10 @@
 //! `apps` on its key; servers with the label `apps`; code of the accounts
 //! the owner named, or an image already on the server's list, which no tool
 //! changes; the apps it made and no other; at most [`MOST`] of them, of the
-//! usual size. No tool takes a command, nor the light image that runs what
-//! its env says: either would be a way around the accounts. It never reads a value of an env, nor another app's login.
+//! usual size. No tool takes a command, the light image, which runs what its
+//! env says, an env that changes what runs, or a version that is no branch
+//! and no tag: each would be a way around the accounts. It never reads a
+//! value of an env, nor another app's login.
 
 use super::actions::{Rights, Told};
 use super::apps::{AccessForm, Refusal};
@@ -76,7 +78,7 @@ pub(super) fn tools(rights: &Rights) -> Vec<Value> {
         json!({
             "name": "update_app",
             "title": "A new version of an app",
-            "description": "Fetches the newest code of the app's repository, or changes its repository, image or env. Its folder stays. If the new one does not answer, the one before comes back, and app_status says why.",
+            "description": "Fetches the newest code of the app's repository, or changes its repository, image or env. Its folder stays. If the new one does not answer, the one before comes back, and app_status says why. One that is off stays off: start_app after it.",
             "inputSchema": {"type": "object", "properties": {
                 "name": name, "repo": repo, "image": image, "env": env,
                 "env_remove": {"type": "array", "items": {"type": "string"}, "description": "Names to take out of its env."},
@@ -129,8 +131,67 @@ struct Name {
     name: String,
 }
 
+/// What changes the program that runs, or where its libraries come from: with
+/// one of these an env is a command, and code of no account. The start of a
+/// name, or all of it.
+const NOT_IN_ENV: [&str; 14] = [
+    "PYTHON",
+    "PIP_",
+    "UV_",
+    "LD_",
+    "SHUR_",
+    "SCRIPT_",
+    "UVICORN_",
+    "FLASK_",
+    "GUNICORN_",
+    "GIT_",
+    "SSL_",
+    "OPENSSL_",
+    "XDG_",
+    "BASH_",
+];
+const NOT_AS_ENV: [&str; 22] = [
+    "PATH",
+    "HOME",
+    "ENV",
+    "IFS",
+    "SHELL",
+    "BROWSER",
+    "EDITOR",
+    "PAGER",
+    "NETRC",
+    "TMPDIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PERL5OPT",
+    "PERL5LIB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "JAVA_TOOL_OPTIONS",
+];
+
+fn env_ok(env: &HashMap<String, String>) -> Result<(), String> {
+    let bad = env.keys().find(|name| {
+        let name = name.trim().to_ascii_uppercase();
+        NOT_IN_ENV.iter().any(|start| name.starts_with(start)) || NOT_AS_ENV.contains(&&*name)
+    });
+    bad.map_or(Ok(()), |name| {
+        Err(format!(
+            "{name} is not for an agent to set, since it changes how programs run: only the person can, on the page Micro apps"
+        ))
+    })
+}
+
+/// How long `remove_app` waits for the app to be gone.
+const LEAVES: Duration = Duration::from_secs(20);
+
 /// Never where a server is, which a failed request says.
-const AWAY: &str = "the server did not answer: try again in a minute";
+const AWAY: &str = "the server did not answer: see my_apps in a minute, before you ask again";
 
 fn said(refusal: Refusal) -> String {
     match refusal.1 {
@@ -222,7 +283,11 @@ impl Web {
         if repo.is_some() && image.is_some() {
             return Err("give repo or image, one of them".into());
         }
-        if image.is_some_and(crate::quick::is) {
+        // The server takes the spaces off, and a digest is the same image.
+        if image.is_some_and(|image| !image.bytes().all(|b| b.is_ascii_graphic())) {
+            return Err("an image has no space in it".into());
+        }
+        if image.is_some_and(crate::quick::is_any) {
             return Err("this image runs scripts, not an app: give a repo".into());
         }
         let Some(repo) = repo else { return Ok(()) };
@@ -253,6 +318,8 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
                 let path = format!("/v1/apps/{name}");
                 let mut app = match web.monitor.get_json(server, &path).await {
                     Ok((200, app)) => app,
+                    // Its name is free again with remove_app.
+                    Ok((404, _)) => json!({"name": name, "state": "gone"}),
                     _ => json!({"name": name, "state": "not_read"}),
                 };
                 app["server"] = json!(server);
@@ -283,6 +350,7 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
                 return Err("give repo or image, one of them".into());
             }
             web.code_ok(form.repo.as_deref(), form.image.as_deref())?;
+            env_ok(&form.env)?;
             let rooms = web.app_rooms().await;
             let server = match &form.server {
                 Some(asked) => rooms.iter().find(|(name, _)| name == asked),
@@ -343,6 +411,7 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
                 repo = Some(from.ok_or("it runs an image: say which one, or a repo")?);
             }
             web.code_ok(repo.as_deref(), form.image.as_deref())?;
+            env_ok(&form.env)?;
             web.may_act(agent, 1, now)?;
             let mut change = json!({"env": form.env, "env_remove": form.env_remove});
             for (key, value) in [("repo", repo), ("image", form.image)] {
@@ -350,13 +419,21 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
                     change[key] = json!(value);
                 }
             }
-            web.with_code(&server, &mut change).await.map_err(said)?;
+            let sent = web.with_code(&server, &mut change, true).await;
+            sent.map_err(said)?;
+            // The code took its time: is it this key's still?
+            if web.made_by(agent, &form.name)? != server {
+                return Err(AWAY.into());
+            }
             let method = reqwest::Method::PATCH;
             let answer = web.monitor.call_json(&server, method, &path, Some(change));
             let mut app = done(answer.await)?;
             app["server"] = json!(server);
             let user = web.apps.user_of(&form.name);
-            let answer = shown(&app, &web.link_of(&form.name), user.as_deref());
+            let mut answer = shown(&app, &web.link_of(&form.name), user.as_deref());
+            if app["on"] == false {
+                answer["next"] = json!("it is off, and stays off until start_app");
+            }
             Ok((answer, what(&form.name, &server)))
         }
         "app_status" => {
@@ -392,17 +469,33 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
                 _ => (M::DELETE, path("")),
             };
             let answer = web.monitor.call_json(&server, method, &path, None).await;
-            // Gone already is what was asked for.
-            let gone = tool == "remove_app" && matches!(answer, Ok((404, _)));
-            let state = match gone {
-                true => Value::Null,
-                false => done(answer)?["state"].clone(),
-            };
-            if tool == "remove_app" {
-                web.forget_way(&name, &server).map_err(said)?;
+            if tool != "remove_app" {
+                let state = done(answer)?["state"].clone();
+                let answer = json!({"ok": true, "name": name, "state": state});
+                return Ok((answer, what(&name, &server)));
             }
-            let answer = json!({"ok": true, "name": name, "state": state});
-            Ok((answer, what(&name, &server)))
+            // Gone already is what was asked for. Until it is gone it counts.
+            if !matches!(answer, Ok((404, _))) {
+                done(answer)?;
+                let until = tokio::time::Instant::now() + LEAVES;
+                let path = format!("/v1/apps/{name}");
+                loop {
+                    let seen = web.monitor.get_json(&server, &path).await;
+                    if matches!(seen, Ok((404, _))) {
+                        break;
+                    }
+                    let failed = matches!(&seen, Ok((200, app)) if app["state"] != "changing");
+                    if failed || tokio::time::Instant::now() >= until {
+                        return Err("it is not gone yet: see app_status, and ask again".into());
+                    }
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+            }
+            web.forget_way(&name, &server).map_err(said)?;
+            Ok((
+                json!({"ok": true, "name": name, "removed": true}),
+                what(&name, &server),
+            ))
         }
     }
 }

@@ -72,6 +72,14 @@ pub fn is(image: &str) -> bool {
     }
 }
 
+/// The same image by any name of its own, a digest too: for who may not use
+/// it.
+pub fn is_any(image: &str) -> bool {
+    let image = image.to_ascii_lowercase();
+    let rest = image.strip_prefix(IMAGE);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '@']))
+}
+
 pub fn image() -> String {
     format!("{IMAGE}:{TAG}")
 }

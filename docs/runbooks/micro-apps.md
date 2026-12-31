@@ -61,7 +61,7 @@ O painel garante, mesmo que o agente peça outra coisa:
 | Ele pode | Ele não pode |
 | --- | --- |
 | Publicar até 3 apps, só nos servidores com a etiqueta `apps` | Ver ou mexer nos seus apps, nem nos de outra chave |
-| Usar código das contas que você informou, ou uma imagem já liberada | Liberar imagem, ou rodar um comando avulso |
+| Usar código das contas que você informou, ou uma imagem já liberada | Liberar imagem, rodar um comando avulso, ou usar um commit ou pull request de outra pessoa |
 | Atualizar, parar, iniciar e remover os que ele criou, com os dados | Aumentar memória, CPU ou dados: isso é com você, em **Mudar** |
 | Ler o estado e o fim do log deles | Ler o valor de uma variável, ou a chave do GitHub |
 

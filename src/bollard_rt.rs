@@ -350,14 +350,19 @@ impl Runtime for BollardRuntime {
             let options = bollard::query_parameters::UploadToContainerOptionsBuilder::new()
                 .path("/tmp")
                 .build();
-            self.docker
+            let sent = self
+                .docker
                 .upload_to_container(
                     &container_ref(id),
                     Some(options),
                     bollard::body_full(tar.into()),
                 )
-                .await
-                .map_err(docker_err)?;
+                .await;
+            if let Err(err) = sent {
+                // Without its code it would never start: made again whole.
+                let _ = self.remove(id).await;
+                return Err(docker_err(err));
+            }
         }
         // One that does not start stays, for whoever asked to remove.
         self.app_start(id).await

@@ -427,9 +427,9 @@ Small services that stay on in your Linux servers' slots, each at a path of one 
 What holds it, checked by the panel whatever the agent asks:
 
 - **Only on servers with the label `apps`,** in **Edit server**.
-- **Only code of the GitHub accounts you named,** or an image the server already allows. It cannot allow one, nor say a command.
+- **Only code of the GitHub accounts you named,** or an image the server already allows. It says a branch or a tag of the repository, never a commit or a pull request: GitHub shows those under your repository's name, whoever wrote them. It cannot allow an image, say a command, or set a variable that changes what runs or where libraries come from (`PYTHON...`, `PIP_...`, `PATH`, a proxy).
 - **Only the apps it made.** It does not see yours, nor another key's; the card of an app says which key made it.
-- **At most 3,** with the usual memory, CPU and data. More for one of them is yours to give, in **Change**.
+- **At most 3,** counted until each is gone, with the usual memory, CPU and data. More for one of them is yours to give, in **Change**.
 - **It writes an app's variables and never reads them back.** The end of an app's log, it reads: an app that prints a password shows it.
 - **Behind a login unless you say otherwise.** With none given, the panel makes a password up and tells the agent once. Open to anyone is for when you ask for it.
 - 30 actions an hour, with its other ones, each in the access log (`mcp:publish_app:SERVER:APP`).

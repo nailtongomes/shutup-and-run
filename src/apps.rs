@@ -1230,6 +1230,8 @@ fn given_up() -> Wrong {
 /// path it is under. One the person set stays.
 fn env_of(name: &str, spec: &Spec) -> Vec<String> {
     let mut env = spec.env.clone();
+    // Where the code is comes from the code alone.
+    env.remove("SHUR_CODE_FOLDER");
     let own = [
         ("PORT", spec.port.unwrap_or(DEFAULT_PORT).to_string()),
         ("SHUR_DATA_DIR", "/data".to_string()),

@@ -98,6 +98,8 @@ def found():
 
 def main():
     if not os.path.isfile(HOME + "/ready"):
+        if not os.path.isfile(PACK):
+            stop("the code did not arrive here: change the app, with nothing else, to send it again")
         shutil.rmtree(CODE, ignore_errors=True)
         shutil.rmtree(LIBS, ignore_errors=True)
         unpack()
