@@ -148,6 +148,7 @@ The JSON also carries `fix`. It is the same sentence under the name 0.2.8 used; 
 | `APP_NO_ANSWER` | Set the port the app listens on, and have it listen on 0.0.0.0 and not only on 127.0.0.1. | Informe a porta em que o app escuta, e faça ele escutar em 0.0.0.0, não só em 127.0.0.1. |
 | `APP_CHANGE_STOPPED` | Start it again when you want: it was stopped on request before it was ready. | Inicie de novo quando quiser: ele foi interrompido a pedido antes de ficar pronto. |
 | `APP_DATA_FULL` | Raise the app's data limit and start it, or download its data and remove what is not needed. | Aumente o limite de dados do app e inicie, ou baixe os dados e apague o que não serve. |
+| `APP_DISK_FULL` | It wrote too much outside /data: make it write there, or raise its disk limit in Change, and start it. | Ele gravou demais fora de /data: faça o programa gravar lá, ou aumente o limite de disco em Mudar, e inicie. |
 | `APP_DATA_NOT_READ` | Try again in a minute; a folder over 4 GB is copied at that machine, from `apps/NAME` in the storage folder. | Tente de novo em um minuto; uma pasta acima de 4 GB se copia na máquina, em `apps/NOME` na pasta de arquivos. |
 | `APP_NOT_RUNNING` | Start the app, or read its log: it does not answer now. | Inicie o app, ou leia o log: ele não responde agora. |
 | `APP_UPLOAD_TOO_LARGE` | Send a smaller file, or raise the app's upload limit. | Envie um arquivo menor, ou aumente o limite de envio do app. |

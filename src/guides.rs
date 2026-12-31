@@ -132,6 +132,10 @@ mod tests {
             ("agente de operações", "operations"),
             ("did the robot run, send the log", "operations"),
             ("atualização dos servidores", "update"),
+            ("configurar o caddy para os micro apps", "apps-proxy"),
+            ("nginx websocket apps", "apps-nginx"),
+            ("cloudflared ingress apps", "apps-tunnel"),
+            ("agente publicar micro app", "apps-agent"),
         ] {
             let found = find(about);
             assert_eq!(found["guides"][0]["id"], id, "{about}: {found}");

@@ -41,6 +41,9 @@ function noteOf(app) {
     ${n.log ? `<details><summary>${esc(T.log_end)}</summary><pre class="mono small wrap">${esc(n.log)}</pre></details>` : ""}</div>`;
 }
 
+/** What it may write outside /data; one made before 1.7.0 goes by the usual. */
+const diskOf = (app) => app.disk_max_bytes ?? 2048 * MB;
+
 function card(app) {
   const url = linkOf(app.name), busy = app.state === "changing";
   const id = `data-server="${esc(app.server)}" data-name="${esc(app.name)}"`;
@@ -55,6 +58,7 @@ function card(app) {
     <p class="small"><span class="mono">${esc(app.code ? app.code.from : app.image)}</span>${app.code?.commit ? ` <span class="muted">${esc(fmt(T.commit, app.code.commit.slice(0, 7)))}</span>` : ""}${app.by ? ` <span class="muted">· ${esc(fmt(T.by_agent, app.by))}</span>` : ""}<br>
       <span class="muted">${esc(app.server)} · ${who} · ${esc(fmt(T.memory_use, app.memory_used_bytes == null ? "–" : bytes(app.memory_used_bytes), bytes(app.memory_bytes)))}
       · <span class="${near ? "warn" : ""}">${esc(fmt(T.data_use, app.data_bytes == null ? "–" : bytes(app.data_bytes), bytes(app.data_max_bytes)))}</span>
+      ${app.disk_bytes == null ? "" : ` · <span class="${app.disk_bytes >= diskOf(app) * .9 ? "warn" : ""}">${esc(fmt(T.disk_use, bytes(app.disk_bytes), bytes(diskOf(app))))}</span>`}
       ${app.port ? ` · ${esc(fmt(T.port, app.port))}` : ""}</span></p>
     ${progress(app)}${noteOf(app)}
     <div class="row">
@@ -65,6 +69,17 @@ function card(app) {
       ${act("log", T.log)}
       ${busy ? "" : act("data", T.download) + act("remove", T.remove, "danger")}
     </div></section>`;
+}
+
+function paintRemoved() {
+  const all = data.removed || [];
+  $("removed").hidden = !all.length;
+  $("removed-now").textContent = all.length || "";
+  $("removed-list").innerHTML = all.map((app) => {
+    const id = `data-server="${esc(app.server)}" data-name="${esc(app.name)}" data-id="${esc(app.id)}"`;
+    return `<p class="row"><strong>/${esc(app.name)}</strong> <span class="small muted">${esc(app.server)} · ${esc(fmt(T.removed_at, when(app.removed_at)))} · ${esc(fmt(T.removed_until, when(app.until)))}${app.data_bytes ? ` · ${esc(bytes(app.data_bytes))}` : ""}</span>
+      <button type="button" class="small" data-act="restore" ${id}>${esc(T.restore)}</button> <button type="button" class="small danger" data-act="end" ${id}>${esc(T.end)}</button></p>`;
+  }).join("");
 }
 
 let painted = "";
@@ -79,6 +94,7 @@ function paint() {
   $("caddy").textContent = `${d.host || "apps.example.com"} {\n\treverse_proxy 127.0.0.1:8789\n}`;
   $("accounts-now").textContent = d.accounts.map((a) => a.name).join(", ") || T.no_accounts;
   $("accounts-list").innerHTML = d.accounts.map((a) => `<p class="row"><span class="mono">${esc(a.name)}</span> <span class="small muted">${esc(a.key ? T.has_key : T.no_key)}</span> <button type="button" class="small danger" data-account="${esc(a.name)}">${esc(T.take_out)}</button></p>`).join("");
+  paintRemoved();
   const lost = d.lost.map((l) => `<section class="card"><div class="row"><h2>/${esc(l.name)}</h2> <span class="muted">${esc(l.server)}</span></div>
     <p class="small ${l.gone ? "warn" : "muted"}">${esc(l.gone ? T.lost : T.not_read)}</p>
     ${l.gone ? `<button type="button" class="small" data-act="forget" data-server="${esc(l.server)}" data-name="${esc(l.name)}">${esc(T.forget)}</button>` : ""}</section>`);
@@ -110,7 +126,8 @@ function flash(id, text) { $(id).hidden = !text; $(id).textContent = text || "";
 /** What a form says of who may enter. */
 function accessOf(form) {
   const open = form.elements.access.value === "open";
-  return open ? { open: true } : { user: form.elements.user.value.trim(), password: form.elements.password.value };
+  const most = Number(form.elements.at_once?.value) || undefined;
+  return open ? { open: true, at_once: most } : { user: form.elements.user.value.trim(), password: form.elements.password.value, at_once: most };
 }
 for (const id of ["app-form", "access-form"]) {
   $(id).addEventListener("change", (e) => {
@@ -145,6 +162,12 @@ function defaults() {
   f.memory.value = Math.round(d.memory_bytes / MB);
   f.data_max.value = Math.round(d.data_max_bytes / MB);
   f.upload_max.value = Math.round(d.upload_max_bytes / MB);
+  diskShown(d.disk_max_bytes);
+}
+/** A server before 1.7.0 has no such limit, and refuses the word. */
+function diskShown(most) {
+  $("f-disk").hidden = most == null;
+  $("app-form").elements.disk_max.value = most == null ? "" : Math.round(most / MB);
 }
 /** The field of what runs: a repository or an image. */
 function fromShown() {
@@ -179,6 +202,7 @@ function openForm(app) {
     f.memory.value = Math.round(app.memory_bytes / MB);
     f.data_max.value = Math.round(app.data_max_bytes / MB);
     f.upload_max.value = Math.round(app.upload_max_bytes / MB);
+    diskShown(app.disk_max_bytes ?? data.servers.find((s) => s.name === app.server)?.defaults?.disk_max_bytes);
   } else {
     const can = data.servers.filter((s) => s.most_on != null);
     const best = can.slice().sort((a, b) => (b.most_on - b.on) - (a.most_on - a.on))[0];
@@ -203,7 +227,7 @@ function wanted() {
   if (f.port.value) put("port", Number(f.port.value), app?.port);
   const command = commandOf(f.command.value);
   if (command.length || app?.command) put("command", command, (app?.command || []));
-  for (const [key, field, now] of [["memory", f.memory, app?.memory_bytes], ["data_max", f.data_max, app?.data_max_bytes], ["upload_max", f.upload_max, app?.upload_max_bytes]]) {
+  for (const [key, field, now] of [["memory", f.memory, app?.memory_bytes], ["data_max", f.data_max, app?.data_max_bytes], ["upload_max", f.upload_max, app?.upload_max_bytes], ["disk_max", f.disk_max, app?.disk_max_bytes]]) {
     if (field.value) put(key, `${field.value}m`, now == null ? "" : `${Math.round(now / MB)}m`);
   }
   if (f.cpu.value) put("cpu", Number(f.cpu.value), app?.cpu);
@@ -249,6 +273,7 @@ function openAccess(app) {
   f.access.value = login ? "login" : "open";
   form.querySelector("[data-login]").hidden = !login;
   f.user.value = app.user || "";
+  f.at_once.value = app.at_once ?? 64;
   $("access-title").textContent = fmt(T.access_title, app.name);
   $("access-password").textContent = app.user ? T.f_password_keep : T.f_password;
   openDialog($("access-dialog"));
@@ -257,7 +282,9 @@ $("access-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = $("access-form"), { server, name } = form.dataset;
   const access = accessOf(form);
-  if (access.open && find(server, name)?.user && !(await ask({ text: fmt(T.confirm_open, name), ok: T.open_it, danger: true }))) return;
+  const was = find(server, name);
+  // One that came back may have had a login: what it had is forgotten.
+  if (access.open && (was?.user || !was?.published) && !(await ask({ text: fmt(T.confirm_open, name), ok: T.open_it, danger: true }))) return;
   const r = await request("/api/web/apps/access", { body: { server, name, access } });
   if (!r.ok) { flash("access-flash", said(r)); return; }
   $("access-dialog").close();
@@ -294,6 +321,8 @@ $("apps").addEventListener("click", async (event) => {
       const a = await r?.json().catch(() => null);
       return notify([a?.error, a?.hint].filter(Boolean).join(" ") || T.not_downloaded, "bad");
     }
+    const missed = Number(r.headers.get("x-shur-missed"));
+    if (missed) notify(fmt(T.data_missed, missed), "warn");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(await r.blob());
     link.download = `${name}.zip`;
@@ -302,12 +331,34 @@ $("apps").addEventListener("click", async (event) => {
     return;
   }
   if (act === "stop" && app.on && app.state !== "changing" && !(await ask({ text: fmt(T.confirm_stop, name), ok: T.stop }))) return;
-  if (act === "remove" && !(await ask({ text: fmt(T.confirm_remove, name), ok: T.remove, danger: true, typed: name }))) return;
+  // A server before 1.7.0 keeps nothing of it.
+  const kept = data.servers.find((s) => s.name === server)?.defaults?.disk_max_bytes != null;
+  if (act === "remove" && !(await ask({ text: fmt(kept ? T.confirm_remove_kept : T.confirm_remove, name), ok: T.remove, danger: true, typed: name }))) return;
   el.disabled = true;
   const r = await request("/api/web/apps/act", { body: { server, name, act } });
   if (!r.ok) notify(said(r), "bad");
   el.disabled = false;
   load();
+});
+
+$("removed-list").addEventListener("click", async (event) => {
+  const el = event.target.closest("button[data-act]");
+  if (!el) return;
+  const { act, server, name, id } = el.dataset;
+  const was = data.removed.find((app) => app.id === id && app.server === server);
+  if (act === "end" && !(await ask({ text: fmt(T.confirm_end, name), ok: T.end, danger: true, typed: name }))) return;
+  el.disabled = true;
+  const r = await request("/api/web/apps/act", { body: { server, name, act, id } });
+  el.disabled = false;
+  if (!r.ok) return notify(said(r), "bad");
+  if (act === "end") return load();
+  // Back and stopped: on again if it was, and with an address once it is
+  // said who may enter.
+  const on = was?.was_on ? await request("/api/web/apps/act", { body: { server, name, act: "start" } }) : null;
+  if (on && !on.ok) notify(said(on), "bad"); else notify(fmt(T.restored, name), "ok");
+  await load();
+  const app = find(server, name);
+  if (app && !app.published) openAccess(app);
 });
 
 $("new").addEventListener("click", () => openForm(null));

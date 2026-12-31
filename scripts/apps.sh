@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Micro apps (src/apps.rs) on a real Docker, about a minute: an instance of
+# Micro apps (src/apps.rs) on a real Docker, two minutes: an instance of
 # its own on 127.0.0.1, two small apps, and what no mock can say. That one
 # app does not reach another nor a job, that Docker starts again what falls,
 # that they stay up while the service restarts, that a bad version gives way
@@ -201,7 +201,28 @@ is "stopped, it stays stopped" \
 ask DELETE /v1/apps/one >/dev/null
 is "it is gone" "$(field one code)" APP_NOT_FOUND
 [[ ! -e "$WORK/storage/apps/one" ]] || fail "its folder is still there"
-ok "removed, with its folder"
+removed="$(ask GET /v1/apps | python3 -c 'import json,sys; print(json.load(sys.stdin)["removed"][0]["id"])')"
+ask POST "/v1/removed-apps/$removed" >/dev/null
+is "removed, it comes back stopped" "$(field one state)" off
+ask POST /v1/apps/one/start >/dev/null
+is "and starts again" "$(field one state)" ok
+is "with what it kept" "$(ask GET /v1/apps/one/http/)" "version=2 path=/ kept=1 under=/one"
+
+# Past what it may write outside /data it stops, and starts clean.
+ask PATCH /v1/apps/one -d '{"disk_max":"64m"}' >/dev/null
+docker exec shutup-and-run-app-one dd if=/dev/zero of=/var/tmp/much bs=1M count=80 2>/dev/null
+state=""
+for _ in $(seq 1 100); do
+  state="$(field one state)"
+  [[ "$state" != full ]] || break
+  sleep 1
+done
+is "it stops past its disk limit" "$state $(field one note.code)" "full APP_DISK_FULL"
+ask POST /v1/apps/one/start >/dev/null
+is "it starts with none of it" "$(field one state) $(docker exec shutup-and-run-app-one ls /var/tmp)" "ok "
+is "and with its folder" "$(ask GET /v1/apps/one/http/)" "version=2 path=/ kept=1 under=/one"
+ask DELETE /v1/apps/one >/dev/null
+is "removed again" "$(field one code)" APP_NOT_FOUND
 
 # From code, with no image of its own: in the light one, with no entry on
 # the list. $1 is the version it says, and none is one that does not start.
@@ -232,4 +253,19 @@ is "with the same folder still" "$(ask GET /v1/apps/notes/http/)" "version=code-
 ask POST /v1/apps/notes/restart >/dev/null
 is "it starts again with no new download" "$(field notes state)" ok
 is "and says the same" "$(ask GET /v1/apps/notes/http/)" "version=code-2 path=/ kept=1 under=/notes"
+
+# As after the machine restarts. Only where nothing else uses this Docker:
+# APPS_DOCKER_RESTART is the command that restarts it.
+if [[ -n "${APPS_DOCKER_RESTART:-}" ]]; then
+  bash -c "$APPS_DOCKER_RESTART"
+  for name in two notes; do
+    back=""
+    for _ in $(seq 1 120); do
+      back="$(ask GET "/v1/apps/$name/http/" || true)"
+      if [[ "$back" == version=* ]]; then break; fi
+      sleep 0.5
+    done
+    is "$name is back after Docker restarts" "${back%% *}" "version=$([[ $name == two ]] && echo 1 || echo code-2)"
+  done
+fi
 echo "all of it passed"

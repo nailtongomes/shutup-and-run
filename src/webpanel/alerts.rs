@@ -226,16 +226,20 @@ fn problems(
             };
             let key = format!("app {name} {of}");
             let filling = format!("app-data {name} {of}");
+            let writing = format!("app-disk {name} {of}");
             let since = app["since"].as_i64().unwrap_or(now);
             match app["state"].as_str().unwrap_or_default() {
                 // It is being changed now: as it was, until that ends.
-                "changing" => unknown.extend([key, filling]),
+                "changing" => unknown.extend([key, filling, writing]),
                 "full" => add(
                     key,
                     "app_full",
                     name,
                     Some(of),
-                    crate::apps::DATA_FULL,
+                    match app["full_by"].as_str() {
+                        Some(crate::apps::DISK_FULL) => crate::apps::DISK_FULL,
+                        _ => crate::apps::DATA_FULL,
+                    },
                     since,
                 ),
                 "restarting" | "down" | "silent" if now - since >= APP_SECS => {
@@ -249,11 +253,15 @@ fn problems(
                     );
                 }
                 "off" => {}
-                _ if app["nearly_full"] == true => {
-                    let code = crate::apps::DATA_FULL;
-                    add(filling, "app_nearly_full", name, Some(of), code, now);
+                _ => {
+                    let data = (filling, "nearly_full", crate::apps::DATA_FULL);
+                    let disk = (writing, "disk_nearly_full", crate::apps::DISK_FULL);
+                    for (key, said, code) in [data, disk] {
+                        if app[said] == true {
+                            add(key, "app_nearly_full", name, Some(of), code, now);
+                        }
+                    }
                 }
-                _ => {}
             }
         }
         if s["repeats_failed"] == true {
@@ -369,6 +377,7 @@ fn message(event: &str, t: &Told, now: i64, pt: bool) -> Value {
         s => format!("{} min", (s / 60).max(1)),
     };
     let freed = crate::resources::human(t.freed.unwrap_or(0));
+    let by_disk = t.code == crate::apps::DISK_FULL;
     let text = match (event, t.kind.as_str(), pt) {
         (_, "cleaned", true) => {
             format!("{who} estava com pouco disco e resolveu sozinho: liberou {freed}")
@@ -408,6 +417,18 @@ fn message(event: &str, t: &Told, now: i64, pt: bool) -> Value {
         (_, "disk_low", _) => format!("{who} needs you: it is running out of disk space"),
         (_, "app_down", true) => format!("O micro app {who} não está respondendo há {long}"),
         (_, "app_down", _) => format!("The micro app {who} has not answered for {long}"),
+        (_, "app_full", true) if by_disk => {
+            format!("O micro app {who} parou: gravou demais fora da pasta de dados")
+        }
+        (_, "app_full", _) if by_disk => {
+            format!("The micro app {who} stopped: it wrote too much outside its data folder")
+        }
+        (_, "app_nearly_full", true) if by_disk => {
+            format!("O micro app {who} está gravando muito fora da pasta de dados, perto do limite de disco")
+        }
+        (_, "app_nearly_full", _) if by_disk => {
+            format!("The micro app {who} writes a lot outside its data folder, near its disk limit")
+        }
         (_, "app_full", true) => {
             format!("O micro app {who} parou: a pasta de dados passou do limite")
         }

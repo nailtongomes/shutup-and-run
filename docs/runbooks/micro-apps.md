@@ -8,7 +8,9 @@ Você não escreve Docker Compose nem mexe no proxy a cada app. Isso é feito um
 
 1. Escolha um nome só para os apps, diferente do nome do painel. Aqui, `apps.example.com`.
 2. Aponte esse nome para a máquina do painel, do mesmo jeito que o do painel. No Cloudflare com túnel, é mais um **Public hostname**, para o mesmo destino do painel.
-3. No Caddyfile, cole o bloco e recarregue o Caddy:
+3. No proxy reverso, faça **uma** destas opções:
+
+   **Caddy.** No Caddyfile, cole o bloco e rode `caddy reload`:
 
    ```text
    apps.example.com {
@@ -16,10 +18,22 @@ Você não escreve Docker Compose nem mexe no proxy a cada app. Isso é feito um
    }
    ```
 
-   Se o túnel já entrega ao Caddy em HTTP, escreva `http://apps.example.com`, como no bloco do painel.
+   **Túnel do Cloudflare que entrega ao Caddy.** O mesmo bloco. Se o túnel entrega em HTTP, escreva `http://apps.example.com`, como no bloco do painel.
+
+   **Túnel do Cloudflare direto no painel, sem Caddy.** No **Public hostname**, o serviço é `http://127.0.0.1:8789`. Deixe **HTTP Host Header** vazio.
+
+   **nginx.** Copie [nginx-apps.conf.example](../../examples/monitor/nginx-apps.conf.example), troque o nome e o certificado e rode `nginx -t && nginx -s reload`. Sem esse arquivo, o nginx troca o `Host`, recusa envio acima de 1 MB e fecha WebSocket.
 4. No painel, abra **Micro apps**, **Endereço dos apps**, escreva `apps.example.com` e salve.
 
-**Conferir:** abra `https://apps.example.com/`. Deve aparecer "Não há nada aqui". Se aparecer a tela de login do painel, o nome salvo no passo 4 não é o que o proxy entrega.
+**Conferir:** abra `https://apps.example.com/`. Deve aparecer "Não há nada aqui". Se não aparecer:
+
+| O que aparece | O que é |
+| --- | --- |
+| A tela de login do painel | O nome salvo no passo 4 não é o que o proxy entrega |
+| `502` | O proxy não alcança o painel: confira o endereço e a porta |
+| Redirecionamentos demais | O modo SSL do Cloudflare está em **Flexible**: use **Full (strict)**, ou o túnel |
+
+O painel mostra os mesmos blocos, com botão de copiar, em **Como fazer** (`/guides`): busque `proxy`.
 
 ## Publicar
 
@@ -43,7 +57,7 @@ https://github.com/nailtongomes/shutup-and-run/tree/main/examples/micro-app
 ## Código do GitHub
 
 - **O que ele inicia:** `main.py`, `app.py` ou `server.py`, com um `app` do FastAPI ou do Flask, ou qualquer programa que escute na porta de `PORT`. Outro início vai em **Porta, limites e comando**, um argumento por linha.
-- **Bibliotecas:** as do `requirements.txt`. Fixe as versões (`fastapi==0.115.6`) para a próxima publicação ser igual a esta. A imagem não tem compilador: uma biblioteca sem versão pronta para Alpine não instala, e nesse caso use uma imagem sua.
+- **Bibliotecas:** as do `requirements.txt`, ou as de `[project]` no `pyproject.toml`. A lista do Poetry não é lida: gere um `requirements.txt` com `poetry export -o requirements.txt`. Fixe as versões (`fastapi==0.115.6`) para a próxima publicação ser igual a esta. A imagem não tem compilador: uma biblioteca sem versão pronta para Alpine não instala, e nesse caso use uma imagem sua.
 - **Atualizar:** **Mudar** e **Trocar versão**, sem alterar nada, buscam o código mais novo.
 - **Repositório privado:** no GitHub, em **Settings, Developer settings, Fine-grained tokens**, crie uma chave só para os repositórios que quiser, com **Contents, Read-only**. No painel, em **Micro apps, Contas do GitHub**, informe a conta e a chave. Ela fica só no painel.
 
@@ -62,7 +76,7 @@ O painel garante, mesmo que o agente peça outra coisa:
 | --- | --- |
 | Publicar até 3 apps, só nos servidores com a etiqueta `apps` | Ver ou mexer nos seus apps, nem nos de outra chave |
 | Usar código das contas que você informou, ou uma imagem já liberada | Liberar imagem, rodar um comando avulso, ou usar um commit ou pull request de outra pessoa |
-| Atualizar, parar, iniciar e remover os que ele criou, com os dados | Aumentar memória, CPU ou dados: isso é com você, em **Mudar** |
+| Atualizar, parar, iniciar e remover os que ele criou. O que ele remover, você restaura por 7 dias | Aumentar memória, CPU ou dados: isso é com você, em **Mudar** |
 | Ler o estado e o fim do log deles | Ler o valor de uma variável, ou a chave do GitHub |
 
 Sem você dizer que o app é aberto, ele pede login; a senha criada aparece uma vez, na resposta ao agente. Se você apagar a chave, os apps continuam no ar e passam a ser só seus.
@@ -80,10 +94,13 @@ Sem você dizer que o app é aberto, ele pede login; a senha criada aparece uma 
 | Subir uma versão nova | **Mudar**, escreva a nova imagem ou o repositório (o mesmo busca o mais novo) e **Trocar versão**. São alguns segundos fora do ar. Se a nova não responder, a anterior volta sozinha e o cartão mostra o motivo |
 | Mudar memória, CPU, porta ou variáveis | **Mudar**. O valor das variáveis nunca é mostrado de volta |
 | Trocar a senha, ou abrir para todos | **Acesso** |
+| Aguentar mais gente ao mesmo tempo | **Acesso**. São 64 acessos ao mesmo tempo por app; o seguinte espera 10 segundos e depois recebe `503` |
 | Ver o que ele imprimiu | **Log** |
-| Guardar uma cópia dos dados | **Baixar dados**. O app para por um instante, para o banco vir inteiro |
+| Guardar uma cópia dos dados | **Baixar dados**. O app para por um instante, para o banco vir inteiro. Se algo ficar de fora, a tela avisa, e `NOT-IN-THIS-COPY.txt`, dentro do zip, diz o quê |
 | Liberar a vaga sem perder nada | **Parar**. Os dados ficam |
-| Apagar | **Remover**, e escreva o nome. Os dados vão junto, sem volta |
+| Remover | **Remover**, e escreva o nome. Sai do ar na hora e fica guardado 7 dias |
+| Desfazer uma remoção | **Removidos**, no fim da página, e **Restaurar**. Volta com os dados e a configuração, e pergunta de novo quem entra |
+| Apagar já, sem esperar os 7 dias | **Removidos**, **Apagar de vez** |
 
 ## Um sistema meu chamar o app
 
@@ -105,6 +122,10 @@ Dez senhas erradas do mesmo endereço em 15 minutos fazem esperar o resto desse 
 | Não iniciou, não responde na porta | Informe a porta certa, e faça o programa escutar em `0.0.0.0` |
 | Caindo e reiniciando | Leia o **Log**. Se for falta de memória, aumente em **Mudar** |
 | Parado: limite de dados | Aumente em **Mudar** e inicie, ou baixe os dados e apague o que sobra |
+| Parado: limite de disco | Ele gravou mais de 2 GB fora de `/data`. Faça o programa gravar em `/data`, ou aumente em **Mudar**, e inicie: o que estava fora de `/data` some |
+| "Muitos acessos ao mesmo tempo" | Aumente em **Acesso**, ou veja no **Log** se o programa está lento |
+| Envio recusado com `413` | O limite do proxy, ou o do app, em **Mudar**. O plano grátis do Cloudflare aceita até 100 MB |
+| Não iniciou, "in a form this does not read" | O `pyproject.toml` é do Poetry: ponha um `requirements.txt` ao lado |
 | Página sem cores ou imagens | O app monta endereços na raiz. Configure nele o caminho (`SHUR_APP_PATH`) |
 | Não cabe mais nenhum | Pare um app, ou dê mais vagas ao servidor em **Capacidade**. Uma vaga sempre fica para os robôs |
 | O servidor não aparece para escolher | Atualize-o. Windows não recebe micro apps |
@@ -112,6 +133,8 @@ Dez senhas erradas do mesmo endereço em 15 minutos fazem esperar o resto desse 
 ## O que convém saber
 
 - **Uma versão anterior não traz os dados de volta.** Se a nova mudou o banco, baixe os dados antes de trocar.
+- **O app removido por 7 dias ainda está no servidor,** com os dados e o valor das variáveis. Se vazou uma senha, troque-a também no serviço dela. Se o disco ficar tão baixo que nenhum robô inicia, os removidos mais antigos são apagados antes do prazo.
+- **Um app criado antes da `1.7.0` não é parado pelo limite de disco.** O painel só avisa. O limite passa a valer na próxima versão dele, ou quando você definir um em **Mudar**.
 - **Não há cópia automática para fora da máquina.** Se o servidor for perdido, os dados do app também são.
 - **Os apps dividem o mesmo domínio no navegador.** A página de um pode ler o que outra guarda no navegador. Está bem para apps seus. Não ponha ali um programa em que você não confia, nem algo crítico como uma assinatura digital.
 - **O app acessa a internet e a rede do servidor,** como um robô. Evite usar a máquina do painel para um código que você não leu.

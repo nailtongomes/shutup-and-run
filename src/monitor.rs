@@ -3631,6 +3631,8 @@ impl Monitor {
             }
         };
         let length = response.content_length();
+        // A micro app's copy says how much did not go in it.
+        let missed = response.headers().get(crate::apps::MISSED).cloned();
         let left = most.or(length);
         let body =
             futures_util::stream::unfold((response, left), |(mut response, left)| async move {
@@ -3659,6 +3661,9 @@ impl Monitor {
         }
         if let Some(length) = length {
             headers.insert(header::CONTENT_LENGTH, length.into());
+        }
+        if let Some(missed) = missed {
+            headers.insert(crate::apps::MISSED, missed);
         }
         answer
     }

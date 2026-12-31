@@ -292,6 +292,23 @@ impl Storage {
         Ok(())
     }
 
+    /// Removes what a send that was cut left.
+    fn clean_cut(&self) {
+        let mut gone = 0;
+        for top in [self.robots(), self.shared()] {
+            let Ok(top) = Dir::open(&top) else { continue };
+            top.walk(&mut |dir, _, name, meta| {
+                if !meta.is_dir() && cut_short(name) {
+                    gone += usize::from(std::fs::remove_file(dir.at().join(name)).is_ok());
+                }
+                true
+            });
+        }
+        if gone > 0 {
+            tracing::info!(files = gone, "files that did not arrive whole were removed");
+        }
+    }
+
     /// Deletes what no one wrote or read for `days`, but in [`KEEP`], of the
     /// robots `rests` says do not run now. How many files, and their bytes.
     pub fn clean_old(&self, now: SystemTime, rests: impl Fn(&str) -> bool) -> Size {
@@ -377,6 +394,8 @@ pub struct Size {
 pub struct Book {
     robots: Mutex<Option<BTreeMap<String, Size>>>,
     shared: Mutex<Size>,
+    /// Whether the disk keeps when a file was read; None before a look.
+    reads: Mutex<Option<bool>>,
 }
 
 impl Book {
@@ -521,7 +540,7 @@ impl Dir {
             Err(err) => Err(err),
         }
     }
-    fn names(&self) -> std::io::Result<Vec<OsString>> {
+    pub(crate) fn names(&self) -> std::io::Result<Vec<OsString>> {
         let entries = std::fs::read_dir(self.at())?;
         Ok(entries.flatten().map(|entry| entry.file_name()).collect())
     }
@@ -597,6 +616,55 @@ fn last_touch(meta: &Metadata) -> Option<SystemTime> {
 fn unix(at: SystemTime) -> Option<i64> {
     let since = at.duration_since(UNIX_EPOCH).ok()?;
     Some(since.as_secs() as i64)
+}
+
+/// Whether the disk of `dir` keeps when a file was read: one mounted with
+/// `noatime` does not, nor most Windows servers'. Asked of a file of our own,
+/// said to be two days old; one that cannot be asked is a no.
+fn keeps_reads(dir: &Path) -> bool {
+    let path = dir.join(crate::launcher::random_id());
+    let asked = || -> std::io::Result<bool> {
+        std::fs::write(&path, "x")?;
+        let old = SystemTime::now() - Duration::from_secs(2 * 86_400);
+        let times = std::fs::FileTimes::new().set_accessed(old);
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_times(times.set_modified(old))?;
+        std::fs::read(&path)?;
+        let read = std::fs::metadata(&path)?.accessed()?;
+        Ok(read > old + Duration::from_secs(86_400))
+    };
+    let seen = asked().unwrap_or(false);
+    let _ = std::fs::remove_file(&path);
+    seen
+}
+
+/// A robot that ran within the days of the cleanup may read, at each run, a
+/// file it wrote once. Where no read is kept, nothing tells that file from
+/// one nobody wants: all of its files stay (1.7.0).
+fn may_read(reads: bool, last_run: Option<i64>, now: i64, days: u64) -> bool {
+    !reads && last_run.is_some_and(|at| now - at < days as i64 * 86_400)
+}
+
+/// The names of the files on their way in start with this, and then with
+/// what tells this run of the service from the one before.
+const PART: &str = ".upload-";
+static THIS_RUN: std::sync::LazyLock<String> = std::sync::LazyLock::new(crate::launcher::random_id);
+
+/// A file that was on its way in when the service was cut: its robot would
+/// take it for a whole one, and in the shared folder it would stay for good.
+fn cut_short(name: &OsStr) -> bool {
+    let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(PART)) else {
+        return false;
+    };
+    let id =
+        |text: &str| text.len() == THIS_RUN.len() && text.bytes().all(|b| b.is_ascii_hexdigit());
+    match rest.split_once('-') {
+        Some((run, one)) => id(run) && id(one) && run != *THIS_RUN,
+        // As 1.1.0 to 1.6.0 named them.
+        None => id(rest),
+    }
 }
 
 /// The names of a path below a robot's folder, none of which climbs.
@@ -800,6 +868,8 @@ async fn summary(State(launcher): State<Arc<Launcher>>) -> Result<Json<Value>, F
             "used_bytes": used,
             "limit_bytes": storage.limit(used.unwrap_or(0)),
             "days": storage.days,
+            // false: the files of a robot that runs are not deleted by age.
+            "reads_kept": *book.reads.lock().expect("files"),
             "shared": *book.shared.lock().expect("files"),
             "robots": robots,
         })))
@@ -965,7 +1035,7 @@ impl Part {
             .iter()
             .try_fold(top.map_err(io)?, |dir, name| dir.make(name, folder))
             .map_err(io)?;
-        let name = format!(".upload-{}", crate::launcher::random_id());
+        let name = format!("{PART}{}-{}", *THIS_RUN, crate::launcher::random_id());
         let file = File::options()
             .write(true)
             .create_new(true)
@@ -1188,8 +1258,23 @@ impl Launcher {
         .await;
     }
 
-    /// The first look, once the service is up, with what a restart left half
-    /// deleted; then, now and again, the folders of the robots that run.
+    /// What a restart left half deleted, the micro apps' included: there with
+    /// the robots' files off too.
+    pub(crate) async fn empty_trash(&self) {
+        let Some(config) = &self.settings().robot_files_config else {
+            return;
+        };
+        let trash = config.storage.trash();
+        let _ = tokio::task::spawn_blocking(move || {
+            for left in std::fs::read_dir(trash).into_iter().flatten().flatten() {
+                discard(&left.path());
+            }
+        })
+        .await;
+    }
+
+    /// The first look, once the service is up, with what a cut send left;
+    /// then, now and again, the folders of the robots that run.
     pub(crate) async fn watch_files(&self, first: bool) {
         let Some(storage) = self.effective().robot_files.clone() else {
             return;
@@ -1206,9 +1291,8 @@ impl Launcher {
             if let Err(err) = storage.ready() {
                 tracing::warn!(error = %err, folder = %storage.dir.display(), "robot_files: the folder cannot be used");
             }
-            for left in std::fs::read_dir(storage.trash()).into_iter().flatten().flatten() {
-                discard(&left.path());
-            }
+            storage.clean_cut();
+            *book.reads.lock().expect("files") = Some(keeps_reads(&storage.trash()));
             book.measure_all(&storage);
         })
         .await;
@@ -1220,12 +1304,23 @@ impl Launcher {
             return 0;
         };
         let (book, store) = (self.files.clone(), self.store().clone());
-        let now = UNIX_EPOCH + Duration::from_secs(self.now().max(0) as u64);
+        let at = self.now();
+        let now = UNIX_EPOCH + Duration::from_secs(at.max(0) as u64);
         tokio::task::spawn_blocking(move || {
+            let reads = keeps_reads(&storage.trash());
+            *book.reads.lock().expect("files") = Some(reads);
+            // Not known is not "never ran".
+            let last_runs = store.files_used_at();
             let gone = storage.clean_old(now, |robot| {
-                store
+                let rests = store
                     .files_in_use()
-                    .is_ok_and(|running| !running.iter().any(|(name, _)| same_robot(name, robot)))
+                    .is_ok_and(|running| !running.iter().any(|(name, _)| same_robot(name, robot)));
+                rests
+                    && last_runs.as_ref().is_ok_and(|runs| {
+                        let last = runs.iter().filter(|(name, _)| same_robot(name, robot));
+                        let last = last.map(|(_, at)| *at).max();
+                        !may_read(reads, last, at, storage.days)
+                    })
             });
             book.measure_all(&storage);
             if gone.files > 0 {

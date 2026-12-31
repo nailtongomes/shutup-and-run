@@ -31,6 +31,7 @@ struct Inner {
     oom: std::collections::HashSet<String>,
     stats: Option<crate::runtime::Stats>,
     disk: Option<u64>,
+    app_disk: Option<u64>,
     screens: HashMap<String, std::net::SocketAddr>,
     containers: Vec<crate::runtime::Container>,
     untagged: Vec<String>,
@@ -87,6 +88,7 @@ impl MockRuntime {
                 oom: std::collections::HashSet::new(),
                 stats: None,
                 disk: None,
+                app_disk: None,
                 screens: HashMap::new(),
                 containers: Vec::new(),
                 untagged: Vec::new(),
@@ -160,6 +162,10 @@ impl MockRuntime {
 
     pub async fn next_app(&self, seen: AppSeen) {
         self.inner.lock().await.next_app = seen;
+    }
+    /// What each app's container wrote.
+    pub async fn set_app_disk(&self, bytes: u64) {
+        self.inner.lock().await.app_disk = Some(bytes);
     }
     pub async fn apps(&self) -> HashMap<String, (AppSeen, AppSpec)> {
         self.inner.lock().await.apps.clone()
@@ -537,6 +543,9 @@ impl Runtime for MockRuntime {
 
     async fn disk_written(&self, id: &str) -> Result<Option<u64>, RuntimeError> {
         let inner = self.inner.lock().await;
+        if inner.apps.contains_key(id) {
+            return Ok(inner.app_disk);
+        }
         Ok(inner.disk.filter(|_| inner.stopped.contains_key(id)))
     }
 }

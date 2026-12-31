@@ -94,7 +94,7 @@ pub(super) fn tools(rights: &Rights) -> Vec<Value> {
         }),
         json!({"name": "start_app", "title": "Start an app", "description": "Starts one that is off.", "inputSchema": only, "annotations": hints(false, false)}),
         json!({"name": "stop_app", "title": "Stop an app", "description": "Stops it, or gives up a change that is going on. Its folder stays.", "inputSchema": only, "annotations": hints(false, false)}),
-        json!({"name": "remove_app", "title": "Remove an app", "description": "Takes it off the air and deletes its folder, with all it kept. There is no way back: only when the person asked for this app to be removed.", "inputSchema": only, "annotations": hints(false, true)}),
+        json!({"name": "remove_app", "title": "Remove an app", "description": "Takes it off the air, with its folder. The answer's `kept_days` is for how long the person, and nobody else, can bring it back on the page Micro apps; 0, on an older server, is no way back. Only when the person asked for this app to be removed.", "inputSchema": only, "annotations": hints(false, true)}),
     ]
 }
 
@@ -251,6 +251,8 @@ fn shown(app: &Value, link: &str, login: Option<&str>) -> Value {
         "memory_bytes": app["memory_bytes"],
         "data_bytes": app["data_bytes"],
         "data_max_bytes": app["data_max_bytes"],
+        "disk_bytes": app["disk_bytes"],
+        "disk_max_bytes": app["disk_max_bytes"],
     }))
 }
 
@@ -425,6 +427,7 @@ async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) ->
                 open: form.open,
                 user: user.clone(),
                 password: password.clone(),
+                at_once: None,
             };
             let mut app = json!({"name": form.name, "env": form.env});
             for (key, value) in [("repo", form.repo), ("image", form.image)] {
@@ -540,8 +543,14 @@ async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) ->
                 }
             }
             web.forget_way(&name, &server).map_err(said)?;
+            // A server before 1.7.0 deleted it.
+            let all = web.monitor.get_json(&server, "/v1/apps").await;
+            let kept = all.is_ok_and(|(_, all)| {
+                let mut removed = all["removed"].as_array().into_iter().flatten();
+                removed.any(|app| app["name"] == name.as_str())
+            });
             Ok((
-                json!({"ok": true, "name": name, "removed": true}),
+                json!({"ok": true, "name": name, "removed": true, "kept_days": if kept { 7 } else { 0 }}),
                 what(&name, &server),
             ))
         }

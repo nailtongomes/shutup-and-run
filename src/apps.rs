@@ -17,9 +17,11 @@
 
 mod code;
 mod data;
+mod kept;
 pub(crate) mod proxy;
 
 pub(crate) use code::{as_tar, part_ok, MOST as MOST_CODE, NOT_FOUND as CODE_NOT_FOUND};
+pub(crate) use data::MISSED;
 
 use crate::launcher::Launcher;
 use crate::runtime::{AppSeen, AppSpec};
@@ -50,11 +52,12 @@ pub const START_FAILED: &str = "APP_START_FAILED";
 pub const NO_ANSWER: &str = "APP_NO_ANSWER";
 pub const STOPPED: &str = "APP_CHANGE_STOPPED";
 pub const DATA_FULL: &str = "APP_DATA_FULL";
+pub const DISK_FULL: &str = "APP_DISK_FULL";
 pub const DATA_NOT_READ: &str = "APP_DATA_NOT_READ";
 pub const NOT_RUNNING: &str = "APP_NOT_RUNNING";
 pub const TOO_LARGE: &str = "APP_UPLOAD_TOO_LARGE";
 pub const NOT_DONE: &str = "APP_NOT_DONE";
-pub const CODES: [&str; 18] = [
+pub const CODES: [&str; 19] = [
     NOT_HERE,
     INVALID,
     NOT_FOUND,
@@ -68,6 +71,7 @@ pub const CODES: [&str; 18] = [
     NO_ANSWER,
     STOPPED,
     DATA_FULL,
+    DISK_FULL,
     DATA_NOT_READ,
     NOT_RUNNING,
     TOO_LARGE,
@@ -82,6 +86,8 @@ const LEAST_MEMORY: u64 = 32 * MIB;
 const DEFAULT_CPU: f64 = 1.0;
 const DEFAULT_DATA: u64 = 512 * MIB;
 const DEFAULT_UPLOAD: u64 = 100 * MIB;
+/// Outside `/data`: what it installs, and what it writes where it should not.
+const DEFAULT_DISK: u64 = 2 * GIB;
 /// The least an app may be set to take.
 pub(crate) const LEAST_UPLOAD: u64 = MIB;
 /// When neither the person nor the image says one.
@@ -89,6 +95,8 @@ const DEFAULT_PORT: u16 = 8000;
 /// How long a new version has to answer on its port.
 const ANSWER_SECS: u64 = 90;
 const LOOK_SECS: u64 = 15;
+/// Looks between two sweeps of the code no app has: an hour.
+const SWEEP_EVERY: u32 = 240;
 const MEASURE_EVERY: u32 = 4;
 /// Docker started it again this many times in this long: it falls in a loop.
 const LOOP_TIMES: usize = 3;
@@ -113,6 +121,10 @@ struct Spec {
     cpu: f64,
     data_max_bytes: u64,
     upload_max_bytes: u64,
+    /// 1.7.0. None is one made before it: past the usual limit it is said,
+    /// and it is not stopped until its next version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disk_max_bytes: Option<u64>,
     /// 1.6.0: it runs this code, in `image`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     code: Option<code::Code>,
@@ -142,6 +154,9 @@ struct App {
     changed_at: i64,
     #[serde(default)]
     note: Option<Note>,
+    /// Removed (1.7.0): off the air, and here for [`kept::DAYS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removed: Option<kept::Removed>,
 }
 
 /// What the last look saw. In memory only.
@@ -155,6 +170,8 @@ struct Look {
     fell: Vec<i64>,
     memory_bytes: Option<u64>,
     data: Option<crate::robotfiles::Size>,
+    /// What its container wrote outside `/data`.
+    disk: Option<u64>,
     made_again_at: i64,
 }
 
@@ -198,6 +215,8 @@ pub(crate) struct Apps {
     /// A Linux server: the only machine with micro apps.
     here: bool,
     all: Mutex<BTreeMap<String, App>>,
+    /// Those removed lately, by the name of their folder.
+    removed: Mutex<BTreeMap<String, App>>,
     looks: Mutex<HashMap<String, Look>>,
     changes: Changes,
     /// How long a new version has to answer: less in a test.
@@ -207,10 +226,14 @@ pub(crate) struct Apps {
 impl Apps {
     pub(crate) fn load(store: &Store, here: bool) -> Self {
         let mut all = BTreeMap::new();
+        let mut removed = BTreeMap::new();
         for text in store.apps().unwrap_or_default() {
-            match serde_json::from_str::<App>(&text) {
+            match kept::read(&text) {
                 Ok(app) => {
-                    all.insert(app.name.clone(), app);
+                    match &app.removed {
+                        Some(at) => removed.insert(at.id(&app.name), app),
+                        None => all.insert(app.name.clone(), app),
+                    };
                 }
                 Err(err) => tracing::warn!(error = %err, "a micro app's row does not read"),
             }
@@ -218,6 +241,7 @@ impl Apps {
         Self {
             here,
             all: Mutex::new(all),
+            removed: Mutex::new(removed),
             looks: Mutex::default(),
             changes: Arc::default(),
             patience: AtomicU64::new(ANSWER_SECS),
@@ -386,6 +410,7 @@ struct Form {
     cpu: Option<f64>,
     data_max: Option<Value>,
     upload_max: Option<Value>,
+    disk_max: Option<Value>,
     /// Instead of an image of its own; `image` is then what it runs in, the
     /// light one unless said.
     code: Option<code::Code>,
@@ -418,6 +443,8 @@ impl Form {
                 spec.port = None;
             }
             spec.image = image;
+            // A new container, with nothing written yet.
+            spec.disk_max_bytes.get_or_insert(DEFAULT_DISK);
         }
         match self.port {
             Some(0) => return Err(invalid("port is from 1 to 65535")),
@@ -449,6 +476,9 @@ impl Form {
         if let Some(most) = &self.upload_max {
             spec.upload_max_bytes = bytes("upload_max", most, LEAST_UPLOAD, 10 * GIB)?;
         }
+        if let Some(most) = &self.disk_max {
+            spec.disk_max_bytes = Some(bytes("disk_max", most, 64 * MIB, 1024 * GIB)?);
+        }
         Ok(())
     }
 }
@@ -461,6 +491,10 @@ pub fn api_routes() -> Router<Arc<Launcher>> {
     Router::new()
         .route("/v1/apps", get(list).post(create))
         .route("/v1/app-code", post(code::put))
+        .route(
+            "/v1/removed-apps/{id}",
+            post(kept::restore).delete(kept::end),
+        )
         .route("/v1/apps/{name}", get(one).patch(change).delete(remove))
         .route("/v1/apps/{name}/start", post(start))
         .route("/v1/apps/{name}/stop", post(stop))
@@ -510,7 +544,7 @@ fn view(launcher: &Launcher, app: &App) -> Value {
     let state = match (change, app.on) {
         (Some(_), _) => "changing",
         (None, false) => match &app.note {
-            Some(note) if note.code == DATA_FULL => "full",
+            Some(note) if note.code == DATA_FULL || note.code == DISK_FULL => "full",
             _ => "off",
         },
         // Not looked at yet: the service has just started.
@@ -528,6 +562,7 @@ fn view(launcher: &Launcher, app: &App) -> Value {
         "cpu": app.spec.cpu,
         "data_max_bytes": app.spec.data_max_bytes,
         "upload_max_bytes": app.spec.upload_max_bytes,
+        "disk_max_bytes": app.spec.disk_max_bytes,
         "on": app.on,
         "state": state,
         "since": change.map(|c| c.since).or((look.since > 0).then_some(look.since)),
@@ -539,6 +574,7 @@ fn view(launcher: &Launcher, app: &App) -> Value {
         "restarts": look.restarts,
         "memory_used_bytes": look.memory_bytes.filter(|_| app.on),
         "data_bytes": look.data.map(|size| size.bytes),
+        "disk_bytes": look.disk.filter(|_| app.on),
         "created_at": app.created_at,
         "changed_at": app.changed_at,
         "note": app.note,
@@ -555,6 +591,7 @@ async fn list(State(launcher): State<Arc<Launcher>>) -> Result<Json<Value>, Fail
     let slots = launcher.effective().max_slots;
     Ok(Json(json!({
         "apps": views,
+        "removed": launcher.removed_apps(),
         "on": launcher.apps.on(),
         "most_on": slots.saturating_sub(1),
         "max_slots": slots,
@@ -563,6 +600,7 @@ async fn list(State(launcher): State<Arc<Launcher>>) -> Result<Json<Value>, Fail
         "defaults": {
             "memory_bytes": DEFAULT_MEMORY, "cpu": DEFAULT_CPU,
             "data_max_bytes": DEFAULT_DATA, "upload_max_bytes": DEFAULT_UPLOAD,
+            "disk_max_bytes": DEFAULT_DISK,
         },
     })))
 }
@@ -610,6 +648,7 @@ async fn create(
         cpu: DEFAULT_CPU.min(cpus()),
         data_max_bytes: DEFAULT_DATA,
         upload_max_bytes: DEFAULT_UPLOAD,
+        disk_max_bytes: Some(DEFAULT_DISK),
         code: None,
     };
     form.on(&mut spec, cpus())?;
@@ -621,6 +660,7 @@ async fn create(
         created_at: now,
         changed_at: now,
         note: None,
+        removed: None,
     };
     let held = {
         let _slots = launcher.slots_guard().await;
@@ -678,11 +718,12 @@ async fn change_it(
         return Ok((StatusCode::OK, Json(view(&launcher, &app))));
     }
     launcher.app_fits(&spec, Some(&app))?;
-    // The folder's limit and the largest upload are this service's to keep:
+    // Its limits of disk and the largest upload are this service's to keep:
     // nothing to start again.
     let same = Spec {
         data_max_bytes: spec.data_max_bytes,
         upload_max_bytes: spec.upload_max_bytes,
+        disk_max_bytes: spec.disk_max_bytes,
         ..app.spec.clone()
     };
     if same == spec && form.image.is_none() && form.code.is_none() {
@@ -715,6 +756,10 @@ async fn start(
         ));
     }
     let held = launcher.apps.hold(&name, "starting", launcher.now())?;
+    if app.note.as_ref().is_some_and(|note| note.code == DISK_FULL) {
+        // What filled it goes with the container.
+        launcher.drop_container(&container(&name)).await?;
+    }
     app.on = true;
     launcher.keep_app(&app)?;
     tracing::info!(app = %name, "micro app: started");
@@ -789,8 +834,7 @@ async fn remove(
         let done = async {
             launcher.drop_container(&container(&name)).await?;
             launcher.drop_container(&before(&name)).await?;
-            launcher.forget_data(&name).await?;
-            launcher.store().delete_app(&name).map_err(not_done)
+            launcher.put_away(&name)
         };
         if let Err(Failed(_, code, detail)) = done.await {
             tracing::warn!(app = %name, code, %detail, "micro app: not removed");
@@ -800,10 +844,8 @@ async fn remove(
             }
             return;
         }
-        launcher.apps.all.lock().expect("apps").remove(&name);
         launcher.apps.looks.lock().expect("apps").remove(&name);
-        launcher.sweep_code();
-        tracing::info!(app = %name, "micro app: removed, with its folder");
+        tracing::info!(app = %name, "micro app: removed, and kept for a few days");
         drop(held);
     });
     Ok(answer)
@@ -912,7 +954,10 @@ impl Launcher {
         tokio::spawn(async move {
             let name = held.name.clone();
             // What fell before is of what ran before.
-            self.apps.see(&name, |look| look.fell.clear());
+            self.apps.see(&name, |look| {
+                look.fell.clear();
+                look.disk = None;
+            });
             let is_new = new.is_some();
             let ended = self.try_up(&held, new).await;
             let Some(mut app) = self.apps.get(&name) else {
@@ -1199,8 +1244,12 @@ impl Launcher {
             .map(|app| {
                 let most = app["data_max_bytes"].as_u64().unwrap_or(u64::MAX);
                 let has = app["data_bytes"].as_u64().unwrap_or(0);
+                let disk = app["disk_max_bytes"].as_u64().unwrap_or(DEFAULT_DISK);
+                let wrote = app["disk_bytes"].as_u64().unwrap_or(0);
                 json!({"name": app["name"], "state": app["state"], "since": app["since"],
-                    "nearly_full": has >= most / 10 * 9})
+                    "nearly_full": has >= most / 10 * 9,
+                    "disk_nearly_full": wrote >= disk / 10 * 9,
+                    "full_by": (app["state"] == "full").then(|| app["note"]["code"].clone())})
             })
             .collect();
         json!({
@@ -1253,9 +1302,14 @@ pub(crate) async fn watch(launcher: Arc<Launcher>) {
     launcher.recover_apps().await;
     let mut turn = 0u32;
     loop {
-        launcher
-            .watch_once(turn.is_multiple_of(MEASURE_EVERY))
-            .await;
+        let measure = turn.is_multiple_of(MEASURE_EVERY);
+        launcher.watch_once(measure).await;
+        if measure {
+            launcher.end_removed().await;
+        }
+        if turn.is_multiple_of(SWEEP_EVERY) {
+            launcher.sweep_code();
+        }
         turn = turn.wrapping_add(1);
         tokio::time::sleep(Duration::from_secs(LOOK_SECS)).await;
     }
@@ -1299,7 +1353,17 @@ impl Launcher {
             }
             let used = self.apps.look(&name).data.unwrap_or_default().bytes;
             if used > app.spec.data_max_bytes {
-                self.stop_full(&mut app, used).await;
+                self.stop_full(&mut app, DATA_FULL, used).await;
+                continue;
+            }
+            if measure {
+                let wrote = self.runtime().disk_written(&container(&name)).await;
+                self.apps
+                    .see(&name, |look| look.disk = wrote.ok().flatten());
+            }
+            let wrote = self.apps.look(&name).disk.unwrap_or(0);
+            if app.spec.disk_max_bytes.is_some_and(|most| wrote > most) {
+                self.stop_full(&mut app, DISK_FULL, wrote).await;
                 continue;
             }
             let asked = self.runtime().app_see(&container(&name)).await;
@@ -1326,28 +1390,38 @@ impl Launcher {
         }
     }
 
-    /// Past its folder's limit it would fill the disk of every job.
-    async fn stop_full(&self, app: &mut App, used: u64) {
+    /// Past a limit of its own it would fill the disk of every job. What it
+    /// wrote outside its folder goes with its container, which is made again
+    /// when it starts.
+    async fn stop_full(&self, app: &mut App, code: &'static str, used: u64) {
         let Ok(held) = self.apps.hold(&app.name, "stopping", self.now()) else {
             return;
         };
-        if self.runtime().kill(&container(&app.name)).await.is_err() {
+        let (runtime, id) = (self.runtime(), container(&app.name));
+        if runtime.kill(&id).await.is_err() {
             return;
         }
+        let mut log = String::new();
+        let (what, most) = if code == DISK_FULL {
+            let read = runtime.output(&id, NOTE_LOG_BYTES).await;
+            log = String::from_utf8_lossy(&read.unwrap_or_default()).into_owned();
+            // Stopped is what matters; tried again before it starts.
+            let _ = runtime.remove(&id).await;
+            let most = app.spec.disk_max_bytes.unwrap_or(DEFAULT_DISK);
+            ("outside /data it wrote", most)
+        } else {
+            ("its folder has", app.spec.data_max_bytes)
+        };
         let human = crate::resources::human;
         app.on = false;
         app.note = Some(Note {
-            code: DATA_FULL.into(),
+            code: code.into(),
             at: self.now(),
-            detail: format!(
-                "its folder has {}, and the limit is {}",
-                human(used),
-                human(app.spec.data_max_bytes)
-            ),
-            log: String::new(),
+            detail: format!("{what} {}, and the limit is {}", human(used), human(most)),
+            log,
             kept: false,
         });
-        tracing::warn!(app = %app.name, "micro app: stopped, its folder is over its limit");
+        tracing::warn!(app = %app.name, code, "micro app: stopped, it is over its limit");
         let _ = self.keep_app(app);
         self.apps.see(&app.name, |look| {
             look.state = "full";

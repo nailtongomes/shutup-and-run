@@ -407,7 +407,7 @@ What a server allows, in **Permissions** on its card, here and in the monitor on
 
 Small services that stay on in your Linux servers' slots, each at a path of one name of yours: `https://apps.example.com/pdf`. **Micro apps**, in the header, creates, changes, stops and removes them ([what an app is](SERVER.md#micro-apps-150); step by step, in Portuguese: [micro-apps.md](runbooks/micro-apps.md)).
 
-**Once, the address.** Give the apps a name that is not the panel's, point it at this same port in your proxy ([Caddyfile.example](../examples/monitor/Caddyfile.example)) and save it on the page. The panel tells the two by the name asked for: no page, cookie or route of the panel is on the apps' name.
+**Once, the address.** Give the apps a name that is not the panel's, point it at this same port in [your proxy](#the-apps-address-at-your-proxy) and save it on the page. The panel tells the two by the name asked for: no page, cookie or route of the panel is on the apps' name.
 
 - **Who may enter** is set for each: anyone with the address, or one user and password, asked by the browser's own window. A system sends the same as `Authorization: Basic`. Only a slow hash of the password is kept (`web-apps.json`). Ten wrong ones from one address in 15 minutes wait out that time.
 - **An app sees its own paths:** `/pdf/enter` arrives as `/enter`. Redirects and cookies are put back under the path, and a file its page asks at the root is sent there. A program that only works on a name of its own does not fit.
@@ -415,10 +415,38 @@ Small services that stay on in your Linux servers' slots, each at a path of one 
 - **WebSocket, streaming and uploads** go through as they come, up to the app's upload limit (100 MiB unless changed) and your proxy's.
 - **The apps share one origin in the browser.** A page of one can read what another keeps there. They are for programs of yours; one you do not trust, or that signs documents, needs a name of its own, which this does not give.
 - **The panel is on the way.** While it is down the apps stay on and their address does not answer.
+- **At most 64 requests at the same time for each app** (1.7.0), all its visitors together, a WebSocket counting while it is open: **Access** changes it, 1 to 1000. One more waits 10 seconds for a place, and then hears `503` and to try again. The other apps and the panel are not held by it.
+- **Removed** (1.7.0), at the end of the page, has the apps removed in the last 7 days. **Restore** brings one back with its data and settings, and asks again who may enter; **Delete for good** does not wait.
 - **From GitHub** (1.6.0): instead of an image, a repository of Python code: `acme/pdf`, `acme/pdf@version`, or the address of a folder in it. **Change** with the same one brings its newest code ([what starts it](SERVER.md#an-app-from-its-code-160)). A private one needs its account's key, below.
 - **GitHub accounts** (1.6.0): the accounts your agents may publish from, each with a key where the code is private: a fine-grained token with **Contents, Read-only**. The key stays on the panel (`web-code.json`, mode 600), goes to GitHub only, and is not shown again.
 - **For you, and for an agent you let** ([below](#an-agent-that-publishes-micro-apps-160)): no other key and no client's link reaches the apps. The access log says who changed what, who signed in to an app and who failed, and never a value.
-- [Notices](#notices-outside-the-panel-048) say when an app is down, or near its data limit.
+- [Notices](#notices-outside-the-panel-048) say when an app is down, or near one of its limits.
+
+#### The apps' address at your proxy
+
+One of these, for a panel on `127.0.0.1:8789` and a name `apps.example.com`. The proxy has to pass `Host` as it came: it is how the panel tells the apps from itself.
+
+**Caddy** passes it by itself, WebSockets too:
+
+```text
+apps.example.com {
+	reverse_proxy 127.0.0.1:8789
+}
+```
+
+**Cloudflare Tunnel in front of Caddy.** Add a public hostname `apps.example.com` to the tunnel, with the same service the panel's has. If the tunnel delivers `http`, write the block's name as `http://apps.example.com`, and see the note on `trusted_proxies` in [Caddyfile.example](../examples/monitor/Caddyfile.example).
+
+**Cloudflare Tunnel with no Caddy.** The hostname's service is `http://127.0.0.1:8789`; leave **HTTP Host Header** empty.
+
+**nginx** changes `Host`, limits an upload to 1 MB and closes WebSockets unless told otherwise: [nginx-apps.conf.example](../examples/monitor/nginx-apps.conf.example) has the block.
+
+| What you see | What it is |
+|---|---|
+| "Nothing here" at `https://apps.example.com/` | It is right: the apps are below it |
+| The panel's sign-in | The name saved in **Micro apps** is not the one the proxy delivers |
+| `502` | The proxy does not reach the panel: its address or port |
+| `413` on a large file | The proxy's limit (`client_max_body_size`; Cloudflare's free plan takes 100 MB), or the app's own, in **Change** |
+| Too many redirects | Cloudflare's SSL mode is **Flexible**: use **Full (strict)**, or the tunnel |
 
 #### An agent that publishes micro apps (1.6.0)
 
@@ -432,6 +460,7 @@ What holds it, checked by the panel whatever the agent asks:
 - **At most 3,** counted until each is gone, with the usual memory, CPU and data. More for one of them is yours to give, in **Change**.
 - **It writes an app's variables and never reads them back.** The end of an app's log, it reads: an app that prints a password shows it.
 - **Behind a login unless you say otherwise.** With none given, the panel makes a password up and tells the agent once. Open to anyone is for when you ask for it.
+- **What it removes, you can restore** for 7 days (1.7.0). It neither sees nor restores what was removed.
 - 30 actions an hour, with its other ones, each in the access log (`mcp:publish_app:SERVER:APP`).
 
 An app of an agent's is a program few people read. Give the label `apps` to a server that is not the panel's, and with nothing on its network that trusts whoever is on it. Without the key, or the tick, its apps stay on, and are yours to change or remove.
@@ -480,7 +509,7 @@ On `/web`, **Notices outside the panel** takes an address of yours, such as an n
 | `log_cut` | 1.0.0, `solved`: the log of a container (`task`) went past the limit and was cut ([why](SERVER.md#what-keeps-the-disk-from-filling-100)). |
 | `allowlist_changed` | 1.4.0, `changed`: the images a server allows changed, and not by this panel. |
 | `app_down` | 1.5.0. A [micro app](#micro-apps-150) (`task`) does not answer, or keeps falling, for 2 minutes. |
-| `app_nearly_full`, `app_full` | 1.5.0. A micro app's data takes 90% of its limit; or it reached it, and the app stopped. |
+| `app_nearly_full`, `app_full` | 1.5.0. A micro app's data, or what it writes outside `/data` (1.7.0, `code` `APP_DISK_FULL`), takes 90% of its limit; or it reached it, and the app stopped. |
 | `test` | **Send a test**. |
 
 ```json

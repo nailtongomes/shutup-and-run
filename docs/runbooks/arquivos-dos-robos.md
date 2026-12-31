@@ -65,6 +65,8 @@ Com 90% em uso, o painel avisa. No limite, a execução que já roda continua, e
 
 Arquivo que ninguém gravou, leu ou renomeou por 60 dias. Para guardar para sempre, ponha numa pasta `keep` dentro da pasta do robô. Para mudar o prazo, **Limite e limpeza** (`0` nunca apaga). A pasta comum nunca é limpa.
 
+Muitos discos não registram quando um arquivo foi lido: é o comum no Windows Server. Neles, desde a `1.7.0`, o robô que rodou dentro do prazo fica com todos os arquivos, e o painel mostra isso ao lado do prazo.
+
 ## Mudar de servidor
 
 **Mover**, na linha da repetição, leva até 50 MiB de arquivos junto (`1.2.0`): [como fazer](mover-repeticao.md#robô-que-guarda-arquivos). Acima disso, à mão:
