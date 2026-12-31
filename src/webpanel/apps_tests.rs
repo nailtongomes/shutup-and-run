@@ -941,3 +941,85 @@ async fn an_app_with_no_answer_still_counts() {
     assert_eq!(mine["apps"].as_array().unwrap().len(), 1, "{mine}");
     assert_eq!(mine["apps"][0]["name"], "one");
 }
+
+/// The owner's app of the same name, made with no path on the panel, is out
+/// of an agent's reach, whatever it asks and whenever.
+#[tokio::test]
+async fn an_agent_does_not_reach_the_owners_app_by_its_name() {
+    let p = place("apps-same").await;
+    github(&p).await;
+    p._server.mock.app_port(app().await).await;
+    p.admin("/api/web/apps/account", json!({"name": "acme"}))
+        .await;
+    let key = p.agent("Prototypes", json!({"apps": true})).await;
+    let form = json!({"name": "pdf", "image": "alpine", "memory": "64m"});
+    let post = reqwest::Method::POST;
+    let made = p
+        .web
+        .monitor
+        .call_json("vm-1", post, "/v1/apps", Some(form));
+    assert_eq!(made.await.unwrap().0, 202);
+    p.settled("pdf").await;
+    let ask = |name: &str| json!({"name": name, "repo": "acme/open"});
+
+    let publish = tool(&p.web, &key, "publish_app", ask("pdf"));
+    let remove = async {
+        for _ in 0..20 {
+            let no = tool(&p.web, &key, "remove_app", json!({"name": "pdf"})).await;
+            assert!(no.unwrap_err().contains("made no app"));
+        }
+    };
+    let (published, ()) = tokio::join!(publish, remove);
+    assert!(published.unwrap_err().contains("is taken"));
+    assert_eq!(p.settled("pdf").await["state"], "ok");
+    assert_eq!(p.get("/pdf/").await.0, StatusCode::NOT_FOUND);
+
+    // A path that says it is the agent's, over an app that is not: born at
+    // another time, or at one nobody knows.
+    for born in [Some(1), None] {
+        p.web
+            .keep_apps(|kept| {
+                let way = Way {
+                    server: "vm-1".into(),
+                    login: None,
+                    by: Some(p.web.agent_of_key(&key, 0).unwrap().id),
+                    born,
+                };
+                kept.apps.insert("pdf".into(), way);
+            })
+            .unwrap();
+        for act in ["update_app", "app_status", "stop_app", "remove_app"] {
+            let no = tool(&p.web, &key, act, json!({"name": "pdf"})).await;
+            assert!(no.unwrap_err().contains("made no app"), "{act}");
+        }
+        let mine = tool(&p.web, &key, "my_apps", json!({})).await.unwrap();
+        assert_eq!(mine["apps"][0]["state"], "not_read");
+        assert_eq!(mine["may_make"], 2);
+    }
+    assert_eq!(p.settled("pdf").await["state"], "ok");
+
+    // Asked for and removed at once: one after the other, never half.
+    let publish = tool(&p.web, &key, "publish_app", ask("one"));
+    let remove = tool(&p.web, &key, "remove_app", json!({"name": "one"}));
+    let (published, removed) = tokio::join!(publish, remove);
+    assert!(published.is_ok(), "{published:?}");
+    let on = p.web.monitor.get_json("vm-1", "/v1/apps/one").await;
+    let kept = p.web.apps.way("one").is_some();
+    assert_eq!(matches!(on, Ok((200, _))), kept, "{removed:?}");
+
+    // Who asked hung up: it is done to its end.
+    let (web, one) = (p.web.clone(), key.clone());
+    let form = ask("two");
+    let asked = tokio::spawn(async move { tool(&web, &one, "publish_app", form).await });
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    asked.abort();
+    for _ in 0..300 {
+        if p.web.apps.way("two").is_some_and(|way| way.born.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let way = p.web.apps.way("two");
+    let on = p.web.monitor.get_json("vm-1", "/v1/apps/two").await;
+    assert_eq!(matches!(on, Ok((200, _))), way.is_some());
+}

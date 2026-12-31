@@ -134,7 +134,7 @@ struct Name {
 /// What changes the program that runs, or where its libraries come from: with
 /// one of these an env is a command, and code of no account. The start of a
 /// name, or all of it.
-const NOT_IN_ENV: [&str; 14] = [
+const NOT_IN_ENV: [&str; 15] = [
     "PYTHON",
     "PIP_",
     "UV_",
@@ -149,8 +149,9 @@ const NOT_IN_ENV: [&str; 14] = [
     "OPENSSL_",
     "XDG_",
     "BASH_",
+    "NPM_CONFIG_",
 ];
-const NOT_AS_ENV: [&str; 22] = [
+const NOT_AS_ENV: [&str; 34] = [
     "PATH",
     "HOME",
     "ENV",
@@ -173,6 +174,18 @@ const NOT_AS_ENV: [&str; 22] = [
     "RUBYOPT",
     "RUBYLIB",
     "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "CC",
+    "CXX",
+    "CPP",
+    "AR",
+    "CFLAGS",
+    "CXXFLAGS",
+    "CPPFLAGS",
+    "LDFLAGS",
+    "LDSHARED",
+    "LDCXXSHARED",
 ];
 
 fn env_ok(env: &HashMap<String, String>) -> Result<(), String> {
@@ -192,6 +205,8 @@ const LEAVES: Duration = Duration::from_secs(20);
 
 /// Never where a server is, which a failed request says.
 const AWAY: &str = "the server did not answer: see my_apps in a minute, before you ask again";
+
+const GONE: &str = "it is gone from its server: remove_app frees its name";
 
 fn said(refusal: Refusal) -> String {
     match refusal.1 {
@@ -263,19 +278,27 @@ impl Web {
         read.await.into_iter().flatten().collect()
     }
 
-    /// The server of an app this key made; the same words for one it did
-    /// not make and one that is not there.
-    fn made_by(&self, agent: &str, name: &str) -> Result<String, String> {
-        let of_it = self.apps.made_by(agent);
-        let mine = of_it.into_iter().find(|(app, _)| app == name);
-        mine.map(|(_, server)| server)
-            .filter(|server| {
-                let servers = self.monitor.labelled(&[LABEL]);
-                servers.iter().any(|labelled| labelled.name == *server)
-            })
-            .ok_or_else(|| {
-                format!("this key made no app named {name:?} on a server it reaches: see my_apps")
-            })
+    /// An app this key made and its server, read now; the same words for one
+    /// it did not make and one that is not there. A name is not enough: the
+    /// owner may have another app of it, which `born` tells from this one.
+    /// Null for one that is gone, whose name is still kept.
+    async fn own_app(&self, agent: &str, name: &str) -> Result<(String, Value), String> {
+        let not_its =
+            || format!("this key made no app named {name:?} on a server it reaches: see my_apps");
+        let (server, born) = self.apps.born(agent, name).ok_or_else(not_its)?;
+        let servers = self.monitor.labelled(&[LABEL]);
+        if !servers.iter().any(|labelled| labelled.name == server) {
+            return Err(not_its());
+        }
+        let path = format!("/v1/apps/{name}");
+        match self.monitor.get_json(&server, &path).await {
+            Ok((404, _)) => Ok((server, Value::Null)),
+            Ok((200, app)) if born.is_some() && app["created_at"].as_i64() == born => {
+                Ok((server, app))
+            }
+            Ok((200, _)) => Err(not_its()),
+            _ => Err(AWAY.into()),
+        }
     }
 
     /// Code only of the accounts the owner named.
@@ -307,7 +330,31 @@ impl Web {
     }
 }
 
-pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) -> Told {
+pub(super) async fn call(
+    web: &Arc<Web>,
+    agent: &str,
+    tool: &str,
+    params: &Value,
+    now: i64,
+) -> Told {
+    if !ACTS.contains(&tool) {
+        return answer(web, agent, tool, params, now).await;
+    }
+    // One at a time, whoever asks, and to its end even if who asked hangs up:
+    // half of one would leave an app that is nobody's, or a name that is of
+    // two.
+    let (web, agent, tool) = (web.clone(), agent.to_string(), tool.to_string());
+    let params = params.clone();
+    let whole = tokio::spawn(async move {
+        let _one = web.apps.agents.lock().await;
+        answer(&web, &agent, &tool, &params, now).await
+    });
+    whole
+        .await
+        .unwrap_or_else(|_| Err("it broke on the panel: see my_apps".into()))
+}
+
+async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) -> Told {
     let what = |name: &str, server: &str| format!("{tool}:{server}:{name}");
     match tool {
         "my_apps" => {
@@ -315,12 +362,11 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
             let mine = web.apps.made_by(agent);
             let mut apps = Vec::new();
             for (name, server) in &mine {
-                let path = format!("/v1/apps/{name}");
-                let mut app = match web.monitor.get_json(server, &path).await {
-                    Ok((200, app)) => app,
+                let mut app = match web.own_app(agent, name).await {
                     // Its name is free again with remove_app.
-                    Ok((404, _)) => json!({"name": name, "state": "gone"}),
-                    _ => json!({"name": name, "state": "not_read"}),
+                    Ok((_, Value::Null)) => json!({"name": name, "state": "gone"}),
+                    Ok((_, app)) => app,
+                    Err(_) => json!({"name": name, "state": "not_read"}),
                 };
                 app["server"] = json!(server);
                 // Its log's end is app_status'.
@@ -362,8 +408,6 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
                     None => "no server with the label apps answered: the person gives it, in Edit server".into(),
                 });
             };
-            // Counted and taken one at a time: two at once are not four.
-            let _one = web.apps.agents.lock().await;
             if web.apps.made_by(agent).len() >= MOST {
                 return Err(format!(
                     "this key has {MOST} apps, the most it may: remove one, if the person says so"
@@ -400,14 +444,16 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
         }
         "update_app" => {
             let form = args::<Update>(params)?;
-            let server = web.made_by(agent, &form.name)?;
+            let (server, now_on) = web.own_app(agent, &form.name).await?;
+            if now_on.is_null() {
+                return Err(GONE.into());
+            }
             let path = format!("/v1/apps/{}", form.name);
             let mut repo = form.repo;
             let nothing = form.image.is_none() && form.env.is_empty() && form.env_remove.is_empty();
             if repo.is_none() && nothing {
                 // Its newest code, from where it came.
-                let app = done(web.monitor.get_json(&server, &path).await)?;
-                let from = app["code"]["from"].as_str().map(String::from);
+                let from = now_on["code"]["from"].as_str().map(String::from);
                 repo = Some(from.ok_or("it runs an image: say which one, or a repo")?);
             }
             web.code_ok(repo.as_deref(), form.image.as_deref())?;
@@ -422,8 +468,8 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
             let sent = web.with_code(&server, &mut change, true).await;
             sent.map_err(said)?;
             // The code took its time: is it this key's still?
-            if web.made_by(agent, &form.name)? != server {
-                return Err(AWAY.into());
+            if web.own_app(agent, &form.name).await?.1.is_null() {
+                return Err(GONE.into());
             }
             let method = reqwest::Method::PATCH;
             let answer = web.monitor.call_json(&server, method, &path, Some(change));
@@ -438,9 +484,11 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
         }
         "app_status" => {
             let Name { name } = args(params)?;
-            let server = web.made_by(agent, &name)?;
+            let (server, mut app) = web.own_app(agent, &name).await?;
+            if app.is_null() {
+                return Err(GONE.into());
+            }
             let path = format!("/v1/apps/{name}");
-            let mut app = done(web.monitor.get_json(&server, &path).await)?;
             app["server"] = json!(server);
             let user = web.apps.user_of(&name);
             let mut answer = shown(&app, &web.link_of(&name), user.as_deref());
@@ -459,7 +507,7 @@ pub(super) async fn call(web: &Web, agent: &str, tool: &str, params: &Value, now
         }
         _ => {
             let Name { name } = args(params)?;
-            let server = web.made_by(agent, &name)?;
+            let (server, _) = web.own_app(agent, &name).await?;
             web.may_act(agent, 1, now)?;
             use reqwest::Method as M;
             let path = |what: &str| format!("/v1/apps/{name}{what}");

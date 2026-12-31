@@ -68,7 +68,7 @@ pub(super) struct Apps {
     /// Two passwords are checked at a time: it is work for the processor,
     /// and anyone may ask for it.
     checks: tokio::sync::Semaphore,
-    /// Agents make their apps one at a time (`app_tools.rs`).
+    /// Agents change their apps one at a time (`app_tools.rs`).
     pub(super) agents: tokio::sync::Mutex<()>,
 }
 
@@ -109,6 +109,12 @@ impl Apps {
         let mine = mine.filter(|(_, way)| way.by.as_deref() == Some(agent));
         mine.map(|(name, way)| (name.clone(), way.server.clone()))
             .collect()
+    }
+
+    /// The server of an app this agent made, and when it was made there.
+    pub(super) fn born(&self, agent: &str, name: &str) -> Option<(String, Option<i64>)> {
+        let way = self.way(name)?;
+        (way.by.as_deref() == Some(agent)).then_some((way.server, way.born))
     }
 
     /// The user an app asks for.
@@ -659,6 +665,16 @@ impl Web {
         free()?;
         let login = login_of(access, None).await?;
         self.with_code(server, &mut app, by.is_some()).await?;
+        // An app of this name with no path here is the owner's: an agent does
+        // not get to it by asking for the same name.
+        if by.is_some() {
+            let path = format!("/v1/apps/{name}");
+            match self.monitor.get_json(server, &path).await {
+                Ok((404, _)) => {}
+                Ok(_) => return Err(taken(&name, server)),
+                Err(e) => return Err((StatusCode::BAD_GATEWAY, "unread", e)),
+            }
+        }
         // Kept before it is asked for: one whose answer is lost still counts,
         // and nobody else took the path meanwhile.
         let way = Way {
@@ -671,7 +687,7 @@ impl Web {
         self.keep_apps(|kept| match kept.apps.get(&name) {
             Some(there) => other = Some(there.server.clone()),
             None => {
-                kept.apps.insert(name.clone(), way);
+                kept.apps.insert(name.clone(), way.clone());
             }
         })?;
         if let Some(there) = other {
@@ -699,9 +715,7 @@ impl Web {
             self.forget_way(&name, server)?;
         } else if let (Some(_), Some(born)) = (by, made.1["created_at"].as_i64()) {
             self.keep_apps(|kept| {
-                if let Some(way) = kept.apps.get_mut(&name) {
-                    way.born = Some(born);
-                }
+                kept.apps.entry(name.clone()).or_insert(way).born = Some(born);
             })?;
         }
         Ok(made)
