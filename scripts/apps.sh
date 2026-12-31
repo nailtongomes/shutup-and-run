@@ -202,4 +202,33 @@ ask DELETE /v1/apps/one >/dev/null
 is "it is gone" "$(field one code)" APP_NOT_FOUND
 [[ ! -e "$WORK/storage/apps/one" ]] || fail "its folder is still there"
 ok "removed, with its folder"
+
+# From code, with no image of its own: in the light one, with no entry on
+# the list. $1 is the version it says, and none is one that does not start.
+send() {
+  rm -rf "$WORK/code"
+  mkdir -p "$WORK/code/acme-notes-0a1b2c3"
+  if [[ -n "$1" ]]; then
+    sed "s/^VERSION = .*/VERSION = \"$1\"/" "$WORK/image/server.py" \
+      >"$WORK/code/acme-notes-0a1b2c3/main.py"
+  fi
+  tar -C "$WORK/code" -czf "$WORK/code.tar.gz" acme-notes-0a1b2c3
+  ask POST /v1/app-code --data-binary "@$WORK/code.tar.gz" |
+    python3 -c 'import json,sys; print(json.dumps({"id": json.load(sys.stdin)["id"], "from": "acme/notes"}))'
+}
+ask POST /v1/apps -d "{\"name\":\"notes\",\"memory\":\"64m\",\"code\":$(send code-1)}" >/dev/null
+is "one made of code is on" "$(field notes state)" ok
+is "it answers, and writes in its folder" "$(ask GET /v1/apps/notes/http/write)" \
+  "version=code-1 path=/write kept=1 under=/notes"
+is "it is not root" "$(docker exec shutup-and-run-app-notes id -u)" 65534
+ask PATCH /v1/apps/notes -d "{\"code\":$(send "")}" >/dev/null
+is "code with nothing to start is not taken" "$(field notes note.code)" APP_START_FAILED
+is "its log says why" "$(field notes note.log | grep -c 'say the command that starts it' | sed 's/^[1-9].*/yes/')" yes
+is "the code before is back" "$(ask GET /v1/apps/notes/http/)" "version=code-1 path=/ kept=1 under=/notes"
+ask PATCH /v1/apps/notes -d "{\"code\":$(send code-2)}" >/dev/null
+is "good code is taken" "$(field notes note)" None
+is "with the same folder still" "$(ask GET /v1/apps/notes/http/)" "version=code-2 path=/ kept=1 under=/notes"
+ask POST /v1/apps/notes/restart >/dev/null
+is "it starts again with no new download" "$(field notes state)" ok
+is "and says the same" "$(ask GET /v1/apps/notes/http/)" "version=code-2 path=/ kept=1 under=/notes"
 echo "all of it passed"

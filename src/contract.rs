@@ -2278,5 +2278,34 @@ async fn micro_app_examples_are_taken_and_answered_as_documented() {
     let (status, busy) = call(&m.app, "PATCH", uri, Some(TOKEN), text.into()).await;
     assert_eq!(status, StatusCode::CONFLICT, "{busy}");
     assert_eq!(busy["code"], "APP_BUSY");
+
+    // Code instead of an image: sent first, and named by what was answered.
+    let mut pack = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut pack, b"any").unwrap();
+    let pack = pack.finish().unwrap();
+    let (status, sent) = call(&m.app, "POST", "/v1/app-code", Some(TOKEN), pack).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let code = |id: Value| json!({"name": "notes", "code": {"id": id, "from": "acme/notes"}});
+    let body = code(sent["id"].clone());
+    assert_valid(&form, &body, "code");
+    assert!(!form.is_valid(&json!({"name": "notes"})));
+    let (status, made) = post(m.app.clone(), body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{made}");
+    assert_valid(&app, &made, "202 of code");
+    assert_eq!(made["code"]["from"], "acme/notes");
+    let (status, refused) = post(m.app.clone(), {
+        let mut other = code(json!("0".repeat(64)));
+        other["name"] = json!("other");
+        other
+    })
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "APP_CODE_NOT_FOUND");
+    for folder in ["..", "a/../../b", "/etc"] {
+        let mut out = code(sent["id"].clone());
+        out["code"]["folder"] = json!(folder);
+        let (status, refused) = post(m.app.clone(), out).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{folder}: {refused}");
+    }
     let _ = std::fs::remove_dir_all(storage);
 }

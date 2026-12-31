@@ -15,8 +15,11 @@
 //! - `GET /v1/apps/{name}/log`, and `/data`: its folder, as a zip.
 //! - Anything under `/v1/apps/{name}/http/`: the app itself ([`proxy`]).
 
+mod code;
 mod data;
 pub(crate) mod proxy;
+
+pub(crate) use code::{as_tar, part_ok, MOST as MOST_CODE, NOT_FOUND as CODE_NOT_FOUND};
 
 use crate::launcher::Launcher;
 use crate::runtime::{AppSeen, AppSpec};
@@ -51,7 +54,7 @@ pub const DATA_NOT_READ: &str = "APP_DATA_NOT_READ";
 pub const NOT_RUNNING: &str = "APP_NOT_RUNNING";
 pub const TOO_LARGE: &str = "APP_UPLOAD_TOO_LARGE";
 pub const NOT_DONE: &str = "APP_NOT_DONE";
-pub const CODES: [&str; 17] = [
+pub const CODES: [&str; 18] = [
     NOT_HERE,
     INVALID,
     NOT_FOUND,
@@ -69,6 +72,7 @@ pub const CODES: [&str; 17] = [
     NOT_RUNNING,
     TOO_LARGE,
     NOT_DONE,
+    CODE_NOT_FOUND,
 ];
 
 const MIB: u64 = 1 << 20;
@@ -109,6 +113,9 @@ struct Spec {
     cpu: f64,
     data_max_bytes: u64,
     upload_max_bytes: u64,
+    /// 1.6.0: it runs this code, in `image`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<code::Code>,
 }
 
 /// Why its last change did not go as asked, or why it is off.
@@ -379,6 +386,9 @@ struct Form {
     cpu: Option<f64>,
     data_max: Option<Value>,
     upload_max: Option<Value>,
+    /// Instead of an image of its own; `image` is then what it runs in, the
+    /// light one unless said.
+    code: Option<code::Code>,
 }
 
 impl Form {
@@ -388,7 +398,20 @@ impl Form {
     }
 
     fn on(&self, spec: &mut Spec, cpus: f64) -> Result<(), Failed> {
-        if let Some(image) = &self.image {
+        if let Some(code) = &self.code {
+            code.check()?;
+        }
+        let image = match (&self.image, &self.code) {
+            (None, Some(_)) => Some(crate::quick::image()),
+            (image, _) => image.clone(),
+        };
+        if let Some(image) = image {
+            // An image alone is the app itself: no code any more.
+            if spec.code.is_some() != self.code.is_some() {
+                spec.command = None;
+                spec.port = None;
+            }
+            spec.code = self.code.clone();
             let image = image.trim().to_string();
             if image != spec.image {
                 // Another image may listen on another port.
@@ -437,6 +460,7 @@ fn cpus() -> f64 {
 pub fn api_routes() -> Router<Arc<Launcher>> {
     Router::new()
         .route("/v1/apps", get(list).post(create))
+        .route("/v1/app-code", post(code::put))
         .route("/v1/apps/{name}", get(one).patch(change).delete(remove))
         .route("/v1/apps/{name}/start", post(start))
         .route("/v1/apps/{name}/stop", post(stop))
@@ -496,6 +520,7 @@ fn view(launcher: &Launcher, app: &App) -> Value {
     json!({
         "name": app.name,
         "image": app.spec.image,
+        "code": app.spec.code,
         "port": app.spec.port,
         "command": app.spec.command,
         "env": app.spec.env.keys().collect::<Vec<_>>(),
@@ -534,6 +559,7 @@ async fn list(State(launcher): State<Arc<Launcher>>) -> Result<Json<Value>, Fail
         "most_on": slots.saturating_sub(1),
         "max_slots": slots,
         "cpus": cpus(),
+        "takes_code": true,
         "defaults": {
             "memory_bytes": DEFAULT_MEMORY, "cpu": DEFAULT_CPU,
             "data_max_bytes": DEFAULT_DATA, "upload_max_bytes": DEFAULT_UPLOAD,
@@ -584,6 +610,7 @@ async fn create(
         cpu: DEFAULT_CPU.min(cpus()),
         data_max_bytes: DEFAULT_DATA,
         upload_max_bytes: DEFAULT_UPLOAD,
+        code: None,
     };
     form.on(&mut spec, cpus())?;
     let now = launcher.now();
@@ -658,7 +685,7 @@ async fn change_it(
         upload_max_bytes: spec.upload_max_bytes,
         ..app.spec.clone()
     };
-    if same == spec && form.image.is_none() {
+    if same == spec && form.image.is_none() && form.code.is_none() {
         app.spec = spec;
         launcher.keep_app(&app)?;
         return Ok((StatusCode::OK, Json(view(&launcher, &app))));
@@ -775,6 +802,7 @@ async fn remove(
         }
         launcher.apps.all.lock().expect("apps").remove(&name);
         launcher.apps.looks.lock().expect("apps").remove(&name);
+        launcher.sweep_code();
         tracing::info!(app = %name, "micro app: removed, with its folder");
         drop(held);
     });
@@ -796,6 +824,9 @@ impl Launcher {
     /// The image is one this server runs.
     fn may_run(&self, spec: &Spec) -> Result<(), Failed> {
         crate::allowlist::validate_image_name(&spec.image).map_err(invalid)?;
+        if let Some(code) = &spec.code {
+            self.has_code(code)?;
+        }
         match crate::launcher::image_runs(&spec.image, &self.effective()) {
             true => Ok(()),
             false => Err(conflict(
@@ -962,6 +993,10 @@ impl Launcher {
             let data = self.data_of(name).map_err(|err| {
                 Wrong(START_FAILED, format!("its folder could not be made: {err}"))
             })?;
+            let code = self
+                .code_of(&spec)
+                .await
+                .map_err(|err| Wrong(START_FAILED, format!("its code could not be read: {err}")))?;
             let wrong = |err: crate::runtime::RuntimeError| Wrong(START_FAILED, err.0);
             if there {
                 runtime.kill(&id).await.map_err(wrong)?;
@@ -972,7 +1007,11 @@ impl Launcher {
                 name: name.clone(),
                 image: spec.image.clone(),
                 env: env_of(name, &spec),
-                command: spec.command.clone(),
+                command: match code::command(&spec) {
+                    None => spec.command.clone(),
+                    started => started,
+                },
+                code,
                 nano_cpus: (spec.cpu * 1e9) as i64,
                 memory_bytes: spec.memory_bytes.min(i64::MAX as u64) as i64,
                 data,
@@ -981,7 +1020,7 @@ impl Launcher {
         }
         .await;
         let made = match made {
-            Ok(()) => self.wait_answer(&id, spec.port, held).await,
+            Ok(()) => self.wait_answer(&id, &spec, held).await,
             Err(wrong) => Err(wrong),
         };
         let Err(wrong) = made else {
@@ -1047,9 +1086,12 @@ impl Launcher {
     }
 
     /// Until it answers HTTP on its port, whatever the answer.
-    async fn wait_answer(&self, id: &str, port: Option<u16>, held: &Held) -> Result<(), Wrong> {
-        let port = port.unwrap_or(DEFAULT_PORT);
-        let patience = self.apps.patience.load(Ordering::Relaxed);
+    async fn wait_answer(&self, id: &str, spec: &Spec, held: &Held) -> Result<(), Wrong> {
+        let port = spec.port.unwrap_or(DEFAULT_PORT);
+        let mut patience = self.apps.patience.load(Ordering::Relaxed);
+        if spec.code.is_some() {
+            patience *= code::PATIENCE;
+        }
         let until = Instant::now() + Duration::from_secs(patience);
         let first = self.runtime().app_see(id).await.ok().flatten();
         let restarts = first.map_or(0, |seen| seen.restarts);
@@ -1188,8 +1230,10 @@ fn env_of(name: &str, spec: &Spec) -> Vec<String> {
     for (key, value) in own {
         env.entry(key.to_string()).or_insert(value);
     }
+    let folder = spec.code.as_ref().and_then(code::Code::env);
     env.into_iter()
         .map(|(key, value)| format!("{key}={value}"))
+        .chain(folder)
         .collect()
 }
 

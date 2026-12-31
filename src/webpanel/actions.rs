@@ -62,6 +62,9 @@ pub(super) struct Acts {
     /// `signs_of_life`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) beats: bool,
+    /// The tools of micro apps, on the servers with the label `apps` (1.6.0).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) apps: bool,
 }
 
 impl Default for Acts {
@@ -79,6 +82,7 @@ impl Default for Acts {
             hold: false,
             clean: false,
             beats: false,
+            apps: false,
         }
     }
 }
@@ -106,6 +110,7 @@ impl Acts {
             || self.sandbox
             || self.hold
             || self.clean
+            || self.apps
     }
 }
 
@@ -142,6 +147,9 @@ impl Rights {
         };
         if self.acts.sandbox && self.owner() {
             text += super::run_tools::SANDBOX;
+        }
+        if self.acts.apps && self.owner() {
+            text += super::app_tools::INSTRUCTIONS;
         }
         text
     }
@@ -500,6 +508,7 @@ impl Web {
                 hold: false,
                 clean: false,
                 beats: false,
+                apps: false,
             },
             share: Some(share),
         })

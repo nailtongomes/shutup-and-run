@@ -313,14 +313,14 @@ function lowRoom(m) {
   return [near(m.disk_free_bytes, m.min_free_disk_bytes, "card_disk_low"), near(m.memory_available_bytes, m.min_free_memory_bytes, "card_ram_low")].filter(Boolean);
 }
 
-// A server's labels as chips (0.4.12): first the two that let scripts in, each
+// A server's labels as chips (0.4.12): first those that let something in, each
 // with its colour; dashed when the server does not run them, whatever it says.
-const LETS_IN = ["scripts", "sandbox"];
+const LETS_IN = ["scripts", "sandbox", "apps"];
 function labelChips(server, most = Infinity) {
   const all = [...(server.labels || [])].sort((a, b) => LETS_IN.includes(b) - LETS_IN.includes(a));
   const chip = (label) => {
     const known = LETS_IN.includes(label);
-    const off = known && server.health && server.health.quick_scripts !== true;
+    const off = known && server.health && (server.health.quick_scripts !== true || (label === "apps" && !server.health.apps));
     const title = known ? T["label_" + label] + (off ? " " + T.label_off : "") : label;
     return `<span class="label-chip${known ? " " + label : ""}${off ? " off" : ""}" title="${esc(title)}">${esc(label)}</span>`;
   };

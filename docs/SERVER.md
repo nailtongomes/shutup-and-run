@@ -879,12 +879,23 @@ A small service that stays on, in a slot of a Linux server: a converter, a page,
 
 - **A slot of the server's.** An app that is on takes one slot and its memory limit from what the jobs have. One slot always stays the jobs': a server with 8 has at most 7 apps on. A stopped app holds none.
 - **It comes back by itself.** Docker starts it again when it falls and when the machine restarts. An update of this service, a pause and the cleanup leave it on.
-- **An image already published,** on the same [allowlist](#what-it-allows-changed-from-the-panel-140) as the jobs'. Nothing is built on the server.
+- **An image already published,** on the same [allowlist](#what-it-allows-changed-from-the-panel-140) as the jobs', or [Python code](#an-app-from-its-code-160). No image is built on the server.
 - **Apart from the rest.** Its own container, with its memory (512 MiB unless changed), CPU (1) and no gain of privileges, on a network where no app reaches another nor a robot. It reaches the internet and the machine's own network, as a job does. No port of the machine is opened: the panel reaches it through the server's API.
 - **`/data` is its folder,** kept across restarts and versions, outside the robots' files and their 60 days. At its limit (512 MiB unless changed) the app stops, and says so. The panel downloads it as a zip, with the app held still while it is read. It is in `apps/NAME` of the storage folder.
 - **What it is given:** `PORT`, `SHUR_DATA_DIR` (`/data`) and `SHUR_APP_PATH` (`/pdf`), and `X-Forwarded-Prefix`, `-Host`, `-Proto` and `-For` on each request. It listens on `0.0.0.0`, on the one port its image exposes, or 8000.
 - **A new version** stops the one before, starts the new one and waits up to 90 seconds for its port to answer. If it does not, the one before is put back, and the reason and the end of the log are kept. The data is one: a version that changed the database changed it for the one before too.
 - **Uninstalling the service** removes the apps' containers and keeps their folders.
+
+### An app from its code (1.6.0)
+
+Python with no Dockerfile and no image to publish. The panel fetches the code from GitHub and sends it here; a server never has a key of GitHub's.
+
+- **What starts it.** The code goes in a container of [the light image](MONITOR-WEB.md#small-scripts-on-whichever-server-has-room-0410) (Python 3.13), which unpacks it, installs `requirements.txt` (or the dependencies of `pyproject.toml`) and runs the first of `main.py`, `app.py`, `server.py`, `app/main.py` and `src/main.py`. A FastAPI, Starlette or Litestar `app` is served by uvicorn, which is installed if missing, a Flask one by Flask's own server, and any other file by `python`. The `command` of the app is what runs instead, in the code's folder.
+- **Not as root, and its code is not to be written to.** What it keeps goes in `/data`.
+- **Libraries with a ready build only.** The image has no compiler. One that has no wheel for Alpine does not install, and the log says which: use an image of your own for it.
+- **It has six minutes to answer,** libraries included. Started again, it installs nothing: what it installed stays in its container until the next version.
+- **It asks for no entry on the allowlist,** since the image is the project's own; `quick_scripts = false` refuses it, unless the image is listed.
+- **At most 25 MiB packed and 300 MiB open.** The pack is kept in `app-code` of the storage folder while an app uses it.
 
 The routes are in [the contract](INTEGRATION-CONTRACT.md). A Windows server and a client's PC have none of it.
 

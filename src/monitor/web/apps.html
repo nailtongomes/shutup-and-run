@@ -19,6 +19,17 @@
   <p class="small muted" data-t="address_how"></p>
   <pre id="caddy" class="mono small wrap"></pre>
 </details>
+<details class="card" id="accounts">
+  <summary><h2 data-t="accounts"></h2> <span id="accounts-now" class="mono small"></span></summary>
+  <p class="small muted" data-t="accounts_lead"></p>
+  <div id="accounts-list"></div>
+  <form id="account-form" class="row">
+    <label><span data-t="f_account"></span> <input name="name" maxlength="40" required autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="acme"></label>
+    <label><span data-t="f_key"></span> <input name="key" type="password" maxlength="300" autocomplete="off"></label>
+    <button type="submit" class="primary" data-t="add"></button>
+  </form>
+  <p class="small muted" data-t="accounts_how"></p>
+</details>
 </main>
 <dialog id="app-dialog">
   <form id="app-form">
@@ -27,7 +38,14 @@
     <label class="only-new"><span data-t="f_server"></span> <select name="server"></select></label>
     <label class="only-new"><span data-t="f_name"></span> <input name="name" maxlength="32" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="pdf"></label>
     <p class="small muted only-new" id="f-link"></p>
-    <label><span data-t="f_image"></span> <input name="image" maxlength="300" required autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="ghcr.io/acme/pdf:1.0"></label>
+    <fieldset id="f-from" class="choices">
+      <legend class="small muted" data-t="f_from"></legend>
+      <label class="choice"><input type="radio" name="from" value="repo"> <span data-t="from_repo"></span></label>
+      <label class="choice"><input type="radio" name="from" value="image"> <span data-t="from_image"></span></label>
+    </fieldset>
+    <label data-from="repo"><span data-t="f_repo"></span> <input name="repo" maxlength="500" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="acme/pdf"></label>
+    <p class="small muted" data-from="repo" data-t="f_repo_how"></p>
+    <label data-from="image"><span data-t="f_image"></span> <input name="image" maxlength="300" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="ghcr.io/acme/pdf:1.0"></label>
     <fieldset id="f-access" class="only-new choices">
       <legend class="small muted" data-t="f_access"></legend>
       <label class="choice"><input type="radio" name="access" value="login" checked> <span data-t="access_login"></span></label>

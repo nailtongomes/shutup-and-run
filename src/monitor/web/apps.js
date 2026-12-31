@@ -52,7 +52,7 @@ function card(app) {
     <div class="row"><h2>/${esc(app.name)}</h2> <span class="${TONE[app.state] || "muted"}">${esc(T["s_" + app.state] || app.state)}</span>
       ${app.since && app.state !== "ok" ? `<span class="small muted">${esc(fmt(T.since, new Date(app.since * 1000).toDateString() === new Date().toDateString() ? clock(app.since) : when(app.since)))}</span>` : ""}</div>
     ${url && app.published ? `<p><a class="mono" href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></p>` : ""}
-    <p class="small"><span class="mono">${esc(app.image)}</span><br>
+    <p class="small"><span class="mono">${esc(app.code ? app.code.from : app.image)}</span>${app.code?.commit ? ` <span class="muted">${esc(fmt(T.commit, app.code.commit.slice(0, 7)))}</span>` : ""}${app.by ? ` <span class="muted">· ${esc(fmt(T.by_agent, app.by))}</span>` : ""}<br>
       <span class="muted">${esc(app.server)} · ${who} · ${esc(fmt(T.memory_use, app.memory_used_bytes == null ? "–" : bytes(app.memory_used_bytes), bytes(app.memory_bytes)))}
       · <span class="${near ? "warn" : ""}">${esc(fmt(T.data_use, app.data_bytes == null ? "–" : bytes(app.data_bytes), bytes(app.data_max_bytes)))}</span>
       ${app.port ? ` · ${esc(fmt(T.port, app.port))}` : ""}</span></p>
@@ -77,6 +77,8 @@ function paint() {
   $("address-now").textContent = d.host || T.no_address;
   if (document.activeElement !== $("host")) $("host").value = d.host;
   $("caddy").textContent = `${d.host || "apps.example.com"} {\n\treverse_proxy 127.0.0.1:8789\n}`;
+  $("accounts-now").textContent = d.accounts.map((a) => a.name).join(", ") || T.no_accounts;
+  $("accounts-list").innerHTML = d.accounts.map((a) => `<p class="row"><span class="mono">${esc(a.name)}</span> <span class="small muted">${esc(a.key ? T.has_key : T.no_key)}</span> <button type="button" class="small danger" data-account="${esc(a.name)}">${esc(T.take_out)}</button></p>`).join("");
   const lost = d.lost.map((l) => `<section class="card"><div class="row"><h2>/${esc(l.name)}</h2> <span class="muted">${esc(l.server)}</span></div>
     <p class="small ${l.gone ? "warn" : "muted"}">${esc(l.gone ? T.lost : T.not_read)}</p>
     ${l.gone ? `<button type="button" class="small" data-act="forget" data-server="${esc(l.server)}" data-name="${esc(l.name)}">${esc(T.forget)}</button>` : ""}</section>`);
@@ -130,6 +132,7 @@ function envOf(text) {
 /** One argument a line. */
 const commandOf = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 /** What lets this image in: its repository, without tag or digest. */
+const LIGHT = "ghcr.io/nailtongomes/shutup-and-run-python"; // what code runs in
 const repository = (image) => image.split("@")[0].replace(/:[^:/]+$/, "");
 
 let editing = null;
@@ -142,6 +145,12 @@ function defaults() {
   f.memory.value = Math.round(d.memory_bytes / MB);
   f.data_max.value = Math.round(d.data_max_bytes / MB);
   f.upload_max.value = Math.round(d.upload_max_bytes / MB);
+}
+/** The field of what runs: a repository or an image. */
+function fromShown() {
+  const form = $("app-form"), from = form.elements.from.value;
+  for (const el of form.querySelectorAll("[data-from]")) el.hidden = el.dataset.from !== from;
+  for (const name of ["repo", "image"]) form.elements[name].required = name === from;
 }
 function nameShown() {
   const name = $("app-form").elements.name.value.trim();
@@ -159,8 +168,11 @@ function openForm(app) {
   $("app-ok").textContent = app ? T.change_ok : T.publish_ok;
   $("f-env-now").innerHTML = app?.env.length ? `<p class="small muted">${esc(T.env_now)}</p>` + app.env.map((name) =>
     `<label class="small"><input type="checkbox" name="env_remove" value="${esc(name)}"> <span class="mono">${esc(name)}</span></label>`).join(" ") : "";
+  f.from.value = app && !app.code ? "image" : "repo";
+  fromShown();
   if (app) {
-    f.image.value = app.image;
+    f.image.value = app.code ? "" : app.image;
+    f.repo.value = app.code?.from || "";
     f.port.value = app.port ?? "";
     f.command.value = (app.command || []).join("\n");
     f.cpu.value = app.cpu;
@@ -178,6 +190,7 @@ function openForm(app) {
 }
 $("app-form").elements.server.addEventListener("change", defaults);
 $("app-form").elements.name.addEventListener("input", nameShown);
+$("f-from").addEventListener("change", fromShown);
 
 /** What the form asks for: a new app, or only what changed of one. */
 function wanted() {
@@ -185,7 +198,8 @@ function wanted() {
   const out = {};
   const put = (key, value, now) => { if (!app || String(value) !== String(now)) out[key] = value; };
   // Sent always: the same name again brings what is under it now.
-  out.image = f.image.value.trim();
+  const from = f.from.value;
+  out[from] = f[from].value.trim();
   if (f.port.value) put("port", Number(f.port.value), app?.port);
   const command = commandOf(f.command.value);
   if (command.length || app?.command) put("command", command, (app?.command || []));
@@ -212,7 +226,7 @@ $("app-form").addEventListener("submit", async (event) => {
   flash("app-flash", "");
   let r = await send();
   if (r.data?.code === "APP_IMAGE_NOT_ALLOWED") {
-    const entry = repository(want.image);
+    const entry = want.image ? repository(want.image) : LIGHT;
     if (await ask({ text: fmt(T.confirm_allow, entry, server), ok: T.allow })) {
       const let_in = await request("/api/permissions/set", { body: { name: server, add: [entry] } });
       r = let_in.ok ? await send() : let_in;
@@ -305,6 +319,22 @@ $("host-form").addEventListener("submit", async (event) => {
   if (!r.ok) return notify(said(r), "bad");
   notify(T.saved);
   $("host").blur();
+  load();
+});
+$("account-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = $("account-form"), f = form.elements;
+  const r = await request("/api/web/apps/account", { body: { name: f.name.value.trim(), key: f.key.value.trim() } });
+  if (!r.ok) return notify(said(r), "bad");
+  form.reset();
+  notify(T.saved);
+  load();
+});
+$("accounts-list").addEventListener("click", async (event) => {
+  const name = event.target.closest("[data-account]")?.dataset.account;
+  if (!name || !(await ask({ text: fmt(T.confirm_account, name), ok: T.take_out, danger: true }))) return;
+  const r = await request("/api/web/apps/account", { body: { name, remove: true } });
+  if (!r.ok) return notify(said(r), "bad");
   load();
 });
 for (const dialog of document.querySelectorAll("dialog")) {

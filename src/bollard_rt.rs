@@ -331,6 +331,8 @@ impl Runtime for BollardRuntime {
         let body = ContainerCreateBody {
             image: Some(spec.image.clone()),
             env: Some(spec.env.clone()),
+            // Empty: the image's own program is not in front of ours.
+            entrypoint: spec.code.as_ref().map(|_| Vec::new()),
             cmd: spec.command.clone(),
             labels: Some(HashMap::from([(APP_LABEL.to_string(), spec.name.clone())])),
             host_config: Some(host),
@@ -343,6 +345,20 @@ impl Runtime for BollardRuntime {
             .create_container(Some(options), body)
             .await
             .map_err(docker_err)?;
+        if let Some(code) = &spec.code {
+            let tar = crate::apps::as_tar(code);
+            let options = bollard::query_parameters::UploadToContainerOptionsBuilder::new()
+                .path("/tmp")
+                .build();
+            self.docker
+                .upload_to_container(
+                    &container_ref(id),
+                    Some(options),
+                    bollard::body_full(tar.into()),
+                )
+                .await
+                .map_err(docker_err)?;
+        }
         // One that does not start stays, for whoever asked to remove.
         self.app_start(id).await
     }

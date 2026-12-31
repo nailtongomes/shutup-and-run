@@ -2500,3 +2500,27 @@ origin, so apps can read each other there, and some programs do not work under a
 version does not bring its data back. An app has a free way out to the internet and to the server's network,
 as a job has. The person who holds a server's token can now leave a program running on it, which an
 allowlisted managed container already let the owner do at the machine only.
+
+## Micro apps from GitHub, and by an agent (2026-12-31, 1.6.0)
+
+**Context.** The owner wants an AI agent to put a prototype on the air, and an image is a step too many
+for a page of Python: a Dockerfile, a registry, a build.
+
+**Decision.**
+
+- **Python only, in the light image that is already there.** Its code is unpacked and its libraries
+  installed inside the app's container, by `src/apps/start.py`, at its first start. Another language comes
+  as an image. No builder, no cache and no toolchain on the server.
+- **The panel fetches, the server receives.** A key of GitHub's is in one place, and a server that is taken
+  over has none. The code goes by the way every request goes, so it works through the relay too.
+- **An account is what is trusted, not a repository.** An agent makes a repository for each idea; asking
+  the owner to name each one would be the step this takes away.
+- **An agent says no command and no script.** Either would run code that is in no account. What it may do is
+  checked in `src/webpanel/app_tools.rs`, not in the words it is told.
+- **Its tools are of apps, not of the page.** Another key's app, and the owner's, are answered as one that
+  does not exist.
+
+**What it costs.** What runs is what the repository and PyPI hold at the time: two publications of one
+commit may differ, unless `requirements.txt` pins its versions. A library with no wheel for Alpine does not
+install. The start of a version takes as long as its libraries take, with the app off meanwhile. The
+person's word that an agent asked before publishing is the agent's; the panel holds only how far it goes.

@@ -23,14 +23,14 @@
    "pt": "Publicar um serviço pequeno em um caminho do meu domínio"
   },
   "what": {
-   "en": "A published image that stays on in a slot of a Linux server, open or behind a user and a password. Set the address once: a name for the apps at your proxy, this block in the Caddyfile, and the same name on the Micro apps page. Then: New app.",
-   "pt": "Uma imagem publicada que fica no ar em uma vaga de um servidor Linux, aberta ou com usuário e senha. O endereço se configura uma vez: um nome para os apps no seu proxy, este bloco no Caddyfile e o mesmo nome na página Micro apps. Depois: Novo app."
+   "en": "Python code from GitHub, or a published image, that stays on in a slot of a Linux server, open or behind a user and a password. Set the address once: a name for the apps at your proxy, this block in the Caddyfile, and the same name on the Micro apps page. Then: New app.",
+   "pt": "Código Python do GitHub, ou uma imagem publicada, que fica no ar em uma vaga de um servidor Linux, aberto ou com usuário e senha. O endereço se configura uma vez: um nome para os apps no seu proxy, este bloco no Caddyfile e o mesmo nome na página Micro apps. Depois: Novo app."
   },
   "page": {
    "en": "docs/MONITOR-WEB.md#micro-apps-150",
    "pt": "docs/runbooks/micro-apps.md"
   },
-  "words": "micro app apps microapp service servico site pagina api fastapi docker image imagem publicar deploy hospedar host prototipo prototype dominio caddy cloudflared path caminho senha login",
+  "words": "github repositorio repository python flask sqlite agente agent micro app apps microapp service servico site pagina api fastapi docker image imagem publicar deploy hospedar host prototipo prototype dominio caddy cloudflared path caminho senha login",
   "snippet": "apps.example.com {\n\treverse_proxy 127.0.0.1:8789\n}"
  },
  {

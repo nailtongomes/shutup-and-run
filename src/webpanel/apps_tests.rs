@@ -1,5 +1,6 @@
 //! The micro apps' address, from a visitor to a server of ours and back,
 //! with the real API of a server and an app of the test's own.
+use super::super::mcp::tests::tool;
 use super::super::tests::{admin, call, panel, Call};
 use super::*;
 use crate::api::tests::{server_harness, Harness};
@@ -98,7 +99,8 @@ async fn place(name: &str) -> Place {
         let app = app.into_make_service_with_connect_info::<SocketAddr>();
         axum::serve(listener, app).await
     });
-    let list = json!({"servers": [{"name": "vm-1", "url": url, "token": "test-token-value-ok"}]});
+    let list = json!({"servers": [{"name": "vm-1", "url": url, "token": "test-token-value-ok",
+        "labels": ["apps"]}]});
     std::fs::write(dir.join("monitor.json"), list.to_string()).unwrap();
     let monitor = Monitor::open(&dir, None).unwrap();
     let web = Web::open(monitor, &dir, parse_trust("private").unwrap(), None).unwrap();
@@ -562,4 +564,211 @@ fn a_place_is_put_under_its_app_once() {
     assert_eq!(moved("//other.example.com/x"), "//other.example.com/x");
     assert_eq!(moved("next"), "next");
     assert!(same_host("apps.example.com:8789", HOST) && !same_host("xapps.example.com", HOST));
+}
+
+/// GitHub, as far as the panel asks it: `acme/pdf` for whoever has the key,
+/// `acme/open` for anyone. It says what it was asked, and with what.
+async fn github(p: &Place) -> Arc<Mutex<Vec<(String, String)>>> {
+    let asked: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let heard = asked.clone();
+    let app = axum::Router::new().fallback(move |request: Request| {
+        let heard = heard.clone();
+        async move {
+            let path = request.uri().path().to_string();
+            let key = request.headers().get(header::AUTHORIZATION);
+            let key = key.map_or(String::new(), |key| key.to_str().unwrap().into());
+            heard.lock().unwrap().push((path.clone(), key.clone()));
+            let mine = key == "Bearer example-github-key";
+            if !(path.starts_with("/repos/acme/open/")
+                || (path.starts_with("/repos/acme/pdf/") && mine))
+            {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            if path.contains("/commits/") {
+                return "a".repeat(40).into_response();
+            }
+            use std::io::Write;
+            let mut pack = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            pack.write_all(path.as_bytes()).unwrap();
+            pack.finish().unwrap().into_response()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    p.web.code.ask_at(url);
+    asked
+}
+
+impl Place {
+    async fn settled(&self, name: &str) -> Value {
+        for _ in 0..300 {
+            let path = format!("/v1/apps/{name}");
+            let (_, app) = self.web.monitor.get_json("vm-1", &path).await.unwrap();
+            if app["state"] != "changing" {
+                return app;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{name} still changes");
+    }
+
+    async fn agent(&self, label: &str, acts: Value) -> String {
+        let form = json!({"label": label, "acts": acts});
+        let (_, made) = self.admin("/api/web/agents", form).await;
+        made["key"].as_str().unwrap().to_string()
+    }
+}
+
+/// Code goes from GitHub to the server; the account's key goes to GitHub
+/// and nowhere else.
+#[tokio::test]
+async fn code_of_a_private_repository_runs_and_its_key_stays_here() {
+    let p = place("apps-code").await;
+    let asked = github(&p).await;
+    p._server.mock.app_port(app().await).await;
+    let form = |repo: &str| json!({"server": "vm-1", "access": {"open": true}, "app": {"name": "pdf", "repo": repo}});
+    let (_, said) = p.admin("/api/web/apps", form("acme/pdf@v1")).await;
+    assert_eq!(said["own"], "github_not_found", "{said}");
+    let account = json!({"name": "Acme", "key": "example-github-key"});
+    assert_eq!(
+        p.admin("/api/web/apps/account", account).await.1["ok"],
+        true
+    );
+    let (_, said) = p.admin("/api/web/apps", form("acme/other")).await;
+    assert_eq!(said["own"], "github_not_read", "{said}");
+    let (_, said) = p
+        .admin("/api/web/apps", form("https://example.com/x/y"))
+        .await;
+    assert_eq!(said["own"], "repo", "{said}");
+    let (_, said) = p
+        .admin("/api/web/apps", form("github.com/acme/pdf/tree/v1/web"))
+        .await;
+    assert_eq!(said["ok"], true, "{said}");
+    let app = p.settled("pdf").await;
+    assert_eq!(app["state"], "ok", "{app}");
+    assert_eq!(app["code"]["from"], "github.com/acme/pdf/tree/v1/web");
+    assert_eq!(app["code"]["folder"], "web");
+    assert_eq!(app["code"]["commit"], "a".repeat(40));
+    assert_eq!(app["image"], crate::quick::image());
+    let heard = asked.lock().unwrap().clone();
+    assert_eq!(
+        heard.last().unwrap().0,
+        format!("/repos/acme/pdf/tarball/{}", "a".repeat(40))
+    );
+    assert!(heard
+        .iter()
+        .any(|(path, _)| path == "/repos/acme/pdf/commits/v1"));
+
+    // Neither the page nor the server has it.
+    let (_, _, listed, _) = call(&p.web, Call::get("/api/web/apps").cookie(&p.session)).await;
+    assert_eq!(listed["accounts"], json!([{"name": "acme", "key": true}]));
+    assert!(!listed.to_string().contains("example-github-key"));
+    assert!(!app.to_string().contains("example-github-key"));
+    // A name alone keeps the key that is there; taken out, it is gone.
+    let kept = || std::fs::read_to_string(p.dir.join("web-code.json")).unwrap();
+    p.admin("/api/web/apps/account", json!({"name": "acme"}))
+        .await;
+    assert!(kept().contains("example-github-key"));
+    p.admin(
+        "/api/web/apps/account",
+        json!({"name": "acme", "remove": true}),
+    )
+    .await;
+    assert!(!kept().contains("example-github-key"));
+}
+
+/// Its tick, the label, the accounts, its own apps and three of them: each
+/// holds whatever an agent asks.
+#[tokio::test]
+async fn an_agent_publishes_within_what_the_owner_gave() {
+    let p = place("apps-agent").await;
+    github(&p).await;
+    p._server.mock.app_port(app().await).await;
+    p.publish("owner", app().await, json!({"open": true})).await;
+    let key = p.agent("Prototypes", json!({"apps": true})).await;
+    let other = p.agent("Other", json!({"apps": true})).await;
+    let ask = |name: &str, repo: &str| json!({"name": name, "repo": repo});
+
+    let no = tool(&p.web, &key, "publish_app", ask("one", "acme/open")).await;
+    assert!(no.unwrap_err().contains("not one of the accounts"));
+    let no = tool(
+        &p.web,
+        &key,
+        "publish_app",
+        json!({"name": "one", "image": crate::quick::image(), "env": {"SCRIPT_CODE": "1"}}),
+    )
+    .await;
+    assert!(no.unwrap_err().contains("give a repo"));
+    let command = json!({"name": "one", "repo": "acme/open", "command": ["sh"]});
+    assert!(tool(&p.web, &key, "publish_app", command).await.is_err());
+    p.admin("/api/web/apps/account", json!({"name": "acme"}))
+        .await;
+
+    // With no word of who enters, it asks for a login, said once.
+    let made = tool(&p.web, &key, "publish_app", ask("one", "acme/open"))
+        .await
+        .unwrap();
+    assert_eq!(made["link"], format!("https://{HOST}/one/"));
+    let password = made["password"].as_str().unwrap().to_string();
+    assert_eq!(p.settled("one").await["state"], "ok");
+    assert_eq!(p.get("/one/").await.0, StatusCode::UNAUTHORIZED);
+    let sent = login("app", &password);
+    let (status, ..) = p
+        .visit("GET", "/one/", &[("authorization", &sent)], Body::empty())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // An env goes in and is never read back.
+    let change = json!({"name": "one", "env": {"API_KEY": "example-value"}});
+    tool(&p.web, &key, "update_app", change).await.unwrap();
+    p.settled("one").await;
+    let told = tool(&p.web, &key, "app_status", json!({"name": "one"}))
+        .await
+        .unwrap();
+    assert_eq!(told["env_names"], json!(["API_KEY"]));
+    assert!(!told.to_string().contains("example-value") && !told.to_string().contains(&password));
+    assert_eq!(told["repo"], "acme/open");
+    let again = tool(&p.web, &key, "update_app", json!({"name": "one"})).await;
+    assert!(again.is_ok(), "{again:?}");
+    p.settled("one").await;
+
+    // Not the owner's, nor another key's.
+    for (who, name) in [(&key, "owner"), (&other, "one"), (&key, "none")] {
+        for act in [
+            "update_app",
+            "app_status",
+            "stop_app",
+            "start_app",
+            "remove_app",
+        ] {
+            let no = tool(&p.web, who, act, json!({"name": name})).await;
+            assert!(no.unwrap_err().contains("made no app"), "{act} {name}");
+        }
+    }
+    let mine = tool(&p.web, &other, "my_apps", json!({})).await.unwrap();
+    assert_eq!((&mine["apps"], &mine["may_make"]), (&json!([]), &json!(3)));
+
+    // Without the label, the server is not there for it.
+    let url = p.web.monitor.book_url("vm-1");
+    let label = |labels: Value| json!({"name": "vm-1", "url": url, "labels": labels});
+    let path = "/api/servers";
+    let (status, said) = p.admin(path, label(json!([]))).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert!(tool(&p.web, &key, "stop_app", json!({"name": "one"}))
+        .await
+        .is_err());
+    assert!(tool(&p.web, &key, "publish_app", ask("two", "acme/open"))
+        .await
+        .is_err());
+    p.admin(path, label(json!(["apps"]))).await;
+
+    // The owner changes who enters: it is the agent's still.
+    let access = json!({"server": "vm-1", "name": "one", "access": {"open": true}});
+    p.admin("/api/web/apps/access", access).await;
+    let gone = tool(&p.web, &key, "remove_app", json!({"name": "one"})).await;
+    assert!(gone.is_ok(), "{gone:?}");
+    assert_eq!(p.get("/one/").await.0, StatusCode::NOT_FOUND);
+    let log = std::fs::read_to_string(p.dir.join(ACCESS_FILE)).unwrap();
+    assert!(log.contains("mcp:publish_app:vm-1:one") && log.contains("mcp:remove_app:vm-1:one"));
 }

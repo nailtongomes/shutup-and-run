@@ -61,6 +61,10 @@
           "minimum": 0
         }
       }
+    },
+    "takes_code": {
+      "type": "boolean",
+      "description": "1.6.0. It takes POST /v1/app-code."
     }
   },
   "$defs": {
@@ -68,8 +72,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "name",
-        "image"
+        "name"
       ],
       "properties": {
         "name": {
@@ -125,8 +128,49 @@
           "examples": [
             "512m"
           ]
+        },
+        "code": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "description": "1.6.0. Python code instead of an image of its own, sent before to POST /v1/app-code. It runs in the light image, or in `image` where one is said.",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "What POST /v1/app-code answered: the pack's SHA-256."
+            },
+            "from": {
+              "type": "string",
+              "maxLength": 300,
+              "description": "Where it came from, for people."
+            },
+            "commit": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "folder": {
+              "type": "string",
+              "maxLength": 300,
+              "description": "The app's folder in it."
+            }
+          }
         }
-      }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "image"
+          ]
+        },
+        {
+          "required": [
+            "code"
+          ]
+        }
+      ]
     },
     "change": {
       "type": "object",
@@ -187,6 +231,35 @@
             "type": "string"
           },
           "description": "Names to take out of its env."
+        },
+        "code": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "description": "1.6.0. Python code instead of an image of its own, sent before to POST /v1/app-code. It runs in the light image, or in `image` where one is said.",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "What POST /v1/app-code answered: the pack's SHA-256."
+            },
+            "from": {
+              "type": "string",
+              "maxLength": 300,
+              "description": "Where it came from, for people."
+            },
+            "commit": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "folder": {
+              "type": "string",
+              "maxLength": 300,
+              "description": "The app's folder in it."
+            }
+          }
         }
       }
     },
@@ -221,6 +294,22 @@
         },
         "image": {
           "type": "string"
+        },
+        "code": {
+          "description": "1.6.0. The code it runs; null for an image of its own.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "id",
+                "from",
+                "commit"
+              ]
+            }
+          ]
         },
         "port": {
           "type": [

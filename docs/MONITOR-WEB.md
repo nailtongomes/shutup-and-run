@@ -189,8 +189,9 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 | **pause and resume a repeat** (0.4.11) | `pause_repeat`, `resume_repeat` | One repeat, for some `hours` or until someone resumes it. A run going on ends as usual. |
 | **clean a server's disk** (0.4.11) | `clean_server` | As **Clean** on the page: unused images, stopped containers and old logs. A server before 1.0.0 only with no job running. |
 | **see the signs of life** (0.4.11) | `signs_of_life` | The scripts elsewhere, by the last sign of each, without the senders' addresses. |
+| **publish micro apps on the servers labelled “apps”** (1.6.0) | `my_apps`, `publish_app`, `update_app`, `app_status`, `start_app`, `stop_app`, `remove_app` | [Below](#an-agent-that-publishes-micro-apps-160). Your keys only. |
 
-- **It writes no request**, but for the scripts of a key with the `sandbox` tick (0.4.11). No other tool takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
+- **It writes no request**, but for the scripts of a key with the `sandbox` tick (0.4.11) and the apps of one with the `apps` tick (1.6.0). No other tool takes an image, an env, a command, a script or a server's address. What runs again is what a person pushed or saved here.
 - **A run again is a new job.** Its `job_key` gets the time at its end (`Acme_guides` becomes `Acme_guides-20261224-101010`), so the server does not answer with the job that already ran, and the client's link still shows it. What the first one filed or sent may be filed or sent twice: the tool says so to the agent. A job n8n pushed is not here to run again; save it as a request.
 - **The screen's link ends** with the job, when you end it on `/web` (**Watch links of one run**), or when the key loses the tick.
 - **Limits.** 30 actions an hour per key; the same request at most once a minute, so a call sent twice is one run.
@@ -199,7 +200,7 @@ So that you can say "start Acme's guides now" or "send me the link to that robot
 
 #### An operations agent (0.4.11)
 
-For the day's small problems, asked on your phone. **Operations agent**, on `/web`, ticks all of the table but **see the log** and **pause and resume a server**; change what you like, then make the key. The step by step, with what to say to it, is [in Portuguese](runbooks/agente-de-operacoes.md).
+For the day's small problems, asked on your phone. **Operations agent**, on `/web`, ticks all of the table but **see the log**, **pause and resume a server** and **publish micro apps**; change what you like, then make the key. The step by step, with what to say to it, is [in Portuguese](runbooks/agente-de-operacoes.md).
 
 - **"Did Acme's extraction run?"** `find_jobs`, which every key of yours has, takes loose words of the name, in any order, without capitals or accents: of the visible name, the `job_key` or a repeat's client. For each job found it says whether it runs now (and for how long it has printed nothing), how the last 3 runs ended and why one failed, and when it runs next. Jobs sent from outside are one by their name, or by their `job_key` without the numbers at its end. It reads up to 2,000 ended jobs per server, at most once a minute; a server that was not read, or whose history was not read whole, is named.
 - **"Send me its log."** `log_link` gives a link, `https://monitor.example.com/l/...`, with a button. Of a job that ended, the log is shown once, within 10 minutes, with **Save the log**: all the server kept, up to 256 KiB, for 7 days; after that, or on a server before `0.4.11`, the last 200 lines. Of a job that runs, the page follows its last 200 lines until it ends, and then has the whole; that link lasts an hour at least, 10 minutes after the end, and a day at most, for whoever has it. The preview of a chat app uses nothing up.
@@ -414,8 +415,26 @@ Small services that stay on in your Linux servers' slots, each at a path of one 
 - **WebSocket, streaming and uploads** go through as they come, up to the app's upload limit (100 MiB unless changed) and your proxy's.
 - **The apps share one origin in the browser.** A page of one can read what another keeps there. They are for programs of yours; one you do not trust, or that signs documents, needs a name of its own, which this does not give.
 - **The panel is on the way.** While it is down the apps stay on and their address does not answer.
-- **For you alone:** no agent's key and no client's link reaches the page. The access log says who changed what, who signed in to an app and who failed, and never a value.
+- **From GitHub** (1.6.0): instead of an image, a repository of Python code: `acme/pdf`, `acme/pdf@version`, or the address of a folder in it. **Change** with the same one brings its newest code ([what starts it](SERVER.md#an-app-from-its-code-160)). A private one needs its account's key, below.
+- **GitHub accounts** (1.6.0): the accounts your agents may publish from, each with a key where the code is private: a fine-grained token with **Contents, Read-only**. The key stays on the panel (`web-code.json`, mode 600), goes to GitHub only, and is not shown again.
+- **For you, and for an agent you let** ([below](#an-agent-that-publishes-micro-apps-160)): no other key and no client's link reaches the apps. The access log says who changed what, who signed in to an app and who failed, and never a value.
 - [Notices](#notices-outside-the-panel-048) say when an app is down, or near its data limit.
+
+#### An agent that publishes micro apps (1.6.0)
+
+"Make me a page that merges two PDFs, and put it on." The agent writes the code to a repository of yours, by its own means, and asks the panel to publish it. The tick is **publish micro apps**, off by default, on the keys of `/web`; the tools are `my_apps`, `publish_app`, `update_app`, `app_status`, `start_app`, `stop_app` and `remove_app`.
+
+What holds it, checked by the panel whatever the agent asks:
+
+- **Only on servers with the label `apps`,** in **Edit server**.
+- **Only code of the GitHub accounts you named,** or an image the server already allows. It cannot allow one, nor say a command.
+- **Only the apps it made.** It does not see yours, nor another key's; the card of an app says which key made it.
+- **At most 3,** with the usual memory, CPU and data. More for one of them is yours to give, in **Change**.
+- **It writes an app's variables and never reads them back.** The end of an app's log, it reads: an app that prints a password shows it.
+- **Behind a login unless you say otherwise.** With none given, the panel makes a password up and tells the agent once. Open to anyone is for when you ask for it.
+- 30 actions an hour, with its other ones, each in the access log (`mcp:publish_app:SERVER:APP`).
+
+An app of an agent's is a program few people read. Give the label `apps` to a server that is not the panel's, and with nothing on its network that trusts whoever is on it. Without the key, or the tick, its apps stay on, and are yours to change or remove.
 
 ### A link for one file (1.2.0)
 

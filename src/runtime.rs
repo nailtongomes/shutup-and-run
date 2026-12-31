@@ -44,6 +44,9 @@ pub struct AppSpec {
     pub image: String,
     pub env: Vec<String>,
     pub command: Option<Vec<String>>,
+    /// A micro app's code, packed: `command` then has the program too, in
+    /// the place of the image's.
+    pub code: Option<Vec<u8>>,
     pub nano_cpus: i64,
     pub memory_bytes: i64,
     /// Its folder on this machine, at `/data` in the container.

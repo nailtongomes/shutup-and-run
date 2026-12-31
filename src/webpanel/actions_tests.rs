@@ -213,13 +213,20 @@ async fn a_key_has_the_tools_of_its_ticks_and_no_other() {
             "sandbox",
             &["run_script", "run_servers", "run_status", "run_cancel"][..],
         ),
+        ("apps", &[][..]),
     ] {
         let form = json!({"id": id, "logs": false, "acts": {tick: true, "print": false}});
         let (status, _) = posted(&web, &session, "/api/web/agents/permissions", form).await;
         assert_eq!(status, StatusCode::OK);
         let has = names(&web, &plain_key).await;
         assert_eq!(has[..5], reads);
-        assert_eq!(has[5..], [tools, &["find_docs"][..]].concat(), "{tick}");
+        // Those of micro apps come after all the others.
+        let after: &[&str] = match tick {
+            "apps" => &super::super::app_tools::TOOLS,
+            _ => &[],
+        };
+        let all = [tools, &["find_docs"][..], after].concat();
+        assert_eq!(has[5..], all, "{tick}");
     }
     let (_, hello) = legacy(&web, &plain_key, "initialize", json!({})).await;
     assert!(hello.to_string().contains("Some tools act on real work"));
