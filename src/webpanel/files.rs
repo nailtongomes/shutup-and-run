@@ -13,6 +13,7 @@
 //! The owner's keys only (`Acts::files`, off by default); never a client's.
 
 use super::actions::{Rights, Told};
+use super::fault::{absent, away, bad, person, Fault};
 use super::mcp::{few, plain, time, Agent};
 use super::*;
 
@@ -56,7 +57,7 @@ pub(super) struct FileArgs {
 
 /// The one listed file `asked` means: its whole name first, however it is
 /// cased, then the name without its folder.
-fn named<'a>(files: &'a [Value], asked: &str) -> Result<&'a Value, String> {
+fn named<'a>(files: &'a [Value], asked: &str) -> Result<&'a Value, Fault> {
     let asked = asked.trim().replace('\\', "/").to_lowercase();
     let name = |f: &'a Value| f["name"].as_str().unwrap_or_default();
     let whole = files.iter().find(|f| name(f).to_lowercase() == asked);
@@ -74,18 +75,20 @@ fn named<'a>(files: &'a [Value], asked: &str) -> Result<&'a Value, String> {
         .collect();
     match found[..] {
         [one] => Ok(one),
-        [] => Err("no such file among the newest of that folder: see output_files".into()),
+        [] => Err(absent(
+            "no such file among the newest of that folder: see output_files",
+        )),
         _ => {
             let which: Vec<String> = found
                 .iter()
                 .take(10)
                 .map(|f| plain(name(f), NAME_MAX))
                 .collect();
-            Err(format!(
+            Err(bad(format!(
                 "{} files have that name; give one whole: {}",
                 found.len(),
                 which.join(", ")
-            ))
+            )))
         }
     }
 }
@@ -96,10 +99,10 @@ impl Web {
         &self,
         rights: &Rights,
         asked: &str,
-    ) -> Result<(String, Vec<Value>, bool), String> {
+    ) -> Result<(String, Vec<Value>, bool), Fault> {
         let server = self
             .asked_server(rights, Some(asked))?
-            .ok_or("which server?")?;
+            .ok_or(bad("which server?"))?;
         let shares = |name: &str| {
             self.monitor
                 .last_reading(name)
@@ -113,14 +116,14 @@ impl Web {
                 .filter(|name| shares(name))
                 .map(String::as_str)
                 .collect();
-            return Err(format!(
+            return Err(person(format!(
                 "{server} shares no folder of files: only a Windows server with local_outputs set at that machine does. {}",
                 if with.is_empty() {
                     "None of the servers has one now.".to_string()
                 } else {
                     format!("These do: {}", with.join(", "))
                 }
-            ));
+            )));
         }
         match self.monitor.get_json(&server, "/v1/outputs").await {
             Ok((200, mut body)) => {
@@ -136,10 +139,11 @@ impl Web {
                 Some(code) if crate::outputs::CODES.contains(&code) => format!(
                     "{code}. {}",
                     crate::hints::hint_in(code, crate::hints::Lang::En)
-                ),
-                _ => format!("{server} answered {status}"),
+                )
+                .into(),
+                _ => format!("{server} answered {status}").into(),
             }),
-            Err(_) => Err(format!("{server} does not answer now")),
+            Err(_) => Err(away(format!("{server} does not answer now"))),
         }
     }
 
@@ -183,17 +187,17 @@ impl Web {
         let file = found["name"].as_str().unwrap_or_default().to_string();
         let bytes = found["bytes"].as_u64().unwrap_or(0);
         if bytes > crate::outputs::MAX_BYTES {
-            return Err(format!(
+            return Err(person(format!(
                 "the file has {} MiB and a server gives at most {}: a person takes it at the machine",
                 bytes >> 20,
                 crate::outputs::MAX_BYTES >> 20
-            ));
+            )));
         }
         let origin = super::actions::origin(headers)?;
         let bound = self
             .monitor
             .server_identity(&server)
-            .ok_or("the server is gone")?;
+            .ok_or(absent("the server is gone"))?;
         // Counted apart from the actions, as a screenshot is.
         self.may_act(&format!("file:{}", agent.id), 1, now)?;
         let (id, secret) = (random_hex(8)?, random_hex(32)?);

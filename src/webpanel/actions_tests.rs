@@ -291,7 +291,7 @@ async fn a_repeat_starts_early_by_any_of_its_names() {
         "{why}"
     );
     let why = early(json!({"repeat": "Guides"})).await.unwrap_err();
-    assert!(why.starts_with("2 repeats"), "{why}");
+    assert!(why.contains("\"2 repeats have"), "{why}");
     for (what, says) in [
         (json!({"repeat": "Acme_waits", "server": "s2"}), "paused"),
         (json!({"repeat": "Acme_runs"}), "running now"),

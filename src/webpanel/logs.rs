@@ -12,6 +12,7 @@
 //! client's. Nothing is kept here but who asked for which job.
 
 use super::actions::{Rights, Told};
+use super::fault::{absent, away, bad, Fault};
 use super::mcp::{time, word, Agent};
 use super::*;
 
@@ -62,7 +63,7 @@ impl Web {
         &self,
         rights: &Rights,
         a: &LogArgs,
-    ) -> Result<(String, String, Value), String> {
+    ) -> Result<(String, String, Value), Fault> {
         let asked = a.id.trim();
         // A small script's id says its server at its end.
         let (job, mark) = match asked.split_once('-') {
@@ -70,7 +71,7 @@ impl Web {
             None => (asked, None),
         };
         if !monitor::job_id_ok(job) {
-            return Err("id is a job's whole id, as the other tools give it".into());
+            return Err(bad("id is a job's whole id, as the other tools give it"));
         }
         let names = match (self.asked_server(rights, a.server.as_deref())?, mark) {
             (Some(one), _) => vec![one],
@@ -95,13 +96,12 @@ impl Web {
                 _ => silent.push(name),
             }
         }
-        Err(if silent.is_empty() {
-            "no such job: it may be older than its server's history".into()
-        } else {
-            format!(
+        Err(match silent.is_empty() {
+            true => absent("no such job: it may be older than its server's history"),
+            false => away(format!(
                 "no such job on the servers that answered; not read now: {}",
                 silent.join(", ")
-            )
+            )),
         })
     }
 
@@ -119,7 +119,7 @@ impl Web {
         let bound = self
             .monitor
             .server_identity(&server)
-            .ok_or("the server is gone")?;
+            .ok_or(absent("the server is gone"))?;
         // Counted apart from the actions, as a screenshot is.
         self.may_act(&format!("log:{}", agent.id), 1, now)?;
         let live = found["ended_at"].is_null();

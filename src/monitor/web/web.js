@@ -132,10 +132,10 @@ $("alerts-off").addEventListener("click", async () => {
 
 // AI agents (0.3.10): a key each for /mcp, shown once.
 let agentKeys = [];
-const ACTS = ["print", "screen", "files", "advance", "rerun", "cancel", "pause", "log_link", "sandbox", "hold", "clean", "beats", "apps"];
+const ACTS = ["print", "screen", "files", "advance", "rerun", "cancel", "pause", "log_link", "sandbox", "hold", "clean", "beats", "apps", "share"];
 // An agent for the day's small problems (0.4.11): all but the log's text,
-// a whole server's pause and micro apps, which are work of another kind. Each tick can still be changed before the key.
-const OPS = ACTS.filter((p) => p !== "pause" && p !== "apps");
+// a whole server's pause, micro apps and links to files, which are work of another kind. Each tick can still be changed before the key.
+const OPS = ACTS.filter((p) => !["pause", "apps", "share"].includes(p));
 let agentFor = "";
 function showKey(d) {
   // A client's: with the words to send them.

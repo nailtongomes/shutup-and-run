@@ -13,6 +13,7 @@
 use super::actions::{Rights, Told};
 use super::apps::{AccessForm, Refusal};
 use super::code::Repo;
+use super::fault::{absent, away, bad, not_now, person, Fault};
 use super::mcp::{args, plain, NoArgs};
 use super::*;
 
@@ -22,21 +23,23 @@ const MOST: usize = 3;
 /// Added to the agent's instructions.
 pub(super) const INSTRUCTIONS: &str = " You may publish micro apps: small Python web apps of a GitHub repository, each at a path of one address. Publish, change or remove one only when the person asks for it. The code goes to the repository first, by your own means: main.py, app.py or server.py, with a FastAPI or Flask `app` or as any program that listens on 0.0.0.0 at the port in PORT, and requirements.txt. Everything it keeps goes in the folder named by SHUR_DATA_DIR; the rest is lost at each version. It answers under a path (SHUR_APP_PATH), so its pages use relative links. After publish_app or update_app read app_status until it is no longer changing: when it did not start, its log says why. Leave an app open to anyone only if the person said so. Never put a key or a password in the code: pass it in env, and tell the person the login of the app once.";
 
-pub(super) const TOOLS: [&str; 7] = [
+pub(super) const TOOLS: [&str; 8] = [
     "my_apps",
     "publish_app",
     "update_app",
     "app_status",
     "start_app",
     "stop_app",
+    "previous_version",
     "remove_app",
 ];
 /// Those that change something, for the access log.
-pub(super) const ACTS: [&str; 5] = [
+pub(super) const ACTS: [&str; 6] = [
     "publish_app",
     "update_app",
     "start_app",
     "stop_app",
+    "previous_version",
     "remove_app",
 ];
 
@@ -94,6 +97,7 @@ pub(super) fn tools(rights: &Rights) -> Vec<Value> {
         }),
         json!({"name": "start_app", "title": "Start an app", "description": "Starts one that is off.", "inputSchema": only, "annotations": hints(false, false)}),
         json!({"name": "stop_app", "title": "Stop an app", "description": "Stops it, or gives up a change that is going on. Its folder stays.", "inputSchema": only, "annotations": hints(false, false)}),
+        json!({"name": "previous_version", "title": "Back to the version before", "description": "Puts an app back on the version it ran before the last change, as app_status' `version_before` says there is one; what it has in its folder stays as it is now. Asked for again, it goes to the newer one. Then read app_status until it is no longer changing.", "inputSchema": only, "annotations": hints(false, false)}),
         json!({"name": "remove_app", "title": "Remove an app", "description": "Takes it off the air, with its folder. The answer's `kept_days` is for how long the person, and nobody else, can bring it back on the page Micro apps; 0, on an older server, is no way back. Only when the person asked for this app to be removed.", "inputSchema": only, "annotations": hints(false, true)}),
     ]
 }
@@ -188,15 +192,15 @@ const NOT_AS_ENV: [&str; 34] = [
     "LDCXXSHARED",
 ];
 
-fn env_ok(env: &HashMap<String, String>) -> Result<(), String> {
+fn env_ok(env: &HashMap<String, String>) -> Result<(), Fault> {
     let bad = env.keys().find(|name| {
         let name = name.trim().to_ascii_uppercase();
         NOT_IN_ENV.iter().any(|start| name.starts_with(start)) || NOT_AS_ENV.contains(&&*name)
     });
     bad.map_or(Ok(()), |name| {
-        Err(format!(
+        Err(person(format!(
             "{name} is not for an agent to set, since it changes how programs run: only the person can, on the page Micro apps"
-        ))
+        )))
     })
 }
 
@@ -208,27 +212,27 @@ const AWAY: &str = "the server did not answer: see my_apps in a minute, before y
 
 const GONE: &str = "it is gone from its server: remove_app frees its name";
 
-fn said(refusal: Refusal) -> String {
+fn said(refusal: Refusal) -> Fault {
     match refusal.1 {
-        "unread" => AWAY.into(),
-        _ => refusal.2,
+        "unread" => away(AWAY),
+        _ => refusal.2.into(),
     }
 }
 
 /// A server's answer to a change, as the agent reads it.
-fn done(answer: Result<(u16, Value), String>) -> Result<Value, String> {
-    let (status, body) = answer.map_err(|_| AWAY.to_string())?;
+fn done(answer: Result<(u16, Value), String>) -> Result<Value, Fault> {
+    let (status, body) = answer.map_err(|_| away(AWAY))?;
     if (200..300).contains(&status) {
         return Ok(body);
     }
     let why = body["error"].as_str().unwrap_or("the server refused it");
     // Its next step is the person's, on the page.
     Err(match body["code"].as_str() {
-        Some(code) if code == crate::apps::NOT_ALLOWED => {
-            format!("{why}: only the person can allow it, on the page Micro apps or Permissions")
-        }
-        Some(code) => format!("{why} ({code})"),
-        None => why.to_string(),
+        Some(code) if code == crate::apps::NOT_ALLOWED => person(format!(
+            "{why}: only the person can allow it, on the page Micro apps or Permissions"
+        )),
+        Some(code) => format!("{why} ({code})").into(),
+        None => why.into(),
     })
 }
 
@@ -247,6 +251,9 @@ fn shown(app: &Value, link: &str, login: Option<&str>) -> Value {
         "env_names": app["env"],
         "command": app["command"],
         "problem": app["note"],
+        "version_before": app["before"],
+        "restarted_by_the_server_at": super::mcp::time(&app["revived_at"]),
+        "last_visit_at": super::mcp::time(&app["visited_at"]),
         "memory_used_bytes": app["memory_used_bytes"],
         "memory_bytes": app["memory_bytes"],
         "data_bytes": app["data_bytes"],
@@ -284,9 +291,12 @@ impl Web {
     /// it did not make and one that is not there. A name is not enough: the
     /// owner may have another app of it, which `born` tells from this one.
     /// Null for one that is gone, whose name is still kept.
-    async fn own_app(&self, agent: &str, name: &str) -> Result<(String, Value), String> {
-        let not_its =
-            || format!("this key made no app named {name:?} on a server it reaches: see my_apps");
+    async fn own_app(&self, agent: &str, name: &str) -> Result<(String, Value), Fault> {
+        let not_its = || {
+            absent(format!(
+                "this key made no app named {name:?} on a server it reaches: see my_apps"
+            ))
+        };
         let (server, born) = self.apps.born(agent, name).ok_or_else(not_its)?;
         let servers = self.monitor.labelled(&[LABEL]);
         if !servers.iter().any(|labelled| labelled.name == server) {
@@ -295,39 +305,41 @@ impl Web {
         let path = format!("/v1/apps/{name}");
         match self.monitor.get_json(&server, &path).await {
             Ok((404, _)) => Ok((server, Value::Null)),
-            Ok((200, app)) if born.is_some() && app["created_at"].as_i64() == born => {
+            Ok((200, mut app)) if born.is_some() && app["created_at"].as_i64() == born => {
+                app["visited_at"] = json!(self.apps.visits.last(name));
                 Ok((server, app))
             }
             Ok((200, _)) => Err(not_its()),
-            _ => Err(AWAY.into()),
+            _ => Err(away(AWAY)),
         }
     }
 
     /// Code only of the accounts the owner named.
-    fn code_ok(&self, repo: Option<&str>, image: Option<&str>) -> Result<(), String> {
+    fn code_ok(&self, repo: Option<&str>, image: Option<&str>) -> Result<(), Fault> {
         if repo.is_some() && image.is_some() {
-            return Err("give repo or image, one of them".into());
+            return Err(bad("give repo or image, one of them"));
         }
         // The server takes the spaces off, and a digest is the same image.
         if image.is_some_and(|image| !image.bytes().all(|b| b.is_ascii_graphic())) {
-            return Err("an image has no space in it".into());
+            return Err(bad("an image has no space in it"));
         }
         if image.is_some_and(crate::quick::is_any) {
             return Err("this image runs scripts, not an app: give a repo".into());
         }
         let Some(repo) = repo else { return Ok(()) };
-        let repo = Repo::parse(repo)
-            .ok_or("a repository is acme/pdf, acme/pdf@version, or its address on github.com")?;
+        let repo = Repo::parse(repo).ok_or(bad(
+            "a repository is acme/pdf, acme/pdf@version, or its address on github.com",
+        ))?;
         match self.code.knows(&repo.account) {
             true => Ok(()),
-            false => Err(format!(
+            false => Err(person(format!(
                 "{} is not one of the accounts agents may publish from ({}): the person names them on the page Micro apps",
                 repo.account,
                 match self.code.names().as_slice() {
                     [] => "there is none yet".to_string(),
                     names => names.join(", "),
                 }
-            )),
+            ))),
         }
     }
 }
@@ -395,7 +407,7 @@ async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) ->
         "publish_app" => {
             let form = args::<Publish>(params)?;
             if form.repo.is_some() == form.image.is_some() {
-                return Err("give repo or image, one of them".into());
+                return Err(bad("give repo or image, one of them"));
             }
             web.code_ok(form.repo.as_deref(), form.image.as_deref())?;
             env_ok(&form.env)?;
@@ -406,14 +418,14 @@ async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) ->
             };
             let Some((server, _)) = server else {
                 return Err(match form.server {
-                    Some(asked) => format!("{asked} does not take an agent's apps: see my_apps"),
-                    None => "no server with the label apps answered: the person gives it, in Edit server".into(),
+                    Some(asked) => absent(format!("{asked} does not take an agent's apps: see my_apps")),
+                    None => person("no server with the label apps answered: the person gives it, in Edit server"),
                 });
             };
             if web.apps.made_by(agent).len() >= MOST {
-                return Err(format!(
+                return Err(person(format!(
                     "this key has {MOST} apps, the most it may: remove one, if the person says so"
-                ));
+                )));
             }
             web.may_act(agent, 1, now)?;
             let made_up = !form.open && form.password.is_none();
@@ -449,7 +461,7 @@ async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) ->
             let form = args::<Update>(params)?;
             let (server, now_on) = web.own_app(agent, &form.name).await?;
             if now_on.is_null() {
-                return Err(GONE.into());
+                return Err(absent(GONE));
             }
             let path = format!("/v1/apps/{}", form.name);
             let mut repo = form.repo;
@@ -472,7 +484,7 @@ async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) ->
             sent.map_err(said)?;
             // The code took its time: is it this key's still?
             if web.own_app(agent, &form.name).await?.1.is_null() {
-                return Err(GONE.into());
+                return Err(absent(GONE));
             }
             let method = reqwest::Method::PATCH;
             let answer = web.monitor.call_json(&server, method, &path, Some(change));
@@ -489,7 +501,7 @@ async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) ->
             let Name { name } = args(params)?;
             let (server, mut app) = web.own_app(agent, &name).await?;
             if app.is_null() {
-                return Err(GONE.into());
+                return Err(absent(GONE));
             }
             let path = format!("/v1/apps/{name}");
             app["server"] = json!(server);
@@ -517,6 +529,7 @@ async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) ->
             let (method, path) = match tool {
                 "start_app" => (M::POST, path("/start")),
                 "stop_app" => (M::POST, path("/stop")),
+                "previous_version" => (M::POST, path("/back")),
                 _ => (M::DELETE, path("")),
             };
             let answer = web.monitor.call_json(&server, method, &path, None).await;
@@ -537,7 +550,7 @@ async fn answer(web: &Web, agent: &str, tool: &str, params: &Value, now: i64) ->
                     }
                     let failed = matches!(&seen, Ok((200, app)) if app["state"] != "changing");
                     if failed || tokio::time::Instant::now() >= until {
-                        return Err("it is not gone yet: see app_status, and ask again".into());
+                        return Err(not_now("it is not gone yet: see app_status, and ask again"));
                     }
                     tokio::time::sleep(Duration::from_millis(300)).await;
                 }

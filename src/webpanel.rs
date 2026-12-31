@@ -57,6 +57,7 @@ mod apps;
 mod code;
 mod desktop;
 mod downloads;
+mod fault;
 mod files;
 mod kept_apps;
 mod logs;
@@ -68,6 +69,8 @@ mod prints;
 mod run;
 mod run_tools;
 mod scope;
+mod share_tools;
+mod shared;
 mod visits;
 
 /// Where the image listens; the compose file publishes it on loopback only.
@@ -548,6 +551,8 @@ pub struct Web {
     files: files::Files,
     /// Files sent to a client (`downloads`, 1.2.0).
     downloads: downloads::Downloads,
+    /// Files to share, and those someone sent (`shared`, 1.9.0).
+    shared: shared::Shared,
     log_links: logs::Logs,
     ops: ops::Ops,
     /// Apps that signed in to `/mcp` (`oauth`, 0.4.3).
@@ -624,6 +629,7 @@ impl Web {
             prints: prints::Prints::default(),
             files: files::Files::default(),
             downloads: downloads::Downloads::open(dir),
+            shared: shared::Shared::open(dir),
             log_links: logs::Logs::default(),
             ops: ops::Ops::default(),
             oauth: oauth::Oauth::open(dir),
@@ -1756,6 +1762,7 @@ pub fn router(web: Arc<Web>) -> Router {
             get(downloads::list).post(downloads::make),
         )
         .route("/api/web/downloads/end", post(downloads::end))
+        .route("/api/web/downloads/extend", post(downloads::extend))
         .route(
             "/download.js",
             get(|h: HeaderMap| async move {
@@ -1785,7 +1792,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/web/watches/end", post(end_watch))
         .route(
             "/mcp",
-            post(mcp::serve).layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
+            post(mcp::serve).layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
             "/api/run",
@@ -1827,6 +1834,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/web/agents/revoke", post(mcp::revoke))
         .route("/api/web/agents/permissions", post(mcp::permissions))
         .merge(apps::routes())
+        .merge(shared::routes())
         .with_state(web.clone());
     panel
         .fallback_service(admin_monitor)
@@ -1844,7 +1852,7 @@ const TARGET_MAX_BYTES: usize = 256 * 1024;
 /// in its body, by the few fields that only ever hold a name or an id, never
 /// a value, a token, a request or an address.
 async fn target_of(monitor: &Monitor, request: Request) -> (Request, Option<String>) {
-    if request.uri().path() == "/api/files/put" {
+    if ["/api/files/put", "/api/web/share/put"].contains(&request.uri().path()) {
         // The body is a file (1.1.0): who and where are in the query.
         let url = reqwest::Url::parse("http://x/").expect("a fixed URL");
         let asked = request.uri().query().unwrap_or_default();
@@ -1852,7 +1860,7 @@ async fn target_of(monitor: &Monitor, request: Request) -> (Request, Option<Stri
         let mut body = json!({});
         for (key, value) in asked.iter().flat_map(|url| url.query_pairs()) {
             match key.as_ref() {
-                "name" | "robot" => body[key.as_ref()] = json!(value),
+                "name" | "robot" | "server" => body[key.as_ref()] = json!(value),
                 "shared" => body["shared"] = json!(value == "true"),
                 _ => {}
             }
@@ -1997,6 +2005,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
             | "/print.js"
             | "/file.js"
             | "/download.js"
+            | "/upload.js"
             | "/log.js"
     ) || monitor::ASSETS.contains(&path.as_str())
         || path.starts_with("/v/")
@@ -2006,6 +2015,7 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
         || path.starts_with("/p/")
         || path.starts_with("/f/")
         || path.starts_with("/d/")
+        || path.starts_with("/u/")
         || path.starts_with("/l/");
     if public {
         return next.run(request).await;
@@ -2063,7 +2073,9 @@ async fn gate(State(web): State<Arc<Web>>, mut request: Request, next: Next) -> 
 }
 
 /// The administrator's pages: a stranger is sent to sign in and back.
-const PAGES: [&str; 6] = ["/", "/web", "/secrets", "/beats", "/guides", "/apps"];
+const PAGES: [&str; 7] = [
+    "/", "/web", "/secrets", "/beats", "/guides", "/apps", "/share",
+];
 
 const JS: &str = "text/javascript; charset=utf-8";
 
@@ -3979,6 +3991,8 @@ pub async fn serve(
                 let now = crate::status::now_unix();
                 web.sweep_watches(now);
                 web.prints.sweep(now);
+                web.sweep_downloads(now).await;
+                web.sweep_got(now);
             }
         }
     });

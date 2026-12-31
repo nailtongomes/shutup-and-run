@@ -2283,7 +2283,7 @@ pub(crate) const ASSETS: [&str; 8] = [
 async fn page(State(monitor): State<Arc<Monitor>>) -> Html<String> {
     let lang = if pt() { "pt" } else { "en" };
     let web = if monitor.is_web() {
-        r#"<a id="web-link" href="/web"></a> <a id="beats-link" href="/beats"></a> <a id="apps-link" href="/apps"></a>"#
+        r#"<a id="web-link" href="/web"></a> <a id="beats-link" href="/beats"></a> <a id="apps-link" href="/apps"></a> <a id="share-link" href="/share"></a>"#
     } else {
         ""
     };

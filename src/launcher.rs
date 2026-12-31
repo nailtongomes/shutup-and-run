@@ -3043,6 +3043,7 @@ async fn tidy(launcher: Arc<Launcher>) {
     launcher.watch_files(true).await;
     loop {
         launcher.end_deleted().await;
+        launcher.end_sent().await;
         if let Err(err) = launcher.cleanup_if_due().await {
             tracing::warn!(error = %err, "cleanup");
         }

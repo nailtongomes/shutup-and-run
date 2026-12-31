@@ -2,6 +2,7 @@
 //! where each thing is written (`crate::guides`), 0.4.10.
 
 use super::actions::{Rights, Told};
+use super::fault::{self, Fault};
 use super::mcp::{args, plain, Agent, NoArgs};
 use super::run::{Ask, Refused};
 use super::*;
@@ -92,8 +93,19 @@ struct About {
 }
 
 /// A refusal is JSON for the agent too: `retry_after` is what it acts on.
-fn said(refusal: Refused) -> String {
-    refusal.body().to_string()
+fn said(refusal: Refused) -> Fault {
+    let kind = match refusal.status {
+        StatusCode::BAD_REQUEST => fault::ARGUMENTS,
+        StatusCode::NOT_FOUND => fault::ABSENT,
+        StatusCode::TOO_MANY_REQUESTS => fault::LIMIT,
+        StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT => fault::AWAY,
+        StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE => fault::NOT_NOW,
+        _ => fault::NOT_DONE,
+    };
+    Fault {
+        more: Some(refusal.body()),
+        ..Fault::new(kind, refusal.error)
+    }
 }
 
 pub(super) async fn call(web: &Web, agent: &Agent, name: &str, params: &Value, now: i64) -> Told {

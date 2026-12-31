@@ -2,9 +2,12 @@
   <h1>ShuR <span class="muted">monitor</span></h1>
   <nav><span class="prefs" data-prefs></span></nav>
 </header>
-<main class="card" id="link" data-left="{LEFT}" data-until="{UNTIL}">
+<main class="card narrow" id="link" data-left="{LEFT}" data-until="{UNTIL}" data-locked="{LOCKED}">
   <p data-t="lead"></p>
-  <p><button id="get" type="button" class="primary" data-t="get"></button></p>
+  <form id="form" class="fields">
+    <label id="lock" hidden><span data-t="password"></span> <input id="password" type="password" maxlength="128" autocomplete="off"></label>
+    <p><button id="get" type="submit" class="primary" data-t="get"></button></p>
+  </form>
   <p id="left" class="small muted"></p>
   <p id="flash" class="flash" role="status" hidden></p>
 </main>

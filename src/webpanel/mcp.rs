@@ -17,7 +17,8 @@
 //! (`server/discover`, `_meta`, `Mcp-Method`) and the earlier ones that
 //! open with `initialize` are both answered, the client's choice.
 
-use super::actions::{Acts, Rights};
+use super::actions::{Acts, Rights, Told};
+use super::fault::{absent, away, bad, Fault};
 use super::*;
 
 const FILE: &str = "web-agents.json";
@@ -558,6 +559,7 @@ pub(super) async fn permissions(
                 ("clean", form.acts.clean),
                 ("beats", form.acts.beats),
                 ("apps", form.acts.apps),
+                ("share", form.acts.share),
             ]
             .iter()
             .filter(|(_, on)| *on)
@@ -818,6 +820,7 @@ fn tools(rights: &Rights) -> Vec<Value> {
     out.extend(super::actions::tools(rights));
     out.extend(super::run_tools::tools(rights));
     out.extend(super::app_tools::tools(rights));
+    out.extend(super::share_tools::tools(rights));
     out
 }
 
@@ -827,7 +830,7 @@ pub(super) async fn serve(
     State(web): State<Arc<Web>>,
     axum::Extension(ip): axum::Extension<IpAddr>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    request: Request,
 ) -> Response {
     // A page in a browser says where it comes from: only the panel's own
     // may ask (DNS rebinding); an agent sends no Origin.
@@ -852,6 +855,15 @@ pub(super) async fn serve(
         .lock()
         .expect("agents seen")
         .insert(agent.id.clone(), now);
+    // Read once it is known whose it is: a file comes in one from a key that
+    // shares them, and from nobody else.
+    let most = match rights.acts.share && rights.owner() {
+        true => super::share_tools::MAX_BODY,
+        false => MAX_BODY,
+    };
+    let Ok(body) = axum::body::to_bytes(request.into_body(), most).await else {
+        return refused(StatusCode::PAYLOAD_TOO_LARGE, "the message is too long");
+    };
     let message = match read_message(&headers, &body) {
         Ok(message) => message,
         Err((id, wrong)) => return wrong.answer(&id),
@@ -995,16 +1007,16 @@ struct ClientLogArgs {
     lines: Option<usize>,
 }
 
-fn lines_asked(lines: Option<usize>) -> Result<usize, String> {
+fn lines_asked(lines: Option<usize>) -> Result<usize, Fault> {
     let lines = lines.unwrap_or(LINES_DEFAULT);
     if (1..=LINES_MAX).contains(&lines) {
         Ok(lines)
     } else {
-        Err(format!("lines is 1 to {LINES_MAX}"))
+        Err(bad(format!("lines is 1 to {LINES_MAX}")))
     }
 }
 
-pub(super) fn args<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, String> {
+pub(super) fn args<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, Fault> {
     let given = match &params["arguments"] {
         Value::Null => json!({}),
         given => given.clone(),
@@ -1012,7 +1024,7 @@ pub(super) fn args<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, 
     // The words of the parser name a field or a type, and what the agent
     // itself sent.
     serde_json::from_value(given)
-        .map_err(|e| format!("wrong arguments: {}", plain(&e.to_string(), 200)))
+        .map_err(|e| bad(format!("wrong arguments: {}", plain(&e.to_string(), 200))))
 }
 
 /// `tools/call`. A tool that could not answer says why in its result
@@ -1028,12 +1040,15 @@ async fn call(
 ) -> Result<Value, Wrong> {
     let name = params["name"].as_str().unwrap_or("");
     let owner = rights.owner();
-    let answer = match name {
+    let answer: Told = match name {
         name if super::run_tools::has(rights, name) => {
             super::run_tools::call(web, agent, name, params, now).await
         }
         name if super::app_tools::has(rights, name) => {
             super::app_tools::call(web, &agent.id, name, params, now).await
+        }
+        name if super::share_tools::has(rights, name) => {
+            super::share_tools::call(web, agent, rights, headers, name, params, now).await
         }
         // As unknown as any other to a key without it: so is its list.
         name if super::actions::allowed(rights, name) => {
@@ -1059,7 +1074,7 @@ async fn call(
         "coming_up" if owner => args::<UpArgs>(params).and_then(|a| {
             let hours = a.hours.unwrap_or(UP_HOURS);
             if !(1..=HOURS_MAX).contains(&hours) {
-                return Err(format!("hours is 1 to {HOURS_MAX}"));
+                return Err(bad(format!("hours is 1 to {HOURS_MAX}")));
             }
             let mut state = web.agent_state();
             if let Some(asked) = &a.server {
@@ -1089,7 +1104,9 @@ async fn call(
             ))
         }
     };
-    let acts = ACTS.contains(&name) || super::app_tools::ACTS.contains(&name);
+    let acts = ACTS.contains(&name)
+        || super::app_tools::ACTS.contains(&name)
+        || super::share_tools::ACTS.contains(&name);
     let (text, error) = match answer {
         Ok((value, what)) => {
             // A read is written once in a while; what was done, every time.
@@ -1107,7 +1124,7 @@ async fn call(
                 let what = format!("mcp:{name}:not_done_or_unknown");
                 web.note_agent(ip, headers, &agent.id, &what, now);
             }
-            (why, true)
+            (why.text(), true)
         }
     };
     Ok(json!({"content": [{"type": "text", "text": text}], "isError": error}))
@@ -1156,10 +1173,10 @@ impl Web {
         Some(body)
     }
 
-    async fn ended_jobs(&self, a: &EndedArgs, now: i64) -> Result<Value, String> {
+    async fn ended_jobs(&self, a: &EndedArgs, now: i64) -> Result<Value, Fault> {
         let hours = a.hours.unwrap_or(24);
         if !(1..=HOURS_MAX).contains(&hours) {
-            return Err(format!("hours is 1 to {HOURS_MAX}"));
+            return Err(bad(format!("hours is 1 to {HOURS_MAX}")));
         }
         let names: Vec<String> = match &a.server {
             Some(server) => {
@@ -1189,14 +1206,14 @@ impl Web {
         ))
     }
 
-    async fn agent_log(&self, a: &LogArgs) -> Result<(Value, String), String> {
+    async fn agent_log(&self, a: &LogArgs) -> Told {
         let state = self.agent_state();
         let server = server_named(&state, &a.server)?["name"]
             .as_str()
             .unwrap_or_default()
             .to_string();
         if !monitor::job_id_ok(&a.id) {
-            return Err("id is a job's whole id, as the other tools give it".into());
+            return Err(bad("id is a job's whole id, as the other tools give it"));
         }
         let lines = lines_asked(a.lines)?;
         let path = format!("/v1/jobs/{}?logs=true", a.id);
@@ -1204,13 +1221,13 @@ impl Web {
         let job = match self.monitor.get_json(&server, &path).await {
             Ok((200, job)) => job,
             Ok((404, _)) => {
-                return Err(format!(
+                return Err(absent(format!(
                     "no job {} on {server}: it may be on another server, or older than its history",
                     a.id
-                ))
+                )))
             }
-            Ok((status, _)) => return Err(format!("{server} answered {status}")),
-            Err(_) => return Err(format!("{server} does not answer now")),
+            Ok((status, _)) => return Err(format!("{server} answered {status}").into()),
+            Err(_) => return Err(away(format!("{server} does not answer now"))),
         };
         Ok((
             log(&server, &job, lines),
@@ -1256,7 +1273,7 @@ fn only_keys(state: &mut Value, with: Option<&str>) {
 }
 
 /// The server of that name, or of that visible name, however it is cased.
-pub(super) fn server_named<'a>(state: &'a Value, asked: &str) -> Result<&'a Value, String> {
+pub(super) fn server_named<'a>(state: &'a Value, asked: &str) -> Result<&'a Value, Fault> {
     let servers = state["servers"].as_array().map_or(&[][..], Vec::as_slice);
     let asked = asked.trim();
     if let Some(exact) = servers.iter().find(|s| s["name"] == asked) {
@@ -1273,10 +1290,10 @@ pub(super) fn server_named<'a>(state: &'a Value, asked: &str) -> Result<&'a Valu
         (Some(one), None) => Ok(one),
         _ => {
             let names: Vec<&str> = servers.iter().filter_map(|s| s["name"].as_str()).collect();
-            Err(format!(
+            Err(absent(format!(
                 "no server of that name; the servers are: {}",
                 names.join(", ")
-            ))
+            )))
         }
     }
 }
@@ -1442,6 +1459,31 @@ fn findings(state: &Value, server: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
+/// The micro apps of a server that someone should look at (1.9.0), and why:
+/// what the page and the warnings say of them. One that is off was turned off.
+fn apps_not_ok(server: &Value) -> Value {
+    let apps = super::alerts::apps_of(server);
+    let ill = apps.filter_map(|app| {
+        let state = app["state"].as_str()?;
+        let filling = app["nearly_full"] == true || app["disk_nearly_full"] == true;
+        let state = match state {
+            "ok" | "off" | "changing" | "starting" if !filling => return None,
+            "ok" => "nearly_full",
+            state => state,
+        };
+        Some(without_nulls(json!({
+            "name": word(&app["name"]),
+            "state": state,
+            "since": time(&app["since"]),
+        })))
+    });
+    let ill: Vec<Value> = ill.collect();
+    match ill.is_empty() {
+        true => Value::Null,
+        false => json!(ill),
+    }
+}
+
 fn fleet(state: &Value, now: i64) -> Value {
     let report = monitor::automation::summary(state);
     let work = monitor::automation::work(state);
@@ -1460,6 +1502,7 @@ fn fleet(state: &Value, now: i64) -> Value {
         .map(|s| {
             let mut row = head(s);
             row["failed_last_hour"] = json!(failed(&s["name"]));
+            row["apps_not_ok"] = apps_not_ok(s);
             without_nulls(row)
         })
         .collect();

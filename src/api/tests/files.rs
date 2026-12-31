@@ -541,3 +541,84 @@ async fn a_robots_folder_comes_as_one_zip() {
         assert!(take(bad).await.unwrap().status().is_client_error(), "{bad}");
     }
 }
+
+/// 1.9.0: what the panel shares by a link is out of the robots' reach and
+/// limit, and goes by itself when its time is over.
+#[tokio::test]
+async fn a_file_to_share_has_a_place_and_an_end_of_its_own() {
+    let (h, dir) = files_harness(4);
+    let app = &h.app;
+    h.launcher.watch_files(true).await;
+    let now = crate::clock::Clock::now_unix(&*h.clock);
+    let (id, day) = ("0123456789abcdef0123", 86_400);
+    let at = format!("/v1/files/sent/{id}");
+    let put =
+        |id: &str, name: &str, until: u64| format!("/v1/files/sent/{id}?name={name}&until={until}");
+    let good = put(id, "relat%C3%B3rio.csv", now + day);
+    let (status, said) = ask(app, "PUT", &good, "a;b").await;
+    assert_eq!((status, &said["bytes"]), (StatusCode::OK, &json!(3)));
+    assert_eq!(
+        ask(app, "GET", &at, "").await,
+        (StatusCode::OK, json!("a;b"))
+    );
+    let (status, said) = ask(app, "PUT", &good, "other").await;
+    assert_eq!(
+        (status, &said["code"]),
+        (StatusCode::CONFLICT, &json!("FILES_THERE"))
+    );
+    for bad in [
+        put("..", "a", now + day),
+        put("0123", "a", now + day),
+        put("0123456789abcdef9999", "a/b", now + day),
+        put("0123456789abcdef9999", "%20", now + day),
+        put("0123456789abcdef9999", "a", now),
+        put("0123456789abcdef9999", "a", now + 32 * day),
+    ] {
+        let (status, _) = ask(app, "PUT", &bad, "x").await;
+        assert!(status.is_client_error(), "{bad}: {status}");
+    }
+    assert_eq!(std::fs::read_dir(dir.join("sent")).unwrap().count(), 1);
+
+    // Counted apart: no robot has less for it.
+    let (_, health) = ask(app, "GET", "/health", "").await;
+    let files = &health["robot_files"];
+    assert_eq!(files["sent"], json!({"files": 1, "bytes": 3}));
+    assert_eq!(
+        (&files["used_bytes"], &files["robots"]),
+        (&json!(0), &json!(0))
+    );
+
+    let later = json!({"until": now + 3 * day}).to_string();
+    let (status, said) = ask(app, "POST", &at, &later).await;
+    assert_eq!(
+        (status, &said["until"]),
+        (StatusCode::OK, &json!(now + 3 * day))
+    );
+    // One its sender left half way, long ago and now.
+    for (id, old) in [("aaaaaaaaaaaaaaaa", true), ("bbbbbbbbbbbbbbbb", false)] {
+        let own = dir.join("sent").join(id);
+        std::fs::create_dir_all(&own).unwrap();
+        #[cfg(unix)]
+        if old {
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 3600);
+            std::fs::File::open(&own).unwrap().set_modified(at).unwrap();
+        }
+        let _ = old;
+    }
+    h.clock.set(now + 2 * day);
+    h.launcher.end_sent().await;
+    assert_eq!(ask(app, "GET", &at, "").await.0, StatusCode::OK);
+    assert_eq!(dir.join("sent/aaaaaaaaaaaaaaaa").exists(), cfg!(windows));
+    assert!(dir.join("sent/bbbbbbbbbbbbbbbb").exists());
+    h.clock.set(now + 3 * day);
+    assert_eq!(ask(app, "GET", &at, "").await.0, StatusCode::NOT_FOUND);
+    h.launcher.end_sent().await;
+    assert!(!dir.join("sent").join(id).exists());
+
+    let again = put(id, "x", now + 4 * day);
+    assert_eq!(ask(app, "PUT", &again, "x").await.0, StatusCode::OK);
+    assert_eq!(ask(app, "DELETE", &at, "").await.0, StatusCode::OK);
+    assert_eq!(ask(app, "DELETE", &at, "").await.0, StatusCode::NOT_FOUND);
+    let (_, seen) = ask(app, "GET", "/v1/files", "").await;
+    assert_eq!(seen["sent"], json!({"files": 0, "bytes": 0}));
+}

@@ -156,10 +156,33 @@ pub(super) async fn zip(
 }
 
 impl Monitor {
-    /// A file of a robot's folder, for a client's link of the web panel.
-    pub(crate) async fn robot_file(&self, server: &str, robot: &str, path: &str) -> Response {
-        let path = of_robot("/v1/files/file", robot, path);
-        self.take(server, &path, None).await
+    /// The robots with a folder on a server, or what is in one, for an agent.
+    pub(crate) async fn robot_folders(
+        &self,
+        server: &str,
+        of: Option<(&str, &str)>,
+    ) -> Result<(u16, Value), String> {
+        let path = match of {
+            Some((robot, path)) => of_robot("/v1/files/list", robot, path),
+            None => "/v1/files".into(),
+        };
+        self.get_json(server, &path).await
+    }
+
+    /// A file of a robot's folder, or a folder of it as a zip, for a link of
+    /// the web panel.
+    pub(crate) async fn robot_file(
+        &self,
+        server: &str,
+        robot: &str,
+        path: &str,
+        zip: bool,
+    ) -> Response {
+        let route = match zip {
+            true => "/v1/files/zip",
+            false => "/v1/files/file",
+        };
+        self.take(server, &of_robot(route, robot, path), None).await
     }
 }
 
@@ -170,65 +193,76 @@ pub(super) async fn put(
     axum::extract::Query(form): axum::extract::Query<FilesForm>,
     request: Request,
 ) -> Response {
-    let Some(server) = monitor.server(&form.name) else {
-        return refused(
-            StatusCode::NOT_FOUND,
-            format!("no server named {:?}", form.name),
-        );
-    };
-    if let Some(answer) = monitor.stopped(&server.name) {
-        return answer;
-    }
-    let length = request.headers().get(header::CONTENT_LENGTH).cloned();
+    let length = request.headers().get(header::CONTENT_LENGTH);
+    let length = length.and_then(|length| length.to_str().ok()?.parse().ok());
     let Some(length) = length else {
         return refused(StatusCode::LENGTH_REQUIRED, "say the file's size");
     };
     let path = asked("/v1/files/file", &form);
-    let client = match client(&server.url, &server.fingerprint, Arc::new(Mutex::new(None))) {
-        Ok(client) => client,
-        Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
-    };
-    let sent = client
-        .put(format!("{}{path}", server.url))
-        .bearer_auth(&server.token)
-        .header(reqwest::header::CONTENT_LENGTH, length.as_bytes())
-        .timeout(OUTPUT_TIMEOUT)
-        .body(reqwest::Body::wrap_stream(
-            request.into_body().into_data_stream(),
-        ))
-        .send()
-        .await;
-    let (status, body) = match sent {
-        Ok(answer) => {
-            let status = answer.status().as_u16();
-            (status, answer.json::<Value>().await.unwrap_or(Value::Null))
+    let body = request.into_body();
+    monitor.send_file(&form.name, &path, length, body).await
+}
+
+impl Monitor {
+    /// A file goes to `path` of a server as it arrives here.
+    pub(crate) async fn send_file(
+        &self,
+        name: &str,
+        path: &str,
+        length: u64,
+        body: axum::body::Body,
+    ) -> Response {
+        let Some(server) = self.server(name) else {
+            return refused(StatusCode::NOT_FOUND, format!("no server named {name:?}"));
+        };
+        if let Some(answer) = self.stopped(&server.name) {
+            return answer;
         }
-        Err(e) => {
-            // Never the address, whose query has the file's name.
-            let e = e.without_url();
-            return refused(StatusCode::BAD_GATEWAY, format!("not sent: {e}"));
+        let client = match client(&server.url, &server.fingerprint, Arc::new(Mutex::new(None))) {
+            Ok(client) => client,
+            Err(e) => return refused(StatusCode::BAD_GATEWAY, e),
+        };
+        let sent = client
+            .put(format!("{}{path}", server.url))
+            .bearer_auth(&server.token)
+            .header(reqwest::header::CONTENT_LENGTH, length)
+            .timeout(OUTPUT_TIMEOUT)
+            .body(reqwest::Body::wrap_stream(body.into_data_stream()))
+            .send()
+            .await;
+        let (status, body) = match sent {
+            Ok(answer) => {
+                let status = answer.status().as_u16();
+                (status, answer.json::<Value>().await.unwrap_or(Value::Null))
+            }
+            Err(e) => {
+                // Never the address, whose query has the file's name.
+                let e = e.without_url();
+                return refused(StatusCode::BAD_GATEWAY, format!("not sent: {e}"));
+            }
+        };
+        let ok = (200..300).contains(&status);
+        let code = match status {
+            401 => Some(TOKEN_REJECTED),
+            403 if body.is_null() => Some(BANNED),
+            _ => None,
+        };
+        if let Some(code) = code {
+            let route = path.split('?').next().unwrap_or_default();
+            self.mark(&server.name, code, route.into());
         }
-    };
-    let ok = (200..300).contains(&status);
-    let code = match status {
-        401 => Some(TOKEN_REJECTED),
-        403 if body.is_null() => Some(BANNED),
-        _ => None,
-    };
-    if let Some(code) = code {
-        monitor.mark(&server.name, code, "/v1/files/file".into());
+        let own = body["code"].as_str();
+        let own = own.filter(|code| crate::robotfiles::CODES.contains(code));
+        Json(json!({
+            "ok": ok,
+            "status": status,
+            "error": (!ok).then(|| error_text(&serde_json::to_vec(&body).unwrap_or_default())),
+            "code": code,
+            "hint": code.or(own).map(crate::hints::hint),
+            "answer": body,
+        }))
+        .into_response()
     }
-    let own = body["code"].as_str();
-    let own = own.filter(|code| crate::robotfiles::CODES.contains(code));
-    Json(json!({
-        "ok": ok,
-        "status": status,
-        "error": (!ok).then(|| error_text(&serde_json::to_vec(&body).unwrap_or_default())),
-        "code": code,
-        "hint": code.or(own).map(crate::hints::hint),
-        "answer": body,
-    }))
-    .into_response()
 }
 
 #[cfg(test)]

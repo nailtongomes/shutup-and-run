@@ -84,6 +84,12 @@ with tempfile.TemporaryDirectory(prefix='sar-apps-') as tmp:
             subprocess.run(['node', str(root / 'tests/monitor/apps.cjs')], check=True, timeout=150, env={
                 **os.environ, 'PANEL': f'http://localhost:{PANEL}', 'HOST': f'apps.localhost:{PANEL}',
                 'CREDENTIAL': credential, 'IMAGE': f'{IMAGE}:1'})
+            # Files shared by a link and received by one, on the same two.
+            robot = folder / 'storage' / 'robots' / 'ACME-1' / 'out'
+            robot.mkdir(parents=True)
+            (robot / 'report.csv').write_text('a;b\n')
+            subprocess.run(['node', str(root / 'tests/monitor/share.cjs')], check=True, timeout=120, env={
+                **os.environ, 'PANEL': f'http://localhost:{PANEL}', 'CREDENTIAL': credential})
             left = docker('ps', '-aq', '--filter', f'label={LABEL}').split()
             assert not left, f'{left} left behind'
         except BaseException:
@@ -98,4 +104,4 @@ with tempfile.TemporaryDirectory(prefix='sar-apps-') as tmp:
                 docker('rm', '-f', one, check=False)
             docker('network', 'rm', 'shutup-and-run-apps', check=False)
             docker('rmi', '-f', f'{IMAGE}:1', check=False)
-print('micro apps: the page, the address and the container')
+print('micro apps: the page, the address and the container; shared files: the page and the links')

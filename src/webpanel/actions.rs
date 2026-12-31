@@ -16,6 +16,7 @@
 //! an agent runs again what a person pushed or saved on this monitor, as it
 //! was, and nothing else.
 
+use super::fault::{absent, away, bad, not_now, person, Fault, LIMIT};
 use super::mcp::{few, log, plain, server_named, time, without_nulls, word, Agent};
 use super::*;
 use std::collections::BTreeMap;
@@ -65,6 +66,9 @@ pub(super) struct Acts {
     /// The tools of micro apps, on the servers with the label `apps` (1.6.0).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) apps: bool,
+    /// The tools of files shared by a link (1.9.0).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) share: bool,
 }
 
 impl Default for Acts {
@@ -83,6 +87,7 @@ impl Default for Acts {
             clean: false,
             beats: false,
             apps: false,
+            share: false,
         }
     }
 }
@@ -111,6 +116,7 @@ impl Acts {
             || self.hold
             || self.clean
             || self.apps
+            || self.share
     }
 }
 
@@ -150,6 +156,9 @@ impl Rights {
         }
         if self.acts.apps && self.owner() {
             text += super::app_tools::INSTRUCTIONS;
+        }
+        if self.acts.share && self.owner() {
+            text += super::share_tools::INSTRUCTIONS;
         }
         text
     }
@@ -397,7 +406,7 @@ struct AgainArgs {
 }
 
 /// An answer, and what the access log says was done.
-pub(super) type Told = Result<(Value, String), String>;
+pub(super) type Told = Result<(Value, String), Fault>;
 
 const NOT_RUNNING: &str = "no such job running now: look again, it may have ended";
 
@@ -458,7 +467,7 @@ pub(super) async fn told(answer: Response) -> (StatusCode, Value) {
 
 /// The panel's address as this caller reached it. It only goes back to the
 /// caller, or in the env of the job it runs.
-pub(super) fn origin(headers: &HeaderMap) -> Result<String, String> {
+pub(super) fn origin(headers: &HeaderMap) -> Result<String, Fault> {
     super::oauth::origin(headers)
         .ok_or_else(|| "the panel does not know its own address: open the job on the page".into())
 }
@@ -509,6 +518,7 @@ impl Web {
                 clean: false,
                 beats: false,
                 apps: false,
+                share: false,
             },
             share: Some(share),
         })
@@ -536,7 +546,7 @@ impl Web {
     }
 
     /// Counts `n` actions of a key, or says how long it waits.
-    pub(super) fn may_act(&self, agent: &str, n: usize, now: i64) -> Result<(), String> {
+    pub(super) fn may_act(&self, agent: &str, n: usize, now: i64) -> Result<(), Fault> {
         let mut acts = self.done.acts.lock().expect("acts");
         acts.retain(|_, at| {
             at.retain(|t| *t + 3600 > now);
@@ -544,19 +554,21 @@ impl Web {
         });
         let mine = acts.entry(agent.to_string()).or_default();
         if mine.len() + n > ACTS_PER_HOUR {
-            return Err(format!(
+            return Err(Fault::new(
+                LIMIT,
+                format!(
                 "this key acted {} times in the last hour and at most {ACTS_PER_HOUR} are allowed: tell the person, who can act on the monitor",
                 mine.len()
-            ));
+            )));
         }
         mine.extend(std::iter::repeat_n(now, n));
         Ok(())
     }
 
     /// The server where a job runs now, among those the key reaches.
-    pub(super) fn agent_job(&self, rights: &Rights, id: &str) -> Result<String, String> {
+    pub(super) fn agent_job(&self, rights: &Rights, id: &str) -> Result<String, Fault> {
         if !monitor::job_id_ok(id) {
-            return Err("id is a job's whole id, as the other tools give it".into());
+            return Err(bad("id is a job's whole id, as the other tools give it"));
         }
         match &rights.share {
             Some(share) => self.job_of(share, id),
@@ -566,7 +578,7 @@ impl Web {
                 .into_iter()
                 .find(|server| self.running(server, id)),
         }
-        .ok_or_else(|| NOT_RUNNING.to_string())
+        .ok_or_else(|| absent(NOT_RUNNING))
     }
 
     /// Every repeat the key reaches: its server, its reference and itself.
@@ -599,11 +611,11 @@ impl Web {
         &self,
         rights: &Rights,
         asked: Option<&str>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, Fault> {
         match (asked, &rights.share) {
             (None, _) => Ok(None),
             // A client's tools have no such field.
-            (Some(_), Some(_)) => Err("wrong arguments: unknown field `server`".into()),
+            (Some(_), Some(_)) => Err(bad("wrong arguments: unknown field `server`")),
             (Some(asked), None) => Ok(server_named(&self.agent_state(), asked)?["name"]
                 .as_str()
                 .map(String::from)),
@@ -655,7 +667,8 @@ impl Web {
                     return Err(format!(
                         "it was not cancelled: the server answered {}",
                         status.as_u16()
-                    ));
+                    )
+                    .into());
                 }
                 Ok((
                     json!({"cancelled": a.id, "note": "It stops within seconds."}),
@@ -705,18 +718,18 @@ impl Web {
     ) -> Told {
         let server = self
             .asked_server(rights, Some(asked))?
-            .ok_or("which server?")?;
+            .ok_or(bad("which server?"))?;
         // The monitor would resume it when that ends, whoever paused it.
         if pause && self.monitor.rollout_active(&server) {
-            return Err("the monitor is updating or restarting this server, and pauses and resumes it by itself: ask again when that ends".into());
+            return Err(not_now("the monitor is updating or restarting this server, and pauses and resumes it by itself: ask again when that ends"));
         }
         self.may_act(&agent.id, 1, now)?;
         match self.monitor.drain(&server, pause).await {
             200..=299 => {}
             0 | 502..=504 => {
-                return Err("the server does not answer now: it may have been done, look at its state before asking again".into())
+                return Err(away("the server does not answer now: it may have been done, look at its state before asking again"))
             }
-            status => return Err(format!("the server answered {status}: nothing was done")),
+            status => return Err(format!("the server answered {status}: nothing was done").into()),
         }
         let running = self
             .monitor
@@ -741,10 +754,12 @@ impl Web {
     }
 
     /// What the client's page shows, in an agent's words.
-    fn my_jobs(&self, rights: &Rights, now: i64) -> Result<Value, String> {
+    fn my_jobs(&self, rights: &Rights, now: i64) -> Result<Value, Fault> {
         let share = rights.share.as_ref().ok_or("not a client's key")?;
         if self.state_of(share, now) != "live" {
-            return Err("this access is paused: the owner has to confirm it".into());
+            return Err(not_now(
+                "this access is paused: the owner has to confirm it",
+            ));
         }
         let state = self.client_state(share);
         let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
@@ -802,7 +817,7 @@ impl Web {
         rights: &Rights,
         asked: &str,
         server: Option<&str>,
-    ) -> Result<(String, Value), String> {
+    ) -> Result<(String, Value), Fault> {
         let server = self.asked_server(rights, server)?;
         let asked = asked.trim();
         let same = |v: &Value| {
@@ -824,7 +839,9 @@ impl Web {
         }
         match found[..] {
             [(server, _, repeat)] => Ok((server.clone(), repeat.clone())),
-            [] => Err("no such repeat: look at the repeats again for its job_key".into()),
+            [] => Err(absent(
+                "no such repeat: look at the repeats again for its job_key",
+            )),
             _ => {
                 let which: Vec<String> = found
                     .iter()
@@ -837,11 +854,11 @@ impl Web {
                         }
                     })
                     .collect();
-                Err(format!(
+                Err(bad(format!(
                     "{} repeats have that name; say which by its id: {}",
                     found.len(),
                     which.join(", ")
-                ))
+                )))
             }
         }
     }
@@ -850,17 +867,19 @@ impl Web {
         let (server, repeat) = self.one_repeat(rights, &a.repeat, a.server.as_deref())?;
         let server = &server;
         match repeat["state"].as_str() {
-            Some("running" | "ended") => return Err("it is running now: nothing to do".into()),
-            Some("paused") => return Err("it is paused: a person resumes it on the monitor".into()),
+            Some("running" | "ended") => return Err(not_now("it is running now: nothing to do")),
+            Some("paused") => {
+                return Err(person("it is paused: a person resumes it on the monitor"))
+            }
             _ => {}
         }
         self.may_act(&agent.id, 1, now)?;
         let id = repeat["id"].as_str().unwrap_or_default();
         match self.monitor.run_repeat_now(server, id).await {
             200..=299 => {}
-            409 => return Err("it is running or paused now: nothing was done".into()),
-            0 | 502..=504 => return Err("the server does not answer now: nothing was done".into()),
-            status => return Err(format!("the server answered {status}: nothing was done")),
+            409 => return Err(not_now("it is running or paused now: nothing was done")),
+            0 | 502..=504 => return Err(away("the server does not answer now: nothing was done")),
+            status => return Err(format!("the server answered {status}: nothing was done").into()),
         }
         let held = self
             .monitor
@@ -924,7 +943,7 @@ impl Web {
     }
 
     /// The request `run_again` was asked for, as it was pushed or saved.
-    async fn again(&self, rights: &Rights, a: &AgainArgs) -> Result<Again, String> {
+    async fn again(&self, rights: &Rights, a: &AgainArgs) -> Result<Again, Fault> {
         let server = self.asked_server(rights, a.server.as_deref())?;
         match (&a.id, &a.saved) {
             (None, Some(saved)) => {
@@ -937,15 +956,16 @@ impl Web {
                         all.iter()
                             .find(|t| t.name.to_lowercase() == asked.to_lowercase())
                     })
-                    .ok_or("no saved request of that name can run: see saved_requests")?;
+                    .ok_or(absent(
+                        "no saved request of that name can run: see saved_requests",
+                    ))?;
                 let server = match (server.or(t.server.clone()), &t.servers[..]) {
                     (Some(server), _) => server,
                     (None, [one]) => one.clone(),
                     (None, _) => {
-                        return Err(
-                            "say on which server: this one was saved for none, or for several"
-                                .into(),
-                        )
+                        return Err(bad(
+                            "say on which server: this one was saved for none, or for several",
+                        ))
                     }
                 };
                 Ok(Again {
@@ -959,13 +979,11 @@ impl Web {
             }
             (Some(id), None) if rights.share.is_none() => {
                 if !monitor::job_id_ok(id) {
-                    return Err("id is a job's whole id, as the other tools give it".into());
+                    return Err(bad("id is a job's whole id, as the other tools give it"));
                 }
-                let sent = self.monitor.sent_as(server.as_deref(), id).ok_or(
-                    "this job was not pushed from this monitor, or it is older than its last 100 pushes: its env is not kept anywhere. A person can save it as a request on the monitor, and then it runs by name",
-                )?;
+                let sent = self.monitor.sent_as(server.as_deref(), id).ok_or(person("this job was not pushed from this monitor, or it is older than its last 100 pushes: its env is not kept anywhere. A person can save it as a request on the monitor, and then it runs by name"))?;
                 if sent.request.get("repeat").is_some() {
-                    return Err("this is a repeat: use start_early".into());
+                    return Err(not_now("this is a repeat: use start_early"));
                 }
                 let copy = if sent.count == 1 {
                     Some(1)
@@ -992,8 +1010,8 @@ impl Web {
                     what: format!("job {id}"),
                 })
             }
-            _ if rights.share.is_some() => Err("give `saved`, a name from saved_requests".into()),
-            _ => Err("give one of `id` and `saved`".into()),
+            _ if rights.share.is_some() => Err(bad("give `saved`, a name from saved_requests")),
+            _ => Err(bad("give one of `id` and `saved`")),
         }
     }
 
@@ -1012,9 +1030,9 @@ impl Web {
             let mut done = self.done.again.lock().expect("again");
             done.retain(|_, at| *at + AGAIN_SECS > now);
             if done.contains_key(&mark) {
-                return Err(format!(
+                return Err(not_now(format!(
                     "this was asked less than {AGAIN_SECS} seconds ago, and it is not sent twice: look at what runs now before asking again"
-                ));
+                )));
             }
             self.may_act(&agent.id, again.count as usize, now)?;
             done.insert(mark.clone(), now);
@@ -1046,7 +1064,10 @@ impl Web {
             if status.is_success() && problem["status"] != 0 {
                 self.done.again.lock().expect("again").remove(&mark);
             }
-            return Err(not_started(status, problem));
+            return Err(match problem["status"].as_u64() {
+                Some(0) | None if status.is_success() => away(not_started(status, problem)),
+                _ => not_started(status, problem).into(),
+            });
         }
         let mut out = json!({
             "started": started,
@@ -1076,18 +1097,20 @@ impl Web {
     ) -> Told {
         let server = self.agent_job(rights, id)?;
         if self.screens.is_none() {
-            return Err("this panel has no address for screens (MONITOR_SCREEN_URL)".into());
+            return Err(person(
+                "this panel has no address for screens (MONITOR_SCREEN_URL)",
+            ));
         }
         let origin = origin(headers)?;
         let shown = Shown::Job(id.to_string());
         if self.monitor.probe_screen(&server, &shown).await.is_err() {
-            return Err("this job has no screen to show now".into());
+            return Err(absent("this job has no screen to show now"));
         }
         self.may_act(&agent.id, 1, now)?;
         let bound = self
             .monitor
             .server_identity(&server)
-            .ok_or("the server is gone")?;
+            .ok_or(absent("the server is gone"))?;
         let (watch, secret) = (random_hex(8)?, random_hex(32)?);
         {
             let mut watches = self.watches.lock().expect("watches");
@@ -1138,14 +1161,14 @@ impl Web {
     /// `job_log` for a client's key: a job of theirs that runs now.
     pub(super) async fn client_agent_log(&self, share: &Share, id: &str, lines: usize) -> Told {
         if !monitor::job_id_ok(id) {
-            return Err("id is a job's whole id, as the other tools give it".into());
+            return Err(bad("id is a job's whole id, as the other tools give it"));
         }
         let job = self
             .client_log(share, id)
             .await
             .map_err(|(status, why)| match status {
-                StatusCode::NOT_FOUND => NOT_RUNNING.to_string(),
-                _ => why,
+                StatusCode::NOT_FOUND => absent(NOT_RUNNING),
+                _ => why.into(),
             })?;
         let mut out = log("", &json!({"id": id, "logs": job["logs"]}), lines);
         out.as_object_mut().expect("a log").remove("server");

@@ -1,0 +1,14 @@
+<header class="top">
+  <h1>ShuR <span class="muted">monitor</span></h1>
+  <nav><span class="prefs" data-prefs></span></nav>
+</header>
+<main class="card narrow" id="link" data-left="{LEFT}" data-until="{UNTIL}" data-locked="{LOCKED}" data-most="{MOST}">
+  <p data-t="lead"></p>
+  <form id="form" class="fields">
+    <label><span data-t="file"></span> <input id="file" type="file" required></label>
+    <label id="lock" hidden><span data-t="password"></span> <input id="password" type="password" maxlength="128" autocomplete="off"></label>
+    <p><button id="send" type="submit" class="primary" data-t="send"></button></p>
+  </form>
+  <p id="left" class="small muted"></p>
+  <p id="flash" class="flash" role="status" hidden></p>
+</main>

@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 const FILE: &str = "web-apps.json";
 /// Of PBKDF2-HMAC-SHA256: a try costs about a tenth of a second here.
-const ROUNDS: u32 = 210_000;
+pub(super) const ROUNDS: u32 = 210_000;
 /// Logins found right lately: at most this many are kept, in memory only.
 const MAX_KNOWN: usize = 1_000;
 /// Requests of one app on their way at once (1.7.0), unless the owner says
@@ -105,7 +105,7 @@ pub(super) struct Apps {
     wrong: Mutex<HashMap<String, Tries>>,
     /// Two passwords are checked at a time: it is work for the processor,
     /// and anyone may ask for it.
-    checks: tokio::sync::Semaphore,
+    pub(super) checks: tokio::sync::Semaphore,
     places: Mutex<HashMap<String, Places>>,
     /// Agents change their apps one at a time (`app_tools.rs`).
     pub(super) agents: tokio::sync::Mutex<()>,
@@ -175,14 +175,14 @@ impl Apps {
         of_it.1.clone()
     }
 
-    fn waits(&self, app: &str, ip: IpAddr, now: i64) -> Option<i64> {
+    pub(super) fn waits(&self, app: &str, ip: IpAddr, now: i64) -> Option<i64> {
         let wrong = self.wrong.lock().expect("wrong");
         let (count, since) = *wrong.get(app)?.get(&counted(ip))?;
         let left = since + FAILURE_WINDOW_SECS - now;
         (count >= MAX_FAILURES && left > 0).then_some(left)
     }
 
-    fn was_wrong(&self, app: &str, ip: IpAddr, now: i64) {
+    pub(super) fn was_wrong(&self, app: &str, ip: IpAddr, now: i64) {
         let mut wrong = self.wrong.lock().expect("wrong");
         let of_it = wrong.entry(app.to_string()).or_default();
         make_room(of_it, |(_, since)| *since + FAILURE_WINDOW_SECS > now);
@@ -194,7 +194,7 @@ impl Apps {
     }
 }
 
-fn hash_of(password: &str, salt: &str, rounds: u32) -> String {
+pub(super) fn hash_of(password: &str, salt: &str, rounds: u32) -> String {
     let mut out = [0u8; 32];
     ring::pbkdf2::derive(
         ring::pbkdf2::PBKDF2_HMAC_SHA256,

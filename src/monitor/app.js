@@ -2728,12 +2728,12 @@ async function readFileLinks() {
   if (visit === robotFiles.visit && r?.ok) paintFileLinks(r.links);
 }
 function paintFileLinks(links) {
-  const rows = links.filter((l) => l.server === robotFiles.server);
+  const rows = links.filter((l) => l.server === robotFiles.server && !l.sent);
   $("files-links").innerHTML = rows.length ? `<h3>${esc(T.files_links)}</h3><table class="scripts"><tbody>${rows.map((l) => {
     const live = l.state === "live";
-    return `<tr><td><span class="mono">${esc(l.robot)} / ${esc(l.path)}</span><br><span class="small muted"><span class="${live ? "ok" : ""}">${esc(T.files_link_state[l.state] || l.state)}</span> · ${esc(fmt(T.files_link_row, l.taken, l.downloads, when(l.until)))}${l.last ? ` · ${esc(fmt(T.files_link_last, when(l.last)))}` : ""}</span></td>
+    return `<tr><td><span class="mono">${esc([l.robot, l.path].filter(Boolean).join(" / "))}${l.zip ? ".zip" : ""}</span><br><span class="small muted"><span class="${live ? "ok" : ""}">${esc(T.files_link_state[l.state] || l.state)}</span> · ${esc(fmt(T.files_link_row, l.taken, l.downloads, when(l.until)))}${l.last ? ` · ${esc(fmt(T.files_link_last, when(l.last)))}` : ""}</span></td>
       <td><button type="button" class="small${live ? " danger" : ""}" data-link-end="${esc(l.id)}" data-live="${live}" data-path="${esc(l.path)}">${esc(live ? T.files_link_end : T.files_link_remove)}</button></td></tr>`;
-  }).join("")}</tbody></table>` : "";
+  }).join("")}</tbody></table><p class="small"><a href="/share">${esc(T.files_links_more)}</a></p>` : "";
 }
 $("files-links").addEventListener("click", async (event) => {
   const d = event.target.closest("[data-link-end]")?.dataset;
@@ -2744,14 +2744,26 @@ $("files-links").addEventListener("click", async (event) => {
   if (r.ok) paintFileLinks(r.data.links); else readFileLinks();
   note("files-msg", r.ok ? T.files_link_ended : r.data.error || `HTTP ${r.status}`, r.ok ? "ok" : "bad");
 });
+/** The form of a new link, for a file or a whole folder. */
+function linkForm(path, zip, name) {
+  $("files-link").hidden = false;
+  $("files-link").dataset.path = path;
+  $("files-link").dataset.zip = zip;
+  $("files-link-lead").textContent = fmt(zip ? T.files_link_lead_zip : T.files_link_lead, name);
+  $("files-link-out").hidden = true;
+  $("files-link-url").value = "";
+  $("files-link").elements.password.value = "";
+  $("files-link").elements.downloads.focus();
+}
 $("files-link").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = $("files-link").elements, visit = robotFiles.visit;
   const r = await call("/api/web/downloads", { name: robotFiles.server, robot: robotFiles.robot, path: $("files-link").dataset.path,
-    downloads: Number(form.downloads.value), days: Number(form.days.value) });
+    zip: $("files-link").dataset.zip === "true", downloads: Number(form.downloads.value), days: Number(form.days.value), password: form.password.value || null });
   if (visit !== robotFiles.visit) return;
   if (!r.ok) return note("files-msg", r.data.error || `HTTP ${r.status}`, "bad");
   note("files-msg", "");
+  form.password.value = "";
   $("files-link-url").value = r.data.link;
   $("files-link-out").hidden = false;
   $("files-link-url").select();
@@ -2782,14 +2794,15 @@ async function readFolder() {
   // The folder of a robot that runs is read, and not changed.
   const busy = robotFiles.folders?.robots.find((x) => x.name === robot)?.job ? ` disabled title="${esc(T.files_wait)}"` : "";
   $("files-send").disabled = !!busy;
+  const links = state.web && robot !== null;
   $("files-list").innerHTML = (entries.length ? `<table class="scripts"><tbody>${entries.map((x, i) => `<tr>
       <td><span class="mono">${esc(x.name)}${x.folder ? "/" : ""}</span><br><span class="small muted">${esc([when(x.modified_at), x.folder ? "" : bytes(x.bytes)].filter(Boolean).join(" · "))}</span></td>
       <td>${x.folder ? `<button type="button" class="small" data-entry-open="${i}" aria-label="${esc(T.files_look)} ${esc(x.name)}">${esc(T.files_look)}</button>`
-    : `<button type="button" class="small" data-entry-take="${i}" aria-label="${esc(T.scripts_fetch_go)} ${esc(x.name)}">${esc(T.scripts_fetch_go)}</button>${state.web && robot !== null
+    : `<button type="button" class="small" data-entry-take="${i}" aria-label="${esc(T.scripts_fetch_go)} ${esc(x.name)}">${esc(T.scripts_fetch_go)}</button>${links
       ? ` <button type="button" class="small" data-entry-link="${i}" aria-label="${esc(T.files_link)}: ${esc(x.name)}">${esc(T.files_link)}</button>` : ""}`}
         <button type="button" class="small danger" data-entry-delete="${i}"${busy} aria-label="${esc(T.scripts_delete)} ${esc(x.name)}">${esc(T.scripts_delete)}</button></td></tr>`).join("")}</tbody></table>`
     : `<p class="muted small">${esc(T.files_empty)}</p>`)
-    + (entries.length && robotFiles.folders?.undo_days !== undefined ? `<p><button type="button" class="small" data-zip>${esc(T.files_zip)}</button></p>` : "")
+    + (entries.length && robotFiles.folders?.undo_days !== undefined ? `<p><button type="button" class="small" data-zip>${esc(T.files_zip)}</button>${links ? ` <button type="button" class="small" data-zip-link>${esc(T.files_link_folder)}</button>` : ""}</p>` : "")
     + (skipped || truncated ? `<p class="muted small">${esc([skipped ? fmt(T.files_skipped, skipped) : "", truncated ? T.outputs_more : ""].filter(Boolean).join(" "))}</p>` : "");
 }
 $("files-close").addEventListener("click", () => $("files-dialog").close());
@@ -2837,6 +2850,7 @@ async function zipFiles(el, robot, path) {
 $("files-list").addEventListener("click", async (event) => {
   const el = event.target.closest("button"), d = el?.dataset;
   if (d?.zip !== undefined) return zipFiles(el, robotFiles.robot, filesPath());
+  if (d?.zipLink !== undefined) return linkForm(filesPath(), true, robotFiles.path.at(-1) || robotFiles.robot);
   const entry = robotFiles.entries[d?.entryOpen ?? d?.entryTake ?? d?.entryLink ?? d?.entryDelete];
   if (!entry) return;
   if (d.entryOpen !== undefined) {
@@ -2848,12 +2862,7 @@ $("files-list").addEventListener("click", async (event) => {
     await takeFile("/api/files/file", { name: robotFiles.server, ...filesWho(), path: filesPath(entry.name) }, entry.name, filesSay());
     el.disabled = false;
   } else if (d.entryLink !== undefined) {
-    $("files-link").hidden = false;
-    $("files-link").dataset.path = filesPath(entry.name);
-    $("files-link-lead").textContent = fmt(T.files_link_lead, entry.name);
-    $("files-link-out").hidden = true;
-    $("files-link-url").value = "";
-    $("files-link").elements.downloads.focus();
+    linkForm(filesPath(entry.name), false, entry.name);
   } else {
     deleteFiles({ ...filesWho(), path: filesPath(entry.name) }, fmt(entry.folder ? T.confirm_files_folder : T.confirm_files_one, entry.name, filesUndo()), readFolder);
   }
@@ -3473,6 +3482,7 @@ $("docs-link").href = "/docs?lang=" + LANG;
 if ($("web-link")) $("web-link").textContent = T.web_link;
 if ($("beats-link")) $("beats-link").textContent = T.beats_link;
 if ($("apps-link")) $("apps-link").textContent = T.apps_link;
+if ($("share-link")) $("share-link").textContent = T.share_link;
 $("secrets-link").textContent = T.secrets_link;
 // ---- relays of internet sharing: their PCs, a new PC, the env for containers
 
