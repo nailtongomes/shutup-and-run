@@ -9,8 +9,8 @@ The rules of one area are in its own file. They bind as much as the ones here: r
 | Read | Before changing |
 |---|---|
 | [docs/agents/build.md](docs/agents/build.md) | a build for Windows, Android, musl or ARM; a CI job; a hand test |
-| [docs/agents/worker.md](docs/agents/worker.md) | `src/launcher*`, `src/api.rs`, `src/status.rs`, `src/screen.rs`, `src/jobs.rs`, `src/joblogs.rs`, `src/managed.rs`, `src/certificate.rs` |
-| [docs/agents/client-pc.md](docs/agents/client-pc.md) | `src/safety.rs`, `src/lending.rs`, `src/memory.rs`, `src/resources.rs`, `src/host.rs`, `src/wsl.rs` |
+| [docs/agents/worker.md](docs/agents/worker.md) | `src/launcher*`, `src/api*`, `src/status*`, `src/screen.rs`, `src/jobs.rs`, `src/joblogs.rs`, `src/managed.rs`, `src/certificate.rs` |
+| [docs/agents/client-pc.md](docs/agents/client-pc.md) | `src/safety.rs`, `src/lending.rs`, `src/memory.rs`, `src/resources.rs`, `src/host.rs`, `src/wsl*` |
 | [docs/agents/server.md](docs/agents/server.md) | `src/repeat*.rs`, `src/cron.rs`, `src/diagnostics.rs`, `src/upgrade.rs`, `src/capacity.rs`, `src/native.rs`, `src/desktop.rs`, `src/reach.rs`, `src/usage.rs`, `src/quick.rs`, `src/permits.rs`, `src/apps.rs`, `src/apps/`, `images/python/`, `scripts/install.*` |
 | [docs/agents/internet.md](docs/agents/internet.md) | `src/internet.rs`, `src/relay.rs`, `src/tls.rs`, `src/android.rs`, `examples/relay/` |
 | [docs/agents/monitor.md](docs/agents/monitor.md) | `src/monitor.rs`, `src/monitor/`, `src/observe.rs` |
@@ -73,6 +73,7 @@ sudo -E python3 tests/monitor/apps.py target/debug/shutup-and-run
 - The README says what the project is for and leads to the rest; it is not the reference. A new feature goes in the page of its area, a command people type often in `docs/COMMANDS.md`, a new use case or a step that changed in `docs/runbooks/`. `README`, `COMMANDS`, `MONITOR`, `CLIENT-PC`, `CONFIGURATION`, `API` and `docs/README` are in English and Portuguese: change both in the same patch. The runbooks are in Portuguese only, and name the buttons as the page does.
 - No secrets, tokens, or credentials in the repo, in examples, or in logs. Do not print `SHUTUP_AND_RUN_TOKEN`.
 - Nobody enters each server for a new feature (1.3.0, the owner's rule). What a server gains works from the update on, with the least limit that is useful and safe, and its limits are changed from the panel, in force at once. A key that only the machine sets is for a path, a token or an address, or for what would open the machine to who holds the token; say in `docs/DECISIONS.md` which one it is.
+- A file that has grown past about 2,000 lines without its tests gives its next part a file of its own, below it (`src/webpanel/gate.rs`), and a `mod tests` as long as that is `tests.rs` there: `use super::*`, and what the parent needs `pub(super)`. The move is a patch of its own, with no other change in it.
 - Prefer a smaller patch. A shortcut in code is marked `// shortcut: <limit>, <when to upgrade>`.
 - A choice a later reader would second-guess goes in `docs/DECISIONS.md`: context, the decision, and what it costs.
 - A release is a new `version` in `Cargo.toml` reaching `main`: the `release` workflow builds, creates the tag `v<version>` and publishes. `scripts/bump.sh X.Y.Z` changes it everywhere it is named (`Cargo.toml`, `Cargo.lock`, the example compose files' images). Nobody pushes a tag by hand. So a version bump is the release: bump only when the owner asked for one. Since 1.0.0 ([docs/RELEASES.md](docs/RELEASES.md)) no `1.x` breaks the contract or a config: a patch fixes, a minor adds, a break is `2.0.0`. A release is never marked a pre-release, since `install.sh` and `upgrade` follow the latest release. `install.sh` on `main` is what that release's one-line install fetches.
