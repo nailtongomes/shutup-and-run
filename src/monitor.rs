@@ -41,6 +41,8 @@ use push::*;
 use relays::*;
 pub use relays::{RelayServer, MAX_RELAYS, RELAY_PROXY_DEFAULT};
 pub(crate) use screens::*;
+pub(crate) use snapshot::changes;
+pub(crate) use snapshot::Extra;
 use snapshot::*;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -1145,6 +1147,8 @@ pub struct Monitor {
     /// The web panel has no address for its notices (1.0.0): the page says
     /// so until there is one.
     pub(crate) no_alerts: std::sync::atomic::AtomicBool,
+    /// The web panel's part of a snapshot (1.8.0).
+    pub(crate) extra: std::sync::OnceLock<std::sync::Weak<dyn Extra>>,
     /// The desktops of Windows servers open on the panel now (0.3.13).
     pub(crate) desktops: Mutex<Vec<OpenDesktop>>,
     /// The web panel's links of a server (0.2.58).
@@ -1211,6 +1215,7 @@ impl Monitor {
             web: std::sync::atomic::AtomicBool::new(false),
             web_screen: std::sync::atomic::AtomicBool::new(false),
             no_alerts: std::sync::atomic::AtomicBool::new(false),
+            extra: std::sync::OnceLock::new(),
             desktops: Mutex::new(Vec::new()),
             latest: Mutex::new(None),
             rollout: Mutex::new(rollout::read(dir)),
@@ -2064,6 +2069,8 @@ pub(crate) fn routes() -> Router<Arc<Monitor>> {
         .route("/api/files/file", post(robot_files::give))
         .route("/api/files/put", post(robot_files::put))
         .route("/api/files/delete", post(robot_files::delete))
+        .route("/api/files/deleted", post(robot_files::deleted))
+        .route("/api/files/zip", post(robot_files::zip))
         .route("/api/scripts/undo", post(script_undo))
         .route("/api/log", post(job_log))
         .route("/api/ended", post(ended_jobs))
@@ -3590,6 +3597,10 @@ async fn output_file(
 }
 
 impl Monitor {
+    fn extra(&self) -> Option<Arc<dyn Extra>> {
+        self.extra.get()?.upgrade()
+    }
+
     /// One file of a server's folder of results, passed on as it arrives,
     /// for the page and for an agent's link (0.4.6). It is kept nowhere
     /// here; a refusal is the JSON every other call answers.
@@ -3632,7 +3643,7 @@ impl Monitor {
         };
         let length = response.content_length();
         // A micro app's copy says how much did not go in it.
-        let missed = response.headers().get(crate::apps::MISSED).cloned();
+        let missed = response.headers().get(crate::zipped::MISSED).cloned();
         let left = most.or(length);
         let body =
             futures_util::stream::unfold((response, left), |(mut response, left)| async move {
@@ -3663,7 +3674,7 @@ impl Monitor {
             headers.insert(header::CONTENT_LENGTH, length.into());
         }
         if let Some(missed) = missed {
-            headers.insert(crate::apps::MISSED, missed);
+            headers.insert(crate::zipped::MISSED, missed);
         }
         answer
     }

@@ -333,3 +333,177 @@ async fn what_was_deleted_goes_at_the_start_though_it_is_off() {
     h.launcher.empty_trash().await;
     assert_eq!(std::fs::read_dir(dir.join("trash")).unwrap().count(), 0);
 }
+
+/// 1.8.0: a delete may be undone for some days, and ends by itself.
+#[tokio::test]
+async fn what_was_deleted_comes_back_within_its_days() {
+    let (h, dir) = files_harness(4);
+    let app = &h.app;
+    let at = "/v1/files/file?robot=ACME-1&path=entrada/notas.csv";
+    ask(app, "PUT", at, "a;b").await;
+    let shared = "/v1/files/file?shared=true&path=helper.py";
+    ask(app, "PUT", shared, "print(1)").await;
+    let deleted = || async {
+        let (_, seen) = ask(app, "GET", "/v1/files", "").await;
+        assert_eq!(seen["undo_days"], 7);
+        seen["deleted"].as_array().unwrap().clone()
+    };
+    let whole = "/v1/files?robot=ACME-1";
+    let folder = "/v1/files?robot=ACME-1&path=entrada";
+    let one = "/v1/files?shared=true&path=helper.py";
+    for uri in [folder, one] {
+        let (status, said) = ask(app, "DELETE", uri, "").await;
+        assert_eq!((status, &said["undo_days"]), (StatusCode::OK, &json!(7)));
+        assert!(said["id"].is_string());
+    }
+    let of = |all: &[Value], robot: Value, path: Value| {
+        let found = all
+            .iter()
+            .find(|x| x["robot"] == robot && x["path"] == path);
+        found.map(|x| x["id"].as_str().unwrap().to_string())
+    };
+    let all = deleted().await;
+    assert_eq!(all.len(), 2);
+    let entrada = of(&all, json!("ACME-1"), json!("entrada")).unwrap();
+    let helper = of(&all, Value::Null, json!("helper.py")).unwrap();
+    // Counted apart, a moment later.
+    for turn in 0.. {
+        let all = deleted().await;
+        let of_it = all.iter().find(|x| x["id"] == entrada.as_str()).unwrap();
+        if of_it["files"] == 1 && of_it["bytes"].as_u64() > Some(0) {
+            break;
+        }
+        assert!(turn < 200, "{all:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Not over another of that name, and with its folder made again.
+    let back = |id: &str| format!("/v1/files/deleted/{id}");
+    ask(app, "PUT", shared, "print(2)").await;
+    let (status, why) = ask(app, "POST", &back(&helper), "").await;
+    assert_eq!(
+        (status, &why["code"]),
+        (StatusCode::CONFLICT, &json!("FILES_THERE"))
+    );
+    assert_eq!(ask(app, "DELETE", whole, "").await.0, StatusCode::OK);
+    assert!(!dir.join("robots/ACME-1").exists());
+    assert_eq!(
+        ask(app, "POST", &back(&entrada), "").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ask(app, "GET", at, "").await,
+        (StatusCode::OK, json!("a;b"))
+    );
+    assert_eq!(
+        ask(app, "POST", &back(&entrada), "").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Not while its robot runs.
+    ask(app, "DELETE", folder, "").await;
+    let entrada = of(&deleted().await, json!("ACME-1"), json!("entrada")).unwrap();
+    let (_, job) = push(app, robot_job("ACME-1", true)).await;
+    h.launcher.settled().await;
+    let (_, why) = ask(app, "POST", &back(&entrada), "").await;
+    assert_eq!(why["code"], "FILES_IN_USE");
+    h.launcher.on_exit(job["id"].as_str().unwrap(), 0).await;
+
+    for odd in ["..", "x", "what.json", "%2e%2e%2frobots"] {
+        for method in ["POST", "DELETE"] {
+            let (status, _) = ask(app, method, &back(odd), "").await;
+            assert!(status.is_client_error(), "{method} {odd}: {status}");
+        }
+    }
+    assert!(dir.join("robots/ACME-1").exists());
+
+    // One ended by hand, the others when their days are over.
+    assert_eq!(
+        ask(app, "DELETE", &back(&helper), "").await.0,
+        StatusCode::OK
+    );
+    let left = deleted().await.len();
+    h.launcher.end_deleted().await;
+    assert_eq!(deleted().await.len(), left);
+    std::fs::create_dir_all(dir.join("deleted/abc123")).unwrap();
+    h.clock
+        .set(crate::clock::Clock::now_unix(&*h.clock) + 7 * 86_400);
+    h.launcher.end_deleted().await;
+    assert_eq!(std::fs::read_dir(dir.join("deleted")).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(dir.join("trash")).unwrap().count(), 0);
+    let (_, health) = ask(app, "GET", "/health", "").await;
+    assert_eq!(health["robot_files"]["largest"], Value::Null);
+}
+
+/// With little disk left a delete frees it at once.
+#[tokio::test]
+async fn with_the_disk_low_a_delete_is_for_good() {
+    let (h, dir) = files_harness(4);
+    let at = "/v1/files/file?robot=ACME-1&path=notas.csv";
+    ask(&h.app, "PUT", at, "a;b").await;
+    h.launcher.watch_files(true).await;
+    let (_, health) = ask(&h.app, "GET", "/health", "").await;
+    assert_eq!(health["robot_files"]["largest"]["name"], "ACME-1");
+    ask(&h.app, "DELETE", "/v1/files?robot=ACME-1", "").await;
+
+    let mut settings = h.launcher.settings().clone();
+    settings.min_free_disk = u64::MAX / 4;
+    let runtime: Arc<dyn Runtime> = h.mock.clone();
+    let launcher = Launcher::with_clock(settings, runtime, h.clock.clone()).unwrap();
+    // What waited goes too.
+    launcher.end_deleted().await;
+    assert_eq!(std::fs::read_dir(dir.join("deleted")).unwrap().count(), 0);
+    let app = router(launcher);
+    let (_, seen) = ask(&app, "GET", "/v1/files", "").await;
+    assert_eq!(
+        (&seen["undo_days"], &seen["deleted"]),
+        (&json!(0), &json!([]))
+    );
+    std::fs::create_dir_all(dir.join("robots/ACME-1")).unwrap();
+    let (status, said) = ask(&app, "DELETE", "/v1/files?robot=ACME-1", "").await;
+    assert_eq!(
+        (status, &said["undo_days"], &said["id"]),
+        (StatusCode::OK, &json!(0), &Value::Null)
+    );
+}
+
+/// 1.8.0: a whole folder, or one inside it, as a zip; no link is followed.
+#[tokio::test]
+async fn a_robots_folder_comes_as_one_zip() {
+    let (h, dir) = files_harness(4);
+    for path in ["entrada/a.csv", "b.txt"] {
+        let at = format!("/v1/files/file?robot=ACME-1&path={path}");
+        ask(&h.app, "PUT", &at, "a;b").await;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("jobs.sqlite"), dir.join("robots/ACME-1/link")).unwrap();
+    let take = |uri: &'static str| {
+        let request = Request::builder()
+            .uri(uri)
+            .header("authorization", "Bearer test-token-value-ok")
+            .body(Body::empty())
+            .unwrap();
+        h.app.clone().oneshot(request)
+    };
+    let answer = take("/v1/files/zip?robot=ACME-1").await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.headers()["content-type"], "application/zip");
+    #[cfg(unix)]
+    assert_eq!(answer.headers()[crate::zipped::MISSED], "1");
+    let has = |zip: &[u8], name: &str| zip.windows(name.len()).any(|w| w == name.as_bytes());
+    let zip = answer.into_body().collect().await.unwrap().to_bytes();
+    assert!(zip.starts_with(b"PK") && has(&zip, "entrada/a.csv") && has(&zip, "b.txt"));
+    let inner = take("/v1/files/zip?robot=ACME-1&path=entrada")
+        .await
+        .unwrap();
+    let zip = inner.into_body().collect().await.unwrap().to_bytes();
+    assert!(has(&zip, "a.csv") && !has(&zip, "b.txt"));
+    assert_eq!(std::fs::read_dir(dir.join("trash")).unwrap().count(), 0);
+    for bad in [
+        "/v1/files/zip?robot=ACME-1&path=../..",
+        "/v1/files/zip?robot=NONE",
+        "/v1/files/zip",
+    ] {
+        assert!(take(bad).await.unwrap().status().is_client_error(), "{bad}");
+    }
+}

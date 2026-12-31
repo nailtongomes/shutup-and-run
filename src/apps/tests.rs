@@ -378,7 +378,7 @@ async fn its_folder_comes_as_a_zip_with_no_link_followed() {
     let answer = h.app.clone().oneshot(request).await.unwrap();
     assert_eq!(answer.status(), StatusCode::OK);
     // 1.7.0: what did not go is counted, and named in the copy.
-    assert_eq!(answer.headers()[data::MISSED], "3");
+    assert_eq!(answer.headers()[crate::zipped::MISSED], "3");
     let zip = answer.into_body().collect().await.unwrap().to_bytes();
     let has = |what: &[u8]| zip.windows(what.len()).any(|part| part == what);
     assert!(has("in/deep/ação.txt".as_bytes()) && has(b"inside"));
@@ -616,5 +616,178 @@ async fn an_app_removed_comes_back_within_its_days() {
     assert_eq!(left(), 0);
     let folders = std::fs::read_dir(dir.join("apps-removed")).unwrap();
     assert_eq!(folders.count(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn an_app_goes_back_to_the_version_it_left_and_forward_again() {
+    let (h, dir) = harness(4);
+    h.mock.next_app(up()).await;
+    h.mock.app_digest("aa").await;
+    let port = echo().await;
+    let app = made(&h, "pdf", port).await;
+    assert_eq!(app["before"], Value::Null);
+    let (status, body) = ask(&h, "POST", "/v1/apps/pdf/back", Value::Null).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::CONFLICT, &json!(NO_BEFORE))
+    );
+
+    // One that does not answer is not a version to come back from.
+    let bad = json!({"image": "alpine:2", "port": 1});
+    ask(&h, "PATCH", "/v1/apps/pdf", bad).await;
+    assert_eq!(settled(&h, "pdf").await["before"], Value::Null);
+
+    // The same tag with nothing newer in it, and a limit, are no version.
+    ask(
+        &h,
+        "PATCH",
+        "/v1/apps/pdf",
+        json!({"image": "alpine", "port": port}),
+    )
+    .await;
+    assert_eq!(settled(&h, "pdf").await["before"], Value::Null);
+    ask(&h, "PATCH", "/v1/apps/pdf", json!({"data_max": "1g"})).await;
+    assert_eq!(settled(&h, "pdf").await["before"], Value::Null);
+
+    let new = json!({"image": "alpine:3", "port": port, "env_remove": ["KEY"], "memory": "80m"});
+    ask(&h, "PATCH", "/v1/apps/pdf", new).await;
+    let app = settled(&h, "pdf").await;
+    assert_eq!(app["before"]["image"], "alpine");
+    assert_eq!(app["before"]["image_exact"], "alpine@sha256:aa");
+    assert_eq!(app["before"]["differs"], json!(["image", "env", "memory"]));
+    assert!(!app.to_string().contains("example-value"));
+
+    let (status, _) = ask(&h, "POST", "/v1/apps/pdf/back", Value::Null).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let app = settled(&h, "pdf").await;
+    assert_eq!(app["image"], "alpine");
+    assert_eq!(app["image_exact"], "alpine@sha256:aa");
+    assert_eq!(app["env"], json!(["KEY"]));
+    // The limits are the app's, whatever its version.
+    assert_eq!(app["data_max_bytes"], 1u64 << 30);
+    assert_eq!(app["before"]["image"], "alpine:3");
+    let made_of = h.mock.apps().await["app-pdf"].1.clone();
+    assert_eq!(made_of.image, "alpine@sha256:aa");
+    assert!(made_of.env.contains(&"KEY=example-value".to_string()));
+    assert_eq!(h.launcher.apps.exact_images(), ["alpine@sha256:aa"]);
+
+    // Undone, and kept over a restart of the service.
+    ask(&h, "POST", "/v1/apps/pdf/back", Value::Null).await;
+    assert_eq!(settled(&h, "pdf").await["image"], "alpine:3");
+    let again = Apps::load(h.launcher.store(), true);
+    assert!(again.get("pdf").unwrap().before.is_some());
+
+    // Off: a version that never ran is not kept over the one that did.
+    ask(&h, "POST", "/v1/apps/pdf/stop", Value::Null).await;
+    settled(&h, "pdf").await;
+    for image in ["alpine:4", "alpine:5"] {
+        ask(&h, "PATCH", "/v1/apps/pdf", json!({"image": image})).await;
+        let app = settled(&h, "pdf").await;
+        assert_eq!((&app["image"], &app["on"]), (&json!(image), &json!(false)));
+        assert_eq!(app["before"]["image"], "alpine:3");
+    }
+    let (status, app) = ask(&h, "POST", "/v1/apps/pdf/back", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&app["image"], &app["before"]),
+        (&json!("alpine:3"), &Value::Null)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_same_tag_with_another_image_goes_back_to_the_one_it_was() {
+    let (h, dir) = harness(4);
+    h.mock.next_app(up()).await;
+    h.mock.app_digest("aa").await;
+    let port = echo().await;
+    made(&h, "pdf", port).await;
+    let left = h
+        .launcher
+        .exact_of(&h.launcher.apps.get("pdf").unwrap())
+        .await;
+    h.mock.app_digest("bb").await;
+    let app = h.launcher.apps.get("pdf").unwrap();
+    assert!(!h.launcher.same_version(&app, &left, &app.spec).await);
+    assert!(h.launcher.same_version(&app, &None, &app.spec).await);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Takes connections and says nothing, until told.
+async fn hangs() -> (u16, Arc<AtomicBool>) {
+    let hung = Arc::new(AtomicBool::new(false));
+    let now = hung.clone();
+    let app = Router::new().fallback(move || {
+        let now = now.clone();
+        async move {
+            while now.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            "ok"
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (port, hung)
+}
+
+#[tokio::test]
+async fn an_app_that_hangs_is_started_again_a_few_times_an_hour() {
+    let (h, dir) = harness(4);
+    h.mock.next_app(up()).await;
+    let (port, hung) = hangs().await;
+    made(&h, "pdf", port).await;
+    let start = h.launcher.now() as u64;
+    let state = || h.launcher.apps.look("pdf").state;
+
+    // Well, it is asked once in a while only.
+    hung.store(true, Ordering::Release);
+    h.clock.set(start + 60);
+    h.launcher.watch_once(true).await;
+    assert_eq!(state(), "ok");
+    let asked = start + ASK_SECS as u64 + 1;
+    h.clock.set(asked);
+    h.launcher.watch_once(true).await;
+    assert_eq!(state(), "silent");
+    assert!(h.mock.killed().await.is_empty());
+
+    // What was asked before it went silent may be work of its.
+    let older = Arc::new(Mutex::new(HashMap::from([(1u64, start as i64)])));
+    let of_it = older.lock().unwrap().clone();
+    h.launcher
+        .apps
+        .asked
+        .lock()
+        .unwrap()
+        .insert("pdf".into(), of_it);
+    h.clock.set(asked + 301);
+    h.launcher.watch_once(false).await;
+    settled(&h, "pdf").await;
+    assert!(h.mock.killed().await.is_empty());
+    h.launcher.apps.asked.lock().unwrap().clear();
+
+    for turn in 1..=5u64 {
+        h.clock.set(asked + 301 * turn);
+        h.launcher.watch_once(false).await;
+        let app = settled(&h, "pdf").await;
+        assert_eq!(
+            (&app["on"], &app["state"]),
+            (&json!(true), &json!("silent"))
+        );
+        assert_eq!(h.mock.killed().await.len(), turn.min(3) as usize);
+    }
+    // The hour of the first is over.
+    h.clock.set(asked + 301 + 3600);
+    h.launcher.watch_once(false).await;
+    settled(&h, "pdf").await;
+    assert_eq!(h.mock.killed().await.len(), 4);
+
+    hung.store(false, Ordering::Release);
+    h.launcher.watch_once(true).await;
+    let app = settled(&h, "pdf").await;
+    assert_eq!(app["state"], "ok");
+    assert!(app["revived_at"].as_i64().is_some());
     let _ = std::fs::remove_dir_all(dir);
 }

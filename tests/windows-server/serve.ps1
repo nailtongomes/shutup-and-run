@@ -5,8 +5,9 @@
 # and output come back; a script outside the allowlist is 403 and a container
 # image 400; a cancel ends the script and the process it started; the token
 # never reaches the script; what a script prints shows while it runs, accents
-# included; an argument of a batch file is never a command (0.3.16); the doctor
-# runs here, not in WSL. Runs in CI on
+# included; an argument of a batch file is never a command (0.3.16); what a
+# robot keeps is there in its next run, comes as a zip and back after a delete
+# (1.8.0); the doctor runs here, not in WSL. Runs in CI on
 # windows-latest (pwsh):
 #
 #   pwsh tests/windows-server/serve.ps1 target\release\shutup-and-run.exe
@@ -190,6 +191,36 @@ try {
   if ($found.Count -eq 1 -and $found[0].name -eq "day/report 1.bin" -and $same) { Pass "a file a script left is listed and given whole" } else { Bad "outputs: $($found | ConvertTo-Json -Compress), same: $same" }
   $refused = @("../server/jobs.sqlite", "..%5Cserver%5Cjobs.sqlite", "C:/Windows/win.ini", "nul", "day/report%201.bin::%24DATA") | ForEach-Object { (Api GET "/v1/outputs/file?name=$_" $null).Status }
   if ((@($refused) | Select-Object -Unique) -join " " -eq "404") { Pass "no other file of the machine is given" } else { Bad "the refused files: $refused" }
+
+  # What a robot keeps from one run to the next (1.1.0, held here since 1.8.0),
+  # and what a person does with its folder from the panel.
+  Set-Content -Encoding ascii -Path (Join-Path $own "keeps.py") -Value @'
+import os
+folder = os.environ["SHUR_FILES_DIR"]
+mark = os.path.join(folder, "day 1", "mark.txt")
+if os.path.exists(mark):
+    print("found", open(mark).read(), "shared", open(os.path.join(os.environ["SHUR_SHARED_DIR"], "table.csv")).read())
+else:
+    os.makedirs(os.path.dirname(mark))
+    open(mark, "w").write("41")
+    print("wrote")
+'@
+  $robot = "ACME-VM01-INVOICES"
+  $keeps = @{ image = "local:keeps.py"; files = $true; env = @{ COMPUTERNAME = $robot } }
+  $sent = Invoke-WebRequest -Method PUT -Uri "$base/v1/files/file?shared=true&path=table.csv" -Headers $headers -ContentType "application/octet-stream" -Body ([Text.Encoding]::ASCII.GetBytes("a;b")) -SkipHttpErrorCheck -TimeoutSec 15
+  $ran = @(1, 2) | ForEach-Object { $job = Api POST "/v1/jobs" $keeps; if ($job.Json.id) { (Ended $job.Json.id).logs } else { "refused: $($job.Json | ConvertTo-Json -Compress)" } }
+  if ($sent.StatusCode -lt 300 -and $ran[0] -match "wrote" -and $ran[1] -match "found 41 shared a;b") { Pass "what a robot writes in one run it reads in the next, and the shared folder too" } else { Bad "the robot's files: sent $($sent.StatusCode), ran $ran" }
+  $zip = Join-Path $work "robot.zip"
+  $got = Invoke-WebRequest -Uri "$base/v1/files/zip?robot=$robot" -Headers $headers -OutFile $zip -PassThru -SkipHttpErrorCheck -TimeoutSec 30
+  $inside = ""
+  if ($got.StatusCode -eq 200) { Expand-Archive -Path $zip -DestinationPath (Join-Path $work "unzipped"); $inside = Get-Content -Raw (Join-Path $work "unzipped\day 1\mark.txt") }
+  if ($inside -eq "41") { Pass "its folder comes as one zip" } else { Bad "the zip: $($got.StatusCode), inside '$inside'" }
+  $gone = Api DELETE "/v1/files?robot=$robot" $null
+  $empty = (Api GET "/v1/files" $null).Json
+  $back = Api POST "/v1/files/deleted/$($gone.Json.id)" $null
+  $job = Api POST "/v1/jobs" $keeps
+  $after = (Ended $job.Json.id).logs
+  if ($gone.Json.undo_days -eq 7 -and @($empty.robots).Count -eq 0 -and @($empty.deleted).Count -eq 1 -and $back.Status -eq 200 -and $after -match "found 41") { Pass "what was deleted comes back, and the robot finds it" } else { Bad "the undo: $($gone.Json | ConvertTo-Json -Compress), $($empty | ConvertTo-Json -Compress -Depth 5), $($back.Status) $($back.Json | ConvertTo-Json -Compress), '$after'" }
 
   # Small scripts of the panel (0.4.10): the light image's name, run by this
   # machine's Python in an environment of its own, made at the first one.

@@ -30,7 +30,7 @@ const MOST_AT_ONCE: u32 = 1_000;
 const WAITS: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
-struct Login {
+pub(super) struct Login {
     user: String,
     salt: String,
     hash: String,
@@ -39,11 +39,11 @@ struct Login {
 
 /// Where a path leads, and who may enter.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
-struct Way {
-    server: String,
+pub(super) struct Way {
+    pub(super) server: String,
     /// None: whoever has the address.
     #[serde(default)]
-    login: Option<Login>,
+    pub(super) login: Option<Login>,
     /// The agent's key that made it (1.6.0); none, a person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     by: Option<String>,
@@ -57,12 +57,37 @@ struct Way {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
-struct Kept {
+pub(super) struct Kept {
     /// `apps.example.com`, as `Host` says it. Empty: no address yet.
     #[serde(default)]
-    host: String,
+    pub(super) host: String,
     #[serde(default)]
-    apps: BTreeMap<String, Way>,
+    pub(super) apps: BTreeMap<String, Way>,
+}
+
+impl Login {
+    /// One that came in a file: a check of it costs what one of ours does.
+    fn fits(&self) -> bool {
+        let hex = |text: &str, least: usize| {
+            (least..=128).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        (1..=64).contains(&self.user.chars().count())
+            && !self.user.contains(':')
+            && !self.user.chars().any(char::is_control)
+            && hex(&self.salt, 16)
+            && hex(&self.hash, 64)
+            && (100_000..=1_000_000).contains(&self.rounds)
+    }
+}
+
+impl Way {
+    pub(super) fn fits(&self) -> bool {
+        !self.server.is_empty()
+            && self.login.as_ref().is_none_or(Login::fits)
+            && self
+                .at_once
+                .is_none_or(|most| (1..=MOST_AT_ONCE).contains(&most))
+    }
 }
 
 /// How many places an app has, and those that are free.
@@ -70,7 +95,9 @@ type Places = (u32, Arc<tokio::sync::Semaphore>);
 type Tries = HashMap<IpAddr, (u32, i64)>;
 
 pub(super) struct Apps {
-    kept: Mutex<Kept>,
+    pub(super) kept: Mutex<Kept>,
+    /// When each was asked for last (1.8.0): what tells a forgotten one.
+    pub(super) visits: super::visits::Visits,
     /// The SHA-256 of an app's name, its login's hash and what a visitor
     /// sent, for those that were right.
     known: Mutex<std::collections::HashSet<String>>,
@@ -99,6 +126,7 @@ impl Apps {
         };
         Apps {
             kept: Mutex::new(kept),
+            visits: super::visits::Visits::open(dir),
             known: Mutex::default(),
             wrong: Mutex::default(),
             checks: tokio::sync::Semaphore::new(2),
@@ -163,45 +191,6 @@ impl Apps {
             *one = (0, now);
         }
         one.0 += 1;
-    }
-}
-
-/// A connection that holds its place while anything goes through it: an
-/// answer that is still being read, a WebSocket.
-struct InPlace<S> {
-    stream: S,
-    _place: tokio::sync::OwnedSemaphorePermit,
-}
-
-impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for InPlace<S> {
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        to: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.stream).poll_read(cx, to)
-    }
-}
-
-impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for InPlace<S> {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        from: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.stream).poll_write(cx, from)
-    }
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.stream).poll_flush(cx)
-    }
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -307,6 +296,7 @@ impl Web {
                 );
             }
         }
+        self.apps.visits.saw(&name, now);
         let rest = path[name.len() + 1..].to_string() + &query;
         self.reach(host, &name, &way, ip, &rest, request).await
     }
@@ -461,9 +451,10 @@ impl Web {
         headers.insert(proxy::HOST, asked);
         headers.insert(proxy::FOR, from);
         headers.insert(proxy::FROM_APP, app);
-        let stream = InPlace {
+        // An answer that is still being read, or a WebSocket, has its place.
+        let stream = proxy::Holding {
             stream,
-            _place: place,
+            _held: place,
         };
         let mut answer = proxy::pass(stream, request).await;
         if answer.headers_mut().remove(proxy::FROM_APP).is_none() {
@@ -592,6 +583,7 @@ pub(super) fn routes() -> Router<Arc<Web>> {
         .route("/api/web/apps/access", post(set_access))
         .route("/api/web/apps/change", post(change))
         .route("/api/web/apps/act", post(act))
+        .route("/api/web/apps/newer", get(super::code::newer))
         .route("/api/web/apps/log", get(log))
         .route("/api/web/apps/data", get(data))
 }
@@ -723,7 +715,34 @@ fn told(headers: &HeaderMap, answer: Result<(u16, Value), String>) -> Response {
 }
 
 impl Web {
-    fn keep_apps(&self, change: impl FnOnce(&mut Kept)) -> Result<(), Refusal> {
+    /// The apps' name as it is kept. Never one the panel answers by, `own`
+    /// or the screens': nobody would reach it any more.
+    pub(super) fn host_for(&self, said: &str, own: &[String]) -> Result<String, Refusal> {
+        let host = said.trim().trim_end_matches('/').to_ascii_lowercase();
+        let host = host
+            .strip_prefix("https://")
+            .or_else(|| host.strip_prefix("http://"))
+            .unwrap_or(&host)
+            .to_string();
+        let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':');
+        if host.len() > 253 || !host.chars().all(named) || host.starts_with(['.', '-', ':']) {
+            return Err(bad(
+                "host",
+                "give a name such as apps.example.com, with no path",
+            ));
+        }
+        let screens = self.screens.as_ref().map(|s| &s.name.host);
+        let mut own = own.iter().chain(screens);
+        if !host.is_empty() && own.any(|own| same_host(own, &host)) {
+            return Err(bad(
+                "host_own",
+                "this is the panel's own name, or the screens': the apps need another",
+            ));
+        }
+        Ok(host)
+    }
+
+    pub(super) fn keep_apps(&self, change: impl FnOnce(&mut Kept)) -> Result<(), Refusal> {
         let mut kept = self.apps.kept.lock().expect("apps");
         let mut next = kept.clone();
         change(&mut next);
@@ -818,9 +837,12 @@ impl Web {
     /// The path of an app that is gone from its server.
     pub(super) fn forget_way(&self, name: &str, server: &str) -> Result<(), Refusal> {
         match self.apps.way(name) {
-            Some(way) if way.server == server => self.keep_apps(|kept| {
-                kept.apps.remove(name);
-            }),
+            Some(way) if way.server == server => {
+                self.apps.visits.forget(name);
+                self.keep_apps(|kept| {
+                    kept.apps.remove(name);
+                })
+            }
             _ => Ok(()),
         }
     }
@@ -890,6 +912,8 @@ async fn list(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
             let mut app = app.clone();
             let name = app["name"].as_str().unwrap_or_default();
             let way = kept.apps.get(name).filter(|way| way.server == *server);
+            let visited = way.and_then(|_| web.apps.visits.last(name));
+            app["visited_at"] = json!(visited);
             app["published"] = json!(way.is_some());
             app["by"] = json!(way
                 .and_then(|w| w.by.as_deref())
@@ -934,7 +958,7 @@ async fn list(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
         .collect();
     Json(
         json!({"ok": true, "host": kept.host, "apps": apps, "removed": removed, "lost": lost, "servers": servers,
-        "accounts": web.code.shown()}),
+        "accounts": web.code.shown(), "visits_since": web.apps.visits.since()}),
     )
     .into_response()
 }
@@ -951,27 +975,11 @@ async fn set_host(
     headers: HeaderMap,
     Json(form): Json<HostForm>,
 ) -> Response {
-    let host = form.host.trim().trim_end_matches('/').to_ascii_lowercase();
-    let host = host
-        .strip_prefix("https://")
-        .or_else(|| host.strip_prefix("http://"))
-        .unwrap_or(&host)
-        .to_string();
-    let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':');
-    if host.len() > 253 || !host.chars().all(named) || host.starts_with(['.', '-', ':']) {
-        return no(bad(
-            "host",
-            "give a name such as apps.example.com, with no path",
-        ));
-    }
-    let screens = web.screens.as_ref().map(|s| s.name.host.clone());
-    let own = hosts(&headers).chain(screens);
-    if !host.is_empty() && own.into_iter().any(|own| same_host(&own, &host)) {
-        return no(bad(
-            "host_own",
-            "this is the panel's own name, or the screens': the apps need another",
-        ));
-    }
+    let own: Vec<String> = hosts(&headers).collect();
+    let host = match web.host_for(&form.host, &own) {
+        Ok(host) => host,
+        Err(refusal) => return no(refusal),
+    };
     match web.keep_apps(|kept| kept.host = host.clone()) {
         Ok(()) => Json(json!({"ok": true, "host": host})).into_response(),
         Err(refusal) => no(refusal),
@@ -1082,6 +1090,8 @@ enum Act {
     Start,
     Stop,
     Restart,
+    /// To the version before (1.8.0).
+    Back,
     Remove,
     /// Only the path: the app is gone from its server.
     Forget,
@@ -1128,6 +1138,7 @@ async fn act(
         Act::Start => (M::POST, path("/start")),
         Act::Stop => (M::POST, path("/stop")),
         Act::Restart => (M::POST, path("/restart")),
+        Act::Back => (M::POST, path("/back")),
         Act::Remove | Act::Forget => (M::DELETE, path("")),
         Act::Restore => (M::POST, format!("/v1/removed-apps/{id}")),
         Act::End => (M::DELETE, format!("/v1/removed-apps/{id}")),

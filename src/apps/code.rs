@@ -207,8 +207,10 @@ impl Launcher {
             let all = self.apps.all.lock().expect("apps");
             // One removed may be wanted back.
             let removed = self.apps.removed.lock().expect("apps");
+            // And so may the version before.
             let apps = all.values().chain(removed.values());
-            let codes = apps.filter_map(|app| app.spec.code.as_ref());
+            let specs = apps.flat_map(|app| app.specs());
+            let codes = specs.filter_map(|spec| spec.code.as_ref());
             codes.map(|code| code.id.clone()).collect()
         };
         let Ok(all) = self.code_folder().and_then(std::fs::read_dir) else {

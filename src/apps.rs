@@ -11,17 +11,19 @@
 //!
 //! - `GET` and `POST /v1/apps`: the list, and a new one.
 //! - `GET`, `PATCH` and `DELETE /v1/apps/{name}`.
-//! - `POST /v1/apps/{name}/start`, `/stop`, `/restart`.
+//! - `POST /v1/apps/{name}/start`, `/stop`, `/restart`, and `/back`: the
+//!   version before (1.8.0).
 //! - `GET /v1/apps/{name}/log`, and `/data`: its folder, as a zip.
 //! - Anything under `/v1/apps/{name}/http/`: the app itself ([`proxy`]).
 
 mod code;
 mod data;
 mod kept;
+mod previous;
 pub(crate) mod proxy;
 
 pub(crate) use code::{as_tar, part_ok, MOST as MOST_CODE, NOT_FOUND as CODE_NOT_FOUND};
-pub(crate) use data::MISSED;
+pub(crate) use previous::exact_image;
 
 use crate::launcher::Launcher;
 use crate::runtime::{AppSeen, AppSpec};
@@ -57,7 +59,8 @@ pub const DATA_NOT_READ: &str = "APP_DATA_NOT_READ";
 pub const NOT_RUNNING: &str = "APP_NOT_RUNNING";
 pub const TOO_LARGE: &str = "APP_UPLOAD_TOO_LARGE";
 pub const NOT_DONE: &str = "APP_NOT_DONE";
-pub const CODES: [&str; 19] = [
+pub const NO_BEFORE: &str = "APP_NO_BEFORE";
+pub const CODES: [&str; 20] = [
     NOT_HERE,
     INVALID,
     NOT_FOUND,
@@ -77,6 +80,7 @@ pub const CODES: [&str; 19] = [
     TOO_LARGE,
     NOT_DONE,
     CODE_NOT_FOUND,
+    NO_BEFORE,
 ];
 
 const MIB: u64 = 1 << 20;
@@ -103,6 +107,13 @@ const LOOP_TIMES: usize = 3;
 const LOOP_SECS: i64 = 600;
 /// A container that is gone is made again at most this often.
 const AGAIN_SECS: i64 = 300;
+/// On, and answering nobody for this long: started again (1.8.0), a few
+/// times an hour at most. More would hide that it needs a person.
+const SILENT_SECS: i64 = 300;
+const REVIVALS: usize = 3;
+const REVIVALS_SECS: i64 = 3600;
+/// One that is well is asked for a page this often: its own log has it.
+const ASK_SECS: i64 = 300;
 const LOG_BYTES: usize = 64 * 1024;
 const NOTE_LOG_BYTES: usize = 4 * 1024;
 
@@ -110,6 +121,10 @@ const NOTE_LOG_BYTES: usize = 4 * 1024;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Spec {
     image: String,
+    /// `repo@sha256:…`, where it runs that one and not what the tag is now:
+    /// it came back from a later version (1.8.0). Never from a request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exact: Option<String>,
     /// None until its image was here to say it.
     #[serde(default)]
     port: Option<u16>,
@@ -157,6 +172,12 @@ struct App {
     /// Removed (1.7.0): off the air, and here for [`kept::DAYS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     removed: Option<kept::Removed>,
+    /// The version it left last, of those that ran (1.8.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<previous::Before>,
+    /// Its version never answered yet: not one to come back to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    untried: bool,
 }
 
 /// What the last look saw. In memory only.
@@ -173,6 +194,12 @@ struct Look {
     /// What its container wrote outside `/data`.
     disk: Option<u64>,
     made_again_at: i64,
+    /// It takes a connection and says nothing: hung.
+    deaf: bool,
+    /// When it was last heard, by a visitor or by this.
+    heard_at: i64,
+    /// When it was started again for being silent, the last ones.
+    revived: Vec<i64>,
 }
 
 /// A change going on: what, and the person's word to give up on it.
@@ -219,6 +246,8 @@ pub(crate) struct Apps {
     removed: Mutex<BTreeMap<String, App>>,
     looks: Mutex<HashMap<String, Look>>,
     changes: Changes,
+    /// What visitors asked and is not over, by app: since when each.
+    asked: proxy::Asked,
     /// How long a new version has to answer: less in a test.
     patience: AtomicU64,
 }
@@ -244,6 +273,7 @@ impl Apps {
             removed: Mutex::new(removed),
             looks: Mutex::default(),
             changes: Arc::default(),
+            asked: Arc::default(),
             patience: AtomicU64::new(ANSWER_SECS),
         }
     }
@@ -268,6 +298,29 @@ impl Apps {
     /// Changes going on: the service does not end in the middle of one.
     pub(crate) fn changing(&self) -> usize {
         self.changes.lock().expect("apps").len()
+    }
+
+    /// An app was heard, or let someone wait in vain.
+    fn heard(&self, name: &str, heard: bool, now: i64) {
+        self.see(name, |look| {
+            look.deaf = !heard;
+            if heard {
+                look.heard_at = now;
+            }
+        });
+    }
+
+    /// Since when the oldest of what visitors asked of it is not over.
+    fn asked_since(&self, name: &str) -> Option<i64> {
+        let asked = self.asked.lock().expect("apps");
+        asked.get(name)?.values().min().copied()
+    }
+
+    /// Those of [`Apps::images`] that run by their exact name.
+    pub(crate) fn exact_images(&self) -> Vec<String> {
+        let all = self.all.lock().expect("apps");
+        let exact = all.values().filter_map(|app| app.spec.exact.clone());
+        exact.collect()
     }
 
     /// The images of the apps, on or off, with whose they are.
@@ -443,6 +496,7 @@ impl Form {
                 spec.port = None;
             }
             spec.image = image;
+            spec.exact = None;
             // A new container, with nothing written yet.
             spec.disk_max_bytes.get_or_insert(DEFAULT_DISK);
         }
@@ -491,6 +545,7 @@ pub fn api_routes() -> Router<Arc<Launcher>> {
     Router::new()
         .route("/v1/apps", get(list).post(create))
         .route("/v1/app-code", post(code::put))
+        .route("/v1/apps/{name}/back", post(previous::back))
         .route(
             "/v1/removed-apps/{id}",
             post(kept::restore).delete(kept::end),
@@ -554,6 +609,7 @@ fn view(launcher: &Launcher, app: &App) -> Value {
     json!({
         "name": app.name,
         "image": app.spec.image,
+        "image_exact": app.spec.exact,
         "code": app.spec.code,
         "port": app.spec.port,
         "command": app.spec.command,
@@ -572,6 +628,8 @@ fn view(launcher: &Launcher, app: &App) -> Value {
             "download_bytes": c.pull.lock().expect("pull").map(|(_, all)| all),
         })),
         "restarts": look.restarts,
+        "revived_at": look.revived.last(),
+        "before": app.before.as_ref().map(|before| before.view(&app.spec)),
         "memory_used_bytes": look.memory_bytes.filter(|_| app.on),
         "data_bytes": look.data.map(|size| size.bytes),
         "disk_bytes": look.disk.filter(|_| app.on),
@@ -641,6 +699,7 @@ async fn create(
     }
     let mut spec = Spec {
         image: String::new(),
+        exact: None,
         port: None,
         command: None,
         env: BTreeMap::new(),
@@ -661,6 +720,8 @@ async fn create(
         changed_at: now,
         note: None,
         removed: None,
+        before: None,
+        untried: true,
     };
     let held = {
         let _slots = launcher.slots_guard().await;
@@ -706,9 +767,17 @@ async fn change_it(
     let mut spec = app.spec.clone();
     form.on(&mut spec, cpus())?;
     let now = launcher.now();
+    // Its limits of disk and the largest upload are this service's to keep:
+    // not another version, and nothing to start again.
+    let same = app.spec.with_limits_of(&spec) == spec;
+    let same = same && form.image.is_none() && form.code.is_none();
     if !app.on {
         launcher.may_run(&spec)?;
         let _held = launcher.apps.hold(&name, "changing", now)?;
+        if !same {
+            app.leave(launcher.exact_of(&app).await, now);
+            app.untried = true;
+        }
         // Made again from the new version when it starts.
         launcher.drop_container(&container(&name)).await?;
         app.spec = spec;
@@ -718,15 +787,7 @@ async fn change_it(
         return Ok((StatusCode::OK, Json(view(&launcher, &app))));
     }
     launcher.app_fits(&spec, Some(&app))?;
-    // Its limits of disk and the largest upload are this service's to keep:
-    // nothing to start again.
-    let same = Spec {
-        data_max_bytes: spec.data_max_bytes,
-        upload_max_bytes: spec.upload_max_bytes,
-        disk_max_bytes: spec.disk_max_bytes,
-        ..app.spec.clone()
-    };
-    if same == spec && form.image.is_none() && form.code.is_none() {
+    if same {
         app.spec = spec;
         launcher.keep_app(&app)?;
         return Ok((StatusCode::OK, Json(view(&launcher, &app))));
@@ -959,6 +1020,11 @@ impl Launcher {
                 look.disk = None;
             });
             let is_new = new.is_some();
+            // Asked before the pull, which may take its name from it.
+            let left = match self.apps.get(&name) {
+                Some(app) if is_new => self.exact_of(&app).await,
+                _ => None,
+            };
             let ended = self.try_up(&held, new).await;
             let Some(mut app) = self.apps.get(&name) else {
                 return;
@@ -969,8 +1035,17 @@ impl Launcher {
                         true => self.now(),
                         false => app.changed_at,
                     };
+                    if is_new && !self.same_version(&app, &left, &spec).await {
+                        app.leave(left, self.now());
+                    }
+                    app.untried = false;
                     app.spec = spec;
                     app.note = None;
+                    self.apps.see(&name, |look| {
+                        look.deaf = false;
+                        look.heard_at = self.now();
+                        look.revived.clear();
+                    });
                     tracing::info!(app = %name, "micro app: on");
                 }
                 Err((Wrong(code, detail), log)) => {
@@ -1017,7 +1092,7 @@ impl Launcher {
         let made = async {
             if there && !is_new {
                 if spec.port.is_none() {
-                    let own = runtime.image_port(&spec.image).await;
+                    let own = runtime.image_port(spec.runs()).await;
                     spec.port = Some(own.unwrap_or(DEFAULT_PORT));
                 }
                 if runs {
@@ -1030,9 +1105,9 @@ impl Launcher {
                     .await
                     .map_err(|err| Wrong(START_FAILED, err.to_string()));
             }
-            self.pull_app(&spec.image, held).await?;
+            self.pull_app(spec.runs(), held).await?;
             if spec.port.is_none() {
-                let own = runtime.image_port(&spec.image).await;
+                let own = runtime.image_port(spec.runs()).await;
                 spec.port = Some(own.unwrap_or(DEFAULT_PORT));
             }
             let data = self.data_of(name).map_err(|err| {
@@ -1050,7 +1125,7 @@ impl Launcher {
             }
             let made = AppSpec {
                 name: name.clone(),
-                image: spec.image.clone(),
+                image: spec.runs().to_string(),
                 env: env_of(name, &spec),
                 command: match code::command(&spec) {
                     None => spec.command.clone(),
@@ -1206,7 +1281,7 @@ impl Launcher {
                 _ if !app.on => "off",
                 _ if there.restarting || look.fell.len() >= LOOP_TIMES => "restarting",
                 _ if !there.running => "down",
-                _ if !listens => "silent",
+                _ if !listens || look.deaf => "silent",
                 _ => "ok",
             };
             if state != look.state {
@@ -1366,6 +1441,9 @@ impl Launcher {
                 self.stop_full(&mut app, DISK_FULL, wrote).await;
                 continue;
             }
+            if measure {
+                self.ask_app(&name).await;
+            }
             let asked = self.runtime().app_see(&container(&name)).await;
             let seen = self.look_at(&app).await;
             match seen {
@@ -1385,9 +1463,75 @@ impl Launcher {
                         self.clone().bring_up(held, None);
                     }
                 }
-                _ => {}
+                _ => self.revive(&name),
             }
         }
+    }
+
+    /// Whether it still says something: one that hangs goes on taking
+    /// connections. Asked now and then while it is well, and at each turn
+    /// once it was not heard.
+    async fn ask_app(&self, name: &str) {
+        let look = self.apps.look(name);
+        let now = self.now();
+        let Some(address) = look.address else { return };
+        // It may do one thing at a time: what a visitor asked and is not
+        // over is waited for, and says it by itself when it takes too long.
+        let busy = self.apps.asked_since(name).is_some();
+        if !look.deaf && (busy || now - look.heard_at < ASK_SECS) {
+            return;
+        }
+        // Not even a connection: [`Launcher::look_at`] says that.
+        if proxy::connect(address).await.is_none() {
+            return;
+        }
+        let heard = proxy::answers(address).await;
+        self.apps.heard(name, heard, self.now());
+    }
+
+    /// Starts again one that is on and silent for [`SILENT_SECS`], at most
+    /// [`REVIVALS`] times an hour; past that a person is told, as from the
+    /// start.
+    fn revive(self: &Arc<Self>, name: &str) {
+        let look = self.apps.look(name);
+        let now = self.now();
+        let lately = |at: &&i64| now - **at < REVIVALS_SECS;
+        let times = look.revived.iter().filter(lately).count();
+        let last = look.revived.last().copied().unwrap_or(0).max(look.since);
+        // What a visitor asked when it was well may be a long job of its.
+        let works = self
+            .apps
+            .asked_since(name)
+            .is_some_and(|at| at < look.since);
+        if look.state != "silent"
+            || now - last < SILENT_SECS
+            || times >= REVIVALS
+            || works
+            || self.upgrading()
+        {
+            return;
+        }
+        let Ok(held) = self.apps.hold(name, "restarting", now) else {
+            return;
+        };
+        self.apps.see(name, |look| {
+            look.revived.retain(|at| now - at < REVIVALS_SECS);
+            look.revived.push(now);
+        });
+        tracing::warn!(app = %name, "micro app: silent, started again");
+        let launcher = self.clone();
+        tokio::spawn(async move {
+            // Not a start of a person's: one that fails leaves it on.
+            let (runtime, id) = (launcher.runtime(), container(&held.name));
+            let done = async {
+                runtime.kill(&id).await?;
+                runtime.app_start(&id).await
+            };
+            if let Err(err) = done.await {
+                tracing::warn!(app = %held.name, error = %err, "micro app: not started again");
+            }
+            drop(held);
+        });
     }
 
     /// Past a limit of its own it would fill the disk of every job. What it

@@ -401,6 +401,13 @@ impl Runtime for BollardRuntime {
         }))
     }
 
+    async fn app_image(&self, id: &str, image: &str) -> Option<String> {
+        let (id, options) = (container_ref(id), None::<InspectContainerOptions>);
+        let info = self.docker.inspect_container(&id, options).await.ok()?;
+        let info = self.docker.inspect_image(&info.image?).await.ok()?;
+        crate::apps::exact_image(image, &info.repo_digests?)
+    }
+
     async fn app_start(&self, id: &str) -> Result<(), RuntimeError> {
         self.docker
             .start_container(&container_ref(id), None::<StartContainerOptions>)
