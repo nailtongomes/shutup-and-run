@@ -1,5 +1,5 @@
 // The relays of internet sharing: their PCs, servers and invites.
-import { $, ask, bytes, esc, fmt, openDialog, span, store } from "/ui/core.js";
+import { $, ask, bytes, copy, esc, fmt, openDialog, span, store } from "/ui/core.js";
 import { call, flash, selected, state, T } from "/page/state.js";
 import { OWN_FOLDER, ownFolder } from "/page/scripts.js";
 import { openPush } from "/page/push.js";
@@ -157,7 +157,7 @@ $("ns-form").addEventListener("submit", async (event) => {
   refresh();
 });
 $("ns-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("ns-line").value); $("ns-copy").textContent = T.env_copied; } catch (_) { $("ns-line").select(); }
+  if (await copy($("ns-line").value, $("ns-line"))) $("ns-copy").textContent = T.env_copied;
 });
 $("ns-close").addEventListener("click", () => $("ns-dialog").close());
 $("ns-dialog").addEventListener("close", () => { $("ns-line").value = ""; $("ns-copy").textContent = T.i_copy; $("ns-close").textContent = T.cancel; });
@@ -350,7 +350,7 @@ $("invite-form").addEventListener("submit", async (event) => {
   refresh();
 });
 $("invite-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("invite-line").value); $("invite-copy").textContent = T.env_copied; } catch (_) { $("invite-line").select(); }
+  if (await copy($("invite-line").value, $("invite-line"))) $("invite-copy").textContent = T.env_copied;
 });
 // The line with what it does, how to pause it and the guide: for the
 // client, or the client's AI assistant, to run it at the machine.

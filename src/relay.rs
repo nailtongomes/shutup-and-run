@@ -28,6 +28,7 @@ mod pcs;
 mod proxy;
 mod servers;
 
+use crate::auth::same_hash as same;
 use crate::internet::{
     read_line, read_until_capped, splice, take_line, valid_target, valid_word, HELLO,
     REPLY_TIMEOUT, STREAM_IDLE,
@@ -1086,11 +1087,6 @@ fn kind(server: bool) -> &'static str {
     } else {
         "PC"
     }
-}
-
-fn same(a: &str, b: &str) -> bool {
-    use subtle::ConstantTimeEq;
-    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
 async fn summaries(relay: Arc<Relay>) {

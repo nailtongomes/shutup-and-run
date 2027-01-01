@@ -1,5 +1,5 @@
 // A Windows server's own scripts.
-import { $, ask, bytes, esc, fmt, openDialog, store, when } from "/ui/core.js";
+import { $, ask, bytes, copy, esc, fmt, openDialog, store, when } from "/ui/core.js";
 import { call, download, note, outcome, resultOf, selected, serverName, shownName, state, T } from "/page/state.js";
 import { openPush, repeatButton } from "/page/push.js";
 import { refresh, selectServer } from "/page/fleet.js";
@@ -346,6 +346,6 @@ $("scripts-back").addEventListener("click", () => { $("scripts-results").replace
 $("scripts-search").addEventListener("input", paintScripts);
 $("scripts-own-path").addEventListener("input", ownFolderLine);
 $("scripts-own-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("scripts-own-line").value); $("scripts-own-copy").textContent = T.env_copied; } catch (_) { $("scripts-own-line").select(); }
+  if (await copy($("scripts-own-line").value, $("scripts-own-line"))) $("scripts-own-copy").textContent = T.env_copied;
 });
 $("scripts-close").addEventListener("click", () => $("scripts-dialog").close());

@@ -176,7 +176,7 @@ impl Watches {
         let hash = crate::webpanel::sha256_hex(secret);
         self.list
             .iter()
-            .find(|w| crate::webpanel::same_hash(&w.sha256, &hash))
+            .find(|w| crate::auth::same_hash(&w.sha256, &hash))
             .cloned()
     }
 

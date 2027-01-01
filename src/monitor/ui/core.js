@@ -70,6 +70,18 @@ export async function request(path, { method, body } = {}) {
   return result;
 }
 
+/** The body of a POST's answer, or null after saying what went wrong. */
+export async function post(path, body) {
+  const r = await request(path, { body });
+  if (!r.ok) { if (r.status !== 401) notify(r.data.error, "bad"); return null; }
+  return r.data;
+}
+
+/** Whether `text` was copied; where the browser does not allow it, `box` is left selected. */
+export async function copy(text, box) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { box?.select(); return false; }
+}
+
 /**
  * A file as the body of one request, with `said(percent)` as it goes. Never
  * throws, and answers as `request` does.

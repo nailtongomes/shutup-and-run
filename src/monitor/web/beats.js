@@ -2,19 +2,13 @@
 // and when, by event, and who went quiet. The signs come to the public
 // /beat from scripts the panel does not run; this page only reads them,
 // removes one, and turns the beats link (/b/SECRET) on, off or anew.
-import { $, ask, esc, every, fill, fmt, notify, onUnauthorized, request, store, texts, when } from "/ui/core.js";
+import { $, ask, copy, esc, every, fill, fmt, notify, onUnauthorized, post as call, store, texts, when } from "/ui/core.js";
 
 const T = texts("beats");
 fill(T);
 onUnauthorized(() => location.assign("/login?to=/beats"));
 
 let data = null;
-
-async function call(path, body) {
-  const r = await request(path, { body });
-  if (!r.ok) { if (r.status !== 401) notify(r.data.error, "bad"); return null; }
-  return r.data;
-}
 
 /** "2 days ago", "3h 05m ago", "40s ago". */
 function ago(secs) {
@@ -119,7 +113,7 @@ async function link(body, path = "/api/web/beats/link") {
   return d;
 }
 $("link-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("link-url").value); notify(T.copied); } catch { $("link-url").select(); }
+  if (await copy($("link-url").value, $("link-url"))) notify(T.copied);
 });
 $("link-on-btn").addEventListener("click", async () => {
   if (!(await ask({ text: T.confirm_on, ok: T.turn_on }))) return;

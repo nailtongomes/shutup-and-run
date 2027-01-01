@@ -73,7 +73,7 @@ pub use command::*;
 use kept::*;
 pub(crate) use pages::*;
 pub use requests::*;
-use servers::*;
+pub(crate) use servers::*;
 pub use talk::*;
 use upkeep::*;
 

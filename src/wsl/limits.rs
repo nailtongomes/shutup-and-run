@@ -19,33 +19,6 @@ pub(crate) fn host_memory_bytes() -> Option<u64> {
 }
 
 /// Physical RAM of this PC and how much of it is available.
-#[cfg(windows)]
-pub(super) fn host_memory() -> Option<(u64, u64)> {
-    #[repr(C)]
-    struct MemoryStatusEx {
-        length: u32,
-        memory_load: u32,
-        total_phys: u64,
-        avail_phys: u64,
-        total_page_file: u64,
-        avail_page_file: u64,
-        total_virtual: u64,
-        avail_virtual: u64,
-        avail_extended_virtual: u64,
-    }
-    extern "system" {
-        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
-    }
-    // SAFETY: the struct is the documented MEMORYSTATUSEX, zeroed, with its
-    // own size in the first field as the call requires.
-    unsafe {
-        let mut status: MemoryStatusEx = std::mem::zeroed();
-        status.length = std::mem::size_of::<MemoryStatusEx>() as u32;
-        (GlobalMemoryStatusEx(&mut status) != 0).then_some((status.total_phys, status.avail_phys))
-    }
-}
-
-#[cfg(not(windows))]
 pub(super) fn host_memory() -> Option<(u64, u64)> {
     Some((
         crate::resources::memory_total()?,
