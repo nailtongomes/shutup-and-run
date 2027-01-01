@@ -142,10 +142,11 @@ def alive(pid):
 
 
 def process_cost(pid):
-    """(memória em MiB, handles) do processo do servidor."""
+    """(memória em MiB, handles, memória reservada em MiB) de um processo."""
     if not WIN:
         with open(f"/proc/{pid}/statm") as f:
-            return int(f.read().split()[1]) * 4096 / 2**20, len(os.listdir(f"/proc/{pid}/fd"))
+            mib = int(f.read().split()[1]) * 4096 / 2**20
+        return mib, len(os.listdir(f"/proc/{pid}/fd")), mib
 
     class Counters(ctypes.Structure):
         _fields_ = [("cb", ctypes.c_uint32), ("faults", ctypes.c_uint32)] + [(f"f{i}", ctypes.c_size_t) for i in range(8)]
@@ -162,7 +163,8 @@ def process_cost(pid):
     k.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
     k.GetProcessHandleCount(handle, ctypes.byref(handles))
     k.CloseHandle(handle)
-    return counters.f1 / 2**20, handles.value  # f1: WorkingSetSize
+    # f1: WorkingSetSize; f6: PagefileUsage, o que o limite de uma tarefa conta.
+    return counters.f1 / 2**20, handles.value, counters.f6 / 2**20
 
 
 class Bench:
@@ -364,6 +366,7 @@ class Bench:
         kids = self.children(seen["id"], 90) if status == 202 else []
         time.sleep(2)  # já crescidos: o cancelamento encontra todos vivos
         living = sum(alive(p) for p in kids)
+        taken = sum(process_cost(p)[2] for p in kids if alive(p))
         t = time.time()
         health = self.api("GET", "/health")[0]
         self.say("MEDIDA", f"{len(kids)} processos abertos por uma tarefa; /health em {(time.time() - t)*1000:.0f} ms")
@@ -373,8 +376,8 @@ class Bench:
         time.sleep(3)
         left = [p for p in kids if alive(p)]
         end = (self.api("GET", f"/v1/jobs/{seen['id']}")[1] or {}) if status == 202 else {"status": status, "reason": seen}
-        why = {k: end.get(k) for k in ("status", "reason", "exit_code", "oom_killed", "memory_peak_bytes")}
-        self.say("MEDIDA", f"memória da tarefa com todos abertos: {(end.get('memory_peak_bytes') or 0) / 2**20:.0f} MiB de {self.many_mib}")
+        why = {k: end.get(k) for k in ("status", "reason", "exit_code", "oom_killed")}
+        self.say("MEDIDA", f"memória reservada pelos {living} processos: {taken:.0f} MiB, de {self.many_mib} da tarefa")
         self.rule(health == 200 and living == len(kids) == self.a.procs and not left, "o cancelamento encerra todos", f"/health {health}, {len(kids)} filhos, {living} vivos antes, {left} depois, a tarefa: {why}")
 
     def log(self):

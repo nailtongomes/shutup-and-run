@@ -46,6 +46,12 @@ pub fn bearer_token(header: &str) -> &str {
     rest.trim()
 }
 
+/// Two secrets, or the hashes of two, compared in constant time.
+pub(crate) fn same_hash(a: &str, b: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

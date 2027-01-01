@@ -134,13 +134,6 @@ pub(super) async fn view_log(
     }
 }
 
-pub(super) fn job_id_ok(id: &str) -> bool {
-    (1..=80).contains(&id.len())
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct JobId {

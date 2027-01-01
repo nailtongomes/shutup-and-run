@@ -35,7 +35,8 @@
 //! Internet by itself. Cookies are `Secure`, `HttpOnly`, `SameSite=Strict`;
 //! a POST needs its own origin.
 
-use crate::monitor::{self, Monitor, Shown};
+use crate::auth::same_hash;
+use crate::monitor::{self, job_id_ok, refused, write_private, Monitor, Shown};
 use analysis_link::*;
 use axum::extract::{ConnectInfo, Path as UrlPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -321,11 +322,6 @@ pub(crate) fn sha256_hex(text: &str) -> String {
         .collect()
 }
 
-pub(crate) fn same_hash(a: &str, b: &str) -> bool {
-    use subtle::ConstantTimeEq;
-    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
-}
-
 /// `bytes` random bytes from the system, as lowercase hex.
 fn random_hex(bytes: usize) -> Result<String, String> {
     use ring::rand::SecureRandom;
@@ -334,28 +330,6 @@ fn random_hex(bytes: usize) -> Result<String, String> {
         .fill(&mut buf)
         .map_err(|_| "no random source".to_string())?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Writes `text` to `name` in `dir` through a temporary file, mode 600.
-fn write_private(dir: &Path, name: &str, text: &str) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join(name);
-    let tmp = dir.join(format!("{name}.tmp"));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let write = || -> std::io::Result<()> {
-        use std::io::Write;
-        let mut file = options.open(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &path)
-    };
-    write().map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn read_admin(dir: &Path) -> Option<String> {
@@ -1323,10 +1297,6 @@ fn own_origin(headers: &HeaderMap) -> bool {
                 .or_else(|| o.strip_prefix("http://"))
         })
         .is_some_and(|o| !o.is_empty() && (o == host || o == forwarded))
-}
-
-fn refused(status: StatusCode, error: impl Into<String>) -> Response {
-    (status, Json(json!({"ok": false, "error": error.into()}))).into_response()
 }
 
 fn no_screens() -> Response {

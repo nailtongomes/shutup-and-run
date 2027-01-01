@@ -1,5 +1,5 @@
 // What a server lets the holder of its token do.
-import { $, ask, esc, fmt, openDialog } from "/ui/core.js";
+import { $, ask, copy, esc, fmt, openDialog } from "/ui/core.js";
 import { atLeast, call, DESKTOP_LINE, inOrder, note, onWindows, serverName, shownName, state, systemMark, T } from "/page/state.js";
 import { PERMITS_SINCE } from "/page/server.js";
 import { refusal } from "/page/scripts.js";
@@ -98,7 +98,7 @@ for (const [id, key] of [["permits-restart", "remote_restart"], ["permits-deskto
   });
 }
 $("permits-line-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText(DESKTOP_LINE); note("permits-msg", T.env_copied, "ok"); } catch (_) { $("permits-line").select(); }
+  if (await copy(DESKTOP_LINE, $("permits-line"))) note("permits-msg", T.env_copied, "ok");
 });
 $("permits-close").addEventListener("click", () => $("permits-dialog").close());
 $("permits-dialog").addEventListener("close", () => { permits = null; });

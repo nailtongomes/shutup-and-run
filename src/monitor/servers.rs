@@ -98,7 +98,7 @@ pub(super) async fn acknowledge_server(
     }
 }
 
-pub(super) fn refused(status: StatusCode, error: impl Into<String>) -> Response {
+pub(crate) fn refused(status: StatusCode, error: impl Into<String>) -> Response {
     (status, Json(json!({"ok": false, "error": error.into()}))).into_response()
 }
 

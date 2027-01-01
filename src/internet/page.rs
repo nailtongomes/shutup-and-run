@@ -1,6 +1,7 @@
 //! The page: loopback only, with a pause and a stop.
 
 use super::*;
+use crate::status::escape as esc;
 
 #[derive(Clone)]
 pub(super) struct Page {
@@ -104,13 +105,6 @@ pub(super) async fn page(
         crate::status::now_unix(),
         pt,
     ))
-}
-
-pub(super) fn esc(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 pub(crate) fn render(

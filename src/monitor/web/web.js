@@ -1,18 +1,11 @@
 // The administrator's page of client links and of the access log.
-import { $, LANG, ask, esc, every, fill, fmt, notify, onUnauthorized, request, store, texts, when } from "/ui/core.js";
+import { $, ask, copy, esc, every, fill, fmt, LANG, notify, onUnauthorized, post as call, request, store, texts, when } from "/ui/core.js";
 
 const T = texts("web");
 fill(T);
 onUnauthorized(() => location.assign("/login?to=/web"));
 const PERMS = ["logs", "screen", "control", "cancel", "upcoming", "advance", "rerun"];
 const newCan = () => Object.fromEntries(PERMS.map((p) => [p, document.querySelector(`[data-new="${p}"]`).checked]));
-
-/** The answer's body, or null after saying what went wrong. */
-async function call(path, body) {
-  const r = await request(path, { body });
-  if (!r.ok) { if (r.status !== 401) notify(r.data.error, "bad"); return null; }
-  return r.data;
-}
 
 // For the invitation: the client's name of the link just made.
 let madeFor = "";
@@ -86,7 +79,7 @@ async function analysis(body, path = "/api/web/analysis") {
   }
 }
 $("analysis-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("analysis-link").value); notify(T.copied); } catch { $("analysis-link").select(); }
+  if (await copy($("analysis-link").value, $("analysis-link"))) notify(T.copied);
 });
 $("analysis-rotate").addEventListener("click", async () => {
   if (!(await ask({ text: T.confirm_analysis_rotate, ok: T.analysis_rotate, danger: true }))) return;
@@ -197,7 +190,7 @@ $("runs").addEventListener("change", async (e) => {
   if (await call("/api/web/agents/permissions", { id, logs: false, run: { per_hour: Number(e.target.value) || 0 } })) notify(T.runs_saved);
   agents();
 });
-const copied = async (text) => { try { await navigator.clipboard.writeText(text); notify(T.copied); } catch { $("run-key").select(); } };
+const copied = async (text) => { if (await copy(text, $("run-key"))) notify(T.copied); };
 $("run-copy-key").addEventListener("click", () => copied($("run-key").value));
 $("run-copy-curl").addEventListener("click", () => copied(`curl -sS ${$("run-url").value} -H "Authorization: Bearer ${$("run-key").value}" -H 'Content-Type: application/json' -d '{"code": "print(1 + 1)"}'`));
 $("run-copy-cli").addEventListener("click", () => copied(`claude mcp add --transport http shutup-and-run-scripts ${location.origin}/mcp --header "Authorization: Bearer ${$("run-key").value}"`));
@@ -243,15 +236,15 @@ $("agents").addEventListener("change", async (e) => {
   agents();
 });
 $("agent-copy-key").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("agent-key").value); notify(T.copied); } catch { $("agent-key").select(); }
+  if (await copy($("agent-key").value, $("agent-key"))) notify(T.copied);
 });
 $("agent-copy-invite").addEventListener("click", async () => {
   const text = fmt(T.agent_invite, agentFor, $("agent-url").value, $("agent-key").value).replace(/^, /, "");
-  try { await navigator.clipboard.writeText(text); notify(T.copied); } catch { $("agent-key").select(); }
+  if (await copy(text, $("agent-key"))) notify(T.copied);
 });
 $("agent-copy-cli").addEventListener("click", async () => {
   const line = `claude mcp add --transport http shutup-and-run ${$("agent-url").value} --header "Authorization: Bearer ${$("agent-key").value}"`;
-  try { await navigator.clipboard.writeText(line); notify(T.copied); } catch { $("agent-key").select(); }
+  if (await copy(line, $("agent-key"))) notify(T.copied);
 });
 
 // Watch links of one run (0.2.66): made by {watch} in a push, one per job.
@@ -360,12 +353,12 @@ $("create").addEventListener("click", async () => {
   reload();
 });
 $("copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("made-link").value); notify(T.copied); } catch { $("made-link").select(); }
+  if (await copy($("made-link").value, $("made-link"))) notify(T.copied);
 });
 // The link with a few words for the client: open it in the browser itself.
 $("copy-invite").addEventListener("click", async () => {
   const text = fmt(T.invite, madeFor, $("made-link").value).replace(/^, /, "");
-  try { await navigator.clipboard.writeText(text); notify(T.copied); } catch { $("made-link").select(); }
+  if (await copy(text, $("made-link"))) notify(T.copied);
 });
 $("links").addEventListener("click", async (e) => {
   const rotate = e.target.closest("[data-rotate]")?.dataset.rotate;
