@@ -12,7 +12,7 @@ services:
         aliases: [relay.test]
 
   certbot:
-    image: certbot/certbot:v5.10.0
+    image: certbot/certbot:v5.12.1
     entrypoint: ["/bin/sh", "/certbot-test.sh"]
     volumes:
       - ${TLS_TEST_DIR:?}/certbot-test.sh:/certbot-test.sh:ro

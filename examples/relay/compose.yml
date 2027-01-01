@@ -76,7 +76,7 @@ services:
   # Let's Encrypt, DNS-01 on Cloudflare: issues on the first start, then
   # `certbot renew` twice a day (it renews 30 days before the end).
   certbot:
-    image: certbot/dns-cloudflare:v5.10.0
+    image: certbot/dns-cloudflare:v5.12.1
     entrypoint: ["/bin/sh", "/certbot.sh"]
     environment:
       RELAY_DOMAIN: ${RELAY_DOMAIN:?put RELAY_DOMAIN in .env}
