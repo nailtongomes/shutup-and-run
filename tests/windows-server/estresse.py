@@ -169,6 +169,9 @@ class Bench:
     def __init__(self, a):
         self.a = a
         self.work = tempfile.mkdtemp(prefix="sar-estresse-")
+        # Um Python parado ocupa uns 5 MiB: o que `processos` abre tem de caber,
+        # ou a tarefa morre no limite de memória antes de responder.
+        self.many_mib = max(256, 64 + 8 * a.procs)
         self.token = secrets.token_hex(32)
         self.port = free_port()
         self.lines, self.failed = [], 0
@@ -183,7 +186,7 @@ class Bench:
                 "listen": f"127.0.0.1:{self.port}", "http": True, "token": self.token,
                 "max_slots": a.slots, "resource_profile": "server", "allowlist": [self.base],
                 "local_scripts": self.folder.replace("\\", "/"), "python": sys.executable, "min_free_disk": "2g", "min_free_memory": "512m",
-                "max_job_memory": "256m", **({"max_starting": a.starting} if a.starting is not None else {}), "history_path": os.path.join(self.work, "jobs.sqlite").replace("\\", "/"),
+                "max_job_memory": f"{self.many_mib}m", **({"max_starting": a.starting} if a.starting is not None else {}), "history_path": os.path.join(self.work, "jobs.sqlite").replace("\\", "/"),
             }, f)
         self.server = None
 
@@ -357,8 +360,10 @@ class Bench:
 
     def processos(self):
         """Um script que abre muitos processos."""
-        status, seen, _ = self.push("dorme.py", self.a.procs)
+        status, seen, _ = self.push("dorme.py", self.a.procs, memory=f"{self.many_mib}m")
         kids = self.children(seen["id"], 90) if status == 202 else []
+        time.sleep(2)  # já crescidos: o cancelamento encontra todos vivos
+        living = sum(alive(p) for p in kids)
         t = time.time()
         health = self.api("GET", "/health")[0]
         self.say("MEDIDA", f"{len(kids)} processos abertos por uma tarefa; /health em {(time.time() - t)*1000:.0f} ms")
@@ -367,7 +372,10 @@ class Bench:
         self.idle()
         time.sleep(3)
         left = [p for p in kids if alive(p)]
-        self.rule(health == 200 and len(kids) == self.a.procs and not left, "o cancelamento encerra todos", f"/health {health}, {len(kids)} filhos, vivos {left}")
+        end = (self.api("GET", f"/v1/jobs/{seen['id']}")[1] or {}) if status == 202 else {"status": status, "reason": seen}
+        why = {k: end.get(k) for k in ("status", "reason", "exit_code", "oom_killed", "memory_peak_bytes")}
+        self.say("MEDIDA", f"memória da tarefa com todos abertos: {(end.get('memory_peak_bytes') or 0) / 2**20:.0f} MiB de {self.many_mib}")
+        self.rule(health == 200 and living == len(kids) == self.a.procs and not left, "o cancelamento encerra todos", f"/health {health}, {len(kids)} filhos, {living} vivos antes, {left} depois, a tarefa: {why}")
 
     def log(self):
         """Um script que imprime sem parar."""

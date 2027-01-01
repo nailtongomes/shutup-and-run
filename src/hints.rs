@@ -413,8 +413,20 @@ mod tests {
     fn no_error_or_warning_code_is_without_a_hint_in_both_languages() {
         let sources = [
             include_str!("cli.rs"),
+            include_str!("cli/checks.rs"),
+            include_str!("cli/doctor.rs"),
+            include_str!("cli/pause.rs"),
+            include_str!("cli/settings.rs"),
             include_str!("devx.rs"),
             include_str!("wsl.rs"),
+            include_str!("wsl/doctor.rs"),
+            include_str!("wsl/download.rs"),
+            include_str!("wsl/install.rs"),
+            include_str!("wsl/limits.rs"),
+            include_str!("wsl/readings.rs"),
+            include_str!("wsl/supervise.rs"),
+            include_str!("wsl/tasks.rs"),
+            include_str!("wsl/update.rs"),
             include_str!("certificate.rs"),
             include_str!("jobs.rs"),
             include_str!("safety.rs"),
@@ -424,6 +436,14 @@ mod tests {
                 .split("#[cfg(test)]")
                 .next()
                 .unwrap_or_default(),
+            include_str!("monitor/book.rs"),
+            include_str!("monitor/command.rs"),
+            include_str!("monitor/kept.rs"),
+            include_str!("monitor/pages.rs"),
+            include_str!("monitor/requests.rs"),
+            include_str!("monitor/servers.rs"),
+            include_str!("monitor/talk.rs"),
+            include_str!("monitor/upkeep.rs"),
             include_str!("observe.rs")
                 .split("#[cfg(test)]")
                 .next()

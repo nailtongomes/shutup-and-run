@@ -462,6 +462,10 @@ async fn the_administrator_signs_in_with_the_credential_and_nothing_else() {
         let (status, _, _, _) = call(&web, Call::get(path)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
     }
+    for (path, _) in monitor::PAGE_SCRIPTS {
+        let (status, _, _, _) = call(&web, Call::get(path)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    }
     let (_, headers, _, _) = call(&web, Call::get("/guides")).await;
     assert_eq!(headers[header::LOCATION], "/login?to=/guides");
     // The secrets page sends a stranger to the sign-in.
