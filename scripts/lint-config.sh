@@ -147,9 +147,11 @@ rm -rf "$site"
 # The monitor's and the web panel's scripts are modules served as they are,
 # with no build step: a syntax error would reach the page.
 if command -v node >/dev/null 2>&1; then
-  for js in src/monitor/*.js src/monitor/ui/*.js src/monitor/web/*.js; do
+  for js in src/monitor/*.js src/monitor/page/*.js src/monitor/ui/*.js src/monitor/web/*.js; do
     node --check --input-type=module <"$js" >/dev/null 2>&1 || fail "$js does not parse as a module"
   done
+  # A name one part of the page uses and does not import fails only at a click.
+  node tests/monitor/imports.mjs || fail "a part of the monitor's page names what it does not import"
 else
   echo "lint-config: node is not installed; the monitor's scripts were not checked" >&2
 fi
